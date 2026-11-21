@@ -353,7 +353,10 @@ impl App {
     /// hardware in sight is a session the Jam has to run for.
     pub(crate) fn jam_surface_live(&self) -> bool {
         self.settings.jam_enabled
-            && (self.jam_hil || self.jam_reader_connected() || self.jam_panel_open() || self.jam_server.as_ref().is_some_and(crate::jam_server::Server::connected))
+            && (self.jam_hil
+                || self.jam_reader_connected()
+                || self.jam_panel_open()
+                || self.jam_server.as_ref().is_some_and(crate::jam_server::Server::connected))
     }
 
     /// Whether the hardware JAM's reader thread has one open.

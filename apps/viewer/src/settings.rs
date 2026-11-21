@@ -148,6 +148,22 @@ pub struct Settings {
     pub panel_pos: Option<[f32; 2]>,
     /// The panel turned 90° clockwise, for a vertical monitor.
     pub panel_portrait: bool,
+    /// A Jam panel on screen beside the window (`--jam-panel`), docked under the MK3's or in a
+    /// window of its own. The device is unaffected either way.
+    pub jam_panel: bool,
+    /// The port the Jam's page listens on (`--jam-serve`); `None`: not serving.
+    pub jam_serve: Option<u16>,
+    /// Pairing for the Jam's page, as [`serve_token`](Self::serve_token) is for the MK3's.
+    pub jam_serve_token: bool,
+    /// The Jam panel in its own window rather than docked; closing that window clears this and
+    /// `jam_panel`, so a restart honours it.
+    pub jam_panel_viewport: bool,
+    /// The Jam panel window's content size and outer position, as it last reported them.
+    pub jam_panel_size: [f32; 2],
+    pub jam_panel_pos: Option<[f32; 2]>,
+    /// The docked column's width, in points: seeded from what the stack implies the first time a
+    /// panel docks, then the user's for as long as they keep dragging it.
+    pub dock_width: Option<f32>,
     /// Pairing for the browser client: an upgrade must carry `?t=<token>`. On, a non-loopback
     /// listen always has the token; off binds loopback only, so an open server cannot exist.
     pub serve_token: bool,
@@ -433,6 +449,13 @@ impl Default for Settings {
             panel_size: [640.0, 300.0],
             panel_pos: None,
             panel_portrait: false,
+            jam_panel: false,
+            jam_serve: None,
+            jam_serve_token: true,
+            jam_panel_viewport: true,
+            jam_panel_size: [500.0, 560.0],
+            jam_panel_pos: None,
+            dock_width: None,
             serve_token: true,
             pinned_pages: BTreeSet::new(),
             pinned_open: None,
@@ -624,6 +647,27 @@ impl Settings {
                 "show_overlay" => s.show_overlay = v == "true",
                 "mk3_panel" => s.mk3_panel = v == "true",
                 "panel_viewport" => s.panel_viewport = v == "true",
+                "jam_panel" => s.jam_panel = v == "true",
+                "jam_panel_viewport" => s.jam_panel_viewport = v == "true",
+                "jam_serve_token" => s.jam_serve_token = v == "true",
+                "jam_serve" if !v.is_empty() => s.jam_serve = v.parse().ok(),
+                "dock_width" => {
+                    if let Ok(w) = v.parse::<f32>() {
+                        s.dock_width = Some(w)
+                    }
+                }
+                "jam_panel_size" => {
+                    let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
+                    if let (Some(w), Some(h)) = (it.next(), it.next()) {
+                        s.jam_panel_size = [w, h];
+                    }
+                }
+                "jam_panel_pos" => {
+                    let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
+                    if let (Some(x), Some(y)) = (it.next(), it.next()) {
+                        s.jam_panel_pos = Some([x, y]);
+                    }
+                }
                 "panel_portrait" => s.panel_portrait = v == "true",
                 "serve_token" => s.serve_token = v == "true",
                 "panel_size" => {
@@ -915,6 +959,19 @@ impl Settings {
         out += &format!("show_overlay = {}\n", self.show_overlay);
         out += &format!("mk3_panel = {}\n", self.mk3_panel);
         out += &format!("panel_viewport = {}\n", self.panel_viewport);
+        out += &format!("jam_panel = {}\n", self.jam_panel);
+        out += &format!("jam_panel_viewport = {}\n", self.jam_panel_viewport);
+        out += &format!("jam_serve_token = {}\n", self.jam_serve_token);
+        if let Some(port) = self.jam_serve {
+            out += &format!("jam_serve = {port}\n");
+        }
+        if let Some(w) = self.dock_width {
+            out += &format!("dock_width = {w}\n");
+        }
+        out += &format!("jam_panel_size = {}, {}\n", self.jam_panel_size[0], self.jam_panel_size[1]);
+        if let Some([x, y]) = self.jam_panel_pos {
+            out += &format!("jam_panel_pos = {x}, {y}\n");
+        }
         out += &format!("panel_portrait = {}\n", self.panel_portrait);
         out += &format!("serve_token = {}\n", self.serve_token);
         out += &format!("panel_size = {}, {}\n", self.panel_size[0], self.panel_size[1]);

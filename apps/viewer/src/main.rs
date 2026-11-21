@@ -60,6 +60,8 @@ pub const VERSION: &str = match option_env!("DECKARD_VERSION") {
 pub const RELEASE_BUILD: bool = option_env!("DECKARD_VERSION").is_some();
 #[cfg(test)]
 mod auto_length_tests;
+mod dock;
+mod dock_tests;
 #[cfg(test)]
 mod expr_lane_tests;
 #[cfg(test)]
@@ -70,6 +72,13 @@ mod group_edit_tests;
 mod header_tests;
 mod input_levels;
 mod jam_io;
+mod jam_layout;
+mod jam_layout_tests;
+mod jam_lights;
+mod jam_lights_tests;
+mod jam_map;
+mod jam_server;
+mod jam_server_tests;
 mod jam_strip;
 #[cfg(test)]
 mod jam_tests;
@@ -98,16 +107,6 @@ mod midi_file;
 mod midi_io;
 mod midi_monitor;
 mod midi_ports;
-mod jam_layout;
-mod jam_layout_tests;
-mod jam_map;
-mod jam_lights;
-mod jam_lights_tests;
-mod jam_server;
-mod jam_server_tests;
-mod onscreen_jam;
-mod onscreen_jam_paint;
-mod onscreen_jam_paint_tests;
 mod mk3_io;
 mod mk3_layout;
 #[cfg(test)]
@@ -128,6 +127,9 @@ mod modulation_tests;
 mod module_ui;
 mod ni_agent;
 mod ni_services;
+mod onscreen_jam;
+mod onscreen_jam_paint;
+mod onscreen_jam_paint_tests;
 mod onscreen_mk3;
 mod onscreen_mk3_paint;
 #[cfg(test)]
@@ -301,6 +303,9 @@ fn main() {
     // What else shows the MK3's frames: a panel on screen, and the port it serves on.
     let mk3_panel = args.iter().any(|a| a == "--mk3-panel");
     let serve = flag("--serve").and_then(|v| v.parse::<u16>().ok());
+    // The same two for the Jam: a panel on screen, and the port its page serves on.
+    let jam_panel = args.iter().any(|a| a == "--jam-panel");
+    let jam_serve = flag("--jam-serve").and_then(|v| v.parse::<u16>().ok());
     // (flag, value) pairs for --press/--pad, in order.
     let actions: Vec<(String, String)> =
         args.windows(2).filter(|w| ["--press", "--pad", "--hold"].contains(&w[0].as_str())).map(|w| (w[0].clone(), w[1].clone())).collect();
@@ -330,6 +335,8 @@ fn main() {
                 jam_shot,
                 mk3_panel,
                 serve,
+                jam_panel_flag: jam_panel,
+                jam_serve_flag: jam_serve,
                 show_controller: false,
                 meter_inputs: true,
                 follow: true,
@@ -1163,6 +1170,12 @@ pub struct App {
     midi_wired: bool,
     /// `--mk3-panel`: an MK3 panel on screen, drawn from the same frames the device gets.
     mk3_panel: bool,
+    /// `--jam-panel`: a Jam panel on screen, drawn from the same frames the device gets.
+    jam_panel_flag: bool,
+    /// `--jam-serve PORT`: the Jam's page on that port.
+    jam_serve_flag: Option<u16>,
+    /// The docked column's width was dragged this frame: written when the drag ends, not per frame.
+    dock_dirty: bool,
     /// `--serve PORT`: the MK3 panel's server on that port (nothing else serves).
     serve: Option<u16>,
     /// The pads a panel's or a client's press plays through: the hardware's own thread plays
@@ -2446,6 +2459,40 @@ impl App {
                 }
             }
             C::ShowController => self.show_controller = !self.show_controller,
+            C::ShowMk3Panel(place) => {
+                let open = !matches!(place, menu::PanelPlace::Hidden);
+                self.mk3_sinks.set_panel_open(open);
+                self.settings.mk3_panel = open;
+                self.settings.panel_viewport = matches!(place, menu::PanelPlace::Window);
+                if let Some(mut panel) = self.mk3_sinks.panel_mut() {
+                    panel.portrait = self.settings.panel_portrait;
+                }
+                self.settings.save();
+            }
+            C::Mk3Portrait => {
+                self.settings.panel_portrait = !self.settings.panel_portrait;
+                // The window keeps its area but flips its aspect: 1280x800 becomes 800x1280.
+                self.settings.panel_size = [self.settings.panel_size[1], self.settings.panel_size[0]];
+                if let Some(mut panel) = self.mk3_sinks.panel_mut() {
+                    panel.portrait = self.settings.panel_portrait;
+                }
+                self.settings.save();
+            }
+            C::ShowJamPanel(place) => {
+                let open = !matches!(place, menu::PanelPlace::Hidden);
+                if let Some(shared) = self.jam_panel.as_ref() {
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).open = open;
+                } else if open {
+                    self.jam_panel =
+                        Some(std::sync::Arc::new(std::sync::Mutex::new(onscreen_jam::Host { open: true, ..Default::default() })));
+                }
+                self.settings.jam_panel = open;
+                // The same two presentations the MK3's entry offers: docked in the right column,
+                // beneath it, or a window of its own. Hidden keeps whichever the user last wanted,
+                // so reopening from Docked/Hidden lands where they left it.
+                self.settings.jam_panel_viewport = matches!(place, menu::PanelPlace::Window);
+                self.settings.save();
+            }
             C::FullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
@@ -12219,6 +12266,105 @@ impl App {
             self.settings.jam_strip_pos = Some((offset.x, offset.y));
             #[cfg(not(test))]
             self.settings.save();
+        }
+        // The Jam panel's own window, when it is not docked: a deferred viewport sized and placed
+        // from what it last reported. The report lags a frame; closing and geometry both persist.
+        if self.jam_panel.is_some()
+            && self.settings.jam_panel_viewport
+            && let Some(shared) = self.jam_panel.clone()
+        {
+            let (size, place) = (self.settings.jam_panel_size, self.settings.jam_panel_pos);
+            let outcome = onscreen_jam::Host::viewport(&shared, ctx, size, place);
+            if let Some(outcome) = outcome {
+                if outcome.close_requested {
+                    // Closing the window hides the panel, so a restart honours it.
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).open = false;
+                    self.settings.jam_panel = false;
+                    self.settings.save();
+                } else {
+                    let mut changed = false;
+                    if let Some(size) = outcome.inner_size
+                        && size != self.settings.jam_panel_size
+                    {
+                        self.settings.jam_panel_size = size;
+                        changed = true;
+                    }
+                    if let Some(pos) = outcome.outer_pos
+                        && Some(pos) != self.settings.jam_panel_pos
+                    {
+                        self.settings.jam_panel_pos = Some(pos);
+                        changed = true;
+                    }
+                    if changed {
+                        self.settings.save();
+                    }
+                }
+            }
+        }
+        // The dock: the panels that are not in a window of their own, in one column. Two side
+        // panels claiming an edge each squeezed the body between them, and "the Jam docks after the
+        // MK3" read as a column order nobody could see; the stack is vertical and shared, so the
+        // MK3 is on top, the Jam is beneath it, and there is one edge to drag. [`crate::dock`] owns
+        // the column's width and its split; the panels own their own rects.
+        let jam_docked = self.jam_panel.as_ref().is_some_and(|panel| panel.lock().unwrap_or_else(|e| e.into_inner()).open)
+            && !self.settings.jam_panel_viewport;
+        let mk3_docked = self.mk3_sinks.panel_open() && !self.settings.panel_viewport;
+        if mk3_docked || jam_docked {
+            // Each surface as height over width, top to bottom: the column's seed width and its
+            // split come from what the stack needs, so neither panel carries a width of its own.
+            let mut aspects: Vec<f32> = Vec::with_capacity(2);
+            if mk3_docked {
+                let portrait =
+                    self.mk3_sinks.panel_shared().is_some_and(|shared| shared.lock().unwrap_or_else(|e| e.into_inner()).portrait);
+                let surface = crate::onscreen_mk3::surface_size(portrait);
+                aspects.push(surface.y / surface.x);
+            }
+            if jam_docked {
+                let surface = crate::onscreen_jam::surface_size();
+                aspects.push(surface.y / surface.x);
+            }
+            // The dock's width is the user's from the first frame on: seed it from what the stack
+            // implies (see [`crate::dock::width`]), then never recompute it. egui keeps a panel's
+            // own size in its state, so a recomputed default would not take effect anyway — the
+            // seed is what makes the first width stick, and the range is what lets the edge be
+            // dragged.
+            if self.settings.dock_width.is_none() {
+                self.settings.dock_width = Some(crate::dock::width(ui.available_size(), &aspects));
+                self.settings.save();
+            }
+            let stored = self.settings.dock_width.unwrap_or_else(|| crate::dock::width(ui.available_size(), &aspects));
+            let shown = crate::dock::column(stored).show(ui, |ui| {
+                let shares = crate::dock::shares(ui.available_size(), &aspects);
+                let mut slot = 0;
+                if mk3_docked {
+                    let height = shares.get(slot).copied().unwrap_or_default();
+                    slot += 1;
+                    crate::dock::slot(ui, height, |ui| {
+                        if let Some(mut panel) = self.mk3_sinks.panel_mut() {
+                            panel.ui(ui);
+                        }
+                    });
+                }
+                if jam_docked {
+                    let height = shares.get(slot).copied().unwrap_or_default();
+                    crate::dock::slot(ui, height, |ui| {
+                        if let Some(shared) = self.jam_panel.as_ref() {
+                            shared.lock().unwrap_or_else(|e| e.into_inner()).ui(ui);
+                        }
+                    });
+                }
+            });
+            // Follow the edge while it moves; write the file when the drag ends. A save per frame
+            // would be a disk write sixty times a second.
+            let width = shown.response.rect.width();
+            if (stored - width).abs() > 0.5 {
+                self.settings.dock_width = Some(width);
+                self.dock_dirty = true;
+            }
+            if self.dock_dirty && ui.input(|i| i.pointer.any_released()) {
+                self.settings.save();
+                self.dock_dirty = false;
+            }
         }
         layout::body(self, ui);
         if self.jam_shot
