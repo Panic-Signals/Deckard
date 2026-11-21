@@ -253,7 +253,8 @@ impl Panel {
     }
 
     /// Queue one gesture's release: `PadOff`, `Button(name, false)`, or `Touch(slot, 2, pos)`.
-    /// Knobs, the jog and screens hold nothing downstream, so they clear silently.
+    /// Knobs and screens hold nothing downstream, so they clear silently; the jog presses on its way
+    /// out when it never turned.
     fn emit_release(&mut self, state: DragState, control: Option<&'static Control>) {
         match state {
             DragState::Pad { pad, .. } => self.out.push(Event::PadOff(pad)),
@@ -263,7 +264,16 @@ impl Panel {
                 }
             }
             DragState::Strip { slot, pos, .. } => self.out.push(Event::Touch(slot, 2, pos)),
-            DragState::Knob { .. } | DragState::Jog { .. } | DragState::Idle => {}
+            // The wheel is also a button: a touch that never turned anything is a press. Deciding it
+            // on release is the only way both gestures can live on one disc — a press cannot be
+            // claimed on the way down without stealing every drag that follows it.
+            DragState::Jog { sent, .. } => {
+                if sent == 0 {
+                    self.out.push(Event::Button("BUTTON_WHEEL", true));
+                    self.out.push(Event::Button("BUTTON_WHEEL", false));
+                }
+            }
+            DragState::Knob { .. } | DragState::Idle => {}
         }
     }
 

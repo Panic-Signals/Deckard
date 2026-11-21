@@ -37,6 +37,11 @@ fn the_mk3_s_controls_are_all_present() {
         if name.starts_with("BUTTON_CAP_") || *name == "BUTTON_WHEEL_TOUCH" {
             continue;
         }
+        // The wheel's push has no rect of its own: it is the jog's tap, so that the middle of the
+        // disc still turns. The name is emitted by the core, and drawn by nothing.
+        if *name == "BUTTON_WHEEL" {
+            continue;
+        }
         assert!(mk3_layout::control(name).is_some(), "{name} is in the table");
     }
     // Pad 1 prints at the bottom left, four to a row, numbered upward as the hardware
@@ -67,18 +72,16 @@ fn a_point_lands_on_the_control_under_it() {
     let pad1 = mk3_layout::control("pad1").expect("pad1");
     let hit = mk3_layout::at(pad1.rect.center()).expect("pad 1's centre hits");
     assert_eq!(hit.id, "pad1", "the centre of pad 1 lands on pad 1");
-    // The wheel's push sits ON the jog now, as the hardware builds it: the press owns the
-    // jog's middle, and the jog keeps everything the press and the four directions leave.
-    let press = mk3_layout::control("BUTTON_WHEEL").expect("BUTTON_WHEEL");
-    let hit = mk3_layout::at(press.rect.center()).expect("the wheel press's centre hits");
-    assert_eq!(hit.id, "BUTTON_WHEEL", "the press wins its own middle");
+    // The whole wheel is the jog: its push is a gesture the core reads off the touch (a tap that
+    // turned nothing), not a rect in the middle of the disc — a rect there swallowed every drag
+    // that started at the wheel's centre, which is exactly where a hand grabs it.
     let jog = mk3_layout::control("jog").expect("jog");
     let hit = mk3_layout::at(jog.rect.center()).expect("the jog's centre hits");
-    assert_eq!(hit.id, "BUTTON_WHEEL", "the jog's centre is the press that sits on it");
+    assert_eq!(hit.id, "jog", "the wheel's middle turns it, like the rest of the disc");
     let corner = egui::pos2(14.5 / 100.0 * mk3_layout::WIDTH, 52.5 / 100.0 * mk3_layout::HEIGHT);
     assert!(jog.rect.contains(corner), "the probe is inside the jog");
     let hit = mk3_layout::at(corner).expect("the jog's lower right still hits");
-    assert_eq!(hit.id, "jog", "a point the ring leaves free is the jog itself");
+    assert_eq!(hit.id, "jog", "the disc is the jog everywhere the dots are not");
     // The bottom-right margin is no control's: between controls is nothing.
     let gap = egui::pos2(mk3_layout::WIDTH - 8.0, mk3_layout::HEIGHT - 8.0);
     assert!(mk3_layout::at(gap).is_none(), "a point between controls hits nothing");

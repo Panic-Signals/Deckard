@@ -110,7 +110,8 @@ fn jog_dots() -> [egui::Rect; 4] {
     let jog = mk3_layout::control("jog").expect("the jog is in the table").rect;
     let c = jog.center();
     let r = (jog.width().min(jog.height()) / 2.0) * 0.92;
-    let size = egui::vec2(0.198 * mk3_layout::WIDTH / 100.0, 0.217 * mk3_layout::HEIGHT / 100.0);
+    // The strip's own dot size, so the wheel's four lights and the ribbon's row are one family.
+    let size = egui::vec2(0.5448 * mk3_layout::WIDTH / 100.0, 0.5984 * mk3_layout::HEIGHT / 100.0);
     [egui::vec2(0.0, -r), egui::vec2(-r, 0.0), egui::vec2(r, 0.0), egui::vec2(0.0, r)].map(|at| egui::Rect::from_center_size(c + at, size))
 }
 
@@ -646,6 +647,19 @@ mod jog_dot_tests {
     /// They were transcribed by hand and sat 1.27% below the jog's centre with a 3.2% gap at the
     /// bottom against 0.8% at the top — which reads as a jog that is not lined up, because the
     /// dots around it are not.
+    /// The wheel's four lights and the strip's row are one family: the dots are the same size, so
+    /// the wheel's markers read as LEDs rather than as a second kind of ornament.
+    #[test]
+    fn the_jog_s_dots_are_the_strip_s_size() {
+        let strip = crate::mk3_layout::control("strip").expect("the strip").rect;
+        let pitch = strip.width() / crate::mk3_lights::STRIP_SEGMENTS as f32;
+        let strip_dot = pitch * 0.20 * 2.0;
+        for dot in super::jog_dots() {
+            assert!((dot.width() - strip_dot).abs() < 0.6, "{} against the strip's {strip_dot}", dot.width());
+            assert!((dot.height() - strip_dot).abs() < 0.6, "{} against the strip's {strip_dot}", dot.height());
+        }
+    }
+
     #[test]
     fn the_jog_s_dots_sit_on_its_ring() {
         let jog = crate::mk3_layout::control("jog").expect("the jog").rect;

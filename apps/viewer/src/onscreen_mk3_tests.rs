@@ -364,3 +364,45 @@ fn a_turn_is_remembered_and_knows_its_direction() {
     // And only that knob: a neighbour is untouched.
     assert!(panel.turning(2).is_none(), "knob 3 was never turned");
 }
+
+/// One disc, two gestures: a drag turns it, a touch that turns nothing is a press. Both are decided
+/// on release, because claiming the press on the way down would steal every drag that follows.
+#[test]
+fn the_wheel_turns_when_dragged_and_presses_when_tapped() {
+    let mut panel = Panel::default();
+
+    // The grip: on the disc, off its centre — which is where a hand lands on a wheel.
+    let grip = center("jog");
+    panel.pointer_down(0, grip, None);
+    assert_eq!(panel.take(), Vec::new(), "putting a finger down is not a press");
+    panel.pointer_move(0, grip + egui::vec2(0.0, -40.0));
+    let turned = panel.take();
+    assert!(turned.iter().any(|e| matches!(e, Event::Wheel(_))), "a drag turns it: {turned:?}");
+    panel.pointer_up(0);
+    assert!(!panel.take().iter().any(|e| matches!(e, Event::Button("BUTTON_WHEEL", _))), "a turn is not also a press");
+
+    panel.pointer_down(0, grip, None);
+    panel.pointer_up(0);
+    let tapped = panel.take();
+    assert!(
+        tapped.iter().any(|e| matches!(e, Event::Button("BUTTON_WHEEL", true)))
+            && tapped.iter().any(|e| matches!(e, Event::Button("BUTTON_WHEEL", false))),
+        "a tap presses and releases: {tapped:?}"
+    );
+}
+
+/// The wheel's four lights are its four direction buttons: the dot you can see is the thing you can
+/// click, and the hit area is that dot with room around it.
+#[test]
+fn each_direction_is_its_own_led_dot() {
+    for (id, side) in
+        [("BUTTON_WHEEL_UP", "up"), ("BUTTON_WHEEL_DOWN", "down"), ("BUTTON_WHEEL_LEFT", "left"), ("BUTTON_WHEEL_RIGHT", "right")]
+    {
+        let dot = center(id);
+        let hit = crate::mk3_layout::at(dot).unwrap_or_else(|| panic!("{side} dot is a control"));
+        assert_eq!(hit.id, id, "the {side} dot is the {side} button");
+        // And the dot is far smaller than the ring it sits on: a press is a dot, a turn is the disc.
+        let jog = center("jog");
+        assert!((dot - jog).length() > 40.0, "{side} sits out on the ring, not in the middle");
+    }
+}

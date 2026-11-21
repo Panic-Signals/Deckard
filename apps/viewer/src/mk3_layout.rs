@@ -126,9 +126,9 @@ pub fn cap(id: &str) -> Cap {
     {
         return Cap::Rgb;
     }
-    // The hardware has no button in the middle of the wheel: pushing it is pushing the
-    // jog. So the press paints nothing — the jog's own disc is the chrome — while its
-    // rect stays the hit target at the disc's centre.
+    // The hardware has no button in the middle of the wheel: pushing it is pushing the jog, and the
+    // core decides that from the gesture (a touch that turned nothing) rather than from a rect in
+    // the middle of the disc — a rect there would swallow every drag that started on the wheel.
     if id == "BUTTON_WHEEL" {
         return Cap::Bare;
     }
@@ -156,7 +156,7 @@ pub struct Control {
 /// The whole surface, back-to-front: screens first, pads last, so the topmost
 /// control wins [`at`]. Every percentage is the fork's (`jamulator.scss`
 /// `#controller-mk3`); the comment per row names the fork's control or class.
-static TABLE: [Control; 91] = [
+static TABLE: [Control; 90] = [
     // The displays: the fork's `.mk3-screen-l/r` (30.567% x 17.077% at top 12.301%)
     // widened to the wells' own 34% x 20.2%, because the fork's inset image boxes left
     // the displays floating in their frame with a border on every side. They hang from
@@ -255,11 +255,14 @@ static TABLE: [Control; 91] = [
     // the press, and the label is empty because the fork's "Push" is not printed on the
     // hardware. The directions are unlabelled too — at this size the words do not fit and
     // the hardware prints nothing there either, so the pips are the legend.
-    Control { id: "BUTTON_WHEEL", kind: Kind::Button, label: "", sub: "", rect: pct(8.967, 47.815, 4.600, 2.200) },
-    Control { id: "BUTTON_WHEEL_UP", kind: Kind::Button, label: "▲", sub: "", rect: pct(9.895, 42.234, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_DOWN", kind: Kind::Button, label: "▼", sub: "", rect: pct(9.895, 55.387, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_LEFT", kind: Kind::Button, label: "◀", sub: "", rect: pct(3.899, 48.739, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_RIGHT", kind: Kind::Button, label: "▶", sub: "", rect: pct(15.823, 48.739, 3.400, 2.598) },
+    // The four directions are the wheel's LED dots, and pressing one is clicking that dot. The dot
+    // is the strip row's size (nothing is painted here that the hardware does not have); the hit
+    // rect is twice it, because an 8-unit dot is three pixels on a docked panel and nothing that
+    // small can be hit on purpose.
+    Control { id: "BUTTON_WHEEL_UP", kind: Kind::Button, label: "", sub: "", rect: pct(10.721, 44.137, 1.090, 1.197) },
+    Control { id: "BUTTON_WHEEL_DOWN", kind: Kind::Button, label: "", sub: "", rect: pct(10.721, 52.510, 1.090, 1.197) },
+    Control { id: "BUTTON_WHEEL_LEFT", kind: Kind::Button, label: "", sub: "", rect: pct(6.903, 48.315, 1.090, 1.197) },
+    Control { id: "BUTTON_WHEEL_RIGHT", kind: Kind::Button, label: "", sub: "", rect: pct(14.539, 48.315, 1.090, 1.197) },
     // The pads, four to a row with pad 1 at the BOTTOM left, as the hardware numbers them:
     // the user plays them against a real MK3, and the fork's mirroring (Mk3Pad1..4 on the
     // top row) is the reference's error, not a measurement to keep. Drawn last so they win
