@@ -40,6 +40,9 @@ const DISPLAY_BOX: egui::Color32 = egui::Color32::from_rgb(0x10, 0x10, 0x10);
 const SILICON_BASE: egui::Color32 = egui::Color32::from_rgb(0x2b, 0x2a, 0x28);
 /// Silkscreen on a dark cap: white, on every unlit button in the photo.
 const INK_LIGHT: egui::Color32 = egui::Color32::from_rgb(0xe6, 0xe2, 0xdd);
+/// A dark button's legend with no LED behind it. Dim — the hardware backlights the print, so an
+/// unlit button reads as a faint word on black rubber rather than as white type.
+const SILK_DIM: egui::Color32 = egui::Color32::from_rgb(0x7d, 0x7b, 0x78);
 /// An unlit rgb cap: the fork's `.btn-rgb:not(.lit)` linear base, dark end.
 /// An unlit RGB cap: grey. These are translucent caps over an LED, so the cap is only as bright as
 /// the light behind it — unlit is grey, a lit one is cream, a full one is white. Painting them
@@ -234,7 +237,10 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
     // white — the three states the hardware shows.
     let level = lit.map_or(0.0, luminance);
     let base = match (lit, silicon) {
-        (Some(led), true) => mix(SILICON_BASE, led, 0.9 * level.powf(1.6)),
+        // The button's body stays rubber. The light comes through its *legend*, not its cap, and a
+        // lit one only bleeds a little around the print.
+        (Some(led), true) => mix(SILICON_BASE, led, 0.12 * level),
+        // A pad is the opposite: the whole cap is the light.
         (Some(led), false) => mix(RGB_BASE, led, 0.40 + 0.50 * level),
         (None, _) => {
             if silicon {
@@ -479,11 +485,19 @@ impl Host {
                         // set exactly as the reference sets it — the group caps' A.
                         let size = fitted(15.5 * scale, &control.label.to_uppercase(), r.width());
                         let font = egui::FontId::new(size, label_family.clone());
-                        // The ink follows the cap it sits on, never the cap's kind: unlit rubber is
-                        // dark and takes white silkscreen, porcelain is light and takes dark print,
-                        // and a *lit* cap is either — `FOLLOW` lights porcelain-bright, where white
-                        // silkscreen disappears.
-                        let ink = if luminance(base) > 0.55 { INK } else { INK_LIGHT };
+                        // A dark button's legend is backlit: dim grey with nothing behind it, and
+                        // the LED's own colour when the button is lit — the print carries the state,
+                        // the rubber does not. (A pad is the other way round: its cap is the light,
+                        // so its print stays dark silkscreen and follows the cap's luminance.)
+                        let level = lit.map_or(0.0, luminance);
+                        let ink = match cap {
+                            mk3_layout::Cap::Silicon => match lit {
+                                Some(led) => mix(SILK_DIM, led, (0.45 + 0.55 * level).min(1.0)),
+                                None => SILK_DIM,
+                            },
+                            _ if luminance(base) > 0.55 => INK,
+                            _ => INK_LIGHT,
+                        };
                         // NI sets a cap's print at its top-left corner, inset a hair, not centred:
                         // the reference panel shows CHANNEL over MIDI against the cap's left edge.
                         let inset = egui::vec2(r.width() * 0.055, r.height() * 0.10);
