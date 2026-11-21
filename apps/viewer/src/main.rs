@@ -103,6 +103,8 @@ mod jam_layout_tests;
 mod jam_map;
 mod jam_lights;
 mod jam_lights_tests;
+mod jam_server;
+mod jam_server_tests;
 mod onscreen_jam;
 mod onscreen_jam_paint;
 mod onscreen_jam_paint_tests;
@@ -1178,6 +1180,15 @@ pub struct App {
     /// it's connected.
     jam: Option<jam_io::JamIo>,
     jam_device: Option<deckard_surface::device::Device>,
+    /// The virtual pads' bookkeeping: what each pad started, for the presses a panel or a page
+    /// queued (the reader thread keeps the hardware's, in `run`).
+    jam_virtual: jam_io::VirtualPads,
+    /// The on-screen Jam, docked or in its own window. `None` until the menu or `--jam-panel`
+    /// opens it, so a session that does not use it pays nothing.
+    jam_panel: Option<std::sync::Arc<std::sync::Mutex<onscreen_jam::Host>>>,
+    /// The Jam's page for a browser, and where it is serving.
+    jam_server: Option<jam_server::Server>,
+    jam_serve: Option<(u16, Option<String>)>,
     /// `--jam`: run the Jam's script, and press `jam_hil_presses` on it, with no Jam plugged
     /// in — how the on-screen overlay and its window are looked at without hardware
     /// (`docs/superpowers/plans/2026-11-21-jam-overlay.md`, "HIL").

@@ -1,0 +1,174 @@
+/* The Jam panel's material only: every control's rectangle arrives inline from
+   /layout.json and every colour from a light message, so no rectangle and no
+   geometry lives here. `--u` is one table unit, set by jam.js from the table's
+   own width, so the sheet never hard-codes the panel's size. */
+html, body {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: #363535;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#surface {
+  position: relative;
+  margin: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* The housing: a near-black moulding, a hairline edge, a lit top lip. */
+  background: #1f1f1f;
+  border-radius: calc(3 * var(--u));
+  box-shadow:
+    0 0 0 1px #282828,
+    0 4px 16px rgba(0,0,0,0.4),
+    inset 0 1px 0 rgba(255,255,255,0.05);
+  overflow: hidden;
+  container-type: inline-size;
+}
+.control {
+  position: absolute;
+  box-sizing: border-box;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  /* Small caps silkscreen on a 14-unit cap. */
+  font: 600 calc(6 * var(--u)) / 1.1 system-ui, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+  color: #1a1a1a;
+  border-radius: calc(1 * var(--u));
+  overflow: hidden;
+}
+/* A silicon cap: the warm grey moulding, dark end, lit lip. */
+.cap-silicon {
+  background: radial-gradient(circle at 50% 40%, #a29b95, #7c7772);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.1),
+    0 1px 2px rgba(0,0,0,0.55);
+}
+/* A dark translucent cap: the scene row, the matrix, the group bank. */
+.cap-rgb {
+  background: linear-gradient(to bottom, #383736, #383531);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 2px rgba(0,0,0,0.55);
+}
+/* Lit: the resolved LED colour mixed into the cap, with the glow the drive names.
+   Colours arrive as `--led-color` and `--led-brightness`; nothing here decodes a
+   byte, and nothing animates (the Jam's byte carries no flash). */
+.control.lit {
+  background:
+    radial-gradient(ellipse at center, rgba(255,255,255,0.3), transparent 90%),
+    color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 100%), #d0ccc8);
+  box-shadow: 0 0 calc(3 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 40%), transparent);
+  color: #111;
+}
+.control.cap-rgb.lit {
+  background:
+    radial-gradient(ellipse at center, color-mix(in srgb, white calc(var(--led-brightness, 1) * 30%), transparent), transparent 90%),
+    color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 100%), #282624);
+  color: #111;
+}
+/* A cut-out face in a silicon rim: the side columns and the bottom row. */
+.control.face-inverted {
+  background: #1a1a1a;
+  color: #e8e8e8;
+  box-shadow:
+    inset 0 0 0 calc(2 * var(--u)) #7e7a76,
+    0 1px 2px rgba(0,0,0,0.55);
+}
+.control.face-inverted.lit {
+  background: #1a1a1a;
+  color: #e8e8e8;
+  box-shadow:
+    inset 0 0 0 calc(2 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 100%), #908c88),
+    0 0 calc(3 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 40%), transparent);
+}
+/* The four-way pad's recessed caps. */
+.control.face-recessed {
+  background: linear-gradient(to bottom, #2e2e2e, #232323);
+  color: #555;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 1px 3px rgba(0,0,0,0.6);
+}
+/* The three caps moulded in their own colour: Play, Rec, In1. */
+.control[data-id="BUTTON_PLAY"] { background: linear-gradient(to bottom, #6a917a, #4e7a5e); }
+.control[data-id="BUTTON_RECORD"] { background: linear-gradient(to bottom, #917070, #7a5454); }
+.control[data-id="BUTTON_IN1"] { background: linear-gradient(to bottom, #6a7a91, #546a7a); }
+/* The encoder: dark ring, stepped face, tick at twelve. */
+.kind-knob {
+  background: radial-gradient(circle, #3e3e3e 50%, #4a4a4a 56%, #3c3c3c 70%, #333);
+  border: calc(2 * var(--u)) solid #505050;
+  border-radius: 50%;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.5), 0 1px 0 rgba(255,255,255,0.05), 0 1px 4px rgba(0,0,0,0.4);
+  padding: 0;
+}
+.kind-knob::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 8%;
+  width: calc(2 * var(--u));
+  height: calc(7 * var(--u));
+  transform: translateX(-50%);
+  background: #888;
+  border-radius: calc(2 * var(--u));
+}
+/* The touch surface: a black well with a hairline border and faint rules. */
+.kind-strip {
+  background:
+    repeating-linear-gradient(to bottom, transparent 0, transparent calc(5 * var(--u)), #2a2a2a calc(5 * var(--u)), #2a2a2a calc(6 * var(--u))),
+    #111;
+  border: 1px solid #2a2a2a;
+  border-radius: calc(3 * var(--u));
+  padding: 0;
+}
+/* Meters and strip rows: a column of equal segments, dark until a light message
+   says otherwise. The bars are decoration built by jam.js from the table's own
+   rectangles, never controls. */
+.bar {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--u));
+  box-sizing: border-box;
+}
+.seg {
+  flex: 1;
+  min-height: 0;
+  background: #1a1a1a;
+  border-radius: calc(0.5 * var(--u));
+}
+.seg.lit {
+  background: var(--led-color);
+  box-shadow: 0 0 calc(2 * var(--u)) var(--led-color);
+}
+#rotate {
+  display: none;
+}
+#status {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 8px;
+  text-align: center;
+  font: 12px system-ui, sans-serif;
+  color: #ff8060;
+  pointer-events: none;
+}
+/* A phone held upright gets a letterboxed panel that says to turn it. */
+@media (orientation: portrait) {
+  #rotate {
+    display: flex;
+    position: fixed;
+    inset: 0;
+    align-items: center;
+    justify-content: center;
+    font: 14px system-ui, sans-serif;
+    color: #cfcfd4;
+    background: #101014;
+    text-align: center;
+    padding: 0 24px;
+  }
+}
