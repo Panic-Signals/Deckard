@@ -42,6 +42,15 @@ const SILICON_BASE: egui::Color32 = egui::Color32::from_rgb(0x2b, 0x2a, 0x28);
 const INK_LIGHT: egui::Color32 = egui::Color32::from_rgb(0xe6, 0xe2, 0xdd);
 /// A dark button's legend with no LED behind it. Dim — the hardware backlights the print, so an
 /// unlit button reads as a faint word on black rubber rather than as white type.
+/// The touch strip: a bar, a recess cut into it, and the edges of that cut.
+const STRIP_BAR: egui::Color32 = egui::Color32::from_rgb(0x33, 0x33, 0x31);
+const STRIP_RECESS: egui::Color32 = egui::Color32::from_rgb(0x12, 0x12, 0x11);
+const STRIP_EDGE_DARK: egui::Color32 = egui::Color32::from_rgb(0x0a, 0x0a, 0x09);
+const STRIP_EDGE_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x5a, 0x5a, 0x57);
+/// An unlit dot in the strip's LED row: the moulding, visible as a dot but carrying no light.
+const STRIP_DOT_OFF: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x3a, 0x38);
+/// The end caps: a shade above the bar, so the slot has ends you can see.
+const STRIP_CAP: egui::Color32 = egui::Color32::from_rgb(0x3d, 0x3d, 0x3b);
 const SILK_DIM: egui::Color32 = egui::Color32::from_rgb(0x7d, 0x7b, 0x78);
 /// An unlit rgb cap: the fork's `.btn-rgb:not(.lit)` linear base, dark end.
 /// An unlit RGB cap: grey. These are translucent caps over an LED, so the cap is only as bright as
@@ -241,7 +250,7 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
     let base = match (lit, silicon) {
         // The button's body stays rubber. The light comes through its *legend*, not its cap, and a
         // lit one only bleeds a little around the print.
-        (Some(led), true) => mix(SILICON_BASE, led, 0.12 * level),
+        (Some(led), true) => mix(SILICON_BASE, led, 0.20 * level),
         // A pad is the opposite: the whole cap is the light.
         (Some(led), false) => mix(RGB_BASE, led, 0.40 + 0.50 * level),
         (None, _) => {
@@ -414,22 +423,6 @@ impl Host {
         };
         // The display bezel behind the screens.
         painter.rect_filled(place(display_box()), 4.8 * scale, DISPLAY_BOX);
-        // The strip's dot row over its bar-to-be: 21 dots, the fork's
-        // `repeating-linear-gradient(90deg, #ddd 0 .664%, transparent .664% 4.762%)`.
-        {
-            let dots = place(strip_dots());
-            let step = dots.width() * 0.04762;
-            let w = dots.width() * 0.00664;
-            let mut x = dots.min.x;
-            while x + w <= dots.max.x + 1.0 {
-                painter.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(x, dots.min.y), egui::vec2(w, dots.height())),
-                    0.0,
-                    egui::Color32::from_rgb(0xdd, 0xdd, 0xdd),
-                );
-                x += step;
-            }
-        }
         // The wordmark where the hardware prints its own: DECKARD, in the app's logo face, so the
         // panel says whose controller it is drawing. (The ring was the fork's; the logo is not
         // circled, and there is no NI mark on this panel.)
@@ -441,6 +434,26 @@ impl Host {
         let leds = &self.last.as_ref().expect("last is Some: checked above").leds;
         // Resolved once per frame: the family exists only after the app's fonts are
         // installed, and asking per control would rebuild the family list 60 times.
+        // The dot row above the strip is the strip's LED row — `LED_TS_01`..`LED_TS_NN`, the
+        // lights that show where the ribbon is being touched, each in its own palette colour. It
+        // was decoration at a fixed 21 dots, which is both the wrong count and the wrong idea;
+        // and it sat at the fork's offset rather than over the strip it belongs to.
+        if let Some(strip) = mk3_layout::control("strip") {
+            let strip = place(strip.rect);
+            let row = place(strip_dots());
+            let n = crate::mk3_lights::STRIP_SEGMENTS;
+            let pitch = strip.width() / n as f32;
+            let radius = (pitch * 0.20).max(1.0 * scale);
+            for i in 0..n {
+                let c = egui::pos2(strip.min.x + pitch * (i as f32 + 0.5), row.center().y);
+                let ink = match crate::mk3_lights::strip_segment(leds, i, now) {
+                    Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
+                    // Unlit, a dot is still a dot: the moulding it sits in, not nothing.
+                    None => STRIP_DOT_OFF,
+                };
+                painter.circle_filled(c, radius, ink);
+            }
+        }
         let label_family = crate::layout::mk3_family(ui.ctx());
         for control in mk3_layout::controls() {
             let r = place(control.rect);
@@ -491,7 +504,9 @@ impl Host {
                             // colour would darken the very buttons that are lit.
                             mk3_layout::Cap::Silicon => {
                                 let at = crate::mk3_lights::level(leds, control.id, now).unwrap_or(0.0);
-                                if at > 0.0 { mix(SILK_DIM, egui::Color32::WHITE, at) } else { SILK_DIM }
+                                // Curved, so the three levels sit where the eye expects them: a
+                                // linear mix puts backlight and dim within a shade of each other.
+                                if at > 0.0 { mix(SILK_DIM, egui::Color32::WHITE, at.sqrt()) } else { SILK_DIM }
                             }
                             _ if luminance(base) > 0.55 => INK,
                             _ => INK_LIGHT,
@@ -522,40 +537,46 @@ impl Host {
                 Kind::Knob => paint_knob(&painter, r, scale),
                 Kind::Jog => paint_encoder(&painter, r, scale),
                 Kind::Strip => {
-                    // The fork's placeholder bar: dark middle, lighter 3% rails, 1 px
-                    // `#222` border, and the 26 `LED_TS_nn` segments lit over it.
-                    painter.rect_filled(r, 6.4 * scale, egui::Color32::from_rgb(0x16, 0x16, 0x16));
-                    let rail = r.width() * 0.03;
-                    for side in [r.min.x, r.max.x - rail] {
-                        painter.rect_filled(
-                            egui::Rect::from_min_size(egui::pos2(side, r.min.y), egui::vec2(rail, r.height())),
-                            6.4 * scale,
-                            egui::Color32::from_rgb(0x44, 0x44, 0x44),
-                        );
-                    }
-                    painter.rect_stroke(
-                        r,
-                        6.4 * scale,
-                        egui::Stroke::new(1.0, egui::Color32::from_rgb(0x22, 0x22, 0x22)),
-                        egui::StrokeKind::Middle,
+                    // A machined slot, as the hardware has one: the bar, a recess set into it with
+                    // its top edge in shadow and its bottom edge catching the light, and the two end
+                    // caps that close it. The fork drew a flat bar and put a pill at each end, which
+                    // read as two objects inside one rather than as a slot.
+                    let radius = 3.2 * scale;
+                    painter.rect_filled(r, radius, STRIP_BAR);
+                    let recess = egui::Rect::from_min_max(
+                        egui::pos2(r.min.x + r.width() * 0.022, r.min.y + r.height() * 0.22),
+                        egui::pos2(r.max.x - r.width() * 0.022, r.max.y - r.height() * 0.14),
                     );
-                    // The strip's own LEDs, one per segment: `LED_TS_01`..`LED_TS_26`. They
-                    // are colour LEDs, so a lit segment is a palette byte and an unlit one
-                    // paints nothing over the bar.
-                    let seg = r.width() / crate::mk3_lights::STRIP_SEGMENTS as f32;
-                    for i in 0..crate::mk3_lights::STRIP_SEGMENTS {
-                        let Some([cr, cg, cb]) = crate::mk3_lights::strip_segment(leds, i, now) else {
-                            continue;
-                        };
-                        let x = r.min.x + seg * i as f32 + seg * 0.12;
-                        let wide = (seg * 0.76).max(1.0);
-                        let tall = r.height() * 0.62;
+                    painter.rect_filled(recess, 2.0 * scale, STRIP_RECESS);
+                    // Cut, not painted: the recess's top edge is darker and its bottom edge lighter,
+                    // which is all the depth a flat slot needs.
+                    painter.line_segment([recess.left_top(), recess.right_top()], egui::Stroke::new(1.0 * scale, STRIP_EDGE_DARK));
+                    painter.line_segment(
+                        [egui::pos2(recess.min.x, recess.max.y), egui::pos2(recess.max.x, recess.max.y)],
+                        egui::Stroke::new(1.0 * scale, STRIP_EDGE_LIGHT),
+                    );
+                    // The end caps that close the slot, squared off into the recess with a cut
+                    // between them and it: at the bar's own colour they were invisible, and the
+                    // reference's strip is unmistakably a channel with two ends.
+                    let cap = r.width() * 0.026;
+                    for (side, inward) in [(r.min.x, 1.0), (r.max.x - cap, -1.0)] {
                         painter.rect_filled(
-                            egui::Rect::from_min_size(egui::pos2(x, r.min.y + (r.height() - tall) / 2.0), egui::vec2(wide, tall)),
-                            1.0 * scale,
-                            egui::Color32::from_rgb(cr, cg, cb),
+                            egui::Rect::from_min_size(egui::pos2(side, r.min.y + r.height() * 0.08), egui::vec2(cap, r.height() * 0.84)),
+                            1.6 * scale,
+                            STRIP_CAP,
+                        );
+                        // The cut where the cap meets the recess.
+                        let edge = if inward > 0.0 { side + cap } else { side };
+                        painter.line_segment(
+                            [egui::pos2(edge, r.min.y + r.height() * 0.12), egui::pos2(edge, r.max.y - r.height() * 0.12)],
+                            egui::Stroke::new(1.0 * scale, STRIP_EDGE_DARK),
                         );
                     }
+                    // The bar's own top edge catches the light, above the recess's shadow.
+                    painter.line_segment(
+                        [egui::pos2(r.min.x + radius, r.min.y + 0.5), egui::pos2(r.max.x - radius, r.min.y + 0.5)],
+                        egui::Stroke::new(1.0 * scale, STRIP_EDGE_LIGHT),
+                    );
                 }
             }
         }

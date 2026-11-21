@@ -193,5 +193,6 @@ fn the_three_button_levels_stay_three() {
     assert!(backlight < dim && dim < on, "{backlight:?} < {dim:?} < {on:?}");
     assert_eq!(level_at(deckard_mk3::leds::OFF), None, "only 0 is off");
     // And every level paints brighter than the silkscreen, which the paint does by mixing from it.
-    assert!(backlight.unwrap() > 0.2, "a backlight is visible on screen");
+    assert!(backlight.unwrap() >= 0.15, "a backlight is visible on screen, not a hair above off");
+    assert!(on.unwrap() >= 0.95, "a full LED is full");
 }

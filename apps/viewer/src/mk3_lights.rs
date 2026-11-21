@@ -104,7 +104,7 @@ fn decode(name: &str, byte: u8, now: Instant, id: &str) -> Option<[u8; 3]> {
 ///
 /// A button's backlight is not an absence: the hardware shows an unselected button lit faintly, and
 /// its legend is what that light comes through.
-pub fn level(leds: &Leds, id: &str, now: Instant) -> Option<f32> {
+pub fn level(leds: &Leds, id: &str, _now: Instant) -> Option<f32> {
     mk3_layout::control(id)?;
     let name = mk3_layout::led(id)?;
     let byte = leds.get(&name)?;
@@ -121,9 +121,14 @@ pub fn level(leds: &Leds, id: &str, now: Instant) -> Option<f32> {
 }
 
 /// [`leds::BACKLIGHT`] as a fraction of full: lit, and clearly not off.
-const BACKLIGHT_LEVEL: f32 = 0.30;
+///
+/// The three hardware levels are far apart on the glass — a backlit button is visibly dimmer than a
+/// dim one, which is visibly dimmer than an on one — so they are far apart here too. At 0.30 and
+/// 0.62 the two lower levels painted within a shade of each other once mixed into white
+/// silkscreen, and the difference the hardware shows was not there to see.
+const BACKLIGHT_LEVEL: f32 = 0.20;
 /// [`leds::DIM`]: a selected button that is not the bright one.
-const DIM_LEVEL: f32 = 0.62;
+const DIM_LEVEL: f32 = 0.72;
 
 /// Whether this control's flash bit means "steady": the pads and the group buttons, whose
 /// selected and sounding states the hardware shows lit rather than pulsing.
