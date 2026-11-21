@@ -77,10 +77,10 @@ const ENCODER_TICK: egui::Color32 = egui::Color32::from_rgb(0xb4, 0xb4, 0xb2);
 /// row of lights, and the LED is what is supposed to show there.
 /// A knob is a black cylinder with a machined top: wall, edge, face, and the light catching the
 /// face's upper half. The hardware's eight are the brightest small objects on the panel.
-const KNOB_WALL: egui::Color32 = egui::Color32::from_rgb(0x0e, 0x0e, 0x0d);
-const KNOB_METAL_EDGE: egui::Color32 = egui::Color32::from_rgb(0x6a, 0x6a, 0x67);
-const KNOB_METAL: egui::Color32 = egui::Color32::from_rgb(0x53, 0x53, 0x50);
-const KNOB_METAL_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x74, 0x74, 0x70);
+const KNOB_WALL: egui::Color32 = egui::Color32::from_rgb(0x0b, 0x0b, 0x0a);
+const KNOB_METAL_EDGE: egui::Color32 = egui::Color32::from_rgb(0x2c, 0x2c, 0x2a);
+const KNOB_METAL: egui::Color32 = egui::Color32::from_rgb(0x1d, 0x1d, 0x1c);
+const KNOB_METAL_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x25, 0x25, 0x23);
 
 /// A table-space rect from the fork's percentages of the stage: decoration that
 /// is not a control (no id) still cites the fork's selector and numbers.
@@ -314,24 +314,15 @@ fn paint_encoder(painter: &egui::Painter, r: egui::Rect, scale: f32) {
 fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     let c = r.center();
     let radius = r.width().min(r.height()) / 2.0;
-    // A cylinder seen from above: a black side wall, a bright machined top, and a dark tick cut
-    // into it. Concentric circles are enough to read as a turned metal face, because that is what
-    // a knob is — no gradients, and the highlight does the doming.
+    // Black, concentric, and unmarked. An encoder is endless — it has no twelve o'clock to show, so
+    // a tick is information the control cannot have; and the discs are all centred on the same
+    // point, because a face that is pushed up reads as a knob sitting crooked in its slot.
     painter.circle_filled(c + egui::vec2(0.0, 1.0 * scale), (radius * 0.97).max(0.0), egui::Color32::from_black_alpha(90));
     painter.circle_filled(c, radius, KNOB_WALL);
     let face = (radius * 0.86).max(0.0);
     painter.circle_filled(c, face, KNOB_METAL_EDGE);
-    painter.circle_filled(c, face * 0.88, KNOB_METAL);
-    // The top of the face catches the light: a lighter disc, pushed up a hair.
-    painter.circle_filled(c - egui::vec2(0.0, face * 0.10), face * 0.72, KNOB_METAL_LIGHT);
-    // The tick, dark on metal, at twelve o'clock.
-    let w = (face * 0.13).max(1.0 * scale);
-    let tall = (face * 0.34).max(1.5 * scale);
-    painter.rect_filled(
-        egui::Rect::from_min_size(egui::pos2(c.x - w / 2.0, c.y - face * 0.92), egui::vec2(w, tall)),
-        0.5 * scale,
-        KNOB_WALL,
-    );
+    painter.circle_filled(c, face * 0.86, KNOB_METAL);
+    painter.circle_filled(c, face * 0.58, KNOB_METAL_LIGHT);
 }
 
 /// How light a cap is, 0 to 1, in the coefficients that match what the eye reads: the ink on it is
