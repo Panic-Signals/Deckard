@@ -2,6 +2,7 @@
 //! window: palette bytes resolve to DECKARD's own colours, dim is a darker scale of
 //! bright, flash alternates with off on the scripts' cadence, and unknown ids stay dark.
 
+use crate::mk3_layout;
 use crate::mk3_lights;
 use deckard_mk3::leds::Leds;
 use std::time::{Duration, Instant};
@@ -151,4 +152,46 @@ fn led_names_follow_the_scripts() {
     assert_eq!(led("strip"), None, "25 segments are not one light");
     assert_eq!(led("knob1"), None, "knobs have no light");
     assert_eq!(led("nope"), None, "unknown ids have none either");
+}
+
+/// The controls the user compared against the hardware: the page arrows and the display buttons.
+/// If the frame carries their LEDs and the painter still shows them dark, the fault is here; if
+/// `color` answers and the panel is dark, the fault is the frame not carrying them.
+#[test]
+fn the_page_arrows_and_display_buttons_light_from_their_own_leds() {
+    let now = Instant::now();
+    let mut leds = Leds::default();
+    for name in ["LED_LEFT", "LED_RIGHT", "LED_SCREEN_BUTTON_4", "LED_SCREEN_BUTTON_5", "LED_SCREEN_BUTTON_8"] {
+        assert!(leds.set(name, deckard_mk3::leds::ON), "{name} is a name the driver accepts");
+    }
+    for (id, name) in [
+        ("BUTTON_LEFT", "LED_LEFT"),
+        ("BUTTON_RIGHT", "LED_RIGHT"),
+        ("BUTTON_SCREEN_4", "LED_SCREEN_BUTTON_4"),
+        ("BUTTON_SCREEN_5", "LED_SCREEN_BUTTON_5"),
+        ("BUTTON_SCREEN_8", "LED_SCREEN_BUTTON_8"),
+    ] {
+        assert_eq!(mk3_layout::led(id).as_deref(), Some(name), "{id} reads {name}");
+        assert!(mk3_lights::color(&leds, id, now).is_some(), "{id} paints lit when {name} is on");
+    }
+}
+
+/// The driver has three picked-by-eye levels and the panel must keep three: a button at
+/// `BACKLIGHT` is lit faintly — which is what an unselected button is — `DIM` is a step up, and
+/// `ON` is full. Flattening the first two is what made the page arrows look unlit while the
+/// hardware showed them lit, and mixing ink toward a dim LED made them darker than no LED at all.
+#[test]
+fn the_three_button_levels_stay_three() {
+    let now = Instant::now();
+    let level_at = |byte: u8| {
+        let mut leds = Leds::default();
+        assert!(leds.set("LED_RIGHT", byte));
+        mk3_lights::level(&leds, "BUTTON_RIGHT", now)
+    };
+    let (backlight, dim, on) = (level_at(deckard_mk3::leds::BACKLIGHT), level_at(deckard_mk3::leds::DIM), level_at(deckard_mk3::leds::ON));
+    assert!(backlight.is_some(), "a backlit button is lit, not off");
+    assert!(backlight < dim && dim < on, "{backlight:?} < {dim:?} < {on:?}");
+    assert_eq!(level_at(deckard_mk3::leds::OFF), None, "only 0 is off");
+    // And every level paints brighter than the silkscreen, which the paint does by mixing from it.
+    assert!(backlight.unwrap() > 0.2, "a backlight is visible on screen");
 }

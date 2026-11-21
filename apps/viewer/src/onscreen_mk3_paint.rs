@@ -64,8 +64,10 @@ const ENCODER_TOP: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x17);
 const ENCODER_TICK: egui::Color32 = egui::Color32::from_rgb(0xb4, 0xb4, 0xb2);
 /// A knob's body is black and its top face steel: the eight under the screens are dark cylinders
 /// with a machined cap, not the jog's all-chrome wheel.
-const KNOB_CHROME: egui::Color32 = egui::Color32::from_rgb(0xc4, 0xc4, 0xc2);
-const KNOB_RIM: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x8a, 0x88);
+/// A knob's ring is dark grey, not polished chrome: eight bright rings across the panel read as a
+/// row of lights, and the LED is what is supposed to show there.
+const KNOB_CHROME: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x48);
+const KNOB_RIM: egui::Color32 = egui::Color32::from_rgb(0x3c, 0x3c, 0x3a);
 const KNOB_DARK: egui::Color32 = egui::Color32::from_rgb(0x16, 0x16, 0x15);
 const KNOB_FACE: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x1d);
 
@@ -428,19 +430,12 @@ impl Host {
                 x += step;
             }
         }
-        // The logo: ring plus MASCHINE silkscreen in the fork's spot.
+        // The wordmark where the hardware prints its own: DECKARD, in the app's logo face, so the
+        // panel says whose controller it is drawing. (The ring was the fork's; the logo is not
+        // circled, and there is no NI mark on this panel.)
         {
             let at = place(egui::Rect::from_min_size(logo(), egui::Vec2::ZERO));
-            let r = 14.4 * scale;
-            let c = at.min + egui::vec2(r, r);
-            painter.circle_stroke(c, r, egui::Stroke::new((2.5 * scale).max(1.0), egui::Color32::from_rgb(0xf2, 0xf2, 0xf2)));
-            painter.text(
-                c + egui::vec2(r + 10.0 * scale, 0.0),
-                egui::Align2::LEFT_CENTER,
-                "MASCHINE",
-                egui::FontId::proportional(38.0 * scale),
-                egui::Color32::from_rgb(0xf2, 0xf2, 0xf2),
-            );
+            crate::layout::deckard_logo_scaled(&painter, at.min + egui::vec2(0.0, 14.4 * scale), 2.2 * scale);
         }
         let tex = self.screens.as_ref().map(|(_, t)| t.id());
         let leds = &self.last.as_ref().expect("last is Some: checked above").leds;
@@ -489,12 +484,15 @@ impl Host {
                         // the LED's own colour when the button is lit — the print carries the state,
                         // the rubber does not. (A pad is the other way round: its cap is the light,
                         // so its print stays dark silkscreen and follows the cap's luminance.)
-                        let level = lit.map_or(0.0, luminance);
                         let ink = match cap {
-                            mk3_layout::Cap::Silicon => match lit {
-                                Some(led) => mix(SILK_DIM, led, (0.45 + 0.55 * level).min(1.0)),
-                                None => SILK_DIM,
-                            },
+                            // A backlit legend: `SILK_DIM` with nothing behind it, brighter as the
+                            // LED rises. The level is read from the frame, not from the colour —
+                            // a dim white LED is *darker* than the silkscreen, so mixing toward the
+                            // colour would darken the very buttons that are lit.
+                            mk3_layout::Cap::Silicon => {
+                                let at = crate::mk3_lights::level(leds, control.id, now).unwrap_or(0.0);
+                                if at > 0.0 { mix(SILK_DIM, egui::Color32::WHITE, at) } else { SILK_DIM }
+                            }
                             _ if luminance(base) > 0.55 => INK,
                             _ => INK_LIGHT,
                         };

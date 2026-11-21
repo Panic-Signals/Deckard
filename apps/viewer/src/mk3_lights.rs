@@ -84,12 +84,46 @@ fn decode(name: &str, byte: u8, now: Instant, id: &str) -> Option<[u8; 3]> {
         // A one-colour LED's byte is a level, higher is brighter: main's model in
         // `crates/mk3/src/leds.rs` (BACKLIGHT 0x09 < DIM 0x22 < ON 0x7f, all under 0x80).
         // The older NI duty this file first read was active-low and never below 0x80.
-        if byte == OFF {
+        // The hardware has three picked-by-eye levels, not a ramp, and they must stay three: at
+        // `BACKLIGHT` a button is lit faintly — that is what an unselected button looks like — and
+        // flattening it into `DIM` made it indistinguishable from a selected-but-dim one.
+        let level = if byte == OFF {
             return None;
-        }
-        if byte >= leds::ON || byte == 0xff { Some(SINGLE) } else { Some(SINGLE.map(|c| (c as f32 * DIM_SCALE) as u8)) }
+        } else if byte >= leds::ON || byte == 0xff {
+            1.0
+        } else if byte >= leds::DIM {
+            DIM_LEVEL
+        } else {
+            BACKLIGHT_LEVEL
+        };
+        Some(SINGLE.map(|c| (c as f32 * level) as u8))
     }
 }
+
+/// How far up the LED is between [`leds::BACKLIGHT`] and [`leds::ON`], as paint and as legend ink.
+///
+/// A button's backlight is not an absence: the hardware shows an unselected button lit faintly, and
+/// its legend is what that light comes through.
+pub fn level(leds: &Leds, id: &str, now: Instant) -> Option<f32> {
+    mk3_layout::control(id)?;
+    let name = mk3_layout::led(id)?;
+    let byte = leds.get(&name)?;
+    if byte == OFF {
+        return None;
+    }
+    Some(if byte >= self::leds::ON || byte == 0xff {
+        1.0
+    } else if byte >= self::leds::DIM {
+        DIM_LEVEL
+    } else {
+        BACKLIGHT_LEVEL
+    })
+}
+
+/// [`leds::BACKLIGHT`] as a fraction of full: lit, and clearly not off.
+const BACKLIGHT_LEVEL: f32 = 0.30;
+/// [`leds::DIM`]: a selected button that is not the bright one.
+const DIM_LEVEL: f32 = 0.62;
 
 /// Whether this control's flash bit means "steady": the pads and the group buttons, whose
 /// selected and sounding states the hardware shows lit rather than pulsing.
