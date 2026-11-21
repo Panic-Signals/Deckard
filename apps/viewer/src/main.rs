@@ -221,8 +221,25 @@ fn play_in_scene(d: &mut deckard_doc::Document, scene: usize, g: usize, pi: usiz
     d.assign_pattern(scene, g, Some(pi))
 }
 
+/// macOS merges an app's windows into tabs by default. A controller panel is a second surface to
+/// play, not another document: with tabbing off it is always its own window beside the arrangement,
+/// which is the only shape that makes sense for a controller — and the only one in which the MK3
+/// and the Jam can be docked in the main window rather than tabbed away from it.
+#[cfg(target_os = "macos")]
+fn no_automatic_tabbing() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSWindow;
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn no_automatic_tabbing() {}
+
 fn main() {
     deckard_plugins::mark_main_thread();
+    no_automatic_tabbing();
     // A panic would leave through the loaded plug-ins' exit-time destructors (which
     // crash in Massive, Guitar Rig, Kontakt); report it and end the process instead.
     let report = std::panic::take_hook();
