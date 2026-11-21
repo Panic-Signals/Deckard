@@ -100,6 +100,9 @@ pub enum Cap {
     Rgb,
     /// No cap at all: the control is a touch target on a control that is already drawn.
     Bare,
+    /// A dark recess with a dim glyph, cut into the moulding rather than raised out of it: the
+    /// wheel's four directions, as the Jam draws its own four-way.
+    Recessed,
 }
 
 impl Cap {
@@ -109,6 +112,7 @@ impl Cap {
             Cap::Silicon => "silicon",
             Cap::Rgb => "rgb",
             Cap::Bare => "bare",
+            Cap::Recessed => "recessed",
         }
     }
 }
@@ -131,6 +135,11 @@ pub fn cap(id: &str) -> Cap {
     // rect stays the hit target at the disc's centre.
     if id == "BUTTON_WHEEL" {
         return Cap::Bare;
+    }
+    // The wheel's four directions are engraved into the ring, not raised silicon: the print draws
+    // them as the Jam draws its own four-way, a dark recess with a dim glyph.
+    if matches!(id, "BUTTON_WHEEL_UP" | "BUTTON_WHEEL_DOWN" | "BUTTON_WHEEL_LEFT" | "BUTTON_WHEEL_RIGHT") {
+        return Cap::Recessed;
     }
     Cap::Silicon
 }
@@ -247,10 +256,10 @@ static TABLE: [Control; 91] = [
     // hardware. The directions are unlabelled too — at this size the words do not fit and
     // the hardware prints nothing there either, so the pips are the legend.
     Control { id: "BUTTON_WHEEL", kind: Kind::Button, label: "", rect: pct(8.967, 47.815, 4.600, 2.200) },
-    Control { id: "BUTTON_WHEEL_UP", kind: Kind::Button, label: "", rect: pct(9.895, 42.234, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_DOWN", kind: Kind::Button, label: "", rect: pct(9.895, 55.387, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_LEFT", kind: Kind::Button, label: "", rect: pct(3.899, 48.739, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_RIGHT", kind: Kind::Button, label: "", rect: pct(15.823, 48.739, 3.400, 2.598) },
+    Control { id: "BUTTON_WHEEL_UP", kind: Kind::Button, label: "▲", rect: pct(9.895, 42.234, 3.400, 2.598) },
+    Control { id: "BUTTON_WHEEL_DOWN", kind: Kind::Button, label: "▼", rect: pct(9.895, 55.387, 3.400, 2.598) },
+    Control { id: "BUTTON_WHEEL_LEFT", kind: Kind::Button, label: "◀", rect: pct(3.899, 48.739, 3.400, 2.598) },
+    Control { id: "BUTTON_WHEEL_RIGHT", kind: Kind::Button, label: "▶", rect: pct(15.823, 48.739, 3.400, 2.598) },
     // The pads, four to a row with pad 1 at the BOTTOM left, as the hardware numbers them:
     // the user plays them against a real MK3, and the fork's mirroring (Mk3Pad1..4 on the
     // top row) is the reference's error, not a measurement to keep. Drawn last so they win

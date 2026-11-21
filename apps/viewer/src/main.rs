@@ -61,6 +61,7 @@ pub const RELEASE_BUILD: bool = option_env!("DECKARD_VERSION").is_some();
 #[cfg(test)]
 mod auto_length_tests;
 mod dock;
+#[cfg(test)]
 mod dock_tests;
 #[cfg(test)]
 mod expr_lane_tests;
@@ -73,11 +74,14 @@ mod header_tests;
 mod input_levels;
 mod jam_io;
 mod jam_layout;
+#[cfg(test)]
 mod jam_layout_tests;
 mod jam_lights;
+#[cfg(test)]
 mod jam_lights_tests;
 mod jam_map;
 mod jam_server;
+#[cfg(test)]
 mod jam_server_tests;
 mod jam_strip;
 #[cfg(test)]
@@ -129,6 +133,7 @@ mod ni_agent;
 mod ni_services;
 mod onscreen_jam;
 mod onscreen_jam_paint;
+#[cfg(test)]
 mod onscreen_jam_paint_tests;
 mod onscreen_mk3;
 mod onscreen_mk3_paint;

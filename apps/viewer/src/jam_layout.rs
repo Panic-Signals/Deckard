@@ -173,11 +173,14 @@ static TABLE: [Control; 124] = [
     Control { id: "BUTTON_PAD_MODE", kind: Kind::Button, label: "Pad Mode", rect: pct(3.077, 15.145, 7.514, 3.22) },
     Control { id: "BUTTON_CLEAR", kind: Kind::Button, label: "Clear", rect: pct(3.077, 20.359, 7.514, 3.22) },
     Control { id: "BUTTON_DUPLICATE", kind: Kind::Button, label: "Duplicate", rect: pct(3.077, 25.571, 7.514, 3.22) },
-    // The four-way pad: a 3 x 3 track with the middle cell empty.
-    Control { id: "BUTTON_DPAD_UP", kind: Kind::Button, label: "▲", rect: pct(5.671, 39.04, 3.09, 3.475) },
-    Control { id: "BUTTON_DPAD_LEFT", kind: Kind::Button, label: "◀", rect: pct(2.451, 42.662, 3.09, 3.475) },
-    Control { id: "BUTTON_DPAD_RIGHT", kind: Kind::Button, label: "▶", rect: pct(9.089, 42.72, 3.09, 3.475) },
-    Control { id: "BUTTON_DPAD_DOWN", kind: Kind::Button, label: "▼", rect: pct(5.671, 46.485, 3.09, 3.475) },
+    // The four-way pad: a 3 x 3 track with the middle cell empty, sitting on the left column's own
+    // axis so the group reads as that column's next control rather than as a shape beside it.
+    // (The print's frame is hand-measured and its four cells are 0.48 short of centred, with two
+    // different gaps; a test pins the track to the column, so this cannot drift again.)
+    Control { id: "BUTTON_DPAD_UP", kind: Kind::Button, label: "▲", rect: pct(5.289, 39.04, 3.09, 3.475) },
+    Control { id: "BUTTON_DPAD_LEFT", kind: Kind::Button, label: "◀", rect: pct(2.069, 42.645, 3.09, 3.475) },
+    Control { id: "BUTTON_DPAD_RIGHT", kind: Kind::Button, label: "▶", rect: pct(8.509, 42.645, 3.09, 3.475) },
+    Control { id: "BUTTON_DPAD_DOWN", kind: Kind::Button, label: "▼", rect: pct(5.289, 46.25, 3.09, 3.475) },
     // The scene row, 1 to 8 left to right across the centre column.
     Control { id: "BUTTON_SCENE_1", kind: Kind::Button, label: "1", rect: pct(15.063, 3.421, 7.514, 3.22) },
     Control { id: "BUTTON_SCENE_2", kind: Kind::Button, label: "2", rect: pct(24.118, 3.421, 7.514, 3.22) },

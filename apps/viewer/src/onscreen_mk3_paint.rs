@@ -39,6 +39,9 @@ const SILICON_BASE: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x77, 0x72);
 /// An unlit rgb cap: the fork's `.btn-rgb:not(.lit)` linear base, dark end.
 const RGB_BASE: egui::Color32 = egui::Color32::from_rgb(0x38, 0x37, 0x36);
 /// Silkscreen ink, unlit and lit: the fork's `.jam-btn` keeps `#1a1a1a`, `.lit` `#111`.
+/// The dim glyph inside a recess: the wheel's four directions read as engraving, the way the Jam's
+/// own four-way does (the same grey, so the two panels cannot drift apart).
+const RECESSED_GLYPH: egui::Color32 = egui::Color32::from_rgb(0x55, 0x55, 0x55);
 const INK: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 /// The encoder ring and face: the fork's `.encoder` border and radial stops.
@@ -385,12 +388,28 @@ impl Host {
                         // the chrome, so there is nothing to paint (nor any label to ink).
                         continue;
                     }
+                    // A recess is a dark cap, not a raised silicon one — the same construction the
+                    // Jam's four-way uses, so the two panels' arrows cannot drift apart: the same
+                    // drop shadow, base and top highlight, with a dim glyph instead of silkscreen.
                     paint_cap(&painter, r, cap == mk3_layout::Cap::Silicon, lit, scale);
                     if !control.label.is_empty() {
                         // Bold Roboto at the print's weight: the fork's 600-weight
                         // condensed face is not in the tree, and egui's default is thin.
-                        let font = egui::FontId::new(15.5 * scale, label_family.clone());
-                        let ink = if lit.is_some() { INK_LIT } else { INK };
+                        // A single glyph is sized to its cap rather than to the label size: the
+                        // wheel's arrows sit in caps half the height of a word cap, and the
+                        // Jam's four-way draws its own the same way (`label_font`).
+                        let font = if control.label.chars().count() == 1 {
+                            egui::FontId::new((r.height() * 0.78).max(6.0), label_family.clone())
+                        } else {
+                            egui::FontId::new(15.5 * scale, label_family.clone())
+                        };
+                        let ink = if cap == mk3_layout::Cap::Recessed {
+                            RECESSED_GLYPH
+                        } else if lit.is_some() {
+                            INK_LIT
+                        } else {
+                            INK
+                        };
                         painter.text(r.center(), egui::Align2::CENTER_CENTER, control.label.to_uppercase(), font, ink);
                     }
                 }

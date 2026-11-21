@@ -351,3 +351,37 @@ fn every_column_and_every_strip_is_one_width() {
         }
     }
 }
+
+/// The four-way pad is the left column's next control, not a shape beside it: its track is centred
+/// on the column's own axis, and the four cells are one regular 3 x 3 grid.
+///
+/// The print's frame is hand-measured, and the transcription from it was 0.48 short of centred with
+/// two different horizontal gaps — visible as a cluster that hangs right of the buttons above and
+/// below it. The axis is the column's, so the fix is the column's width, not a hand-tuned offset.
+#[test]
+fn the_four_way_sits_on_the_column_axis() {
+    let column = jam_layout::control("BUTTON_DUPLICATE").expect("the column");
+    let axis = column.rect.center().x;
+    let cell = |id: &str| jam_layout::control(id).unwrap_or_else(|| panic!("{id} is in the table")).rect;
+
+    let (up, left, right, down) = (cell("BUTTON_DPAD_UP"), cell("BUTTON_DPAD_LEFT"), cell("BUTTON_DPAD_RIGHT"), cell("BUTTON_DPAD_DOWN"));
+    // The page is painted in percentages of the surface, so a table unit is one percent of its width.
+    let track = egui::Rect::from_min_max(egui::pos2(left.min.x, up.min.y), egui::pos2(right.max.x, down.max.y));
+    assert!((track.center().x - axis).abs() < 1e-3, "the track is centred on the column: {} against {axis}", track.center().x);
+
+    // One cell per column of the track, and the empty middle row between up and down.
+    for (name, r) in [("left", left), ("up", up), ("right", right), ("down", down)] {
+        assert!((r.width() - up.width()).abs() < 1e-3, "{name} is a cell wide");
+        assert!((r.height() - up.height()).abs() < 1e-3, "{name} is a cell tall");
+    }
+    // One pitch between cells, the same on both axes, and the middle row half a pitch down: the
+    // four sit on a regular track with the print's gutter between them.
+    let across = up.min.x - left.min.x;
+    assert!((right.min.x - up.min.x - across).abs() < 1e-3, "left, up and right are one pitch apart");
+    let down_the_page = left.min.y - up.min.y;
+    assert!((down.min.y - left.min.y - down_the_page).abs() < 1e-3, "up, the middle row and down are one pitch apart");
+    // (Both pitches are in table units once `pct` has scaled the two axes, and the cell's own
+    // percentages already carry the surface's 559 x 497 aspect.)
+    assert!((down_the_page - across).abs() < 0.2, "the track is square: {across} across, {down_the_page} down");
+    assert!(!left.intersects(up) && !up.intersects(right) && !left.intersects(down), "the cells clear each other");
+}
