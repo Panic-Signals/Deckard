@@ -100,9 +100,6 @@ pub enum Cap {
     Rgb,
     /// No cap at all: the control is a touch target on a control that is already drawn.
     Bare,
-    /// A dark recess with a dim glyph, cut into the moulding rather than raised out of it: the
-    /// wheel's four directions, as the Jam draws its own four-way.
-    Recessed,
 }
 
 impl Cap {
@@ -112,7 +109,6 @@ impl Cap {
             Cap::Silicon => "silicon",
             Cap::Rgb => "rgb",
             Cap::Bare => "bare",
-            Cap::Recessed => "recessed",
         }
     }
 }

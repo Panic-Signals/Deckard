@@ -48,14 +48,13 @@ const RGB_BASE: egui::Color32 = egui::Color32::from_rgb(0xe4, 0xe0, 0xd9);
 /// The screen with no picture: a dark well, not porcelain (it is a display, not a cap).
 const SCREEN_OFF: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1b, 0x1a);
 /// Silkscreen ink, unlit and lit: the fork's `.jam-btn` keeps `#1a1a1a`, `.lit` `#111`.
-/// The dim glyph inside a recess: the wheel's four directions read as engraving, the way the Jam's
-/// own four-way does (the same grey, so the two panels cannot drift apart).
-const RECESSED_GLYPH: egui::Color32 = egui::Color32::from_rgb(0x74, 0x74, 0x74);
 const INK: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 /// The encoder ring and face: the fork's `.encoder` border and radial stops.
 /// The jog: a chrome ring around a dark cap, its face lit from the top.
-const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0x8c, 0x8c, 0x8a);
+/// The jog's housing: the dark ring the chrome sits in, and the ground the detent dots read on.
+const JOG_HOUSING: egui::Color32 = egui::Color32::from_rgb(0x17, 0x17, 0x16);
+const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0xa8, 0xa8, 0xa6);
 const ENCODER_EDGE: egui::Color32 = egui::Color32::from_rgb(0x6a, 0x6a, 0x68);
 const ENCODER_MID: egui::Color32 = egui::Color32::from_rgb(0x20, 0x20, 0x1f);
 const ENCODER_TOP: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x17);
@@ -88,8 +87,15 @@ fn strip_dots() -> egui::Rect {
 
 /// The jog's four detent dots: the fork's `.mk3-jdot.jd1-4`, each 0.198% x 0.217%.
 fn jog_dots() -> [egui::Rect; 4] {
-    let (w, h) = (0.198, 0.217);
-    [(11.595, 43.535), (5.599, 50.036), (17.522, 50.036), (11.595, 56.694)].map(|(l, t)| deco(l, t, w, h))
+    // On the ring, at its four compass points — not four hand-placed corners around it. The
+    // transcription put their mid 1.27% below the jog's centre and 0.39% right of it, with the
+    // bottom dot 3.2% clear of the ring and the top 0.8%: four dots that read as misaligned
+    // because they were.
+    let jog = mk3_layout::control("jog").expect("the jog is in the table").rect;
+    let c = jog.center();
+    let r = (jog.width().min(jog.height()) / 2.0) * 0.92;
+    let size = egui::vec2(0.198 * mk3_layout::WIDTH / 100.0, 0.217 * mk3_layout::HEIGHT / 100.0);
+    [egui::vec2(0.0, -r), egui::vec2(-r, 0.0), egui::vec2(r, 0.0), egui::vec2(0.0, r)].map(|at| egui::Rect::from_center_size(c + at, size))
 }
 
 /// The logo's top-left: the fork's `.mk3-logo` (left 3.096%, top 35.746%,
@@ -251,11 +257,15 @@ fn paint_encoder(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     painter.circle_filled(c + egui::vec2(0.0, 1.0 * scale), (radius * 0.97).max(0.0), egui::Color32::from_black_alpha(90));
     // The fork's cap: a 2 px rim, then a radial face lit from the middle — centred, with no
     // vertical offset, so rim and face share one centre.
-    painter.circle_filled(c, radius, ENCODER_RING);
-    let face = (radius - 2.0 * scale).max(0.0);
+    // A dark housing around a chrome ring around a dark cap, as the reference draws the wheel —
+    // and the housing is what the four detent dots sit on, which is why they are light.
+    painter.circle_filled(c, radius, JOG_HOUSING);
+    let chrome = radius * 0.82;
+    painter.circle_filled(c, chrome, ENCODER_RING);
+    let face = (chrome * 0.80).max(0.0);
     painter.circle_filled(c, face, ENCODER_EDGE);
-    painter.circle_filled(c, face * 0.78, ENCODER_MID);
-    painter.circle_filled(c, face * 0.55, ENCODER_TOP);
+    painter.circle_filled(c, face * 0.80, ENCODER_MID);
+    painter.circle_filled(c, face * 0.58, ENCODER_TOP);
     // The fork's tick is a nub at the top of the cap (`.encoder::after`: top 2 px, 3 px
     // tall), not a needle floating above the centre.
     let w = (face * 0.10).max(1.0 * scale);
@@ -398,10 +408,6 @@ impl Host {
                 x += step;
             }
         }
-        // The jog's four detent dots.
-        for dot in jog_dots() {
-            painter.rect_filled(place(dot), 0.0, egui::Color32::from_rgb(0xdd, 0xdd, 0xdd));
-        }
         // The logo: ring plus MASCHINE silkscreen in the fork's spot.
         {
             let at = place(egui::Rect::from_min_size(logo(), egui::Vec2::ZERO));
@@ -450,19 +456,6 @@ impl Host {
                         // the chrome, so there is nothing to paint (nor any label to ink).
                         continue;
                     }
-                    if cap == mk3_layout::Cap::Recessed {
-                        // The four directions are the ring, not four buttons on it: the hardware's
-                        // ring carries no cap and no printed arrow (Controller Editor's template
-                        // draws none either), so the glyph is engraved where the press lands and
-                        // nothing else is painted. A virtual surface still has to show that the
-                        // ring can be pushed four ways, which is what the glyph is for.
-                        let font = egui::FontId::new((r.height() * 0.82).max(6.0), label_family.clone());
-                        painter.text(r.center(), egui::Align2::CENTER_CENTER, control.label, font, RECESSED_GLYPH);
-                        continue;
-                    }
-                    // A recess is a dark cap, not a raised silicon one — the same construction the
-                    // Jam's four-way uses, so the two panels' arrows cannot drift apart: the same
-                    // drop shadow, base and top highlight, with a dim glyph instead of silkscreen.
                     let base = paint_cap(&painter, r, cap == mk3_layout::Cap::Silicon, lit, scale);
                     if !control.label.is_empty() {
                         // Bold Roboto at the print's weight: the fork's 600-weight
@@ -476,11 +469,7 @@ impl Host {
                         // dark and takes white silkscreen, porcelain is light and takes dark print,
                         // and a *lit* cap is either — `FOLLOW` lights porcelain-bright, where white
                         // silkscreen disappears.
-                        let ink = match cap {
-                            mk3_layout::Cap::Recessed => RECESSED_GLYPH,
-                            _ if luminance(base) > 0.55 => INK,
-                            _ => INK_LIGHT,
-                        };
+                        let ink = if luminance(base) > 0.55 { INK } else { INK_LIGHT };
                         // NI sets a cap's print at its top-left corner, inset a hair, not centred:
                         // the reference panel shows CHANNEL over MIDI against the cap's left edge.
                         let inset = egui::vec2(r.width() * 0.055, r.height() * 0.10);
@@ -544,5 +533,43 @@ impl Host {
                 }
             }
         }
+        // The jog's four detent dots, over the housing that carries them: drawn after the controls,
+        // because the housing sits where they do.
+        for dot in jog_dots() {
+            painter.rect_filled(place(dot), 0.0, egui::Color32::from_rgb(0xdd, 0xdd, 0xdd));
+        }
+    }
+}
+
+#[cfg(test)]
+mod jog_dot_tests {
+    use eframe::egui;
+
+    /// The four detent dots are one ring around the jog: equally far from its centre, on both
+    /// axes, and the same distance apart top-to-bottom as side-to-side.
+    ///
+    /// They were transcribed by hand and sat 1.27% below the jog's centre with a 3.2% gap at the
+    /// bottom against 0.8% at the top — which reads as a jog that is not lined up, because the
+    /// dots around it are not.
+    #[test]
+    fn the_jog_s_dots_sit_on_its_ring() {
+        let jog = crate::mk3_layout::control("jog").expect("the jog").rect;
+        let c = jog.center();
+        let dots = super::jog_dots();
+        let offsets: Vec<egui::Vec2> = dots.iter().map(|d| d.center() - c).collect();
+
+        // One radius, all four.
+        let r = offsets[0].length();
+        for at in &offsets {
+            assert!((at.length() - r).abs() < 0.5, "{at:?} is not on the ring of radius {r}");
+        }
+        // Two on each axis, opposite each other, so the cross is centred.
+        assert!(offsets[0].x.abs() < 0.5 && offsets[0].y < 0.0, "one dot is due north");
+        assert!((offsets[1] + offsets[2]).length() < 1.0, "the side dots are opposite each other");
+        assert!((offsets[0] + offsets[3]).length() < 1.0, "the top and bottom dots are opposite each other");
+        assert!((offsets[1].y - offsets[2].y).abs() < 0.5, "the side dots share a line");
+        // And they sit on the rim rather than floating clear of it.
+        let radius = jog.width().min(jog.height()) / 2.0;
+        assert!(r < radius && r > radius * 0.85, "{r} is off the rim of {radius}");
     }
 }
