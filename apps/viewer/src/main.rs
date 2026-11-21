@@ -101,6 +101,11 @@ mod midi_ports;
 mod jam_layout;
 mod jam_layout_tests;
 mod jam_map;
+mod jam_lights;
+mod jam_lights_tests;
+mod onscreen_jam;
+mod onscreen_jam_paint;
+mod onscreen_jam_paint_tests;
 mod mk3_io;
 mod mk3_layout;
 #[cfg(test)]

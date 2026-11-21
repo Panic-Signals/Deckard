@@ -1733,6 +1733,48 @@ pub fn mk3_family(ctx: &egui::Context) -> egui::FontFamily {
 }
 
 /// The name the emoji font has among the app's fonts.
+/// The face the Jam's labels are painted in.
+///
+/// NI's stylesheet asks for a 600-weight condensed face egui does not have and paints the result
+/// in egui's thin default — the same mismatch the MK3's was. The family is one more name on the
+/// panel faces, so each panel resolves its own fallback.
+const JAM_FONT: &str = "deckard-jam";
+
+/// The Jam's label family: the panel face once the app's fonts are installed, egui's own
+/// proportional family otherwise — a context without the app's fonts paints plain type instead
+/// of panicking on a family that does not exist.
+pub fn jam_family(ctx: &egui::Context) -> egui::FontFamily {
+    let family = egui::FontFamily::Name(JAM_FONT.into());
+    if ctx.fonts(|f| f.families().contains(&family)) { family } else { egui::FontFamily::Proportional }
+}
+
+/// The name the geometric-glyph face has among the app's fonts: the four-way pad's `▲ ◀ ▶ ▼`
+/// and the transport's `◀ ▶`, which neither Roboto nor any face in the tree draws.
+const SYMBOL_FONT: &str = "deckard-symbols";
+
+/// The system faces to try, in order, for [`SYMBOL_FONT`]: the ones every install of each platform
+/// has, whose glyph coverage includes U+25B2/25C0/25B6/25BC. Nothing is shipped — a machine with
+/// none of these paints the glyphs as boxes, which is the failure the panel had before, not worse.
+pub(crate) fn symbol_font() -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    const CANDIDATES: &[&str] = &[
+        "/System/Library/Fonts/Apple Symbols.ttf",
+        "/System/Library/Fonts/Supplemental/Apple Symbols.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/Library/Fonts/Arial Unicode.ttf",
+    ];
+    #[cfg(target_os = "windows")]
+    const CANDIDATES: &[&str] = &["C:\\Windows\\Fonts\\seguisym.ttf", "C:\\Windows\\Fonts\\ARIALUNI.TTF", "C:\\Windows\\Fonts\\arial.ttf"];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    const CANDIDATES: &[&str] = &[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+    ];
+    CANDIDATES.iter().find_map(|path| std::fs::read(path).ok())
+}
+
 const EMOJI_FONT: &str = "deckard-emoji";
 
 /// The logo font built in: Phil Steinschneider's freeware "Blade Runner Movie Font"
@@ -1753,7 +1795,20 @@ fn font_definitions() -> egui::FontDefinitions {
     fonts.font_data.insert(LOGO_FONT.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
     fonts.families.insert(egui::FontFamily::Name(LOGO_FONT.into()), vec![LOGO_FONT.into()]);
     fonts.font_data.insert(MK3_FONT.into(), std::sync::Arc::new(egui::FontData::from_static(BUILT_IN_MK3_FONT)));
-    fonts.families.insert(egui::FontFamily::Name(MK3_FONT.into()), vec![MK3_FONT.into()]);
+    // The four-way pad's arrow glyphs are in none of the faces above, so without this one a `▲`
+    // on a cap is a `?` (see [`SYMBOL_FONT`]). Nothing is shipped: the face is the system's.
+    let symbols = symbol_font();
+    if let Some(bytes) = &symbols {
+        fonts.font_data.insert(SYMBOL_FONT.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes.clone())));
+    }
+    let mut panel_faces = vec![MK3_FONT.into()];
+    if symbols.is_some() {
+        panel_faces.push(SYMBOL_FONT.into());
+    }
+    fonts.families.insert(egui::FontFamily::Name(MK3_FONT.into()), panel_faces.clone());
+    // The Jam's labels are the same face: one copy in the atlas, a second family name so each
+    // panel resolves its own fallback (see [`jam_family`]).
+    fonts.families.insert(egui::FontFamily::Name(JAM_FONT.into()), panel_faces);
     for name in ["plex", "plex-bold", "plex-mono"] {
         if let Some((_, data)) = deckard_surface::FONTS.iter().find(|(n, _)| *n == name) {
             fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(data)));
@@ -1765,9 +1820,15 @@ fn font_definitions() -> egui::FontDefinitions {
     let prop_fallbacks = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
     let mono_fallbacks = fonts.families.get(&egui::FontFamily::Monospace).cloned().unwrap_or_default();
     let mut prop = vec!["plex".into(), EMOJI_FONT.into()];
+    if symbols.is_some() {
+        prop.push(SYMBOL_FONT.into());
+    }
     prop.extend(prop_fallbacks);
     fonts.families.insert(egui::FontFamily::Proportional, prop.clone());
     let mut mono = vec!["plex-mono".into(), EMOJI_FONT.into()];
+    if symbols.is_some() {
+        mono.push(SYMBOL_FONT.into());
+    }
     mono.extend(mono_fallbacks);
     fonts.families.insert(egui::FontFamily::Monospace, mono);
     let mut bold = vec!["plex-bold".into(), EMOJI_FONT.into()];
