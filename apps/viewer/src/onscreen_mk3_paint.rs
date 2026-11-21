@@ -41,10 +41,10 @@ const SILICON_BASE: egui::Color32 = egui::Color32::from_rgb(0x2b, 0x2a, 0x28);
 /// Silkscreen on a dark cap: white, on every unlit button in the photo.
 const INK_LIGHT: egui::Color32 = egui::Color32::from_rgb(0xe6, 0xe2, 0xdd);
 /// An unlit rgb cap: the fork's `.btn-rgb:not(.lit)` linear base, dark end.
-/// An unlit RGB cap: porcelain. The pads, the eight display buttons and the group row are white on
-/// the hardware and take their colour from the LED behind them, so a dark base is wrong twice —
-/// the panel read as a different device, and the printed labels had nothing light to sit on.
-const RGB_BASE: egui::Color32 = egui::Color32::from_rgb(0xe4, 0xe0, 0xd9);
+/// An unlit RGB cap: grey. These are translucent caps over an LED, so the cap is only as bright as
+/// the light behind it — unlit is grey, a lit one is cream, a full one is white. Painting them
+/// porcelain while off made every pad look lit.
+const RGB_BASE: egui::Color32 = egui::Color32::from_rgb(0x6e, 0x6e, 0x6e);
 /// The screen with no picture: a dark well, not porcelain (it is a display, not a cap).
 const SCREEN_OFF: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1b, 0x1a);
 /// Silkscreen ink, unlit and lit: the fork's `.jam-btn` keeps `#1a1a1a`, `.lit` `#111`.
@@ -225,13 +225,24 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
     let rounding = 1.6 * scale;
     // The drop shadow first: 2 px down, half black (egui blurs nothing).
     painter.rect_filled(r.translate(egui::vec2(0.0, 2.0 * scale)), rounding, egui::Color32::from_black_alpha(110));
+    // Two materials, two ways of taking the light, and in both the *level* decides how far — a dim
+    // LED is not a bright one in another colour.
+    //
+    // A silicon button is dark rubber: dim light barely lifts it (a grey cap with white silkscreen
+    // is unreadable and reads as a different button), while a full LED owns the cap outright.
+    // A pad is a translucent cap over an LED: unlit it is grey, lit it is cream, and at full it is
+    // white — the three states the hardware shows.
+    let level = lit.map_or(0.0, luminance);
     let base = match (lit, silicon) {
-        // A lit silicon cap is the LED showing through rubber: the colour owns it.
-        (Some(led), true) => mix(egui::Color32::from_rgb(0x33, 0x32, 0x30), led, 0.85),
-        // The LED lights the porcelain from behind: the cap keeps its body and takes the colour.
-        (Some(led), false) => mix(egui::Color32::from_rgb(0xf2, 0xef, 0xe9), led, 0.70),
-        (None, true) => SILICON_BASE,
-        (None, false) => RGB_BASE,
+        (Some(led), true) => mix(SILICON_BASE, led, 0.9 * level.powf(1.6)),
+        (Some(led), false) => mix(RGB_BASE, led, 0.40 + 0.50 * level),
+        (None, _) => {
+            if silicon {
+                SILICON_BASE
+            } else {
+                RGB_BASE
+            }
+        }
     };
     if let Some(led) = lit {
         // The LED's glow behind the cap: the fork's `0 0 3px` lit shadow.
