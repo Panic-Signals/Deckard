@@ -66,19 +66,21 @@ const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 /// The jog: a chrome ring around a dark cap, its face lit from the top.
 /// The jog's housing: the dark ring the chrome sits in, and the ground the detent dots read on.
 const JOG_HOUSING: egui::Color32 = egui::Color32::from_rgb(0x17, 0x17, 0x16);
-const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x48);
-const ENCODER_EDGE: egui::Color32 = egui::Color32::from_rgb(0x6a, 0x6a, 0x68);
-const ENCODER_MID: egui::Color32 = egui::Color32::from_rgb(0x20, 0x20, 0x1f);
-const ENCODER_TOP: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x17);
+const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0x9c, 0x9c, 0x99);
+const ENCODER_EDGE: egui::Color32 = egui::Color32::from_rgb(0x62, 0x62, 0x5f);
+const ENCODER_MID: egui::Color32 = egui::Color32::from_rgb(0x15, 0x15, 0x14);
+const ENCODER_TOP: egui::Color32 = egui::Color32::from_rgb(0x1d, 0x1d, 0x1c);
 const ENCODER_TICK: egui::Color32 = egui::Color32::from_rgb(0xb4, 0xb4, 0xb2);
 /// A knob's body is black and its top face steel: the eight under the screens are dark cylinders
 /// with a machined cap, not the jog's all-chrome wheel.
 /// A knob's ring is dark grey, not polished chrome: eight bright rings across the panel read as a
 /// row of lights, and the LED is what is supposed to show there.
-const KNOB_CHROME: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x48);
-const KNOB_RIM: egui::Color32 = egui::Color32::from_rgb(0x3c, 0x3c, 0x3a);
-const KNOB_DARK: egui::Color32 = egui::Color32::from_rgb(0x16, 0x16, 0x15);
-const KNOB_FACE: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x1d);
+/// A knob is a black cylinder with a machined top: wall, edge, face, and the light catching the
+/// face's upper half. The hardware's eight are the brightest small objects on the panel.
+const KNOB_WALL: egui::Color32 = egui::Color32::from_rgb(0x0e, 0x0e, 0x0d);
+const KNOB_METAL_EDGE: egui::Color32 = egui::Color32::from_rgb(0x6a, 0x6a, 0x67);
+const KNOB_METAL: egui::Color32 = egui::Color32::from_rgb(0x53, 0x53, 0x50);
+const KNOB_METAL_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x74, 0x74, 0x70);
 
 /// A table-space rect from the fork's percentages of the stage: decoration that
 /// is not a control (no id) still cites the fork's selector and numbers.
@@ -291,12 +293,14 @@ fn paint_encoder(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     // A dark housing around a chrome ring around a dark cap, as the reference draws the wheel —
     // and the housing is what the four detent dots sit on, which is why they are light.
     painter.circle_filled(c, radius, JOG_HOUSING);
-    let chrome = radius * 0.82;
+    // The wheel: a bright turned-metal ring around a black grip, which is what the hardware shows
+    // and what the dot row sits on.
+    let chrome = radius * 0.84;
     painter.circle_filled(c, chrome, ENCODER_RING);
+    painter.circle_filled(c, chrome * 0.93, ENCODER_EDGE);
     let face = (chrome * 0.80).max(0.0);
-    painter.circle_filled(c, face, ENCODER_EDGE);
-    painter.circle_filled(c, face * 0.80, ENCODER_MID);
-    painter.circle_filled(c, face * 0.58, ENCODER_TOP);
+    painter.circle_filled(c, face, ENCODER_MID);
+    painter.circle_filled(c - egui::vec2(0.0, face * 0.14), face * 0.82, ENCODER_TOP);
     // The fork's tick is a nub at the top of the cap (`.encoder::after`: top 2 px, 3 px
     // tall), not a needle floating above the centre.
     let w = (face * 0.10).max(1.0 * scale);
@@ -310,19 +314,24 @@ fn paint_encoder(painter: &egui::Painter, r: egui::Rect, scale: f32) {
 fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     let c = r.center();
     let radius = r.width().min(r.height()) / 2.0;
+    // A cylinder seen from above: a black side wall, a bright machined top, and a dark tick cut
+    // into it. Concentric circles are enough to read as a turned metal face, because that is what
+    // a knob is — no gradients, and the highlight does the doming.
     painter.circle_filled(c + egui::vec2(0.0, 1.0 * scale), (radius * 0.97).max(0.0), egui::Color32::from_black_alpha(90));
-    // Chrome rim, dark cap: the ring is the bright part and the face is black, which is how both
-    // the knobs and the jog read in the reference.
-    painter.circle_filled(c, radius, KNOB_CHROME);
-    painter.circle_filled(c, (radius - 2.0 * scale).max(0.0), KNOB_RIM);
-    let face = (radius * 0.72).max(0.0);
-    painter.circle_filled(c, face, KNOB_DARK);
-    // A machined highlight across the top of the cap, and the tick at twelve o'clock.
-    painter.circle_filled(c - egui::vec2(0.0, face * 0.22), face * 0.78, KNOB_FACE);
-    let w = (face * 0.14).max(1.0 * scale);
-    let tall = (face * 0.40).max(1.5 * scale);
-    let top = c.y - face + 1.0 * scale;
-    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(c.x - w / 2.0, top), egui::vec2(w, tall)), 1.0 * scale, KNOB_CHROME);
+    painter.circle_filled(c, radius, KNOB_WALL);
+    let face = (radius * 0.86).max(0.0);
+    painter.circle_filled(c, face, KNOB_METAL_EDGE);
+    painter.circle_filled(c, face * 0.88, KNOB_METAL);
+    // The top of the face catches the light: a lighter disc, pushed up a hair.
+    painter.circle_filled(c - egui::vec2(0.0, face * 0.10), face * 0.72, KNOB_METAL_LIGHT);
+    // The tick, dark on metal, at twelve o'clock.
+    let w = (face * 0.13).max(1.0 * scale);
+    let tall = (face * 0.34).max(1.5 * scale);
+    painter.rect_filled(
+        egui::Rect::from_min_size(egui::pos2(c.x - w / 2.0, c.y - face * 0.92), egui::vec2(w, tall)),
+        0.5 * scale,
+        KNOB_WALL,
+    );
 }
 
 /// How light a cap is, 0 to 1, in the coefficients that match what the eye reads: the ink on it is
