@@ -467,15 +467,11 @@ impl Host {
                     if !control.label.is_empty() {
                         // Bold Roboto at the print's weight: the fork's 600-weight
                         // condensed face is not in the tree, and egui's default is thin.
-                        // A single glyph is sized to its cap rather than to the label size: the
-                        // wheel's arrows sit in caps half the height of a word cap, and the
-                        // Jam's four-way draws its own the same way (`label_font`).
-                        let font = if control.label.chars().count() == 1 {
-                            egui::FontId::new((r.height() * 0.78).max(6.0), label_family.clone())
-                        } else {
-                            let size = fitted(15.5 * scale, &control.label.to_uppercase(), r.width());
-                            egui::FontId::new(size, label_family.clone())
-                        };
+                        // One size for every cap, shrunk per word to fit: the wheel's arrows were
+                        // the only single glyphs and they are the ring's now, so a lone letter is
+                        // set exactly as the reference sets it — the group caps' A.
+                        let size = fitted(15.5 * scale, &control.label.to_uppercase(), r.width());
+                        let font = egui::FontId::new(size, label_family.clone());
                         // The ink follows the cap it sits on, never the cap's kind: unlit rubber is
                         // dark and takes white silkscreen, porcelain is light and takes dark print,
                         // and a *lit* cap is either — `FOLLOW` lights porcelain-bright, where white
