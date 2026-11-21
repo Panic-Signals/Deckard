@@ -1,0 +1,399 @@
+//! One geometry table for every Jam surface, and nothing else.
+//!
+//! The on-screen panel and the served page paint the *same* surface, so neither
+//! may carry a rectangle of its own: both read this table. A moved control moves
+//! here, once.
+//!
+//! The numbers are transcribed from the design, `Jamini.figcraft` (`designs/` in the Jamini
+//! repository): its frame `Jam` → `Group 1` → `Controller` is the panel, 559 x 497 units, with
+//! every control a child frame or instance of it. The stage here is that frame at 690 wide
+//! ([`WIDTH`]), so one design unit is 1.234 surface units and the percentages below are the
+//! designer's own measurements at this scale. Nothing was re-derived: a control whose number
+//! looks odd is transcribed, not computed.
+//!
+//! The stage is 690 x 613.4 — the panel's own box, border and padding included, so a control's
+//! percentage is a percentage of the whole panel and no painter has to know the padding. Every
+//! control is placed by an explicit `pct(left, top, width, height)`. What the design says about
+//! the arrangement, and this table with it:
+//!
+//! - **Every column is one width.** The left column (SONG…DUPLICATE, the four-way pad, MACRO…AUTO,
+//!   SHIFT), the eight grid columns and the right column (MST/GRP, the encoder, BROWSE,
+//!   PERFORM…SWING, SELECT) are 7.514% of the width — 42 design units, 51.85 surface units — and
+//!   the eight strips are the same width again. The gaps differ (the grid's is 1.541%, the side
+//!   columns stand 4.47% off it); the columns do not.
+//! - **The eight grid columns share one pitch** with the scene row, the matrix, the group bank,
+//!   the strips and the transport row: 9.055%, from column A at 15.063% to column H at 78.447%.
+//! - **The group bank runs A to H left to right**, on the matrix's own track: group A stands
+//!   over column A. The order is the hardware's, not a reading of the design: MJ1's
+//!   `GROUP_BUTTONS` is the array `BUTTON_GROUP_A` … `BUTTON_GROUP_H` (`JamControllerBase.lua`
+//!   `:46-55`), its index is the group the button selects (`:232-235` → `PageJam.lua:168-178`,
+//!   `GroupIndex = Index + getGroupOffset()`), so index 1 — the leftmost button — is group A.
+//!   The design agrees once its own mirror is read (its `Group Buttons` frame carries a -1 x
+//!   scale), and the HIL round with the Jam on the desk settled it.
+//! - the eight scene buttons run 1 to 8 across the grid's track; the 64 matrix cells sit under
+//!   them in one block, column letters A-H left to right and row numbers 1-8 top to bottom;
+//! - the left column stacks SONG, STEP, PAD MODE, CLEAR, DUPLICATE, then the four-way pad, then
+//!   Note Repeat, then MACRO, LEVEL, AUX, CONTROL, AUTO, then SHIFT in the bottom bar; the right
+//!   column stacks the meter pair with Mst/Grp and In1/Cue under it, the encoder, Browse, then
+//!   PERFORM, NOTES, LOCK, TUNE, SWING, then SELECT in the bottom bar;
+//! - the lower left and lower right columns hold five buttons each with a gap in the middle of
+//!   the stack, so the middle row of buttons sits opposite the strips rather than beside their
+//!   tops;
+//! - the bottom bar runs Shift at the left column, eight transport buttons across the grid's
+//!   track, and Select at the right column's width.
+//!
+//! Decoration that is not a control has no id and lives outside this table: the level-meter
+//! segment columns, each strip's eleven-segment row (which sits inside the strip's own right
+//! edge, as the design draws it), and the logo text. Each painter carries those few rectangles
+//! as its own named constants, and the served page carries them as static markup.
+//!
+//! Button ids are the `NI.HW` names the Jam reports, exactly as
+//! [`crate::jam_map`] already spells them, so no painter needs a translation
+//! table. The eight strips are the exception and are named `strip_a`..`strip_h`
+//! in the same lowercase hid style as the rest of the decoded names: the
+//! hardware addresses a strip only by its `TouchID` (0-7), so there is no
+//! `NI.HW` constant for one to borrow, and `strip_a` is `TouchID` 0.
+//! A control's *press* comes from the same table: [`input`] says what the hardware's decoder
+//! reports for it, so the panel and the device cannot name one control two ways, and [`pressed`]
+//! finds the control an event names. `NI.HW` is the scripts' vocabulary and the wire name the
+//! decoder's; one table holds both, and no consumer carries a second list.
+//!
+//! Labels are the panel's own silkscreen. The matrix cells, the strips and the
+//! encoder carry no text, so their labels are empty.
+//!
+//! The table is ordered back-to-front (buttons first, strips last), so `at`
+//! reads it reversed: the control drawn on top wins the hit test. This module
+//! only names `egui::Rect`/`Pos2` as geometry types; it never draws and needs no
+//! window.
+
+use eframe::egui;
+
+/// The panel's width in surface units, border and padding included: the design's 559-unit frame
+/// at 690 wide, so every percentage below is the designer's own number.
+pub const WIDTH: f32 = 690.0;
+/// The panel's height in surface units, border and padding included: the design frame's 497
+/// units at the same scale, so the stage is nearly square as the design draws it. A flatter stage
+/// stretches every control across the same height and is what the panel looked wrong in: the
+/// proportions are the design's, not a guess at the enclosure.
+pub const HEIGHT: f32 = 613.4;
+
+/// A rect from percentages of the stage, so the table keeps the design's
+/// measured numbers literally and paints nothing.
+const fn pct(left: f32, top: f32, w: f32, h: f32) -> egui::Rect {
+    egui::Rect {
+        min: egui::Pos2 { x: left * WIDTH / 100.0, y: top * HEIGHT / 100.0 },
+        max: egui::Pos2 { x: (left + w) * WIDTH / 100.0, y: (top + h) * HEIGHT / 100.0 },
+    }
+}
+
+/// What a painter draws differently: one variant per drawn shape, no more. The
+/// set matches [`crate::mk3_layout::Kind`] so a painter can treat either table
+/// the same way; this panel draws buttons, matrix cells, one encoder and eight
+/// strips. A matrix cell is a [`Kind::Pad`] and not a button because that is
+/// what a press on one is: the decoder reports it as a column and a row
+/// ([`Input::Pad`]), never as a named button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Pad,
+    Button,
+    Knob,
+    Jog,
+    Strip,
+    Screen,
+}
+
+impl Kind {
+    /// The lowercase name the browser page reads from `as_json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Pad => "pad",
+            Kind::Button => "button",
+            Kind::Knob => "knob",
+            Kind::Jog => "jog",
+            Kind::Strip => "strip",
+            Kind::Screen => "screen",
+        }
+    }
+}
+
+/// The cap under the silkscreen: the dark translucent caps on the eight scene
+/// buttons, the matrix and the group bank, versus the default silicon cap
+/// everywhere else. Only pads and buttons have a cap; every other kind ignores
+/// this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cap {
+    Silicon,
+    Rgb,
+}
+
+impl Cap {
+    /// The lowercase name the browser page reads from `as_json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Cap::Silicon => "silicon",
+            Cap::Rgb => "rgb",
+        }
+    }
+}
+
+/// The cap the panel gives the named control: the scene row, the matrix and the
+/// group bank carry the dark cap; everything else the default silicon one. Both
+/// painters read this, so the rule lives here once, never as a second list
+/// elsewhere.
+pub fn cap(id: &str) -> Cap {
+    let Some(rest) = id.strip_prefix("BUTTON_") else {
+        return Cap::Silicon;
+    };
+    let group = rest.len() == 1 && matches!(rest.as_bytes()[0], b'A'..=b'H');
+    if rest.starts_with("SCENE_") || rest.starts_with("GROUP_") || group {
+        return Cap::Rgb;
+    }
+    // A matrix cell is one column letter and one row digit, `A1`..`H8`.
+    if matrix(rest).is_some() {
+        return Cap::Rgb;
+    }
+    Cap::Silicon
+}
+
+/// One control both painters draw: its driver id, its drawn shape, its label, its rect.
+#[derive(Debug, Clone, Copy)]
+pub struct Control {
+    pub id: &'static str,
+    pub kind: Kind,
+    pub label: &'static str,
+    pub rect: egui::Rect,
+}
+
+/// The whole surface, back-to-front: buttons first, strips last, so the topmost
+/// control wins [`at`]. Every percentage is a measurement of the panel.
+static TABLE: [Control; 124] = [
+    // The left column: SONG, the mode buttons, then the four-way pad.
+    Control { id: "BUTTON_SONG", kind: Kind::Button, label: "Song", rect: pct(3.077, 3.478, 7.514, 3.22) },
+    Control { id: "BUTTON_STEP", kind: Kind::Button, label: "Step", rect: pct(3.077, 9.69, 7.514, 3.22) },
+    Control { id: "BUTTON_PAD_MODE", kind: Kind::Button, label: "Pad Mode", rect: pct(3.077, 15.145, 7.514, 3.22) },
+    Control { id: "BUTTON_CLEAR", kind: Kind::Button, label: "Clear", rect: pct(3.077, 20.359, 7.514, 3.22) },
+    Control { id: "BUTTON_DUPLICATE", kind: Kind::Button, label: "Duplicate", rect: pct(3.077, 25.571, 7.514, 3.22) },
+    // The four-way pad: a 3 x 3 track with the middle cell empty.
+    Control { id: "BUTTON_DPAD_UP", kind: Kind::Button, label: "▲", rect: pct(5.671, 39.04, 3.09, 3.475) },
+    Control { id: "BUTTON_DPAD_LEFT", kind: Kind::Button, label: "◀", rect: pct(2.451, 42.662, 3.09, 3.475) },
+    Control { id: "BUTTON_DPAD_RIGHT", kind: Kind::Button, label: "▶", rect: pct(9.089, 42.72, 3.09, 3.475) },
+    Control { id: "BUTTON_DPAD_DOWN", kind: Kind::Button, label: "▼", rect: pct(5.671, 46.485, 3.09, 3.475) },
+    // The scene row, 1 to 8 left to right across the centre column.
+    Control { id: "BUTTON_SCENE_1", kind: Kind::Button, label: "1", rect: pct(15.063, 3.421, 7.514, 3.22) },
+    Control { id: "BUTTON_SCENE_2", kind: Kind::Button, label: "2", rect: pct(24.118, 3.421, 7.514, 3.22) },
+    Control { id: "BUTTON_SCENE_3", kind: Kind::Button, label: "3", rect: pct(33.173, 3.421, 7.514, 3.22) },
+    Control { id: "BUTTON_SCENE_4", kind: Kind::Button, label: "4", rect: pct(42.227, 3.421, 7.514, 3.22) },
+    Control { id: "BUTTON_SCENE_5", kind: Kind::Button, label: "5", rect: pct(51.282, 3.421, 7.514, 3.22) },
+    Control { id: "BUTTON_SCENE_6", kind: Kind::Button, label: "6", rect: pct(60.337, 3.421, 7.514, 3.22) },
+    Control { id: "BUTTON_SCENE_7", kind: Kind::Button, label: "7", rect: pct(69.392, 3.421, 7.514, 3.22) },
+    Control { id: "BUTTON_SCENE_8", kind: Kind::Button, label: "8", rect: pct(78.447, 3.421, 7.514, 3.22) },
+    // The 8 x 8 matrix under the scene row: column A-H left to right, row 1-8 top to bottom,
+    // one block. The cells carry no text, and each is a `Kind::Pad`: a press on a cell is a
+    // column and a row to the decoder, not a named button.
+    Control { id: "BUTTON_A1", kind: Kind::Pad, label: "", rect: pct(15.063, 9.621, 7.514, 3.22) },
+    Control { id: "BUTTON_A2", kind: Kind::Pad, label: "", rect: pct(15.063, 14.793, 7.514, 3.22) },
+    Control { id: "BUTTON_A3", kind: Kind::Pad, label: "", rect: pct(15.063, 19.966, 7.514, 3.22) },
+    Control { id: "BUTTON_A4", kind: Kind::Pad, label: "", rect: pct(15.063, 25.138, 7.514, 3.22) },
+    Control { id: "BUTTON_A5", kind: Kind::Pad, label: "", rect: pct(15.063, 30.31, 7.514, 3.22) },
+    Control { id: "BUTTON_A6", kind: Kind::Pad, label: "", rect: pct(15.063, 35.482, 7.514, 3.22) },
+    Control { id: "BUTTON_A7", kind: Kind::Pad, label: "", rect: pct(15.063, 40.655, 7.514, 3.22) },
+    Control { id: "BUTTON_A8", kind: Kind::Pad, label: "", rect: pct(15.063, 45.827, 7.514, 3.22) },
+    Control { id: "BUTTON_B1", kind: Kind::Pad, label: "", rect: pct(24.118, 9.621, 7.514, 3.22) },
+    Control { id: "BUTTON_B2", kind: Kind::Pad, label: "", rect: pct(24.118, 14.793, 7.514, 3.22) },
+    Control { id: "BUTTON_B3", kind: Kind::Pad, label: "", rect: pct(24.118, 19.966, 7.514, 3.22) },
+    Control { id: "BUTTON_B4", kind: Kind::Pad, label: "", rect: pct(24.118, 25.138, 7.514, 3.22) },
+    Control { id: "BUTTON_B5", kind: Kind::Pad, label: "", rect: pct(24.118, 30.31, 7.514, 3.22) },
+    Control { id: "BUTTON_B6", kind: Kind::Pad, label: "", rect: pct(24.118, 35.482, 7.514, 3.22) },
+    Control { id: "BUTTON_B7", kind: Kind::Pad, label: "", rect: pct(24.118, 40.655, 7.514, 3.22) },
+    Control { id: "BUTTON_B8", kind: Kind::Pad, label: "", rect: pct(24.118, 45.827, 7.514, 3.22) },
+    Control { id: "BUTTON_C1", kind: Kind::Pad, label: "", rect: pct(33.173, 9.621, 7.514, 3.22) },
+    Control { id: "BUTTON_C2", kind: Kind::Pad, label: "", rect: pct(33.173, 14.793, 7.514, 3.22) },
+    Control { id: "BUTTON_C3", kind: Kind::Pad, label: "", rect: pct(33.173, 19.966, 7.514, 3.22) },
+    Control { id: "BUTTON_C4", kind: Kind::Pad, label: "", rect: pct(33.173, 25.138, 7.514, 3.22) },
+    Control { id: "BUTTON_C5", kind: Kind::Pad, label: "", rect: pct(33.173, 30.31, 7.514, 3.22) },
+    Control { id: "BUTTON_C6", kind: Kind::Pad, label: "", rect: pct(33.173, 35.482, 7.514, 3.22) },
+    Control { id: "BUTTON_C7", kind: Kind::Pad, label: "", rect: pct(33.173, 40.655, 7.514, 3.22) },
+    Control { id: "BUTTON_C8", kind: Kind::Pad, label: "", rect: pct(33.173, 45.827, 7.514, 3.22) },
+    Control { id: "BUTTON_D1", kind: Kind::Pad, label: "", rect: pct(42.227, 9.621, 7.514, 3.22) },
+    Control { id: "BUTTON_D2", kind: Kind::Pad, label: "", rect: pct(42.227, 14.793, 7.514, 3.22) },
+    Control { id: "BUTTON_D3", kind: Kind::Pad, label: "", rect: pct(42.227, 19.966, 7.514, 3.22) },
+    Control { id: "BUTTON_D4", kind: Kind::Pad, label: "", rect: pct(42.227, 25.138, 7.514, 3.22) },
+    Control { id: "BUTTON_D5", kind: Kind::Pad, label: "", rect: pct(42.227, 30.31, 7.514, 3.22) },
+    Control { id: "BUTTON_D6", kind: Kind::Pad, label: "", rect: pct(42.227, 35.482, 7.514, 3.22) },
+    Control { id: "BUTTON_D7", kind: Kind::Pad, label: "", rect: pct(42.227, 40.655, 7.514, 3.22) },
+    Control { id: "BUTTON_D8", kind: Kind::Pad, label: "", rect: pct(42.227, 45.827, 7.514, 3.22) },
+    Control { id: "BUTTON_E1", kind: Kind::Pad, label: "", rect: pct(51.282, 9.621, 7.514, 3.22) },
+    Control { id: "BUTTON_E2", kind: Kind::Pad, label: "", rect: pct(51.282, 14.793, 7.514, 3.22) },
+    Control { id: "BUTTON_E3", kind: Kind::Pad, label: "", rect: pct(51.282, 19.966, 7.514, 3.22) },
+    Control { id: "BUTTON_E4", kind: Kind::Pad, label: "", rect: pct(51.282, 25.138, 7.514, 3.22) },
+    Control { id: "BUTTON_E5", kind: Kind::Pad, label: "", rect: pct(51.282, 30.31, 7.514, 3.22) },
+    Control { id: "BUTTON_E6", kind: Kind::Pad, label: "", rect: pct(51.282, 35.482, 7.514, 3.22) },
+    Control { id: "BUTTON_E7", kind: Kind::Pad, label: "", rect: pct(51.282, 40.655, 7.514, 3.22) },
+    Control { id: "BUTTON_E8", kind: Kind::Pad, label: "", rect: pct(51.282, 45.827, 7.514, 3.22) },
+    Control { id: "BUTTON_F1", kind: Kind::Pad, label: "", rect: pct(60.337, 9.621, 7.514, 3.22) },
+    Control { id: "BUTTON_F2", kind: Kind::Pad, label: "", rect: pct(60.337, 14.793, 7.514, 3.22) },
+    Control { id: "BUTTON_F3", kind: Kind::Pad, label: "", rect: pct(60.337, 19.966, 7.514, 3.22) },
+    Control { id: "BUTTON_F4", kind: Kind::Pad, label: "", rect: pct(60.337, 25.138, 7.514, 3.22) },
+    Control { id: "BUTTON_F5", kind: Kind::Pad, label: "", rect: pct(60.337, 30.31, 7.514, 3.22) },
+    Control { id: "BUTTON_F6", kind: Kind::Pad, label: "", rect: pct(60.337, 35.482, 7.514, 3.22) },
+    Control { id: "BUTTON_F7", kind: Kind::Pad, label: "", rect: pct(60.337, 40.655, 7.514, 3.22) },
+    Control { id: "BUTTON_F8", kind: Kind::Pad, label: "", rect: pct(60.337, 45.827, 7.514, 3.22) },
+    Control { id: "BUTTON_G1", kind: Kind::Pad, label: "", rect: pct(69.392, 9.621, 7.514, 3.22) },
+    Control { id: "BUTTON_G2", kind: Kind::Pad, label: "", rect: pct(69.392, 14.793, 7.514, 3.22) },
+    Control { id: "BUTTON_G3", kind: Kind::Pad, label: "", rect: pct(69.392, 19.966, 7.514, 3.22) },
+    Control { id: "BUTTON_G4", kind: Kind::Pad, label: "", rect: pct(69.392, 25.138, 7.514, 3.22) },
+    Control { id: "BUTTON_G5", kind: Kind::Pad, label: "", rect: pct(69.392, 30.31, 7.514, 3.22) },
+    Control { id: "BUTTON_G6", kind: Kind::Pad, label: "", rect: pct(69.392, 35.482, 7.514, 3.22) },
+    Control { id: "BUTTON_G7", kind: Kind::Pad, label: "", rect: pct(69.392, 40.655, 7.514, 3.22) },
+    Control { id: "BUTTON_G8", kind: Kind::Pad, label: "", rect: pct(69.392, 45.827, 7.514, 3.22) },
+    Control { id: "BUTTON_H1", kind: Kind::Pad, label: "", rect: pct(78.447, 9.621, 7.514, 3.22) },
+    Control { id: "BUTTON_H2", kind: Kind::Pad, label: "", rect: pct(78.447, 14.793, 7.514, 3.22) },
+    Control { id: "BUTTON_H3", kind: Kind::Pad, label: "", rect: pct(78.447, 19.966, 7.514, 3.22) },
+    Control { id: "BUTTON_H4", kind: Kind::Pad, label: "", rect: pct(78.447, 25.138, 7.514, 3.22) },
+    Control { id: "BUTTON_H5", kind: Kind::Pad, label: "", rect: pct(78.447, 30.31, 7.514, 3.22) },
+    Control { id: "BUTTON_H6", kind: Kind::Pad, label: "", rect: pct(78.447, 35.482, 7.514, 3.22) },
+    Control { id: "BUTTON_H7", kind: Kind::Pad, label: "", rect: pct(78.447, 40.655, 7.514, 3.22) },
+    Control { id: "BUTTON_H8", kind: Kind::Pad, label: "", rect: pct(78.447, 45.827, 7.514, 3.22) },
+    // The right column above the mid row: Mst/Grp and In1/Cue as two pairs of half-width
+    // buttons, then the encoder with its push as one control.
+    Control { id: "BUTTON_MST", kind: Kind::Button, label: "Mst", rect: pct(90.111, 25.579, 3.423, 3.22) },
+    Control { id: "BUTTON_GRP", kind: Kind::Button, label: "Grp", rect: pct(95.078, 25.579, 3.423, 3.22) },
+    Control { id: "BUTTON_IN1", kind: Kind::Button, label: "In1", rect: pct(90.111, 30.793, 3.423, 3.216) },
+    Control { id: "BUTTON_CUE", kind: Kind::Button, label: "Cue", rect: pct(95.078, 30.793, 3.423, 3.22) },
+    Control { id: "BUTTON_WHEEL", kind: Kind::Knob, label: "", rect: pct(91.656, 39.726, 5.299, 5.961) },
+    // The mid row: Note Repeat, the eight group buttons on the matrix track, Browse. The bank
+    // runs A to H left to right — MJ1's `GROUP_BUTTONS` order, its index being the group — so
+    // group A stands over matrix column A.
+    Control { id: "BUTTON_ARP_REPEAT", kind: Kind::Button, label: "Note Repeat", rect: pct(3.077, 52.724, 7.514, 3.22) },
+    Control { id: "BUTTON_GROUP_A", kind: Kind::Button, label: "A", rect: pct(15.063, 52.724, 7.514, 3.475) },
+    Control { id: "BUTTON_GROUP_B", kind: Kind::Button, label: "B", rect: pct(24.118, 52.724, 7.514, 3.475) },
+    Control { id: "BUTTON_GROUP_C", kind: Kind::Button, label: "C", rect: pct(33.173, 52.724, 7.514, 3.475) },
+    Control { id: "BUTTON_GROUP_D", kind: Kind::Button, label: "D", rect: pct(42.227, 52.724, 7.514, 3.475) },
+    Control { id: "BUTTON_GROUP_E", kind: Kind::Button, label: "E", rect: pct(51.282, 52.724, 7.514, 3.475) },
+    Control { id: "BUTTON_GROUP_F", kind: Kind::Button, label: "F", rect: pct(60.337, 52.724, 7.514, 3.475) },
+    Control { id: "BUTTON_GROUP_G", kind: Kind::Button, label: "G", rect: pct(69.392, 52.724, 7.514, 3.475) },
+    Control { id: "BUTTON_GROUP_H", kind: Kind::Button, label: "H", rect: pct(78.447, 52.724, 7.514, 3.475) },
+    Control { id: "BUTTON_BROWSE", kind: Kind::Button, label: "Browse", rect: pct(90.109, 52.724, 7.514, 3.475) },
+    // The lower side columns, five buttons each with the stack split in the middle.
+    Control { id: "BUTTON_MACRO", kind: Kind::Button, label: "Macro", rect: pct(3.077, 60.169, 7.514, 3.22) },
+    Control { id: "BUTTON_LEVEL", kind: Kind::Button, label: "Level", rect: pct(3.077, 65.383, 7.514, 3.22) },
+    Control { id: "BUTTON_AUX", kind: Kind::Button, label: "Aux", rect: pct(3.077, 70.595, 7.514, 3.22) },
+    Control { id: "BUTTON_CONTROL", kind: Kind::Button, label: "Control", rect: pct(3.077, 79.035, 7.514, 3.22) },
+    Control { id: "BUTTON_AUTO", kind: Kind::Button, label: "Auto", rect: pct(3.077, 84.249, 7.514, 3.22) },
+    Control { id: "BUTTON_PERFORM", kind: Kind::Button, label: "Perform", rect: pct(90.109, 59.968, 7.514, 3.22) },
+    Control { id: "BUTTON_NOTES", kind: Kind::Button, label: "Notes", rect: pct(90.109, 65.182, 7.514, 3.22) },
+    Control { id: "BUTTON_LOCK", kind: Kind::Button, label: "Lock", rect: pct(90.109, 70.394, 7.514, 3.22) },
+    Control { id: "BUTTON_TUNE", kind: Kind::Button, label: "Tune", rect: pct(90.109, 78.834, 7.514, 3.22) },
+    Control { id: "BUTTON_SWING", kind: Kind::Button, label: "Swing", rect: pct(90.109, 84.048, 7.514, 3.22) },
+    // The bottom bar: Shift, then eight transport buttons across the centre track, then Select.
+    Control { id: "BUTTON_SHIFT", kind: Kind::Button, label: "Shift", rect: pct(3.077, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_PLAY", kind: Kind::Button, label: "Play", rect: pct(15.063, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_RECORD", kind: Kind::Button, label: "Rec", rect: pct(24.118, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_ARROW_LEFT", kind: Kind::Button, label: "◀", rect: pct(33.173, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_ARROW_RIGHT", kind: Kind::Button, label: "▶", rect: pct(42.227, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_TEMPO", kind: Kind::Button, label: "Tempo", rect: pct(51.282, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_GRID", kind: Kind::Button, label: "Grid", rect: pct(60.337, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_SOLO", kind: Kind::Button, label: "Solo", rect: pct(69.392, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_MUTE", kind: Kind::Button, label: "Mute", rect: pct(78.447, 90.719, 7.514, 4.427) },
+    Control { id: "BUTTON_SELECT", kind: Kind::Button, label: "Select", rect: pct(90.109, 90.719, 7.514, 4.427) },
+    // The eight strips: the touch surface only, drawn last. Each strip is a column wide and
+    // carries its eleven-segment row inside its own right edge (decoration, outside this table).
+    Control { id: "strip_a", kind: Kind::Strip, label: "", rect: pct(15.063, 60.169, 7.514, 27.322) },
+    Control { id: "strip_b", kind: Kind::Strip, label: "", rect: pct(24.118, 60.169, 7.514, 27.322) },
+    Control { id: "strip_c", kind: Kind::Strip, label: "", rect: pct(33.173, 60.169, 7.514, 27.322) },
+    Control { id: "strip_d", kind: Kind::Strip, label: "", rect: pct(42.227, 60.169, 7.514, 27.322) },
+    Control { id: "strip_e", kind: Kind::Strip, label: "", rect: pct(51.282, 60.169, 7.514, 27.322) },
+    Control { id: "strip_f", kind: Kind::Strip, label: "", rect: pct(60.337, 60.169, 7.514, 27.322) },
+    Control { id: "strip_g", kind: Kind::Strip, label: "", rect: pct(69.392, 60.169, 7.514, 27.322) },
+    Control { id: "strip_h", kind: Kind::Strip, label: "", rect: pct(78.447, 60.169, 7.514, 27.322) },
+];
+
+/// Every control on the panel, back-to-front: buttons first, strips last.
+pub fn controls() -> &'static [Control] {
+    &TABLE
+}
+
+/// The control called `id`, if there is one.
+pub fn control(id: &str) -> Option<&'static Control> {
+    TABLE.iter().find(|c| c.id == id)
+}
+
+/// The topmost control containing `p`: the table reads back-to-front, so the first hit
+/// from the back is what the painter draws there.
+pub fn at(p: egui::Pos2) -> Option<&'static Control> {
+    TABLE.iter().rev().find(|c| c.rect.contains(p))
+}
+
+/// What a matrix cell's id says: its column letter and row digit, `A1` being column 0 row 0.
+fn matrix(rest: &str) -> Option<(u8, u8)> {
+    let bytes = rest.as_bytes();
+    let cell = bytes.len() == 2 && matches!(bytes[0], b'A'..=b'H') && matches!(bytes[1], b'1'..=b'8');
+    cell.then(|| (bytes[0] - b'A', bytes[1] - b'1'))
+}
+
+/// What a press on a control is, in the event vocabulary the panel, the page and the hardware's
+/// decoder all speak: one control, one event, named once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// A button or the encoder's push, by the wire name [`deckard_jam::map`] decodes it to.
+    Button(&'static str),
+    /// A matrix cell: column and row from 0, the top left first.
+    Pad { column: u8, row: u8 },
+}
+
+/// What the hardware's report of a press on `control` is, so the panel and the device cannot name
+/// one control two ways. `None` for a control no press reports — the eight strips, whose only
+/// address is their `TouchID` — and for a kind this table does not draw.
+///
+/// The names are `deckard_jam::map`'s, not `NI.HW`'s: that is the vocabulary the decoder, the
+/// panel and the served page share, and [`crate::jam_map`] is what turns one into the other. A
+/// matrix cell is [`Input::Pad`] rather than a button because the decoder reports it as a column
+/// and a row; the encoder's push is the button `ENCODER`; and the eight arms below are the
+/// constants whose `NI.HW` name and wire name differ at all.
+pub fn input(control: &Control) -> Option<Input> {
+    match control.kind {
+        Kind::Pad => {
+            let (column, row) = matrix(control.id.strip_prefix("BUTTON_")?)?;
+            Some(Input::Pad { column, row })
+        }
+        Kind::Button | Kind::Knob => Some(Input::Button(match control.id {
+            "BUTTON_DPAD_UP" => "UP",
+            "BUTTON_DPAD_DOWN" => "DOWN",
+            "BUTTON_DPAD_LEFT" => "LEFT",
+            "BUTTON_DPAD_RIGHT" => "RIGHT",
+            "BUTTON_WHEEL" => "ENCODER",
+            "BUTTON_ARP_REPEAT" => "NOTE_REPEAT",
+            "BUTTON_RECORD" => "REC",
+            "BUTTON_ARROW_LEFT" => "PAGE_LEFT",
+            "BUTTON_ARROW_RIGHT" => "PAGE_RIGHT",
+            other => other.strip_prefix("BUTTON_")?,
+        })),
+        Kind::Jog | Kind::Strip | Kind::Screen => None,
+    }
+}
+
+/// The control a press named by `press` is, if the table draws one: [`input`] read the other way,
+/// so a consumer handed an event asks one table which control it names.
+pub fn pressed(press: Input) -> Option<&'static Control> {
+    TABLE.iter().find(|c| input(c) == Some(press))
+}
+
+/// The same table for the browser page: `{width, height, controls:
+/// [{id, kind, cap, label, rect: {x, y, w, h}}]}`. Built from [`controls`],
+/// never a second list.
+pub fn as_json() -> serde_json::Value {
+    serde_json::json!({
+        "width": WIDTH,
+        "height": HEIGHT,
+        "controls": controls()
+            .iter()
+            .map(|c| serde_json::json!({
+                "id": c.id,
+                "kind": c.kind.as_str(),
+                "cap": cap(c.id).as_str(),
+                "label": c.label,
+                "rect": {"x": c.rect.min.x, "y": c.rect.min.y, "w": c.rect.width(), "h": c.rect.height()},
+            }))
+            .collect::<Vec<_>>(),
+    })
+}

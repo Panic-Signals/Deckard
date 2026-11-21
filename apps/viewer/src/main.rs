@@ -98,6 +98,9 @@ mod midi_file;
 mod midi_io;
 mod midi_monitor;
 mod midi_ports;
+mod jam_layout;
+mod jam_layout_tests;
+mod jam_map;
 mod mk3_io;
 mod mk3_layout;
 #[cfg(test)]
