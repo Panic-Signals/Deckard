@@ -271,8 +271,10 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, cap: Cap, face: Face, light
         painter.rect_filled(r.expand(2.0 * scale), radius + 2.0 * scale, led.gamma_multiply(0.30 * light.drive));
     }
     painter.rect_filled(r, radius, lit_cap(face, cap, light));
-    // The highlight: light from above, the cap's top edge catching it.
-    let lip = egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + (1.4 * scale).max(r.height() * 0.16)));
+    // The highlight: light from above, the cap's top edge catching it. A pixel's worth, as the
+    // fork's `inset 0 1px` means — as a fraction of the cap it became a band above the label.
+    let lip_height = (1.4 * scale).max(r.height() * 0.02).min(2.5 * scale);
+    let lip = egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + lip_height));
     painter.rect_filled(lip, radius, egui::Color32::from_white_alpha(if light.is_some() { 76 } else { 24 }));
     if face == Face::Inverted {
         // The cut-out: a black face inset in the moulding, its text written light.

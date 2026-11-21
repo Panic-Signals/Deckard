@@ -238,8 +238,11 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
         painter.rect_filled(r.expand(2.0 * scale), rounding + 2.0 * scale, led.gamma_multiply(0.30));
     }
     painter.rect_filled(r, rounding, base);
-    // The inset top highlight: light from above, like the fork's `inset 0 1px`.
-    let hi = egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + (1.6 * scale).max(r.height() * 0.14)));
+    // The fork's `inset 0 1px` is a *pixel* of light along the top edge: enough to say the cap is
+    // raised, not enough to be a band. Drawn as a fraction of the cap's height it became 14% of a
+    // tall cap and read as a second element sitting on the button.
+    let lip = (1.6 * scale).max(r.height() * 0.02).min(2.5 * scale);
+    let hi = egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + lip));
     painter.rect_filled(hi, rounding, egui::Color32::from_white_alpha(if lit.is_some() { 76 } else { 24 }));
     base
 }
