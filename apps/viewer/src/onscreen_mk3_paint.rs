@@ -35,9 +35,18 @@ const SURFACE: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x1f, 0x1f);
 /// The display bezel the two screens sit in: the fork's `.mk3-display-box`.
 const DISPLAY_BOX: egui::Color32 = egui::Color32::from_rgb(0x10, 0x10, 0x10);
 /// An unlit silicon cap: the fork's `.jam-btn` radial base, dark end.
-const SILICON_BASE: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x77, 0x72);
+/// An unlit silicon cap: near-black. The hardware's small buttons are dark rubber with white
+/// silkscreen, and a mid grey reads as a different device beside the porcelain caps.
+const SILICON_BASE: egui::Color32 = egui::Color32::from_rgb(0x2b, 0x2a, 0x28);
+/// Silkscreen on a dark cap: white, on every unlit button in the photo.
+const INK_LIGHT: egui::Color32 = egui::Color32::from_rgb(0xe6, 0xe2, 0xdd);
 /// An unlit rgb cap: the fork's `.btn-rgb:not(.lit)` linear base, dark end.
-const RGB_BASE: egui::Color32 = egui::Color32::from_rgb(0x38, 0x37, 0x36);
+/// An unlit RGB cap: porcelain. The pads, the eight display buttons and the group row are white on
+/// the hardware and take their colour from the LED behind them, so a dark base is wrong twice —
+/// the panel read as a different device, and the printed labels had nothing light to sit on.
+const RGB_BASE: egui::Color32 = egui::Color32::from_rgb(0xe4, 0xe0, 0xd9);
+/// The screen with no picture: a dark well, not porcelain (it is a display, not a cap).
+const SCREEN_OFF: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1b, 0x1a);
 /// Silkscreen ink, unlit and lit: the fork's `.jam-btn` keeps `#1a1a1a`, `.lit` `#111`.
 /// The dim glyph inside a recess: the wheel's four directions read as engraving, the way the Jam's
 /// own four-way does (the same grey, so the two panels cannot drift apart).
@@ -204,8 +213,10 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
     // The drop shadow first: 2 px down, half black (egui blurs nothing).
     painter.rect_filled(r.translate(egui::vec2(0.0, 2.0 * scale)), rounding, egui::Color32::from_black_alpha(110));
     let base = match (lit, silicon) {
-        (Some(led), true) => mix(egui::Color32::from_rgb(0xd0, 0xcc, 0xc8), led, 0.75),
-        (Some(led), false) => mix(egui::Color32::from_rgb(0x28, 0x26, 0x24), led, 0.75),
+        // A lit silicon cap is the LED showing through rubber: the colour owns it.
+        (Some(led), true) => mix(egui::Color32::from_rgb(0x33, 0x32, 0x30), led, 0.85),
+        // The LED lights the porcelain from behind: the cap keeps its body and takes the colour.
+        (Some(led), false) => mix(egui::Color32::from_rgb(0xf2, 0xef, 0xe9), led, 0.70),
         (None, true) => SILICON_BASE,
         (None, false) => RGB_BASE,
     };
@@ -374,7 +385,7 @@ impl Host {
                         painter.image(id, r, if control.id == "screen_left" { left_uv() } else { right_uv() }, egui::Color32::WHITE);
                     }
                     None => {
-                        painter.rect_filled(r, 0.0, RGB_BASE);
+                        painter.rect_filled(r, 0.0, SCREEN_OFF);
                     }
                 },
                 // Pads carry no text in the fork: the cap and its light are the label.
@@ -403,12 +414,11 @@ impl Host {
                         } else {
                             egui::FontId::new(15.5 * scale, label_family.clone())
                         };
-                        let ink = if cap == mk3_layout::Cap::Recessed {
-                            RECESSED_GLYPH
-                        } else if lit.is_some() {
-                            INK_LIT
-                        } else {
-                            INK
+                        // White silkscreen on the dark caps, dark print on the porcelain ones.
+                        let ink = match cap {
+                            mk3_layout::Cap::Recessed => RECESSED_GLYPH,
+                            mk3_layout::Cap::Silicon => INK_LIGHT,
+                            _ => INK,
                         };
                         painter.text(r.center(), egui::Align2::CENTER_CENTER, control.label.to_uppercase(), font, ink);
                     }
