@@ -325,6 +325,45 @@ fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     painter.circle_filled(c, face * 0.58, KNOB_METAL_LIGHT);
 }
 
+/// How long a knob keeps showing its turn after the last step: long enough to see, short enough that
+/// the panel returns to plain black the moment you stop.
+const TURN_SHOW: std::time::Duration = std::time::Duration::from_millis(320);
+/// The dots in one turn's chase, and how far apart they sit on the rim.
+const TURN_DOTS: usize = 5;
+const TURN_SPREAD: f32 = 23.0;
+
+/// A knob being turned: a short chase of dots on the side the gesture belongs to — down the left for
+/// a downward drag, up the right for an upward one — fading out after the last step.
+///
+/// This is the only affordance an endless encoder can honestly offer. It is not a marker: the dots
+/// are identical, they never come to rest anywhere, and there is nothing to read as a position.
+fn paint_turn(painter: &egui::Painter, r: egui::Rect, dir: i8, age: std::time::Duration, scale: f32) {
+    if age > TURN_SHOW {
+        return;
+    }
+    let fade = 1.0 - (age.as_secs_f32() / TURN_SHOW.as_secs_f32()).clamp(0.0, 1.0);
+    let c = r.center();
+    let radius = (r.width().min(r.height()) / 2.0) * 1.22;
+    let dot = (radius * 0.095).max(1.4 * scale);
+    // The side names the gesture — down the left, up the right — and on both sides the dots travel
+    // the way that part of a wheel moves: **clockwise takes the left rim down and the right rim up**,
+    // which in this convention (0° at twelve, growing clockwise) is a decreasing angle on either side.
+    let centre = if dir > 0 { 90.0_f32 } else { 270.0 };
+    let travel = -1.0_f32;
+    let phase = (age.as_secs_f32() * 9.0) % TURN_DOTS as f32;
+    for k in 0..TURN_DOTS {
+        let along = (k as f32 - (TURN_DOTS as f32 - 1.0) / 2.0) * TURN_SPREAD;
+        let angle = (centre + along * travel).to_radians();
+        let at = egui::pos2(c.x + angle.sin() * radius, c.y - angle.cos() * radius);
+        // One head and a wake trailing behind it, so the chase has a direction on screen.
+        let behind = ((k as f32) - phase).rem_euclid(TURN_DOTS as f32);
+        let lit = (1.0 - behind / 3.0).max(0.0) * fade;
+        if lit > 0.02 {
+            painter.circle_filled(at, dot, mix(egui::Color32::from_rgb(0x0e, 0x0e, 0x0d), egui::Color32::from_rgb(0xd9, 0xd9, 0xd3), lit));
+        }
+    }
+}
+
 /// How light a cap is, 0 to 1, in the coefficients that match what the eye reads: the ink on it is
 /// chosen by this, so a cap that lights up keeps legible text.
 fn luminance(c: egui::Color32) -> f32 {
@@ -532,9 +571,16 @@ impl Host {
                         }
                     }
                 }
-                // No LED names a knob or the jog, so there is no travelled position in the frame to
-                // draw: the tick at twelve o'clock is all either shows.
-                Kind::Knob => paint_knob(&painter, r, scale),
+                // No LED names a knob, so the frame says nothing about it. What it can show is the
+                // gesture: an endless encoder has no position, but it does have a turn.
+                Kind::Knob => {
+                    paint_knob(&painter, r, scale);
+                    if let Some(turn) =
+                        control.id.strip_prefix("knob").and_then(|n| n.parse::<usize>().ok()).and_then(|i| self.panel.turning(i))
+                    {
+                        paint_turn(&painter, r, turn.dir, now.saturating_duration_since(turn.at), scale);
+                    }
+                }
                 Kind::Jog => paint_encoder(&painter, r, scale),
                 Kind::Strip => {
                     // A machined slot, as the hardware has one: the bar, a recess set into it with

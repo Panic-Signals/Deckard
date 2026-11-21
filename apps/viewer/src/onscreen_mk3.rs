@@ -72,6 +72,17 @@ pub struct Panel {
     down: HashMap<usize, &'static Control>,
     drags: Vec<Drag>,
     out: Vec<Event>,
+    /// Each encoder's last turn: which way, and when. An endless encoder has no position to show,
+    /// so the gesture is the only thing about it worth drawing — and only for a moment after it.
+    turning: [Option<Turn>; 16],
+}
+
+/// A turn in progress: which way, and when its last step landed.
+#[derive(Debug, Clone, Copy)]
+pub struct Turn {
+    /// `+1` clockwise (a drag up or right), `-1` anticlockwise (down or left).
+    pub dir: i8,
+    pub at: std::time::Instant,
 }
 
 /// One held finger's gesture state: everything `pointer_move` and `pointer_up` need without
@@ -179,7 +190,7 @@ impl Panel {
     /// A held finger moved: pads report pressure past [`PAD_PRESSURE_EPS`], knobs and the jog turn
     /// past the dead zone, the strip follows. Anything else, and any unknown finger, is silent.
     pub fn pointer_move(&mut self, finger: usize, p: egui::Pos2) {
-        let (drags, out) = (&mut self.drags, &mut self.out);
+        let (drags, out, turning) = (&mut self.drags, &mut self.out, &mut self.turning);
         let Some(drag) = drags.iter_mut().find(|d| d.finger == finger) else { return };
         match &mut drag.state {
             DragState::Pad { pad, rect, last } => {
@@ -197,6 +208,11 @@ impl Panel {
                 if steps != 0 {
                     *sent += steps;
                     out.push(Event::Knob(*index, steps as f64 * KNOB_STEP));
+                    // Remembered so the panel can show that this knob is being turned — the one
+                    // thing an endless encoder can report about itself.
+                    if let Some(slot) = turning.get_mut(*index) {
+                        *slot = Some(Turn { dir: if steps > 0 { 1 } else { -1 }, at: std::time::Instant::now() });
+                    }
                 }
             }
             DragState::Jog { last, acc, sent } => {
@@ -261,6 +277,11 @@ impl Panel {
     /// Let go of everything held, in a deterministic order: pads by number, then buttons in press
     /// order, then strip fingers by slot. Knobs, the jog and screens hold nothing downstream, so
     /// they clear silently. A client that disconnects must never leave a note or a light stuck.
+    /// Encoder `index`'s most recent turn, for the panel to show while it is fresh.
+    pub fn turning(&self, index: usize) -> Option<Turn> {
+        self.turning.get(index).copied().flatten()
+    }
+
     pub fn release_all(&mut self) {
         let mut pads: Vec<usize> = Vec::new();
         let mut strips: Vec<(usize, f64)> = Vec::new();

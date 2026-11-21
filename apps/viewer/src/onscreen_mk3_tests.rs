@@ -341,3 +341,26 @@ fn two_touch_fingers_hold_two_pads() {
     host.forward_touches(rect, 1.0, false, &[(TouchId(2), TouchPhase::End, pad("pad2"), None)]);
     assert_eq!(host.events(), vec![Event::PadOff(2)], "the held pad releases on its own lift");
 }
+
+/// A turn is remembered for the moment it happens, and it knows which way: a drag up turns
+/// clockwise, a drag down anticlockwise. That is all the panel has to show for an endless encoder.
+#[test]
+fn a_turn_is_remembered_and_knows_its_direction() {
+    let mut panel = Panel::default();
+    assert!(panel.turning(0).is_none(), "a knob at rest is not turning");
+
+    // Up: clockwise, so the right-hand chase.
+    panel.pointer_down(0, center("knob1"), None);
+    panel.pointer_move(0, center("knob1") + egui::vec2(0.0, -20.0));
+    let up = panel.turning(0).expect("a turned knob remembers its turn");
+    assert_eq!(up.dir, 1, "a drag up turns clockwise");
+    assert!(up.at.elapsed().as_secs() < 5, "the turn is stamped when it happened");
+    panel.pointer_up(0);
+
+    // Down: anticlockwise, so the left-hand chase.
+    panel.pointer_down(0, center("knob2"), None);
+    panel.pointer_move(0, center("knob2") + egui::vec2(0.0, 20.0));
+    assert_eq!(panel.turning(1).expect("a turned knob remembers its turn").dir, -1, "a drag down turns anticlockwise");
+    // And only that knob: a neighbour is untouched.
+    assert!(panel.turning(2).is_none(), "knob 3 was never turned");
+}
