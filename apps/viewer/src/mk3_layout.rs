@@ -136,10 +136,10 @@ pub fn cap(id: &str) -> Cap {
     if id == "BUTTON_WHEEL" {
         return Cap::Bare;
     }
-    // The wheel's four directions are engraved into the ring, not raised silicon: the print draws
-    // them as the Jam draws its own four-way, a dark recess with a dim glyph.
+    // The wheel's four directions are the ring itself: the reference panel draws no cap and no
+    // arrow on them, only the jog's own detent dots around the chrome. They stay hit targets.
     if matches!(id, "BUTTON_WHEEL_UP" | "BUTTON_WHEEL_DOWN" | "BUTTON_WHEEL_LEFT" | "BUTTON_WHEEL_RIGHT") {
-        return Cap::Recessed;
+        return Cap::Bare;
     }
     Cap::Silicon
 }
@@ -150,6 +150,10 @@ pub struct Control {
     pub id: &'static str,
     pub kind: Kind,
     pub label: &'static str,
+    /// The line printed under the label: what the control does when the shift layer is holding it,
+    /// or the function NI's silkscreen names beside the main one (`CHANNEL` over `MIDI`,
+    /// `VOLUME` over `(Velocity)`). Empty where the print carries one line only.
+    pub sub: &'static str,
     pub rect: egui::Rect,
 }
 
@@ -165,89 +169,89 @@ static TABLE: [Control; 91] = [
     // mute row above (bottom 5.934%) and the box's edge. Taking the box's bottom instead
     // (top 11.6%) left 0.473% of bezel below the glass and 5.666% above it: the screens
     // read as sunk, which is the misplacement this row fixes.
-    Control { id: "screen_left", kind: Kind::Screen, label: "Left screen", rect: pct(24.600, 9.178, 34.000, 20.200) },
-    Control { id: "screen_right", kind: Kind::Screen, label: "Right screen", rect: pct(61.600, 9.178, 34.000, 20.200) },
+    Control { id: "screen_left", kind: Kind::Screen, label: "Left screen", sub: "", rect: pct(24.600, 9.178, 34.000, 20.200) },
+    Control { id: "screen_right", kind: Kind::Screen, label: "Right screen", sub: "", rect: pct(61.600, 9.178, 34.000, 20.200) },
     // The touch strip: the fork's `.mk3-strip-ph` bar (the dot row above it is
     // decoration, drawn by each painter, not a control).
-    Control { id: "strip", kind: Kind::Strip, label: "Touch strip", rect: pct(3.031, 64.256, 34.059, 3.618) },
+    Control { id: "strip", kind: Kind::Strip, label: "Touch strip", sub: "", rect: pct(3.031, 64.256, 34.059, 3.618) },
     // The left column: Channel/Plugin/ArrowLeft/ArrowRight/File/Settings/Auto/
     // Macro are 7.642% x 2.750%; Arranger/Mixer/Browser/Sampling are double tall.
-    Control { id: "BUTTON_CHANNEL", kind: Kind::Button, label: "Channel", rect: pct(3.096, 3.256, 7.642, 2.750) },
-    Control { id: "BUTTON_PLUGIN", kind: Kind::Button, label: "Plug-in", rect: pct(11.925, 3.256, 7.642, 2.750) },
-    Control { id: "BUTTON_ARRANGE", kind: Kind::Button, label: "Arranger", rect: pct(3.096, 8.756, 7.642, 4.920) },
-    Control { id: "BUTTON_MIX", kind: Kind::Button, label: "Mixer", rect: pct(11.925, 8.756, 7.642, 4.920) },
-    Control { id: "BUTTON_BROWSE", kind: Kind::Button, label: "Browser", rect: pct(3.096, 14.979, 7.642, 4.920) },
-    Control { id: "BUTTON_SAMPLE", kind: Kind::Button, label: "Sampling", rect: pct(11.925, 14.979, 7.642, 4.920) },
-    Control { id: "BUTTON_LEFT", kind: Kind::Button, label: "◀", rect: pct(3.096, 21.202, 7.642, 2.750) },
-    Control { id: "BUTTON_RIGHT", kind: Kind::Button, label: "▶", rect: pct(11.925, 21.202, 7.642, 2.750) },
-    Control { id: "BUTTON_FILE", kind: Kind::Button, label: "File", rect: pct(3.096, 25.326, 7.642, 2.750) },
-    Control { id: "BUTTON_SETTINGS", kind: Kind::Button, label: "Settings", rect: pct(11.925, 25.326, 7.642, 2.750) },
-    Control { id: "BUTTON_AUTO", kind: Kind::Button, label: "Auto", rect: pct(3.096, 29.450, 7.642, 2.750) },
-    Control { id: "BUTTON_MACRO", kind: Kind::Button, label: "Macro", rect: pct(11.925, 29.450, 7.642, 2.750) },
+    Control { id: "BUTTON_CHANNEL", kind: Kind::Button, label: "Channel", sub: "MIDI", rect: pct(3.096, 3.256, 7.642, 2.750) },
+    Control { id: "BUTTON_PLUGIN", kind: Kind::Button, label: "Plug-in", sub: "Instance", rect: pct(11.925, 3.256, 7.642, 2.750) },
+    Control { id: "BUTTON_ARRANGE", kind: Kind::Button, label: "Ideas", sub: "Song", rect: pct(3.096, 8.756, 7.642, 4.920) },
+    Control { id: "BUTTON_MIX", kind: Kind::Button, label: "Mixer", sub: "", rect: pct(11.925, 8.756, 7.642, 4.920) },
+    Control { id: "BUTTON_BROWSE", kind: Kind::Button, label: "Browser", sub: "+Plug-In", rect: pct(3.096, 14.979, 7.642, 4.920) },
+    Control { id: "BUTTON_SAMPLE", kind: Kind::Button, label: "Sampling", sub: "", rect: pct(11.925, 14.979, 7.642, 4.920) },
+    Control { id: "BUTTON_LEFT", kind: Kind::Button, label: "◀", sub: "", rect: pct(3.096, 21.202, 7.642, 2.750) },
+    Control { id: "BUTTON_RIGHT", kind: Kind::Button, label: "▶", sub: "", rect: pct(11.925, 21.202, 7.642, 2.750) },
+    Control { id: "BUTTON_FILE", kind: Kind::Button, label: "File", sub: "Save", rect: pct(3.096, 25.326, 7.642, 2.750) },
+    Control { id: "BUTTON_SETTINGS", kind: Kind::Button, label: "Settings", sub: "", rect: pct(11.925, 25.326, 7.642, 2.750) },
+    Control { id: "BUTTON_AUTO", kind: Kind::Button, label: "Auto", sub: "", rect: pct(3.096, 29.450, 7.642, 2.750) },
+    Control { id: "BUTTON_MACRO", kind: Kind::Button, label: "Macro", sub: "Sel", rect: pct(11.925, 29.450, 7.642, 2.750) },
     // Display buttons 1-8: the fork's `Mk3Mute1..8`, empty labels, `btn-rgb`.
-    Control { id: "BUTTON_SCREEN_1", kind: Kind::Button, label: "", rect: pct(25.693, 3.329, 7.510, 2.605) },
-    Control { id: "BUTTON_SCREEN_2", kind: Kind::Button, label: "", rect: pct(34.455, 3.329, 7.510, 2.605) },
-    Control { id: "BUTTON_SCREEN_3", kind: Kind::Button, label: "", rect: pct(43.216, 3.329, 7.510, 2.605) },
-    Control { id: "BUTTON_SCREEN_4", kind: Kind::Button, label: "", rect: pct(51.978, 3.329, 7.510, 2.605) },
-    Control { id: "BUTTON_SCREEN_5", kind: Kind::Button, label: "", rect: pct(60.739, 3.329, 7.510, 2.605) },
-    Control { id: "BUTTON_SCREEN_6", kind: Kind::Button, label: "", rect: pct(69.507, 3.329, 7.510, 2.605) },
-    Control { id: "BUTTON_SCREEN_7", kind: Kind::Button, label: "", rect: pct(78.334, 3.329, 7.510, 2.605) },
-    Control { id: "BUTTON_SCREEN_8", kind: Kind::Button, label: "", rect: pct(87.096, 3.329, 7.510, 2.605) },
+    Control { id: "BUTTON_SCREEN_1", kind: Kind::Button, label: "", sub: "", rect: pct(25.693, 3.329, 7.510, 2.605) },
+    Control { id: "BUTTON_SCREEN_2", kind: Kind::Button, label: "", sub: "", rect: pct(34.455, 3.329, 7.510, 2.605) },
+    Control { id: "BUTTON_SCREEN_3", kind: Kind::Button, label: "", sub: "", rect: pct(43.216, 3.329, 7.510, 2.605) },
+    Control { id: "BUTTON_SCREEN_4", kind: Kind::Button, label: "", sub: "", rect: pct(51.978, 3.329, 7.510, 2.605) },
+    Control { id: "BUTTON_SCREEN_5", kind: Kind::Button, label: "", sub: "", rect: pct(60.739, 3.329, 7.510, 2.605) },
+    Control { id: "BUTTON_SCREEN_6", kind: Kind::Button, label: "", sub: "", rect: pct(69.507, 3.329, 7.510, 2.605) },
+    Control { id: "BUTTON_SCREEN_7", kind: Kind::Button, label: "", sub: "", rect: pct(78.334, 3.329, 7.510, 2.605) },
+    Control { id: "BUTTON_SCREEN_8", kind: Kind::Button, label: "", sub: "", rect: pct(87.096, 3.329, 7.510, 2.605) },
     // The eight knobs: the fork's `.encoder.mk3-knob` (5.007% x 5.499%), no text.
-    Control { id: "knob1", kind: Kind::Knob, label: "", rect: pct(26.879, 34.298, 5.007, 5.499) },
-    Control { id: "knob2", kind: Kind::Knob, label: "", rect: pct(35.640, 34.298, 5.007, 5.499) },
-    Control { id: "knob3", kind: Kind::Knob, label: "", rect: pct(44.402, 34.298, 5.007, 5.499) },
-    Control { id: "knob4", kind: Kind::Knob, label: "", rect: pct(53.163, 34.298, 5.007, 5.499) },
-    Control { id: "knob5", kind: Kind::Knob, label: "", rect: pct(61.992, 34.298, 5.007, 5.499) },
-    Control { id: "knob6", kind: Kind::Knob, label: "", rect: pct(70.754, 34.298, 5.007, 5.499) },
-    Control { id: "knob7", kind: Kind::Knob, label: "", rect: pct(79.516, 34.298, 5.007, 5.499) },
-    Control { id: "knob8", kind: Kind::Knob, label: "", rect: pct(88.279, 34.298, 5.007, 5.499) },
+    Control { id: "knob1", kind: Kind::Knob, label: "", sub: "", rect: pct(26.879, 34.298, 5.007, 5.499) },
+    Control { id: "knob2", kind: Kind::Knob, label: "", sub: "", rect: pct(35.640, 34.298, 5.007, 5.499) },
+    Control { id: "knob3", kind: Kind::Knob, label: "", sub: "", rect: pct(44.402, 34.298, 5.007, 5.499) },
+    Control { id: "knob4", kind: Kind::Knob, label: "", sub: "", rect: pct(53.163, 34.298, 5.007, 5.499) },
+    Control { id: "knob5", kind: Kind::Knob, label: "", sub: "", rect: pct(61.992, 34.298, 5.007, 5.499) },
+    Control { id: "knob6", kind: Kind::Knob, label: "", sub: "", rect: pct(70.754, 34.298, 5.007, 5.499) },
+    Control { id: "knob7", kind: Kind::Knob, label: "", sub: "", rect: pct(79.516, 34.298, 5.007, 5.499) },
+    Control { id: "knob8", kind: Kind::Knob, label: "", sub: "", rect: pct(88.279, 34.298, 5.007, 5.499) },
     // Volume/Swing/Tempo down the fork's column (20.686%, 7.642% x 2.750%).
-    Control { id: "BUTTON_VOLUME", kind: Kind::Button, label: "Volume", rect: pct(20.686, 43.416, 7.642, 2.750) },
-    Control { id: "BUTTON_SWING", kind: Kind::Button, label: "Swing", rect: pct(20.686, 47.614, 7.642, 2.750) },
-    Control { id: "BUTTON_TEMPO", kind: Kind::Button, label: "Tempo", rect: pct(20.686, 51.738, 7.642, 2.750) },
+    Control { id: "BUTTON_VOLUME", kind: Kind::Button, label: "Volume", sub: "(Velocity)", rect: pct(20.686, 43.416, 7.642, 2.750) },
+    Control { id: "BUTTON_SWING", kind: Kind::Button, label: "Swing", sub: "(Position)", rect: pct(20.686, 47.614, 7.642, 2.750) },
+    Control { id: "BUTTON_TEMPO", kind: Kind::Button, label: "Tempo", sub: "(Tune)", rect: pct(20.686, 51.738, 7.642, 2.750) },
     // Note Repeat (double tall) and Lock.
-    Control { id: "BUTTON_NOTE_REPEAT", kind: Kind::Button, label: "Note Repeat", rect: pct(29.448, 43.416, 7.642, 6.947) },
-    Control { id: "BUTTON_LOCK", kind: Kind::Button, label: "Lock", rect: pct(29.448, 51.738, 7.642, 2.750) },
-    Control { id: "BUTTON_FIX_VELOCITY", kind: Kind::Button, label: "Fixed Vel", rect: pct(43.151, 43.416, 7.642, 2.750) },
-    Control { id: "BUTTON_PAD_MODE", kind: Kind::Button, label: "Pad Mode", rect: pct(53.232, 43.416, 10.079, 2.750) },
-    Control { id: "BUTTON_KEYBOARD", kind: Kind::Button, label: "Keyboard", rect: pct(64.495, 43.416, 10.079, 2.750) },
-    Control { id: "BUTTON_CHORDS", kind: Kind::Button, label: "Chords", rect: pct(75.757, 43.416, 10.079, 2.750) },
-    Control { id: "BUTTON_STEP", kind: Kind::Button, label: "Step", rect: pct(87.024, 43.416, 10.079, 2.750) },
+    Control { id: "BUTTON_NOTE_REPEAT", kind: Kind::Button, label: "Note Repeat", sub: "Arp", rect: pct(29.448, 43.416, 7.642, 6.947) },
+    Control { id: "BUTTON_LOCK", kind: Kind::Button, label: "Lock", sub: "Ext Lock", rect: pct(29.448, 51.738, 7.642, 2.750) },
+    Control { id: "BUTTON_FIX_VELOCITY", kind: Kind::Button, label: "Fixed Vel", sub: "16 Vel", rect: pct(43.151, 43.416, 7.642, 2.750) },
+    Control { id: "BUTTON_PAD_MODE", kind: Kind::Button, label: "Pad Mode", sub: "", rect: pct(53.232, 43.416, 10.079, 2.750) },
+    Control { id: "BUTTON_KEYBOARD", kind: Kind::Button, label: "Keyboard", sub: "", rect: pct(64.495, 43.416, 10.079, 2.750) },
+    Control { id: "BUTTON_CHORDS", kind: Kind::Button, label: "Chords", sub: "", rect: pct(75.757, 43.416, 10.079, 2.750) },
+    Control { id: "BUTTON_STEP", kind: Kind::Button, label: "Step", sub: "", rect: pct(87.024, 43.416, 10.079, 2.750) },
     // The Scene column down the middle (43.151%, 7.642% x 4.920%).
-    Control { id: "BUTTON_SCENE", kind: Kind::Button, label: "Scene", rect: pct(43.151, 48.917, 7.642, 4.920) },
-    Control { id: "BUTTON_PATTERN", kind: Kind::Button, label: "Pattern", rect: pct(43.151, 55.140, 7.642, 4.920) },
-    Control { id: "BUTTON_EVENTS", kind: Kind::Button, label: "Events", rect: pct(43.151, 61.363, 7.642, 4.920) },
-    Control { id: "BUTTON_VARIATION", kind: Kind::Button, label: "Variation", rect: pct(43.151, 67.586, 7.642, 4.920) },
-    Control { id: "BUTTON_DUPLICATE", kind: Kind::Button, label: "Dupl", rect: pct(43.151, 73.809, 7.642, 4.920) },
-    Control { id: "BUTTON_SELECT", kind: Kind::Button, label: "Select", rect: pct(43.151, 80.032, 7.642, 4.920) },
-    Control { id: "BUTTON_SOLO", kind: Kind::Button, label: "Solo", rect: pct(43.151, 86.255, 7.642, 4.920) },
-    Control { id: "BUTTON_MUTE", kind: Kind::Button, label: "Mute", rect: pct(43.151, 92.478, 7.642, 4.920) },
+    Control { id: "BUTTON_SCENE", kind: Kind::Button, label: "Scene", sub: "Section", rect: pct(43.151, 48.917, 7.642, 4.920) },
+    Control { id: "BUTTON_PATTERN", kind: Kind::Button, label: "Pattern", sub: "", rect: pct(43.151, 55.140, 7.642, 4.920) },
+    Control { id: "BUTTON_EVENTS", kind: Kind::Button, label: "Events", sub: "", rect: pct(43.151, 61.363, 7.642, 4.920) },
+    Control { id: "BUTTON_VARIATION", kind: Kind::Button, label: "Variation", sub: "", rect: pct(43.151, 67.586, 7.642, 4.920) },
+    Control { id: "BUTTON_DUPLICATE", kind: Kind::Button, label: "Duplicate", sub: "Double", rect: pct(43.151, 73.809, 7.642, 4.920) },
+    Control { id: "BUTTON_SELECT", kind: Kind::Button, label: "Select", sub: "", rect: pct(43.151, 80.032, 7.642, 4.920) },
+    Control { id: "BUTTON_SOLO", kind: Kind::Button, label: "Solo", sub: "", rect: pct(43.151, 86.255, 7.642, 4.920) },
+    Control { id: "BUTTON_MUTE", kind: Kind::Button, label: "Mute", sub: "Choke", rect: pct(43.151, 92.478, 7.642, 4.920) },
     // Pitch/Mod/Perform/Notes across the fork's row (top 58.537%, 7.642% x 2.750%).
-    Control { id: "BUTTON_PITCH", kind: Kind::Button, label: "Pitch", rect: pct(3.096, 58.537, 7.642, 2.750) },
-    Control { id: "BUTTON_MOD", kind: Kind::Button, label: "Mod", rect: pct(11.925, 58.537, 7.642, 2.750) },
-    Control { id: "BUTTON_PERFORM", kind: Kind::Button, label: "Perform", rect: pct(20.686, 58.537, 7.642, 2.750) },
-    Control { id: "BUTTON_NOTES", kind: Kind::Button, label: "Notes", rect: pct(29.448, 58.537, 7.642, 2.750) },
+    Control { id: "BUTTON_PITCH", kind: Kind::Button, label: "Pitch", sub: "", rect: pct(3.096, 58.537, 7.642, 2.750) },
+    Control { id: "BUTTON_MOD", kind: Kind::Button, label: "Mod", sub: "", rect: pct(11.925, 58.537, 7.642, 2.750) },
+    Control { id: "BUTTON_PERFORM", kind: Kind::Button, label: "Perform", sub: "FX Select", rect: pct(20.686, 58.537, 7.642, 2.750) },
+    Control { id: "BUTTON_NOTES", kind: Kind::Button, label: "Notes", sub: "", rect: pct(29.448, 58.537, 7.642, 2.750) },
     // Group buttons A-H: the fork's `btn-rgb` (7.576% x 4.920%), two rows of four.
-    Control { id: "BUTTON_GROUP_A", kind: Kind::Button, label: "A", rect: pct(3.096, 73.009, 7.576, 4.920) },
-    Control { id: "BUTTON_GROUP_B", kind: Kind::Button, label: "B", rect: pct(11.878, 73.009, 7.576, 4.920) },
-    Control { id: "BUTTON_GROUP_C", kind: Kind::Button, label: "C", rect: pct(20.660, 73.009, 7.576, 4.920) },
-    Control { id: "BUTTON_GROUP_D", kind: Kind::Button, label: "D", rect: pct(29.442, 73.009, 7.576, 4.920) },
-    Control { id: "BUTTON_GROUP_E", kind: Kind::Button, label: "E", rect: pct(3.096, 79.232, 7.576, 4.920) },
-    Control { id: "BUTTON_GROUP_F", kind: Kind::Button, label: "F", rect: pct(11.878, 79.232, 7.576, 4.920) },
-    Control { id: "BUTTON_GROUP_G", kind: Kind::Button, label: "G", rect: pct(20.660, 79.232, 7.576, 4.920) },
-    Control { id: "BUTTON_GROUP_H", kind: Kind::Button, label: "H", rect: pct(29.442, 79.232, 7.576, 4.920) },
+    Control { id: "BUTTON_GROUP_A", kind: Kind::Button, label: "", sub: "", rect: pct(3.096, 73.009, 7.576, 4.920) },
+    Control { id: "BUTTON_GROUP_B", kind: Kind::Button, label: "", sub: "", rect: pct(11.878, 73.009, 7.576, 4.920) },
+    Control { id: "BUTTON_GROUP_C", kind: Kind::Button, label: "", sub: "", rect: pct(20.660, 73.009, 7.576, 4.920) },
+    Control { id: "BUTTON_GROUP_D", kind: Kind::Button, label: "", sub: "", rect: pct(29.442, 73.009, 7.576, 4.920) },
+    Control { id: "BUTTON_GROUP_E", kind: Kind::Button, label: "", sub: "", rect: pct(3.096, 79.232, 7.576, 4.920) },
+    Control { id: "BUTTON_GROUP_F", kind: Kind::Button, label: "", sub: "", rect: pct(11.878, 79.232, 7.576, 4.920) },
+    Control { id: "BUTTON_GROUP_G", kind: Kind::Button, label: "", sub: "", rect: pct(20.660, 79.232, 7.576, 4.920) },
+    Control { id: "BUTTON_GROUP_H", kind: Kind::Button, label: "", sub: "", rect: pct(29.442, 79.232, 7.576, 4.920) },
     // Transport: Restart/Erase/Tap/Follow, then Play/Stop/Rec/Shift.
-    Control { id: "BUTTON_TRANSPORT_LOOP", kind: Kind::Button, label: "Restart", rect: pct(3.096, 88.133, 7.642, 2.750) },
-    Control { id: "BUTTON_TRANSPORT_ERASE", kind: Kind::Button, label: "Erase", rect: pct(11.925, 88.133, 7.642, 2.750) },
-    Control { id: "BUTTON_TAP", kind: Kind::Button, label: "Tap", rect: pct(20.686, 88.133, 7.642, 2.750) },
-    Control { id: "BUTTON_FOLLOW", kind: Kind::Button, label: "Follow", rect: pct(29.448, 88.133, 7.642, 2.750) },
-    Control { id: "BUTTON_TRANSPORT_PLAY", kind: Kind::Button, label: "Play", rect: pct(3.096, 92.330, 7.642, 4.920) },
-    Control { id: "BUTTON_TRANSPORT_STOP", kind: Kind::Button, label: "Stop", rect: pct(11.925, 92.330, 7.642, 4.920) },
-    Control { id: "BUTTON_TRANSPORT_RECORD", kind: Kind::Button, label: "Rec", rect: pct(20.686, 92.330, 7.642, 4.920) },
-    Control { id: "BUTTON_SHIFT", kind: Kind::Button, label: "Shift", rect: pct(29.448, 92.330, 7.642, 4.920) },
+    Control { id: "BUTTON_TRANSPORT_LOOP", kind: Kind::Button, label: "Restart", sub: "Loop", rect: pct(3.096, 88.133, 7.642, 2.750) },
+    Control { id: "BUTTON_TRANSPORT_ERASE", kind: Kind::Button, label: "Erase", sub: "Replace", rect: pct(11.925, 88.133, 7.642, 2.750) },
+    Control { id: "BUTTON_TAP", kind: Kind::Button, label: "Tap", sub: "Metro", rect: pct(20.686, 88.133, 7.642, 2.750) },
+    Control { id: "BUTTON_FOLLOW", kind: Kind::Button, label: "Follow", sub: "Grid", rect: pct(29.448, 88.133, 7.642, 2.750) },
+    Control { id: "BUTTON_TRANSPORT_PLAY", kind: Kind::Button, label: "Play", sub: "", rect: pct(3.096, 92.330, 7.642, 4.920) },
+    Control { id: "BUTTON_TRANSPORT_STOP", kind: Kind::Button, label: "Stop", sub: "", rect: pct(11.925, 92.330, 7.642, 4.920) },
+    Control { id: "BUTTON_TRANSPORT_RECORD", kind: Kind::Button, label: "Rec", sub: "Count-In", rect: pct(20.686, 92.330, 7.642, 4.920) },
+    Control { id: "BUTTON_SHIFT", kind: Kind::Button, label: "Shift", sub: "", rect: pct(29.448, 92.330, 7.642, 4.920) },
     // The jog: the fork's `.encoder.mk3-jog` (7.115%, 44.356%, 8.301%, 9.117%).
-    Control { id: "jog", kind: Kind::Jog, label: "", rect: pct(7.115, 44.356, 8.301, 9.117) },
+    Control { id: "jog", kind: Kind::Jog, label: "", sub: "", rect: pct(7.115, 44.356, 8.301, 9.117) },
     // The wheel's push: the fork's `Mk3JogPush`, except the fork parks a labelled button
     // beside the jog and the hardware has no button anywhere on the wheel. The press and
     // its four directions therefore sit ON the jog and its pips as one 4-D wheel, and the
@@ -255,31 +259,31 @@ static TABLE: [Control; 91] = [
     // the press, and the label is empty because the fork's "Push" is not printed on the
     // hardware. The directions are unlabelled too — at this size the words do not fit and
     // the hardware prints nothing there either, so the pips are the legend.
-    Control { id: "BUTTON_WHEEL", kind: Kind::Button, label: "", rect: pct(8.967, 47.815, 4.600, 2.200) },
-    Control { id: "BUTTON_WHEEL_UP", kind: Kind::Button, label: "▲", rect: pct(9.895, 42.234, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_DOWN", kind: Kind::Button, label: "▼", rect: pct(9.895, 55.387, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_LEFT", kind: Kind::Button, label: "◀", rect: pct(3.899, 48.739, 3.400, 2.598) },
-    Control { id: "BUTTON_WHEEL_RIGHT", kind: Kind::Button, label: "▶", rect: pct(15.823, 48.739, 3.400, 2.598) },
+    Control { id: "BUTTON_WHEEL", kind: Kind::Button, label: "", sub: "", rect: pct(8.967, 47.815, 4.600, 2.200) },
+    Control { id: "BUTTON_WHEEL_UP", kind: Kind::Button, label: "▲", sub: "", rect: pct(9.895, 42.234, 3.400, 2.598) },
+    Control { id: "BUTTON_WHEEL_DOWN", kind: Kind::Button, label: "▼", sub: "", rect: pct(9.895, 55.387, 3.400, 2.598) },
+    Control { id: "BUTTON_WHEEL_LEFT", kind: Kind::Button, label: "◀", sub: "", rect: pct(3.899, 48.739, 3.400, 2.598) },
+    Control { id: "BUTTON_WHEEL_RIGHT", kind: Kind::Button, label: "▶", sub: "", rect: pct(15.823, 48.739, 3.400, 2.598) },
     // The pads, four to a row with pad 1 at the BOTTOM left, as the hardware numbers them:
     // the user plays them against a real MK3, and the fork's mirroring (Mk3Pad1..4 on the
     // top row) is the reference's error, not a measurement to keep. Drawn last so they win
     // ties.
-    Control { id: "pad1", kind: Kind::Pad, label: "", rect: pct(53.232, 86.179, 10.013, 10.999) },
-    Control { id: "pad2", kind: Kind::Pad, label: "", rect: pct(64.561, 86.179, 10.013, 10.999) },
-    Control { id: "pad3", kind: Kind::Pad, label: "", rect: pct(75.757, 86.179, 10.013, 10.999) },
-    Control { id: "pad4", kind: Kind::Pad, label: "", rect: pct(87.024, 86.179, 10.013, 10.999) },
-    Control { id: "pad5", kind: Kind::Pad, label: "", rect: pct(53.232, 73.732, 10.013, 10.999) },
-    Control { id: "pad6", kind: Kind::Pad, label: "", rect: pct(64.561, 73.732, 10.013, 10.999) },
-    Control { id: "pad7", kind: Kind::Pad, label: "", rect: pct(75.757, 73.732, 10.013, 10.999) },
-    Control { id: "pad8", kind: Kind::Pad, label: "", rect: pct(87.024, 73.732, 10.013, 10.999) },
-    Control { id: "pad9", kind: Kind::Pad, label: "", rect: pct(53.232, 61.358, 10.013, 10.999) },
-    Control { id: "pad10", kind: Kind::Pad, label: "", rect: pct(64.561, 61.358, 10.013, 10.999) },
-    Control { id: "pad11", kind: Kind::Pad, label: "", rect: pct(75.757, 61.358, 10.013, 10.999) },
-    Control { id: "pad12", kind: Kind::Pad, label: "", rect: pct(87.024, 61.358, 10.013, 10.999) },
-    Control { id: "pad13", kind: Kind::Pad, label: "", rect: pct(53.232, 48.989, 10.013, 10.999) },
-    Control { id: "pad14", kind: Kind::Pad, label: "", rect: pct(64.561, 48.989, 10.013, 10.999) },
-    Control { id: "pad15", kind: Kind::Pad, label: "", rect: pct(75.757, 48.989, 10.013, 10.999) },
-    Control { id: "pad16", kind: Kind::Pad, label: "", rect: pct(87.024, 48.989, 10.013, 10.999) },
+    Control { id: "pad1", kind: Kind::Pad, label: "1 Undo", sub: "", rect: pct(53.232, 86.179, 10.013, 10.999) },
+    Control { id: "pad2", kind: Kind::Pad, label: "2 Redo", sub: "", rect: pct(64.561, 86.179, 10.013, 10.999) },
+    Control { id: "pad3", kind: Kind::Pad, label: "3 Step Undo", sub: "", rect: pct(75.757, 86.179, 10.013, 10.999) },
+    Control { id: "pad4", kind: Kind::Pad, label: "4 Step Redo", sub: "", rect: pct(87.024, 86.179, 10.013, 10.999) },
+    Control { id: "pad5", kind: Kind::Pad, label: "5 Quantize", sub: "", rect: pct(53.232, 73.732, 10.013, 10.999) },
+    Control { id: "pad6", kind: Kind::Pad, label: "6 Quantize 50%", sub: "", rect: pct(64.561, 73.732, 10.013, 10.999) },
+    Control { id: "pad7", kind: Kind::Pad, label: "7 Nudge <", sub: "", rect: pct(75.757, 73.732, 10.013, 10.999) },
+    Control { id: "pad8", kind: Kind::Pad, label: "8 Nudge >", sub: "", rect: pct(87.024, 73.732, 10.013, 10.999) },
+    Control { id: "pad9", kind: Kind::Pad, label: "9 Clear", sub: "", rect: pct(53.232, 61.358, 10.013, 10.999) },
+    Control { id: "pad10", kind: Kind::Pad, label: "10 Clear Auto", sub: "", rect: pct(64.561, 61.358, 10.013, 10.999) },
+    Control { id: "pad11", kind: Kind::Pad, label: "11 Copy", sub: "", rect: pct(75.757, 61.358, 10.013, 10.999) },
+    Control { id: "pad12", kind: Kind::Pad, label: "12 Paste", sub: "", rect: pct(87.024, 61.358, 10.013, 10.999) },
+    Control { id: "pad13", kind: Kind::Pad, label: "13 Semitone-", sub: "", rect: pct(53.232, 48.989, 10.013, 10.999) },
+    Control { id: "pad14", kind: Kind::Pad, label: "14 Semitone+", sub: "", rect: pct(64.561, 48.989, 10.013, 10.999) },
+    Control { id: "pad15", kind: Kind::Pad, label: "15 Octave-", sub: "", rect: pct(75.757, 48.989, 10.013, 10.999) },
+    Control { id: "pad16", kind: Kind::Pad, label: "16 Octave+", sub: "", rect: pct(87.024, 48.989, 10.013, 10.999) },
 ];
 
 /// Every control on the panel, back-to-front: screens first, pads last.

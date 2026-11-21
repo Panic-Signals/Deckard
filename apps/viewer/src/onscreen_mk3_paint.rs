@@ -50,15 +50,22 @@ const SCREEN_OFF: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1b, 0x1a);
 /// Silkscreen ink, unlit and lit: the fork's `.jam-btn` keeps `#1a1a1a`, `.lit` `#111`.
 /// The dim glyph inside a recess: the wheel's four directions read as engraving, the way the Jam's
 /// own four-way does (the same grey, so the two panels cannot drift apart).
-const RECESSED_GLYPH: egui::Color32 = egui::Color32::from_rgb(0x55, 0x55, 0x55);
+const RECESSED_GLYPH: egui::Color32 = egui::Color32::from_rgb(0x74, 0x74, 0x74);
 const INK: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 /// The encoder ring and face: the fork's `.encoder` border and radial stops.
-const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0x50, 0x50, 0x50);
-const ENCODER_EDGE: egui::Color32 = egui::Color32::from_rgb(0x33, 0x33, 0x33);
-const ENCODER_MID: egui::Color32 = egui::Color32::from_rgb(0x3c, 0x3c, 0x3c);
-const ENCODER_TOP: egui::Color32 = egui::Color32::from_rgb(0x48, 0x48, 0x48);
-const ENCODER_TICK: egui::Color32 = egui::Color32::from_rgb(0x88, 0x88, 0x88);
+/// The jog: a chrome ring around a dark cap, its face lit from the top.
+const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0x8c, 0x8c, 0x8a);
+const ENCODER_EDGE: egui::Color32 = egui::Color32::from_rgb(0x6a, 0x6a, 0x68);
+const ENCODER_MID: egui::Color32 = egui::Color32::from_rgb(0x20, 0x20, 0x1f);
+const ENCODER_TOP: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x17);
+const ENCODER_TICK: egui::Color32 = egui::Color32::from_rgb(0xb4, 0xb4, 0xb2);
+/// A knob's body is black and its top face steel: the eight under the screens are dark cylinders
+/// with a machined cap, not the jog's all-chrome wheel.
+const KNOB_CHROME: egui::Color32 = egui::Color32::from_rgb(0xc4, 0xc4, 0xc2);
+const KNOB_RIM: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x8a, 0x88);
+const KNOB_DARK: egui::Color32 = egui::Color32::from_rgb(0x16, 0x16, 0x15);
+const KNOB_FACE: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x1d);
 
 /// A table-space rect from the fork's percentages of the stage: decoration that
 /// is not a control (no id) still cites the fork's selector and numbers.
@@ -208,7 +215,7 @@ fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 /// `.jam-btn` material (1 px corners, 2 px drop shadow, inset top highlight).
 /// Unlit the base is the cap's dark end; lit the LED owns the base (mixed from
 /// the cap, as the fork's `.lit` does) with a glow behind it.
-fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<egui::Color32>, scale: f32) {
+fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<egui::Color32>, scale: f32) -> egui::Color32 {
     let rounding = 1.6 * scale;
     // The drop shadow first: 2 px down, half black (egui blurs nothing).
     painter.rect_filled(r.translate(egui::vec2(0.0, 2.0 * scale)), rounding, egui::Color32::from_black_alpha(110));
@@ -228,6 +235,7 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
     // The inset top highlight: light from above, like the fork's `inset 0 1px`.
     let hi = egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + (1.6 * scale).max(r.height() * 0.14)));
     painter.rect_filled(hi, rounding, egui::Color32::from_white_alpha(if lit.is_some() { 76 } else { 24 }));
+    base
 }
 
 /// An encoder: drop shadow, dark ring, stepped face, tick at twelve o'clock —
@@ -254,6 +262,43 @@ fn paint_encoder(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     let tall = (radius * 0.26).max(2.0 * scale);
     let top = c.y - radius + 2.0 * scale;
     painter.rect_filled(egui::Rect::from_min_size(egui::pos2(c.x - w / 2.0, top), egui::vec2(w, tall)), 1.0 * scale, ENCODER_TICK);
+}
+
+/// A knob: a black cylinder with a machined steel face and the same twelve o'clock tick, so the
+/// travelled position reads the same as the jog's.
+fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
+    let c = r.center();
+    let radius = r.width().min(r.height()) / 2.0;
+    painter.circle_filled(c + egui::vec2(0.0, 1.0 * scale), (radius * 0.97).max(0.0), egui::Color32::from_black_alpha(90));
+    // Chrome rim, dark cap: the ring is the bright part and the face is black, which is how both
+    // the knobs and the jog read in the reference.
+    painter.circle_filled(c, radius, KNOB_CHROME);
+    painter.circle_filled(c, (radius - 2.0 * scale).max(0.0), KNOB_RIM);
+    let face = (radius * 0.72).max(0.0);
+    painter.circle_filled(c, face, KNOB_DARK);
+    // A machined highlight across the top of the cap, and the tick at twelve o'clock.
+    painter.circle_filled(c - egui::vec2(0.0, face * 0.22), face * 0.78, KNOB_FACE);
+    let w = (face * 0.14).max(1.0 * scale);
+    let tall = (face * 0.40).max(1.5 * scale);
+    let top = c.y - face + 1.0 * scale;
+    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(c.x - w / 2.0, top), egui::vec2(w, tall)), 1.0 * scale, KNOB_CHROME);
+}
+
+/// How light a cap is, 0 to 1, in the coefficients that match what the eye reads: the ink on it is
+/// chosen by this, so a cap that lights up keeps legible text.
+fn luminance(c: egui::Color32) -> f32 {
+    (0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())) / 255.0
+}
+
+/// A label's size, shrunk until the word fits its cap.
+///
+/// The hardware prints `DUPLICATE` and `NOTE REPEAT` whole in a smaller face; the fork shortened
+/// them to `Dupl` and let the rest run over the cap's edges. Estimating the advance instead of
+/// measuring keeps this free — the panel draws ninety labels a frame — and a bold uppercase face
+/// is close enough to a fixed 0.56 em that a 0.92 fill never clips.
+fn fitted(size: f32, text: &str, width: f32) -> f32 {
+    let advance = text.chars().count() as f32 * 0.56 * size;
+    if advance <= width * 0.92 { size } else { (size * width * 0.92 / advance).max(5.0) }
 }
 
 impl Host {
@@ -388,9 +433,15 @@ impl Host {
                         painter.rect_filled(r, 0.0, SCREEN_OFF);
                     }
                 },
-                // Pads carry no text in the fork: the cap and its light are the label.
+                // The pads' legends are the hardware's print, not the software's page: a number and
+                // what the pad does, small in the cap's top-left corner as NI sets them.
                 Kind::Pad => {
                     paint_cap(&painter, r, false, lit, scale);
+                    if !control.label.is_empty() {
+                        let font = egui::FontId::new(fitted(r.height() * 0.095, control.label, r.width()), label_family.clone());
+                        let at = egui::vec2(r.min.x + r.width() * 0.05, r.min.y + r.height() * 0.06).to_pos2();
+                        painter.text(at, egui::Align2::LEFT_TOP, control.label, font, INK);
+                    }
                 }
                 Kind::Button => {
                     let cap = mk3_layout::cap(control.id);
@@ -399,10 +450,20 @@ impl Host {
                         // the chrome, so there is nothing to paint (nor any label to ink).
                         continue;
                     }
+                    if cap == mk3_layout::Cap::Recessed {
+                        // The four directions are the ring, not four buttons on it: the hardware's
+                        // ring carries no cap and no printed arrow (Controller Editor's template
+                        // draws none either), so the glyph is engraved where the press lands and
+                        // nothing else is painted. A virtual surface still has to show that the
+                        // ring can be pushed four ways, which is what the glyph is for.
+                        let font = egui::FontId::new((r.height() * 0.82).max(6.0), label_family.clone());
+                        painter.text(r.center(), egui::Align2::CENTER_CENTER, control.label, font, RECESSED_GLYPH);
+                        continue;
+                    }
                     // A recess is a dark cap, not a raised silicon one — the same construction the
                     // Jam's four-way uses, so the two panels' arrows cannot drift apart: the same
                     // drop shadow, base and top highlight, with a dim glyph instead of silkscreen.
-                    paint_cap(&painter, r, cap == mk3_layout::Cap::Silicon, lit, scale);
+                    let base = paint_cap(&painter, r, cap == mk3_layout::Cap::Silicon, lit, scale);
                     if !control.label.is_empty() {
                         // Bold Roboto at the print's weight: the fork's 600-weight
                         // condensed face is not in the tree, and egui's default is thin.
@@ -412,22 +473,43 @@ impl Host {
                         let font = if control.label.chars().count() == 1 {
                             egui::FontId::new((r.height() * 0.78).max(6.0), label_family.clone())
                         } else {
-                            egui::FontId::new(15.5 * scale, label_family.clone())
+                            let size = fitted(15.5 * scale, &control.label.to_uppercase(), r.width());
+                            egui::FontId::new(size, label_family.clone())
                         };
-                        // White silkscreen on the dark caps, dark print on the porcelain ones.
+                        // The ink follows the cap it sits on, never the cap's kind: unlit rubber is
+                        // dark and takes white silkscreen, porcelain is light and takes dark print,
+                        // and a *lit* cap is either — `FOLLOW` lights porcelain-bright, where white
+                        // silkscreen disappears.
                         let ink = match cap {
                             mk3_layout::Cap::Recessed => RECESSED_GLYPH,
-                            mk3_layout::Cap::Silicon => INK_LIGHT,
-                            _ => INK,
+                            _ if luminance(base) > 0.55 => INK,
+                            _ => INK_LIGHT,
                         };
-                        painter.text(r.center(), egui::Align2::CENTER_CENTER, control.label.to_uppercase(), font, ink);
+                        // NI sets a cap's print at its top-left corner, inset a hair, not centred:
+                        // the reference panel shows CHANNEL over MIDI against the cap's left edge.
+                        let inset = egui::vec2(r.width() * 0.055, r.height() * 0.10);
+                        let corner = r.min + inset;
+                        if control.sub.is_empty() {
+                            painter.text(corner, egui::Align2::LEFT_TOP, control.label.to_uppercase(), font.clone(), ink);
+                        } else {
+                            // The second line is the shifted function, a step down in size and dimmer,
+                            // set under the first: two corners, so a short cap only tightens them.
+                            let small = egui::FontId::new(font.size * 0.62, label_family.clone());
+                            painter.text(corner, egui::Align2::LEFT_TOP, control.label.to_uppercase(), font.clone(), ink);
+                            painter.text(
+                                egui::pos2(corner.x, corner.y + font.size * 0.92),
+                                egui::Align2::LEFT_TOP,
+                                control.sub.to_uppercase(),
+                                small,
+                                ink.gamma_multiply(0.72),
+                            );
+                        }
                     }
                 }
-                Kind::Knob | Kind::Jog => {
-                    // No LED names a knob or the jog, so there is no travelled position
-                    // in the frame to draw: the encoder with its tick at twelve o'clock.
-                    paint_encoder(&painter, r, scale);
-                }
+                // No LED names a knob or the jog, so there is no travelled position in the frame to
+                // draw: the tick at twelve o'clock is all either shows.
+                Kind::Knob => paint_knob(&painter, r, scale),
+                Kind::Jog => paint_encoder(&painter, r, scale),
                 Kind::Strip => {
                     // The fork's placeholder bar: dark middle, lighter 3% rails, 1 px
                     // `#222` border, and the 26 `LED_TS_nn` segments lit over it.
