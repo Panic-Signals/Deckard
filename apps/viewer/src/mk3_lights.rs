@@ -72,12 +72,18 @@ fn decode(name: &str, byte: u8, now: Instant, id: &str) -> Option<[u8; 3]> {
         if shade & 2 == 0 {
             rgb = rgb.map(|c| (c as f32 * DIM_SCALE) as u8);
         }
-        // Pads and group buttons never blink: the scripts pass `flash` for a selection and
-        // for a sounding pad (`global.lua:516`, `:553`), but the hardware holds those
-        // steady, and a pad that strobes under a finger reads as broken. Everything else
-        // keeps the pulse its script asked for (sampling's waiting cue, page hints).
-        if shade & 1 != 0 && !steady_shade(id) && !flash_on(now) {
-            return None;
+        // Pads and group buttons never blink: the scripts pass `flash` for a selection and for a
+        // sounding pad, but the hardware holds those steady, and a pad that strobes under a finger
+        // reads as broken. Everything else keeps the pulse its script asked for.
+        if shade & 1 != 0 {
+            if steady_shade(id) {
+                // …and on a pad that bit is not a pulse at all: it is a *second, white* LED, so a
+                // hit pad reads brighter than a selected one. Without it a hit on an already-lit
+                // pad looks like nothing happened, which is the one state a player needs to see.
+                rgb = rgb.map(|c| (f32::from(c) + (255.0 - f32::from(c)) * PAD_HIT_WHITE) as u8);
+            } else if !flash_on(now) {
+                return None;
+            }
         }
         Some(rgb)
     } else {
@@ -119,6 +125,10 @@ pub fn level(leds: &Leds, id: &str, _now: Instant) -> Option<f32> {
         BACKLIGHT_LEVEL
     })
 }
+
+/// How much white the pad's hit bit mixes in: the extra LED the hardware lights under a struck
+/// pad, so a hit is visible even when the pad is already the selected colour.
+const PAD_HIT_WHITE: f32 = 0.55;
 
 /// [`leds::BACKLIGHT`] as a fraction of full: lit, and clearly not off.
 ///

@@ -196,3 +196,19 @@ fn the_three_button_levels_stay_three() {
     assert!(backlight.unwrap() >= 0.15, "a backlight is visible on screen, not a hair above off");
     assert!(on.unwrap() >= 0.95, "a full LED is full");
 }
+
+/// A pad's flash bit is a second, white LED — not a pulse. A hit pad is brighter than the same pad
+/// selected, which is the only way the player sees the hit at all; the pad must never blink.
+#[test]
+fn a_pads_hit_bit_is_white_light_and_never_a_blink() {
+    let now = Instant::now();
+    let (colour, shade) = (3u8, 2u8); // a palette colour at its bright shade
+    let selected = leds_with_pad((colour << 2) | shade);
+    let hit = leds_with_pad((colour << 2) | shade | 1);
+    let quiet = mk3_lights::color(&selected, "pad1", now).expect("a selected pad is lit");
+    let struck = mk3_lights::color(&hit, "pad1", now).expect("a hit pad is lit at every instant");
+    let total = |rgb: [u8; 3]| rgb.iter().map(|c| u16::from(*c)).sum::<u16>();
+    assert!(total(struck) > total(quiet), "the hit adds white on top of the colour: {struck:?} against {quiet:?}");
+    // And steady: the same answer either side of the flash cadence.
+    assert_eq!(mk3_lights::color(&hit, "pad1", now + Duration::from_millis(120)), Some(struck));
+}

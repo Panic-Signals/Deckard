@@ -66,7 +66,7 @@ const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 /// The jog: a chrome ring around a dark cap, its face lit from the top.
 /// The jog's housing: the dark ring the chrome sits in, and the ground the detent dots read on.
 const JOG_HOUSING: egui::Color32 = egui::Color32::from_rgb(0x17, 0x17, 0x16);
-const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0xa8, 0xa8, 0xa6);
+const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x48);
 const ENCODER_EDGE: egui::Color32 = egui::Color32::from_rgb(0x6a, 0x6a, 0x68);
 const ENCODER_MID: egui::Color32 = egui::Color32::from_rgb(0x20, 0x20, 0x1f);
 const ENCODER_TOP: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x17);
@@ -580,10 +580,12 @@ impl Host {
                 }
             }
         }
-        // The jog's four detent dots, over the housing that carries them: drawn after the controls,
-        // because the housing sits where they do.
-        for dot in jog_dots() {
-            painter.rect_filled(place(dot), 0.0, egui::Color32::from_rgb(0xdd, 0xdd, 0xdd));
+        // The jog's four dots, over the housing that carries them — and they are LEDs, not decoration:
+        // `LED_WHEEL_BUTTON_UP/DOWN/LEFT/RIGHT` light to say the ring can be pushed that way. Drawn
+        // after the controls, because the housing sits where they do.
+        for (dot, id) in jog_dots().into_iter().zip(["BUTTON_WHEEL_UP", "BUTTON_WHEEL_LEFT", "BUTTON_WHEEL_RIGHT", "BUTTON_WHEEL_DOWN"]) {
+            let ink = mk3_lights::color(leds, id, now).map_or(STRIP_DOT_OFF, |[r, g, b]| egui::Color32::from_rgb(r, g, b));
+            painter.circle_filled(place(dot).center(), place(dot).height().max(1.5 * scale) * 0.5, ink);
         }
     }
 }
