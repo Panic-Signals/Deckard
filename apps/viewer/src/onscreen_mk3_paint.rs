@@ -271,6 +271,17 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
     painter.rect_filled(hi, rounding, egui::Color32::from_white_alpha(if lit.is_some() { 76 } else { 24 }));
     base
 }
+/// Whether the keyboard's SHIFT should hold the controller's, on either panel.
+///
+/// Only while the pointer is over that panel: the app uses SHIFT for its own gestures all over the
+/// window (fine dragging, free-draw, snap), and forwarding it from anywhere would light the
+/// controller's SHIFT — and change every script's meaning — for gestures that have nothing to do
+/// with the controller. Only while the window has focus, too: a modifier that sticks because focus
+/// left mid-hold would hang every SHIFT+ press after it.
+pub(crate) fn key_shift(hovered: bool, focused: bool, shift: bool) -> bool {
+    hovered && focused && shift
+}
+
 /// One LED in a row: the strip's segments above the ribbon and the wheel's four detent dots.
 /// One function for both, so the two rows cannot drift apart in appearance, and the unlit
 /// state is the moulding a dot sits in rather than a hole. `led` is the RGB the frame lights
@@ -420,6 +431,12 @@ impl Host {
     /// frame yet, nothing is drawn.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if !self.open || self.last.is_none() {
+            // A panel that closes while the keyboard holds SHIFT must let it go, or every SHIFT+ press
+            // after reopening would read as held.
+            if self.key_shift {
+                self.key_shift = false;
+                self.panel.set_shift(false);
+            }
             return;
         }
         refresh_screens(self, ui.ctx());
@@ -474,6 +491,13 @@ impl Host {
                 }
                 Contact::None => {}
             }
+        }
+        // The keyboard's SHIFT is the controller's while the pointer is over this panel — the one way
+        // to reach SHIFT+knob, SHIFT+drag or SHIFT+strip with a mouse.
+        let shift = key_shift(resp.hovered(), ui.input(|i| i.focused), ui.input(|i| i.modifiers.shift));
+        if shift != self.key_shift {
+            self.key_shift = shift;
+            self.panel.set_shift(shift);
         }
         // A wheel tick over the surface is the jog's own event.
         if resp.hovered() {

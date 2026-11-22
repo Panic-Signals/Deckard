@@ -333,6 +333,11 @@ impl Host {
     /// [`Panel`](crate::onscreen_jam::Panel). Closed, or with no frame yet, nothing is drawn.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if !self.open || self.leds.is_none() {
+            // A panel that closes while the keyboard holds SHIFT must let it go.
+            if self.key_shift {
+                self.key_shift = false;
+                self.panel.set_shift(false);
+            }
             return;
         }
         let surface = surface_size();
@@ -343,6 +348,13 @@ impl Host {
         // addition to* the pointer the first touch drives, so while any touch is live the
         // pointer path below would double-report it — it stays out of the way until every
         // touch lifts.
+        // The keyboard's SHIFT is the controller's while the pointer is over this panel: SHIFT+strip
+        // is the fine drag, SHIFT+LEVEL is pan, and neither is reachable with a mouse otherwise.
+        let shift = crate::onscreen_mk3_paint::key_shift(resp.hovered(), ui.input(|i| i.focused), ui.input(|i| i.modifiers.shift));
+        if shift != self.key_shift {
+            self.key_shift = shift;
+            self.panel.set_shift(shift);
+        }
         let contacts: Vec<(egui::TouchId, egui::TouchPhase, egui::Pos2)> = ui.input(|i| {
             i.events
                 .iter()

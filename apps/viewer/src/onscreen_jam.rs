@@ -18,8 +18,10 @@
 //! the device cannot word one press two ways:
 //! - button and matrix cell: down emits the control's own `Button(name, true)` or
 //!   `Pad { column, row, down: true }`, and up emits the same with `false`;
-//! - encoder: down emits `Button("ENCODER", true)`, a drag past the dead zone emits
-//!   `Encoder(clicks)` (right and up turn clockwise), up emits `Button("ENCODER", false)`;
+//! - encoder: a drag past the dead zone emits `Encoder(clicks)` (right and up turn clockwise), and
+//!   the push is `Button("ENCODER", true)` then `false`) **on release**, only if the gesture never
+//!   turned: one disc, two gestures, and the press cannot be claimed on the way down without
+//!   swallowing every turn that follows it;
 //! - strip: down/move/up emit `Strip { strip, finger: 0, kind, pos }`, `strip` being the strip's
 //!   own `TouchID` (`strip_a` is 0) and `pos` the pointer's place across it as 0..1.
 //!
@@ -39,8 +41,10 @@ pub fn surface_size() -> egui::Vec2 {
     egui::vec2(jam_layout::WIDTH, jam_layout::HEIGHT)
 }
 
-/// Drag swallowed before the encoder starts turning: small jitters are not turns.
-const DEAD_ZONE_PX: f32 = 3.0;
+/// Drag swallowed before the encoder starts turning: small jitters are not turns, and a press is a
+/// press. The first click needs `DEAD_ZONE_PX + PIXELS_PER_CLICK` of travel, so a hand that wobbles a
+/// few pixels while clicking still clicks.
+const DEAD_ZONE_PX: f32 = 5.0;
 /// Pixels of drag past the dead zone for one encoder click.
 const PIXELS_PER_CLICK: f32 = 6.0;
 /// The most clicks one `Wheel` carries: the hardware reports a signed 4-bit count, `-8..=+7`,
@@ -80,6 +84,8 @@ enum Gesture {
         last: egui::Pos2,
         acc: f32,
         sent: i32,
+        /// Whether this gesture has turned at all — a turn and back is still a turn, not a press.
+        ever: bool,
     },
     Strip {
         strip: usize,
@@ -179,10 +185,8 @@ impl Panel {
                 }
             },
             Kind::Knob => match jam_layout::input(control) {
-                Some(input) => {
-                    self.out.push(press(input, true));
-                    Gesture::Encoder { last: p, acc: 0.0, sent: 0 }
-                }
+                // The press waits for the release: a wheel that turns has been turned, not pushed.
+                Some(_) => Gesture::Encoder { last: p, acc: 0.0, sent: 0, ever: false },
                 None => {
                     debug_assert!(false, "encoder control with no decoded press: {:?}", control.id);
                     Gesture::Idle
@@ -214,7 +218,7 @@ impl Panel {
         let (drags, out) = (&mut self.drags, &mut self.out);
         let Some(drag) = drags.iter_mut().find(|d| d.finger == finger) else { return };
         match &mut drag.state {
-            Gesture::Encoder { last, acc, sent } => {
+            Gesture::Encoder { last, acc, sent, ever } => {
                 // Right and up both turn clockwise; the remainder stays in the accumulator.
                 let drag = (p.x - last.x) - (p.y - last.y);
                 *acc += drag;
@@ -222,6 +226,7 @@ impl Panel {
                 let clicks = turn_clicks(*acc) - *sent;
                 if clicks != 0 {
                     *sent += clicks;
+                    *ever = true;
                     push_turn(out, clicks);
                 }
                 // The light's phase and speed come from the drag itself, per move: the wheel turns
@@ -240,6 +245,12 @@ impl Panel {
     /// `Touch(.., released)`), and the finger is forgotten. An unknown finger is silent.
     pub fn pointer_up(&mut self, finger: usize) {
         self.release_drag(finger);
+    }
+
+    /// Hold or release the controller's SHIFT from somewhere that is not its surface — the
+    /// keyboard's own SHIFT, while the pointer is over the panel. The same event a press sends.
+    pub fn set_shift(&mut self, down: bool) {
+        self.out.push(Event::Button("SHIFT", down));
     }
 
     /// A mouse-wheel tick over the panel: the encoder's own turn, in the hardware's own reports.
@@ -300,10 +311,22 @@ impl Panel {
     /// strips hold nothing else downstream.
     fn emit_release(&mut self, state: Gesture, control: Option<&'static Control>) {
         match state {
-            Gesture::Hold | Gesture::Encoder { .. } => {
+            Gesture::Hold => {
                 if let Some(control) = control
                     && let Some(input) = jam_layout::input(control)
                 {
+                    self.out.push(press(input, false));
+                }
+            }
+            // The encoder's push is decided here, on the way up, and only for a gesture that never
+            // turned: a wheel that turned has been turned, not clicked, and claiming the press on
+            // the way down would swallow every turn that starts with a few pixels of wobble.
+            Gesture::Encoder { ever, .. } => {
+                if !ever
+                    && let Some(control) = control
+                    && let Some(input) = jam_layout::input(control)
+                {
+                    self.out.push(press(input, true));
                     self.out.push(press(input, false));
                 }
             }
@@ -347,6 +370,9 @@ pub struct Host {
     /// Whether a pointer button is held on the surface this frame: the painter reads it to tell a
     /// press from a drag from a release (see [`crate::onscreen_jam_paint::contact_step`]).
     pub(crate) pointer_down: bool,
+    /// Whether the keyboard's SHIFT is currently standing in for the controller's: the state we last
+    /// sent, so only a change reaches the scripts.
+    pub(crate) key_shift: bool,
     /// The last report from the panel's own window, written by the viewport closure and taken by
     /// the app on the next frame: closing and geometry both persist.
     pub(crate) outcome: Option<ViewportOutcome>,
@@ -605,6 +631,22 @@ mod tests {
     fn every_drawn_control_presses_as_the_decoder_reports_it() {
         let mut checked = 0;
         for control in jam_layout::controls() {
+            if control.kind == Kind::Knob {
+                // The one control whose press is decided on release: a wheel that turned has been
+                // turned, not clicked, so the press and its release both land on the way up.
+                let mut panel = Panel::default();
+                panel.pointer_down(0, control.rect.center());
+                assert_eq!(panel.take(), Vec::new(), "{}: the press waits for the release", control.id);
+                panel.pointer_up(0);
+                assert_eq!(
+                    panel.take(),
+                    vec![Event::Button("ENCODER", true), Event::Button("ENCODER", false)],
+                    "{}: the click, both halves, on release",
+                    control.id
+                );
+                checked += 1;
+                continue;
+            }
             let (down, up) = (decoded(control.id, true), decoded(control.id, false));
             let mut panel = Panel::default();
             panel.pointer_down(0, control.rect.center());
@@ -635,8 +677,14 @@ mod tests {
         for control in jam_layout::controls().iter().filter(|c| c.kind != Kind::Strip) {
             let mut panel = Panel::default();
             panel.pointer_down(0, control.rect.center());
-            let events = panel.take();
-            let [event] = events.as_slice() else { panic!("{} queues one press: {events:?}", control.id) };
+            let mut events = panel.take();
+            if events.is_empty() {
+                // The encoder decides on release (a turn is not a press), so its click is collected
+                // there: the press first, then its release.
+                panel.pointer_up(0);
+                events = panel.take();
+            }
+            let event = events.first().unwrap_or_else(|| panic!("{} queues one press: {events:?}", control.id));
             let (named, down) = match *event {
                 Event::Button(name, down) => (Input::Button(name), down),
                 Event::Pad { column, row, down } => (Input::Pad { column, row }, down),
@@ -669,16 +717,27 @@ mod tests {
         let mut panel = Panel::default();
         let at = center("BUTTON_WHEEL");
         panel.pointer_down(0, at);
-        assert_eq!(panel.take(), vec![Event::Button("ENCODER", true)], "the encoder's push is a button of its own");
-        // 1 px is inside the dead zone; 9 px is past it, and up turns clockwise.
+        assert_eq!(panel.take(), Vec::new(), "the press waits for the release: this might still be a turn");
+        // 1 px is inside the dead zone; 11 px is past it, and up turns clockwise.
         panel.pointer_move(0, at + egui::vec2(0.0, -1.0));
         assert_eq!(panel.take(), Vec::new(), "1 px turns nothing");
-        panel.pointer_move(0, at + egui::vec2(0.0, -9.0));
+        panel.pointer_move(0, at + egui::vec2(0.0, -11.0));
         assert_eq!(panel.take(), vec![Event::Encoder(1)], "past the threshold: one clockwise click");
-        panel.pointer_move(0, at + egui::vec2(0.0, 9.0));
+        panel.pointer_move(0, at + egui::vec2(0.0, 11.0));
         assert_eq!(panel.take(), vec![Event::Encoder(-2)], "the return drag clicks back twice");
         panel.pointer_up(0);
-        assert_eq!(panel.take(), vec![Event::Button("ENCODER", false)], "the press is released");
+        assert_eq!(panel.take(), Vec::new(), "a gesture that turned is a turn, not a click");
+
+        // A press that never turns is a click — and it lands on the release, whole.
+        panel.pointer_down(0, at);
+        panel.pointer_move(0, at + egui::vec2(0.0, -2.0));
+        assert_eq!(panel.take(), Vec::new(), "2 px of wobble is not a turn");
+        panel.pointer_up(0);
+        assert_eq!(
+            panel.take(),
+            vec![Event::Button("ENCODER", true), Event::Button("ENCODER", false)],
+            "the click, both halves, on release"
+        );
     }
 
     #[test]
@@ -690,9 +749,10 @@ mod tests {
         panel.take();
         panel.pointer_move(0, center("BUTTON_WHEEL") + egui::vec2(0.0, -1000.0));
         let events = panel.take();
+        // 1000 px of drag past the dead zone is 165 clicks at six pixels each (`(1000 - 5) / 6`).
         let mut expected = vec![Event::Encoder(CLICKS_PER_REPORT_MAX); 23];
-        expected.push(Event::Encoder(5));
-        assert_eq!(events, expected, "23 full reports and the remainder: 166 clicks in all");
+        expected.push(Event::Encoder(4));
+        assert_eq!(events, expected, "23 full reports and the remainder: 165 clicks in all");
         for event in &events {
             let Event::Encoder(clicks) = event else { panic!("a turn is an Encoder") };
             assert!((-8..=7).contains(clicks), "every report is inside the device's own range: {clicks}");
@@ -702,6 +762,16 @@ mod tests {
         assert_eq!(panel.take(), vec![Event::Encoder(-8), Event::Encoder(-8), Event::Encoder(-4)]);
         panel.wheel(0);
         assert_eq!(panel.take(), Vec::new(), "zero clicks are silent");
+    }
+
+    /// SHIFT from the keyboard is the Jam's own SHIFT, as a press names it.
+    #[test]
+    fn the_panels_shift_is_its_own_button() {
+        let mut panel = Panel::default();
+        panel.set_shift(true);
+        assert_eq!(panel.take(), vec![Event::Button("SHIFT", true)]);
+        panel.set_shift(false);
+        assert_eq!(panel.take(), vec![Event::Button("SHIFT", false)]);
     }
 
     /// The wheel shows its turn the way an MK3 knob does — same state, same painter — so a drag on it
@@ -802,7 +872,13 @@ mod tests {
         let released: Vec<Event> = events.iter().filter(|e| matches!(e, Event::Button(..) | Event::Pad { .. })).cloned().collect();
         assert_eq!(
             released,
-            vec![Event::Button("PLAY", false), Event::Button("ENCODER", false), Event::Pad { column: 0, row: 0, down: false },],
+            vec![
+                Event::Button("PLAY", false),
+                // The encoder never turned, so letting go is its click: both halves.
+                Event::Button("ENCODER", true),
+                Event::Button("ENCODER", false),
+                Event::Pad { column: 0, row: 0, down: false },
+            ],
             "the buttons, in press order"
         );
         assert_touches(&events, &[(1, Touch::Up, 0.5), (5, Touch::Up, 0.5)]);

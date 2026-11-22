@@ -56,8 +56,10 @@ pub fn to_surface(rect: egui::Rect, portrait: bool) -> egui::Rect {
 }
 /// Velocity a pad press reports when the caller has no pressure: full enough to sound, inside 0..=1.
 const FIXED_VELOCITY: f64 = 0.8;
-/// Drag swallowed before a knob or jog starts turning: small jitters are not turns.
-const DEAD_ZONE_PX: f32 = 3.0;
+/// Drag swallowed before a knob or jog starts turning: small jitters are not turns, and a click is a
+/// click. A wheel's press is decided on release (see `emit_release`), so this is also the width of the
+/// band where a hand that wobbles while clicking still clicks.
+const DEAD_ZONE_PX: f32 = 5.0;
 /// Pixels of drag past the dead zone for one knob step or jog click.
 const PIXELS_PER_STEP: f32 = 6.0;
 /// A fraction of a turn one knob step reports: a 300 px drag is one full turn, the same order as
@@ -132,7 +134,7 @@ enum DragState {
     Pad { pad: usize, rect: egui::Rect, last: f64 },
     Button,
     Knob { index: usize, last: egui::Pos2, acc: f32, sent: i32 },
-    Jog { last: egui::Pos2, acc: f32, sent: i32 },
+    Jog { last: egui::Pos2, acc: f32, sent: i32, ever: bool },
     Strip { slot: usize, rect: egui::Rect, pos: f64 },
     Idle,
 }
@@ -256,7 +258,7 @@ impl Panel {
                     }
                 }
             }
-            Kind::Jog => DragState::Jog { last: p, acc: 0.0, sent: 0 },
+            Kind::Jog => DragState::Jog { last: p, acc: 0.0, sent: 0, ever: false },
             Kind::Strip => {
                 let slot = self.strip_slot().unwrap_or(0);
                 let pos = strip_pos(control.rect, p);
@@ -298,13 +300,14 @@ impl Panel {
                     *slot = moved(*slot, drag, *sent != 0, std::time::Instant::now());
                 }
             }
-            DragState::Jog { last, acc, sent } => {
+            DragState::Jog { last, acc, sent, ever } => {
                 let drag = (p.x - last.x) - (p.y - last.y);
                 *acc += drag;
                 *last = p;
                 let steps = turn_steps(*acc) - *sent;
                 if steps != 0 {
                     *sent += steps;
+                    *ever = true;
                     out.push(Event::Wheel(steps));
                 }
                 // The wheel shows its turn the way the knobs do, from the same state and the same
@@ -355,15 +358,22 @@ impl Panel {
             DragState::Strip { slot, pos, .. } => self.out.push(Event::Touch(slot, 2, pos)),
             // The wheel is also a button: a touch that never turned anything is a press. Deciding it
             // on release is the only way both gestures can live on one disc — a press cannot be
-            // claimed on the way down without stealing every drag that follows it.
-            DragState::Jog { sent, .. } => {
-                if sent == 0 {
+            // claimed on the way down without stealing every drag that follows it — and `ever` (not
+            // the net `sent`) is what "never turned" means, so a turn and back is still a turn.
+            DragState::Jog { ever, .. } => {
+                if !ever {
                     self.out.push(Event::Button("BUTTON_WHEEL", true));
                     self.out.push(Event::Button("BUTTON_WHEEL", false));
                 }
             }
             DragState::Knob { .. } | DragState::Idle => {}
         }
+    }
+
+    /// Hold or release the controller's SHIFT from somewhere that is not its surface — the
+    /// keyboard's own SHIFT, while the pointer is over the panel. The same event a press sends.
+    pub fn set_shift(&mut self, down: bool) {
+        self.out.push(Event::Button("BUTTON_SHIFT", down));
     }
 
     /// A mouse-wheel tick over the panel: steps clockwise, the jog's own event.
@@ -464,6 +474,9 @@ pub struct Host {
     /// Whether a pointer button is held on the surface this frame: the painter reads it
     /// to tell a press from a drag from a release (see [`contact_step`]).
     pub(crate) pointer_down: bool,
+    /// Whether the keyboard's SHIFT is currently standing in for the controller's: the state we last
+    /// sent, so only a change reaches the scripts.
+    pub(crate) key_shift: bool,
     /// The last report from the panel's own window, written by the viewport closure
     /// and taken by the app on the next frame: closing and geometry both persist.
     outcome: Option<ViewportOutcome>,

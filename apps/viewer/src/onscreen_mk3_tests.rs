@@ -35,18 +35,19 @@ fn a_knob_drag_emits_turns_and_a_dead_zone() {
     // 1 px is inside the dead zone: still nothing.
     panel.pointer_move(0, center("knob1") + egui::vec2(0.0, -1.0));
     assert_eq!(panel.take(), Vec::new(), "1 px moves nothing");
-    // 6 px past the dead zone's 3 still earns no step: the first step lands at 3 + 6 = 9 px.
-    panel.pointer_move(0, center("knob1") + egui::vec2(0.0, -6.0));
-    assert_eq!(panel.take(), Vec::new(), "6 px is still no step");
-    // Past the threshold: one step, and up reads clockwise (positive).
+    // 9 px past the dead zone's 5 still earns no step: the first step lands at 5 + 6 = 11 px, so a
+    // hand that wobbles while clicking is still clicking.
     panel.pointer_move(0, center("knob1") + egui::vec2(0.0, -9.0));
+    assert_eq!(panel.take(), Vec::new(), "9 px is still no step");
+    // Past the threshold: one step, and up reads clockwise (positive).
+    panel.pointer_move(0, center("knob1") + egui::vec2(0.0, -12.0));
     let events = panel.take();
     assert_eq!(events.len(), 1, "one step past the dead zone is one turn event");
     let Event::Knob(index, inc) = events[0] else { panic!("a knob drag is a Knob, got {:?}", events[0]) };
     assert_eq!(index, 0, "knob 1 is index 0");
     assert!(inc > 0.0, "an up drag turns clockwise (inc {inc})");
     // Back down past the threshold turns the other way.
-    panel.pointer_move(0, center("knob1") + egui::vec2(0.0, 10.0));
+    panel.pointer_move(0, center("knob1") + egui::vec2(0.0, 13.0));
     let events = panel.take();
     assert_eq!(events.len(), 1, "the return drag is one turn event");
     let Event::Knob(index, inc) = events[0] else { panic!("a knob drag is a Knob, got {:?}", events[0]) };
@@ -155,11 +156,11 @@ fn wheel_ticks_and_jog_drags_turn() {
     assert_eq!(mk3_layout::at(at_jog).map(|c| c.id), Some("jog"), "the probe point lands on the jog, not on the ring drawn over it");
     panel.pointer_down(0, at_jog, None);
     assert_eq!(panel.take(), Vec::new(), "touching the jog turns nothing");
-    panel.pointer_move(0, at_jog + egui::vec2(0.0, -6.0));
-    assert_eq!(panel.take(), Vec::new(), "6 px is still no click");
     panel.pointer_move(0, at_jog + egui::vec2(0.0, -9.0));
+    assert_eq!(panel.take(), Vec::new(), "9 px is still no click");
+    panel.pointer_move(0, at_jog + egui::vec2(0.0, -12.0));
     assert_eq!(panel.take(), vec![Event::Wheel(1)], "past the threshold: one clockwise click");
-    panel.pointer_move(0, at_jog + egui::vec2(0.0, 9.0));
+    panel.pointer_move(0, at_jog + egui::vec2(0.0, 12.0));
     assert_eq!(panel.take(), vec![Event::Wheel(-2)], "the return drag clicks back twice");
 }
 
@@ -491,4 +492,26 @@ fn each_direction_is_its_own_led_dot() {
         let jog = center("jog");
         assert!((dot - jog).length() > 40.0, "{side} sits out on the ring, not in the middle");
     }
+}
+
+/// The keyboard's SHIFT is the controller's only while the pointer is over that panel, and never
+/// past a lost window: the app uses SHIFT for its own gestures everywhere else, and a modifier that
+/// sticks would change the meaning of every press after it.
+#[test]
+fn the_keyboards_shift_is_the_panels_only_over_it() {
+    use crate::onscreen_mk3_paint::key_shift;
+    assert!(key_shift(true, true, true), "hovered, focused, held: the panel holds SHIFT");
+    assert!(!key_shift(false, true, true), "the pointer elsewhere: the app's own shift, not the panel's");
+    assert!(!key_shift(true, false, true), "an unfocused window cannot hold a modifier");
+    assert!(!key_shift(true, true, false), "released");
+}
+
+/// And holding it is the same event a press sends, so nothing downstream can tell the difference.
+#[test]
+fn the_panels_shift_is_its_own_button() {
+    let mut panel = Panel::default();
+    panel.set_shift(true);
+    assert_eq!(panel.take(), vec![Event::Button("BUTTON_SHIFT", true)]);
+    panel.set_shift(false);
+    assert_eq!(panel.take(), vec![Event::Button("BUTTON_SHIFT", false)]);
 }
