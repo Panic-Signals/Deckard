@@ -413,3 +413,18 @@ fn the_four_way_sits_on_the_column_axis() {
     assert!(up.max.x < right.min.x, "and between the column and the right key");
     assert!(up.max.y < left.min.y && left.max.y < down.min.y, "a gap above and below the side keys");
 }
+
+/// The pad's lowest point is the matrix's lowest row. What hangs lowest is not the down key but the
+/// plate standing 2.5 of the drawing's units proud of it, so that is what is measured. The pad used to
+/// end 10 px under the matrix, which reads as a control standing in a column of its own rather than as
+/// one facing the grid beside it.
+#[test]
+fn the_four_way_ends_where_the_matrix_ends() {
+    let cell = |id: &str| jam_layout::control(id).unwrap_or_else(|| panic!("{id} is in the table")).rect;
+    let (up, down, left, right) = (cell("BUTTON_DPAD_UP"), cell("BUTTON_DPAD_DOWN"), cell("BUTTON_DPAD_LEFT"), cell("BUTTON_DPAD_RIGHT"));
+    let (centre, _, unit) = crate::onscreen_jam_paint::dpad_frame(up, down, left, right);
+    let rim = centre.y + 126.5 * unit;
+    let last_row = cell("BUTTON_A8").union(cell("BUTTON_H8"));
+    assert!((rim - last_row.max.y).abs() < 1.0, "the pad's rim meets the matrix's last row: {rim} against {}", last_row.max.y);
+    assert!(rim > down.max.y, "and the rim hangs below the down key, which is what makes it the lowest point");
+}

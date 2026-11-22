@@ -253,12 +253,26 @@ pub(crate) fn dpad_frame(up: egui::Rect, down: egui::Rect, left: egui::Rect, rig
     (centre, corners, up.width() / 90.0)
 }
 
-fn paint_dpad_plate(painter: &egui::Painter, centre: egui::Pos2, unit: f32) {
-    // The drawing's bars: 87 units wide and 245 long of the pad's 248, corners 2.5.
-    let (thick, long) = (87.0 * unit, 245.0 * unit);
-    let radius = 2.5 * unit;
-    painter.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(thick, long)), radius, DPAD_PLATE);
-    painter.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(long, thick)), radius, DPAD_PLATE);
+/// The plate's two bars: a plus lying under the four keys, and standing `0.0278` of a key — the
+/// drawing's half stroke — proud of them on every edge. That margin is the whole point of the plate: it
+/// is the pad's black rim, so nothing on a key draws an outline. The drawing's bars are 87 by 245 with a
+/// 4-unit stroke laid *outside*, which paints 92 by 250; taking the rim from the keys' own edges instead
+/// keeps it even on both axes, where a square plate on a pad a hair off square is not.
+///
+/// The rounded corners are the drawing's 2.5 plus the stroke it carries outside: 6.5.
+pub(crate) fn dpad_plate(up: egui::Rect, down: egui::Rect, left: egui::Rect, right: egui::Rect, unit: f32) -> [egui::Rect; 2] {
+    let pad = up.union(down).union(left).union(right);
+    let margin = 2.5 * unit;
+    [
+        egui::Rect::from_min_max(egui::pos2(up.min.x - margin, pad.min.y - margin), egui::pos2(up.max.x + margin, pad.max.y + margin)),
+        egui::Rect::from_min_max(egui::pos2(pad.min.x - margin, left.min.y - margin), egui::pos2(pad.max.x + margin, left.max.y + margin)),
+    ]
+}
+
+fn paint_dpad_plate(painter: &egui::Painter, up: egui::Rect, down: egui::Rect, left: egui::Rect, right: egui::Rect, unit: f32) {
+    for bar in dpad_plate(up, down, left, right, unit) {
+        painter.rect_filled(bar, 6.5 * unit, DPAD_PLATE);
+    }
 }
 
 /// The X the noses meet along: two black lines of 4 units, corner to corner of the square they make,
@@ -311,9 +325,15 @@ fn paint_dpad_key(painter: &egui::Painter, r: egui::Rect, pad: egui::Pos2, away:
     let radius = 0.2209 * thickness;
     match light {
         Some(light) => {
+            // The pill is a white diffuser, not a tinted one: mixed from its own grey, a palette colour
+            // at this size reads as an off pill rather than a lit one — the grey is already brighter
+            // than most of the palette. So the light goes through white, and the bleed is wider than
+            // the pill's own edge, as a cap's bleed is wider than a cap.
             let led = egui::Color32::from_rgb(light.rgb[0], light.rgb[1], light.rgb[2]);
-            painter.rect_filled(bar.expand(1.5 * scale), radius, led.gamma_multiply(0.35 * light.drive));
-            painter.rect_filled(bar, radius, mix(DPAD_BAR_OFF, led, light.drive));
+            let through_white = mix(egui::Color32::WHITE, led, 0.5);
+            painter.rect_filled(bar.expand(3.0 * scale), radius, led.gamma_multiply(0.55 * light.drive));
+            painter.rect_filled(bar.expand(0.7 * scale), radius, led.gamma_multiply(0.9 * light.drive));
+            painter.rect_filled(bar, radius, mix(DPAD_BAR_OFF, through_white, light.drive));
         }
         None => {
             painter.rect_filled(bar, radius, DPAD_BAR_OFF);
@@ -540,13 +560,11 @@ impl Host {
         // The four-way pad's centre, which each key's nose points at; the four corners those noses
         // make, which is where the seams run; and the drawing's unit, since the plate and the seams
         // are measured in it and the keys are not.
-        let (pad_centre, pad_seams, pad_unit) = dpad_frame(
-            place(jam_layout::control("BUTTON_DPAD_UP").expect("the pad").rect),
-            place(jam_layout::control("BUTTON_DPAD_DOWN").expect("the pad").rect),
-            place(jam_layout::control("BUTTON_DPAD_LEFT").expect("the pad").rect),
-            place(jam_layout::control("BUTTON_DPAD_RIGHT").expect("the pad").rect),
-        );
-        paint_dpad_plate(&painter, pad_centre, pad_unit);
+        let pad_keys = |id: &str| place(jam_layout::control(id).expect("the pad").rect);
+        let (pad_up, pad_down, pad_left, pad_right) =
+            (pad_keys("BUTTON_DPAD_UP"), pad_keys("BUTTON_DPAD_DOWN"), pad_keys("BUTTON_DPAD_LEFT"), pad_keys("BUTTON_DPAD_RIGHT"));
+        let (pad_centre, pad_seams, pad_unit) = dpad_frame(pad_up, pad_down, pad_left, pad_right);
+        paint_dpad_plate(&painter, pad_up, pad_down, pad_left, pad_right, pad_unit);
         let Some(frame) = self.leds.as_ref() else { return };
         // The two level meters, over the column's pair of buttons: a segment per LED, lit from the
         // bottom as the hardware fills them.

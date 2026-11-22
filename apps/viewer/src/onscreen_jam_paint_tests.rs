@@ -357,6 +357,29 @@ fn the_pad_s_seams_run_between_the_keys_and_not_across_them() {
     }
 }
 
+/// The plate stands proud of the keys: 253 of the drawing's units against the 248 the four keys fill.
+/// Drawn at its bars' *fill* size instead, the plus is 87 units wide and 245 long — narrower than a
+/// key's 90 — so it hides behind them entirely and the pad loses its black rim. That is how it went
+/// missing once, so the margin is asserted on all four sides rather than assumed.
+#[test]
+fn the_pad_s_plate_stands_proud_of_the_keys() {
+    let cell = |id: &str| jam_layout::control(id).unwrap_or_else(|| panic!("{id} is in the table")).rect;
+    let (up, down, left, right) = (cell("BUTTON_DPAD_UP"), cell("BUTTON_DPAD_DOWN"), cell("BUTTON_DPAD_LEFT"), cell("BUTTON_DPAD_RIGHT"));
+    let (_, _, unit) = crate::onscreen_jam_paint::dpad_frame(up, down, left, right);
+    let pad = up.union(down).union(left).union(right);
+    let plate = crate::onscreen_jam_paint::dpad_plate(up, down, left, right, unit);
+    let bounds = plate.iter().fold(plate[0], |a, b| a.union(*b));
+    for (side, by) in [
+        ("left", pad.min.x - bounds.min.x),
+        ("right", bounds.max.x - pad.max.x),
+        ("top", pad.min.y - bounds.min.y),
+        ("bottom", bounds.max.y - pad.max.y),
+    ] {
+        assert!(by > 0.3, "the plate stands proud on the {side} edge: {by} px");
+        assert!((by - 2.5 * unit).abs() < 0.05, "by the drawing's half stroke, on the {side} edge: {by} against {}", 2.5 * unit);
+    }
+}
+
 /// The SHIFT print is the hardware's, in the hardware's place: a small line *above* the cap, on the
 /// buttons whose glass carries one. The middle of the matrix, the strip modes and the pages whose
 /// second function is contextual have none, and a line invented there would lie on most of the

@@ -183,10 +183,10 @@ static TABLE: [Control; 124] = [
     // (Up and down stand taller than they are wide; left and right lie wider than they are tall. All
     // four are squares on a stage whose x and y percentages are not the same length, so the numbers
     // differ even where the shape does not.)
-    Control { id: "BUTTON_DPAD_UP", kind: Kind::Button, label: "", rect: pct(4.885, 38.600, 3.898, 3.717) },
-    Control { id: "BUTTON_DPAD_LEFT", kind: Kind::Button, label: "", rect: pct(1.464, 42.380, 3.364, 4.307) },
-    Control { id: "BUTTON_DPAD_RIGHT", kind: Kind::Button, label: "", rect: pct(8.840, 42.380, 3.364, 4.307) },
-    Control { id: "BUTTON_DPAD_DOWN", kind: Kind::Button, label: "", rect: pct(4.885, 46.750, 3.898, 3.717) },
+    Control { id: "BUTTON_DPAD_UP", kind: Kind::Button, label: "", rect: pct(4.885, 36.950, 3.898, 3.717) },
+    Control { id: "BUTTON_DPAD_LEFT", kind: Kind::Button, label: "", rect: pct(1.464, 40.730, 3.364, 4.307) },
+    Control { id: "BUTTON_DPAD_RIGHT", kind: Kind::Button, label: "", rect: pct(8.840, 40.730, 3.364, 4.307) },
+    Control { id: "BUTTON_DPAD_DOWN", kind: Kind::Button, label: "", rect: pct(4.885, 45.100, 3.898, 3.717) },
     // The scene row, 1 to 8 left to right across the centre column.
     Control { id: "BUTTON_SCENE_1", kind: Kind::Button, label: "1", rect: pct(15.063, 3.421, 7.514, 3.22) },
     Control { id: "BUTTON_SCENE_2", kind: Kind::Button, label: "2", rect: pct(24.118, 3.421, 7.514, 3.22) },
