@@ -37,13 +37,11 @@ const HOUSING_LIP_ALPHA: u8 = 12;
 /// The housing's corner radius, in surface units.
 const HOUSING_RADIUS: f32 = 3.0;
 
-/// An unlit silicon cap: the dark end of the moulding's own ramp.
+/// An unlit silicon cap: the dark end of the moulding's own ramp, and the colour a lit one is mixed
+/// *from* — an LED adds light to the cap it sits behind, it does not replace it.
 const SILICON_BASE: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x77, 0x72);
-/// The end a lit silicon cap shines through: the same moulding, lit from behind.
-const SILICON_LIT: egui::Color32 = egui::Color32::from_rgb(0xf6, 0xf4, 0xf2);
-/// The rim of an inverted cap, and the end it lights to.
+/// The rim of an inverted cap, which is likewise what it is lit from.
 const INVERTED_BASE: egui::Color32 = egui::Color32::from_rgb(0x7e, 0x7a, 0x76);
-const INVERTED_LIT: egui::Color32 = egui::Color32::from_rgb(0xcc, 0xc8, 0xc4);
 /// An inverted cap's cut-out face, and the ink that reads as the cut-out.
 const FACE_BASE: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const FACE_INK: egui::Color32 = egui::Color32::from_rgb(0xe8, 0xe8, 0xe8);
@@ -52,8 +50,6 @@ const RECESSED_BASE: egui::Color32 = egui::Color32::from_rgb(0x23, 0x23, 0x23);
 const RECESSED_GLYPH: egui::Color32 = egui::Color32::from_rgb(0x55, 0x55, 0x55);
 /// An unlit dark translucent cap: the scene row, the matrix, the group bank.
 const RGB_BASE: egui::Color32 = egui::Color32::from_rgb(0x38, 0x37, 0x36);
-/// The end a lit dark cap mixes its LED into: dark enough to keep the hue saturated.
-const RGB_LIT: egui::Color32 = egui::Color32::from_rgb(0x28, 0x26, 0x24);
 /// The small print in the gaps between the caps: what SHIFT + a button does. It is printed on the
 /// *panel*, not on the cap, so it is light grey whatever the button's face is — taking the cap's own
 /// ink put dark print on a dark panel, which is why most of the SHIFT layer was invisible.
@@ -107,7 +103,7 @@ const LABEL_FLOOR: f32 = 0.55;
 /// What a cap is moulded in, which the geometry table does not say: the table places controls
 /// and shapes them, the painter finishes them. One variant per finish the panel actually has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Face {
+pub(crate) enum Face {
     /// The default warm silicon cap.
     Steel,
     /// A black cut-out face in a silicon rim: the side-column and bottom-row buttons.
@@ -140,18 +136,33 @@ pub(crate) fn light(leds: &Leds, id: &str) -> Option<([u8; 3], f32)> {
     crate::jam_lights::control(leds, id).map(|light| (light.rgb, light.drive))
 }
 
-/// The colour a lit control's cap is mixed to. The light itself is what [`crate::jam_lights`]
-/// resolved; the end it mixes into is this moulding's own, so a lit cap keeps its material.
-fn lit_cap(face: Face, cap: Cap, light: Option<Light>) -> egui::Color32 {
+/// The colour a lit control's cap is mixed to: its own unlit moulding, plus the LED's light by as much
+/// as the LED drives.
+///
+/// Two mistakes live behind that sentence, and both showed on the panel. Mixing toward the LED's *own
+/// byte* is wrong when the byte is a grey — the white single is `0xdd`, darker than any cap, so a
+/// bright light came out darker than a dim one. And mixing from a separate *lit* end is wrong when
+/// that end is brighter than the byte — a dim light then came out brighter than a bright one, which is
+/// what "resting looks lit and selected looks restful" was. So: the byte is a hue at full brightness
+/// ([`hue_at_full`]), the drive is how much of it lands, and the cap is the base it lands on.
+pub(crate) fn lit_cap(face: Face, cap: Cap, light: Option<Light>) -> egui::Color32 {
     let Some(light) = light else { return unlit_cap(face, cap) };
     let led = egui::Color32::from_rgb(light.rgb[0], light.rgb[1], light.rgb[2]);
-    let base = match (cap, face) {
-        (Cap::Rgb, _) => RGB_LIT,
-        (Cap::Silicon, Face::Inverted) => INVERTED_LIT,
-        (Cap::Silicon, Face::Recessed) => RECESSED_BASE,
-        (Cap::Silicon, Face::Steel) => SILICON_LIT,
-    };
-    mix(base, led, light.drive)
+    mix(unlit_cap(face, cap), hue_at_full(led), light.drive)
+}
+
+/// The LED's colour with its brightest channel full: the byte names a hue, the drive is the
+/// brightness, and a byte whose brightest channel is 221 is not a dimmer white — it is a white seen at
+/// a drive the byte does not carry. Scaling it up is what keeps brightness ordered by drive and
+/// nothing else, so two lights of the same hue differ only by how hard they drive.
+pub(crate) fn hue_at_full(led: egui::Color32) -> egui::Color32 {
+    let top = led.r().max(led.g()).max(led.b());
+    if top == 0 {
+        return led;
+    }
+    let k = 255.0 / f32::from(top);
+    let up = |c: u8| (f32::from(c) * k).round().clamp(0.0, 255.0) as u8;
+    egui::Color32::from_rgb(up(led.r()), up(led.g()), up(led.b()))
 }
 
 /// The colour an unlit control's cap is moulded in.
@@ -395,7 +406,7 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, cap: Cap, face: Face, light
     if let Some(light) = light {
         // The light behind the cap, as the LEDs on the glass bleed through the moulding.
         let led = egui::Color32::from_rgb(light.rgb[0], light.rgb[1], light.rgb[2]);
-        painter.rect_filled(r.expand(2.0 * scale), radius + 2.0 * scale, led.gamma_multiply(0.45 * light.drive));
+        painter.rect_filled(r.expand(2.0 * scale), radius + 2.0 * scale, hue_at_full(led).gamma_multiply(0.45 * light.drive));
     }
     painter.rect_filled(r, radius, lit_cap(face, cap, light));
     // The highlight: light from above, the cap's top edge catching it. A pixel's worth, as the

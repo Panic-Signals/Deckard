@@ -424,3 +424,36 @@ fn the_step_block_is_numbered_as_the_glass_numbers_it() {
     let numbered = jam_layout::controls().iter().filter(|c| c.kind == Kind::Pad && !c.label.is_empty()).count();
     assert_eq!(numbered, 16, "sixteen cells are numbered");
 }
+
+/// Brightness is ordered by drive and nothing else. Two ways of getting that wrong were both on the
+/// panel: the white single's own byte is `0xdd`, darker than the cap it lights, so mixing toward it
+/// made a *bright* white flex darker than a dim one; and mixing from a separate lit end that is
+/// brighter than the byte made a *dim* light brighter than a bright one — the "resting looks lit,
+/// selected looks restful" round. So: off < dim < bright, and a full white light is white.
+#[test]
+fn a_lit_cap_gets_brighter_with_the_light_and_never_darker() {
+    use crate::onscreen_jam_paint::{Face, lit_cap};
+    let luma = |c: egui::Color32| 0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b());
+    let white = |drive: f32| Some(crate::jam_lights::Light { rgb: [0xdd, 0xdd, 0xdd], drive });
+    let cap = jam_layout::cap("BUTTON_SONG");
+    let (off, dim, full) = (
+        luma(lit_cap(Face::Steel, cap, None)),
+        luma(lit_cap(Face::Steel, cap, white(crate::jam_lights::DIM_DRIVE))),
+        luma(lit_cap(Face::Steel, cap, white(1.0))),
+    );
+    assert!(off < dim, "a dim light adds light to the cap: {off} then {dim}");
+    assert!(dim < full, "and a bright one adds more: {dim} then {full}");
+    assert!(full > 240.0, "a full white light is white, not the LED byte's own grey: {full}");
+}
+
+/// The LED's byte names a hue; its brightness is the drive. Scaling the byte so its brightest channel
+/// is full is what keeps those two apart — a saturated red stays red, and a grey stays grey.
+#[test]
+fn an_led_byte_is_a_hue_at_full_brightness() {
+    use crate::onscreen_jam_paint::hue_at_full;
+    let white = hue_at_full(egui::Color32::from_rgb(0xdd, 0xdd, 0xdd));
+    assert_eq!((white.r(), white.g(), white.b()), (255, 255, 255), "a dim white is a white");
+    let red = hue_at_full(egui::Color32::from_rgb(0x60, 0x10, 0x10));
+    assert_eq!(red.r(), 255, "and a dark red is a red");
+    assert!(red.g() < 0x40 && red.b() < 0x40, "with its hue intact: {red:?}");
+}

@@ -246,3 +246,20 @@ fn the_vu_meters_read_from_the_banks_tail() {
     assert!(right[0].is_some() && right[1..].iter().all(|l| l.is_none()), "column 1's top LED alone");
     assert!(jam_lights::meter(&leds, 2).is_none(), "there are two meters");
 }
+
+/// A meter's byte is a *level*, never a palette index. The distinction has one visible consequence: the
+/// palette's slot 1 is red, so a low byte read as a colour paints a red pip on a silent meter. Small
+/// bytes are what the two top segments of a barely-touched meter carry, which is exactly where a
+/// mis-decode shows first.
+#[test]
+fn a_meter_byte_is_a_level_and_never_a_colour() {
+    let mut leds = Leds::default();
+    // Every byte a level byte can be, including the small ones a nearly silent meter carries.
+    for byte in [1u8, 2, 3, 5, 7, 0x20, leds::BRIGHT] {
+        let offset = 1 + deckard_jam::map::METER_LEDS;
+        leds.buttons[offset] = byte;
+        let light = jam_lights::meter(&leds, 0).expect("column 0")[7].expect("the bottom LED is lit");
+        assert_eq!(light.rgb, crate::jam_lights::SINGLE, "byte {byte} is the white single, not a palette slot");
+        assert!(light.drive > 0.0 && light.drive <= 1.0, "and it drives: {byte} -> {}", light.drive);
+    }
+}

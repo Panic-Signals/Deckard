@@ -151,3 +151,29 @@ fn jam_panel_wheel_turn() {
     std::thread::sleep(std::time::Duration::from_millis(90));
     shot("jam-wheel-turn.png", host, Some(wheel_crop()));
 }
+
+/// One white cap at three levels — off, dim, bright — side by side, as three pictures of the same
+/// button. Brightness has to be ordered by the level and nothing else: this is the picture that caught
+/// a dim light reading brighter than a bright one, because the white single's own byte is darker than
+/// the cap it lights.
+#[test]
+#[ignore = "writes pictures"]
+fn jam_panel_cap_levels() {
+    for (name, byte) in [
+        ("song-off.png", deckard_jam::deckard::leds::OFF),
+        ("song-dim.png", deckard_jam::deckard::leds::DIM),
+        ("song-bright.png", deckard_jam::deckard::leds::BRIGHT),
+    ] {
+        let mut leds = Leds::default();
+        leds.set("song", byte);
+        let r = jam_layout::control("BUTTON_SONG").expect("song").rect;
+        let scale = scale();
+        let crop = (
+            ((r.min.x - 6.0) * scale) as u32,
+            ((r.min.y - 12.0) * scale) as u32,
+            ((r.width() + 12.0) * scale) as u32,
+            ((r.height() + 18.0) * scale) as u32,
+        );
+        shot(name, host_with(&leds), Some(crop));
+    }
+}
