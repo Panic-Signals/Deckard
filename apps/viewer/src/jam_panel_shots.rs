@@ -88,6 +88,36 @@ fn wheel_crop() -> (u32, u32, u32, u32) {
     )
 }
 
+/// The four-way pad with two keys lit: the bar is the arrow, and it lights.
+#[test]
+#[ignore = "writes pictures"]
+fn jam_panel_dpad() {
+    let mut leds = Leds::default();
+    for (name, byte) in [("dpad_up", deckard_jam::deckard::leds::BRIGHT), ("dpad_left", deckard_jam::deckard::leds::BRIGHT / 2)] {
+        leds.set(name, byte);
+    }
+    let pad = jam_layout::control("BUTTON_DPAD_UP").expect("the pad").rect;
+    let scale = scale();
+    let crop = (
+        ((pad.min.x - 20.0) * scale) as u32,
+        ((pad.min.y - 20.0) * scale) as u32,
+        ((pad.width() * 3.6 + 40.0) * scale) as u32,
+        ((pad.height() * 2.4 + 40.0) * scale) as u32,
+    );
+    shot("jam-dpad.png", host_with(&leds), Some(crop));
+}
+
+/// The two VU meters at different levels: the left three quarters up, the right empty.
+#[test]
+#[ignore = "writes pictures"]
+fn jam_panel_meters() {
+    let mut leds = Leds::default();
+    for led in 1..=6 {
+        leds.buttons[1 + deckard_jam::map::METER_LEDS + (led - 1)] = deckard_jam::deckard::leds::BRIGHT;
+    }
+    shot("jam-meters.png", host_with(&leds), None);
+}
+
 /// The transport row lit: the colours and the contrast a session shows.
 #[test]
 #[ignore = "writes pictures"]

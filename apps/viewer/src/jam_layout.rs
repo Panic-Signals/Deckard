@@ -177,10 +177,16 @@ static TABLE: [Control; 124] = [
     // axis so the group reads as that column's next control rather than as a shape beside it.
     // (The print's frame is hand-measured and its four cells are 0.48 short of centred, with two
     // different gaps; a test pins the track to the column, so this cannot drift again.)
-    Control { id: "BUTTON_DPAD_UP", kind: Kind::Button, label: "▲", rect: pct(5.289, 39.04, 3.09, 3.475) },
-    Control { id: "BUTTON_DPAD_LEFT", kind: Kind::Button, label: "◀", rect: pct(2.069, 42.645, 3.09, 3.475) },
-    Control { id: "BUTTON_DPAD_RIGHT", kind: Kind::Button, label: "▶", rect: pct(8.509, 42.645, 3.09, 3.475) },
-    Control { id: "BUTTON_DPAD_DOWN", kind: Kind::Button, label: "▼", rect: pct(5.289, 46.25, 3.09, 3.475) },
+    // The four-way pad: four black keys meeting in a diamond, each with its own LED bar rather than
+    // a print — so no label, and the painter draws the bar from the light. The rects are the keys'
+    // hit boxes (square, so a corner still presses the key it looks like).
+    // (Up and down stand taller than they are wide; left and right lie wider than they are tall. All
+    // four are squares on a stage whose x and y percentages are not the same length, so the numbers
+    // differ even where the shape does not.)
+    Control { id: "BUTTON_DPAD_UP", kind: Kind::Button, label: "", rect: pct(5.214, 38.60, 3.24, 3.60) },
+    Control { id: "BUTTON_DPAD_LEFT", kind: Kind::Button, label: "", rect: pct(1.464, 42.94, 3.50, 3.20) },
+    Control { id: "BUTTON_DPAD_RIGHT", kind: Kind::Button, label: "", rect: pct(8.704, 42.94, 3.50, 3.20) },
+    Control { id: "BUTTON_DPAD_DOWN", kind: Kind::Button, label: "", rect: pct(5.214, 46.86, 3.24, 3.60) },
     // The scene row, 1 to 8 left to right across the centre column.
     Control { id: "BUTTON_SCENE_1", kind: Kind::Button, label: "1", rect: pct(15.063, 3.421, 7.514, 3.22) },
     Control { id: "BUTTON_SCENE_2", kind: Kind::Button, label: "2", rect: pct(24.118, 3.421, 7.514, 3.22) },

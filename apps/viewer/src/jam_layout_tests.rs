@@ -358,30 +358,39 @@ fn every_column_and_every_strip_is_one_width() {
 /// The print's frame is hand-measured, and the transcription from it was 0.48 short of centred with
 /// two different horizontal gaps — visible as a cluster that hangs right of the buttons above and
 /// below it. The axis is the column's, so the fix is the column's width, not a hand-tuned offset.
+/// The four-way pad as the moulding is: four separate keys in a plus, the up and down ones standing
+/// taller than they are wide and the left and right ones lying wider than they are tall, the track
+/// centred on the column above — and no two of them touching, which is what leaves the diagonal gaps
+/// and the small gap at the centre.
 #[test]
 fn the_four_way_sits_on_the_column_axis() {
     let column = jam_layout::control("BUTTON_DUPLICATE").expect("the column");
     let axis = column.rect.center().x;
     let cell = |id: &str| jam_layout::control(id).unwrap_or_else(|| panic!("{id} is in the table")).rect;
-
     let (up, left, right, down) = (cell("BUTTON_DPAD_UP"), cell("BUTTON_DPAD_LEFT"), cell("BUTTON_DPAD_RIGHT"), cell("BUTTON_DPAD_DOWN"));
-    // The page is painted in percentages of the surface, so a table unit is one percent of its width.
+
     let track = egui::Rect::from_min_max(egui::pos2(left.min.x, up.min.y), egui::pos2(right.max.x, down.max.y));
     assert!((track.center().x - axis).abs() < 1e-3, "the track is centred on the column: {} against {axis}", track.center().x);
+    assert!(up.max.y < track.center().y && track.center().y < down.min.y, "the track's middle falls in the gap between up and down");
 
-    // One cell per column of the track, and the empty middle row between up and down.
-    for (name, r) in [("left", left), ("up", up), ("right", right), ("down", down)] {
-        assert!((r.width() - up.width()).abs() < 1e-3, "{name} is a cell wide");
-        assert!((r.height() - up.height()).abs() < 1e-3, "{name} is a cell tall");
+    // The hardware's own proportions: portrait at the top and bottom, landscape at the sides. All four
+    // are squares in real units — the stage's two axes are different lengths, so the percentages differ.
+    for (name, r) in [("up", up), ("down", down)] {
+        assert!((r.width() - up.width()).abs() < 1e-3 && (r.height() - up.height()).abs() < 1e-3, "{name} is the up key's size");
     }
-    // One pitch between cells, the same on both axes, and the middle row half a pitch down: the
-    // four sit on a regular track with the print's gutter between them.
-    let across = up.min.x - left.min.x;
-    assert!((right.min.x - up.min.x - across).abs() < 1e-3, "left, up and right are one pitch apart");
-    let down_the_page = left.min.y - up.min.y;
-    assert!((down.min.y - left.min.y - down_the_page).abs() < 1e-3, "up, the middle row and down are one pitch apart");
-    // (Both pitches are in table units once `pct` has scaled the two axes, and the cell's own
-    // percentages already carry the surface's 559 x 497 aspect.)
-    assert!((down_the_page - across).abs() < 0.2, "the track is square: {across} across, {down_the_page} down");
-    assert!(!left.intersects(up) && !up.intersects(right) && !left.intersects(down), "the cells clear each other");
+    for (name, r) in [("left", left), ("right", right)] {
+        assert!((r.width() - left.width()).abs() < 1e-3 && (r.height() - left.height()).abs() < 1e-3, "{name} is the left key's size");
+        assert!(r.width() > r.height(), "{name} lies wider than it is tall");
+    }
+
+    // Apart, not touching: the diagonal gaps, and the hole the four leave between them.
+    let pairs = [("left", "up", left, up), ("up", "right", up, right), ("left", "down", left, down), ("right", "down", right, down)];
+    for (a, b, ra, rb) in pairs {
+        assert!(!ra.intersects(rb), "{a} and {b} clear each other");
+    }
+    // And the diagonal gaps the moulding has: the side keys clear the column, the column clears the
+    // side keys above and below, and the four leave the small hole at the centre that they point into.
+    assert!(left.max.x < up.min.x, "a gap between the left key and the column");
+    assert!(up.max.x < right.min.x, "and between the column and the right key");
+    assert!(up.max.y < left.min.y && left.max.y < down.min.y, "a gap above and below the side keys");
 }

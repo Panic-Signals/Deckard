@@ -69,6 +69,13 @@ const STRIP_RULE: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x2a, 0x2a);
 const STRIP_RULE_PITCH: f32 = 7.4;
 const STRIP_RULE_HEIGHT: f32 = 1.2;
 
+/// The four-way pad's key and its bar: black moulding, a slope face a shade apart from the body, and
+/// a bar that is dark until its LED lights.
+const DPAD_KEY: egui::Color32 = egui::Color32::from_rgb(0x2d, 0x2d, 0x2d);
+const DPAD_SLOPE: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1c, 0x1c);
+const DPAD_EDGE: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
+const DPAD_BAR_OFF: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
+
 /// A meter or segment that is off; a lit one takes the colour the frame asked for.
 const SEGMENT_OFF: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 
@@ -214,15 +221,94 @@ pub(crate) fn contact_step(held: bool, was_down: bool) -> Contact {
     }
 }
 
-/// The two level meters: segment bars standing over the Mst/Grp pair in the same column. The
-/// Jam's own VU LEDs have no name in [`deckard_jam::deckard::leds`] — no script in this slice sets one —
-/// so the bars are the panel's dark moulding and never claim a level it does not have.
+/// The four-way pad's keys: the direction each one is, and the way its LED bar runs.
+pub(crate) fn dpad(id: &str) -> Option<(egui::Vec2, egui::Vec2)> {
+    match id {
+        // (the way the key points, the bar's own shape)
+        "BUTTON_DPAD_UP" => Some((egui::vec2(0.0, -1.0), egui::vec2(0.20, 0.55))),
+        "BUTTON_DPAD_DOWN" => Some((egui::vec2(0.0, 1.0), egui::vec2(0.20, 0.55))),
+        "BUTTON_DPAD_LEFT" => Some((egui::vec2(-1.0, 0.0), egui::vec2(0.55, 0.20))),
+        "BUTTON_DPAD_RIGHT" => Some((egui::vec2(1.0, 0.0), egui::vec2(0.55, 0.20))),
+        _ => None,
+    }
+}
+
+/// One key of the four-way pad, as the moulding is drawn: a rectangular body, and a slope from its
+/// inner edge to the pad's centre — the four slopes meet there and tile the diamond between the four
+/// bodies. The key's LED pill runs outward from just past where its slope begins, which is why the
+/// mark sits near the *inner* end of the body and not in the middle of it.
+fn paint_dpad_key(
+    painter: &egui::Painter,
+    r: egui::Rect,
+    pad: egui::Pos2,
+    away: egui::Vec2,
+    bar: egui::Vec2,
+    light: Option<Light>,
+    scale: f32,
+) {
+    let (tl, tr, br, bl) = (r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom());
+    let (inner_left, inner_right) = if away.y < 0.0 {
+        (bl, br)
+    } else if away.y > 0.0 {
+        (tl, tr)
+    } else if away.x < 0.0 {
+        (tr, br)
+    } else {
+        (tl, bl)
+    };
+    painter.add(egui::Shape::convex_polygon(vec![tl, tr, br, bl], DPAD_KEY, egui::Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(vec![inner_left, inner_right, pad], DPAD_SLOPE, egui::Stroke::NONE));
+
+    // The pill: its inner end a hair past the slope's start, running outward.
+    let thickness = bar.x.min(bar.y) * if away.x == 0.0 { r.width() } else { r.height() };
+    let length = if away.x == 0.0 { r.height() } else { r.width() } * 0.34;
+    let bar = if away.y != 0.0 {
+        let inner = if away.y < 0.0 { r.max.y - r.height() * 0.05 } else { r.min.y + r.height() * 0.05 };
+        let from = if away.y < 0.0 { inner - length } else { inner };
+        egui::Rect::from_min_size(egui::pos2(r.center().x - thickness / 2.0, from), egui::vec2(thickness, length))
+    } else {
+        let inner = if away.x < 0.0 { r.max.x - r.width() * 0.05 } else { r.min.x + r.width() * 0.05 };
+        let from = if away.x < 0.0 { inner - length } else { inner };
+        egui::Rect::from_min_size(egui::pos2(from, r.center().y - thickness / 2.0), egui::vec2(length, thickness))
+    };
+    let radius = (thickness * 0.28).max(0.5 * scale);
+    match light {
+        Some(light) => {
+            let led = egui::Color32::from_rgb(light.rgb[0], light.rgb[1], light.rgb[2]);
+            painter.rect_filled(bar.expand(1.5 * scale), radius, led.gamma_multiply(0.35 * light.drive));
+            painter.rect_filled(bar, radius, mix(DPAD_BAR_OFF, led, light.drive));
+        }
+        None => {
+            painter.rect_filled(bar, radius, DPAD_BAR_OFF);
+        }
+    }
+    // The gap between this key and its neighbours: a cut along both of its slope edges, drawn in the
+    // panel's own colour. The four keys' cuts meet at the centre and make the X the moulding has —
+    // which is what separates them, not an outline on each.
+    for edge in [[inner_left, pad], [pad, inner_right]] {
+        painter.line_segment(edge, egui::Stroke::new(2.6 * scale, HOUSING));
+    }
+}
+
+/// The two level meters: segment bars standing over the Mst/Grp pair in the same column. Their
+/// segments are the frame's own — [`crate::jam_lights::meter`] — so the bar fills with whatever the
+/// scripts metered, which is what MST, GRP, IN 1, IN 2 and CUE choose between.
 fn meter_bars(mst: egui::Rect, grp: egui::Rect) -> [egui::Rect; 2] {
     let centre = (mst.min.x + grp.max.x) / 2.0;
     let half = (SEGMENT_W * 2.0 + METER_GAP) / 2.0;
     let top = mst.min.y - METER_FOOT - METER_HEIGHT;
     [centre - half, centre - half + SEGMENT_W + METER_GAP]
         .map(|x| egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(SEGMENT_W, METER_HEIGHT)))
+}
+
+/// One meter bar's segments, top to bottom: the hardware's eight, one per LED — a strip's row has
+/// eleven, which is a different bar.
+fn meter_segments(bar: egui::Rect) -> [egui::Rect; deckard_jam::map::METER_HEIGHT] {
+    let count = deckard_jam::map::METER_HEIGHT as f32;
+    let height = (bar.height() - SEGMENT_GAP * (count - 1.0)) / count;
+    std::array::from_fn(|i| {
+        egui::Rect::from_min_size(egui::pos2(bar.min.x, bar.min.y + i as f32 * (height + SEGMENT_GAP)), egui::vec2(bar.width(), height))
+    })
 }
 
 /// One bar's segments, top to bottom: a column of [`leds::SEGMENTS`] equal segments.
@@ -420,17 +506,26 @@ impl Host {
             ],
             egui::Stroke::new(1.0 * scale, egui::Color32::from_white_alpha(HOUSING_LIP_ALPHA)),
         );
-        // The two level meters, over the column's pair of buttons.
+        // The four-way pad's centre, which each key's inner point reaches toward.
+        let pad_centre = {
+            let a = place(jam_layout::control("BUTTON_DPAD_UP").expect("the pad").rect);
+            let b = place(jam_layout::control("BUTTON_DPAD_DOWN").expect("the pad").rect);
+            let c = place(jam_layout::control("BUTTON_DPAD_LEFT").expect("the pad").rect);
+            let d = place(jam_layout::control("BUTTON_DPAD_RIGHT").expect("the pad").rect);
+            a.union(b).union(c).union(d).center()
+        };
+        let Some(frame) = self.leds.as_ref() else { return };
+        // The two level meters, over the column's pair of buttons: a segment per LED, lit from the
+        // bottom as the hardware fills them.
         if let (Some(mst), Some(grp)) = (jam_layout::control("BUTTON_MST"), jam_layout::control("BUTTON_GRP")) {
-            for bar in meter_bars(mst.rect, grp.rect) {
-                for segment in segments(bar) {
-                    // The meters have no light to show (see `meter_bars`): the panel's own
-                    // moulding, dark, rather than a level it does not have.
-                    paint_segment(&painter, place(segment), None, scale);
+            for (column, bar) in meter_bars(mst.rect, grp.rect).into_iter().enumerate() {
+                let row = crate::jam_lights::meter(frame, column);
+                for (at, segment) in meter_segments(bar).into_iter().enumerate() {
+                    let light = row.and_then(|row| row[at]);
+                    paint_segment(&painter, place(segment), light, scale);
                 }
             }
         }
-        let Some(frame) = self.leds.as_ref() else { return };
         // Resolved once per frame: the family exists only after the app's fonts are installed,
         // and asking per control would rebuild the family list sixty times a second.
         let label_family = crate::layout::jam_family(ui.ctx());
@@ -439,6 +534,10 @@ impl Host {
             let lit = crate::jam_lights::control(frame, control.id);
             match control.kind {
                 // A matrix cell is a cap like a button's: same shape, its own LED.
+                Kind::Button | Kind::Pad if dpad(control.id).is_some() => {
+                    let (away, bar) = dpad(control.id).expect("checked above");
+                    paint_dpad_key(&painter, r, pad_centre, away, bar, lit, scale);
+                }
                 Kind::Button | Kind::Pad => {
                     paint_cap(&painter, r, jam_layout::cap(control.id), face(control.id), lit, scale);
                     // The glass prints three things here, in three places: the label centred in

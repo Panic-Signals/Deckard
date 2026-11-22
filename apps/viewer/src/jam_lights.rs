@@ -39,6 +39,7 @@
 use crate::led_palette::PALETTE;
 use crate::onscreen_jam::{hid_name, strip_index};
 use deckard_jam::deckard::leds::{self, Leds};
+use deckard_jam::map::{METER_HEIGHT, METER_LEDS};
 
 /// How hard a dim LED drives against a full one. The number is [`crate::led_palette::DIM_DRIVE`]'s,
 /// shared with the MK3: the same index at the same shade is the same light on both panels.
@@ -138,6 +139,24 @@ pub fn control(leds: &Leds, id: &str) -> Option<Light> {
     let name = hid_name(id)?;
     let byte = leds.get(name)?;
     if palette_bank(name) { from_palette(byte) } else { from_level(byte, id) }
+}
+
+/// One of the two stereo VU meters this frame: eight segments, **top first** as the panel draws them,
+/// or `None` when `column` is not 0 or 1.
+///
+/// The meters are the tail of the button bank (offsets 37 and 45 in report 0x80), which
+/// [`deckard_jam::deckard::leds`] leaves unnamed because no name is what a script needs: it sets them
+/// by column and segment (`deckard.meter`), and the scripts here drive them from
+/// `master_meter`/the focused group/the inputs/the cue bus, chosen by MST, GRP, IN 1, IN 2 and CUE.
+/// LED 1 is the bottom of the column, so the row comes back reversed — the panel fills upward.
+pub fn meter(leds: &Leds, column: usize) -> Option<[Option<Light>; METER_HEIGHT]> {
+    if column > 1 {
+        return None;
+    }
+    Some(std::array::from_fn(|at| {
+        let offset = 1 + METER_LEDS + column * METER_HEIGHT + (METER_HEIGHT - 1 - at);
+        from_level(leds.buttons[offset], "")
+    }))
 }
 
 /// A strip's eleven segment lights this frame, top segment first, or `None` when `id` is not a

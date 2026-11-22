@@ -226,3 +226,23 @@ fn the_level_leds_that_have_a_colour_of_their_own() {
     assert_eq!(turn_on("BUTTON_SHIFT", "shift"), SINGLE, "SHIFT is white");
     assert_eq!(turn_on("BUTTON_NOTES", "notes"), SINGLE, "NOTES is white");
 }
+
+/// The two VU meters are the tail of the button bank, eight LEDs a column, LED 1 at the bottom. The
+/// panel draws them top first, so the row comes back reversed and a level fills upward.
+#[test]
+fn the_vu_meters_read_from_the_banks_tail() {
+    let mut leds = Leds::default();
+    // Column 0: the bottom five lit, the top three dark. Column 1: only the top LED.
+    for led in 1..=5 {
+        let offset = 1 + deckard_jam::map::METER_LEDS + (led - 1);
+        leds.buttons[offset] = leds::BRIGHT;
+    }
+    leds.buttons[1 + deckard_jam::map::METER_LEDS + 8 + 7] = leds::BRIGHT;
+
+    let left = jam_lights::meter(&leds, 0).expect("column 0");
+    let lit: Vec<usize> = left.iter().enumerate().filter(|(_, l)| l.is_some()).map(|(at, _)| at).collect();
+    assert_eq!(lit, [3, 4, 5, 6, 7], "the bottom five of eight, in the panel's top-first row");
+    let right = jam_lights::meter(&leds, 1).expect("column 1");
+    assert!(right[0].is_some() && right[1..].iter().all(|l| l.is_none()), "column 1's top LED alone");
+    assert!(jam_lights::meter(&leds, 2).is_none(), "there are two meters");
+}

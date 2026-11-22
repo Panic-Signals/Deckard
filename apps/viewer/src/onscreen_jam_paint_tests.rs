@@ -315,41 +315,23 @@ fn every_label_fits_its_cap_and_a_tight_cap_shrinks_the_type() {
 /// `layout::symbol_font`), so they are drawn as arrows. The check measures the drawn advance: the
 /// replacement glyph every missing char falls back to is one fixed width, so an arrow that is not
 /// that width was drawn from a real face.
+/// The four-way pad prints nothing: its direction is an LED bar, which the painter draws from the
+/// light. A glyph left in the table would be a second, printed arrow on a key that has none.
 #[test]
-fn the_arrow_glyphs_are_drawn_from_a_real_face_not_the_replacement() {
-    if crate::layout::symbol_font().is_none() {
-        eprintln!("no system symbols face on this machine; skipping the arrow check");
-        return;
+fn the_four_way_pad_has_bars_not_printed_arrows() {
+    for id in ["BUTTON_DPAD_UP", "BUTTON_DPAD_DOWN", "BUTTON_DPAD_LEFT", "BUTTON_DPAD_RIGHT"] {
+        let control = jam_layout::control(id).unwrap_or_else(|| panic!("{id} is in the table"));
+        assert!(control.label.is_empty(), "{id} prints nothing: the bar is the mark");
+        let (away, bar) = crate::onscreen_jam_paint::dpad(id).unwrap_or_else(|| panic!("{id} is a direction"));
+        // The bar runs across the key it belongs to: a vertical tick for up and down, a horizontal
+        // one for left and right.
+        if away.y != 0.0 {
+            assert!(bar.y > bar.x, "{id}: a vertical tick, along its own axis: {bar:?}");
+        } else {
+            assert!(bar.x > bar.y, "{id}: a horizontal tick: {bar:?}");
+        }
     }
-    let ctx = egui::Context::default();
-    crate::layout::style(&ctx);
-    let mut measured = Vec::new();
-    let mut output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 930.0))),
-            ..egui::RawInput::default()
-        },
-        |ui| {
-            let font = egui::FontId::new(LABEL_SIZE, crate::layout::jam_family(ui.ctx()));
-            let painter = ui.painter();
-            for c in ['▲', '◀', '▶', '▼', '\u{e000}'] {
-                let width = painter.layout_no_wrap(c.to_string(), font.clone(), egui::Color32::WHITE).size().x;
-                measured.push((c, width));
-            }
-            // And the two the table actually prints, from the table's own labels.
-            for id in ["BUTTON_DPAD_UP", "BUTTON_ARROW_LEFT"] {
-                let label = jam_layout::control(id).unwrap_or_else(|| panic!("{id} is in the table")).label;
-                assert!(!label.is_empty(), "{id} prints its glyph");
-                measured.push((label.chars().next().expect("a glyph"), 0.0));
-            }
-        },
-    );
-    output.textures_delta.clear();
-    let absent = measured.iter().find(|(c, _)| *c == '\u{e000}').map(|(_, w)| *w).expect("the replacement was measured");
-    for (c, width) in &measured[..4] {
-        assert!(*width > 0.0, "{c} has an advance");
-        assert!((*width - absent).abs() > 1e-3, "{c} is drawn from a real face, not the replacement glyph ({width} vs {absent})");
-    }
+    assert!(crate::onscreen_jam_paint::dpad("BUTTON_PLAY").is_none(), "and nothing else is a direction");
 }
 
 /// The SHIFT print is the hardware's, in the hardware's place: a small line *above* the cap, on the
