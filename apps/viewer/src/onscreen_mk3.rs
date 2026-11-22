@@ -77,25 +77,40 @@ pub struct Panel {
     turning: [Option<Turn>; 16],
 }
 
-/// How long a turn stays on show after its last step: long enough to see, short enough that the
-/// panel is plain black the moment you stop. The core owns it because a new gesture is decided
-/// here (see [`Turn::started`]); the painter only reads it to fade out.
+/// How long a turn light stays on show after its last movement: long enough to see, short enough
+/// that the panel is plain black the moment you stop. The core owns it because it is the gesture's
+/// clock ([`Turn::at`]); the painter only reads it to fade out.
 pub(crate) const TURN_SHOW: std::time::Duration = std::time::Duration::from_millis(320);
 
-/// A turn in progress: which way, when its last step landed, and when the gesture began.
+/// The slot the jog's turn light lives in. The eight encoders take 0..8, so the wheel takes the
+/// next one and one painter draws both: a wheel and a knob report the same thing — a turn.
+const JOG_TURN: usize = 8;
+
+/// Degrees the light travels per pixel of drag: one detent (6 px) is a fifth of a turn, so one
+/// click of a slow micro-drag still moves the light where it can be seen, and a flick whirls it.
+pub(crate) const TURN_DEG_PER_PIXEL: f32 = 20.0 / PIXELS_PER_STEP;
+
+/// The fastest the light turns. Past this a frame at 60 Hz jumps further than the trail is long, so
+/// a flick would read as random sparkle instead of as a whirl.
+pub(crate) const TURN_MAX_SPEED: f32 = 1440.0;
+
+/// A turn in progress: which way, when it last moved, how far it has travelled, and how fast.
 ///
-/// `started` is what the panel's light runs on. Phase from `at` would restart the light on
-/// every step, so a quick drag would show it frozen at the start of its arc and a slow one a
-/// slideshow; from `started` it travels continuously for as long as the gesture lasts, and
-/// `at` alone decides when it fades.
+/// `phase` is the light's angle and `speed` the rate the next move advances it — both driven by the
+/// *drag* rather than by the clock alone, so the light turns as fast as the hand does. That is the
+/// whole difference between a micro-drag and a flick: one detent in half a second moves it 20°,
+/// and a 300 px/s drag moves it 1000°/s. `at` is when it last moved, so a finger resting still lets
+/// the light fade rather than freezing it lit.
 #[derive(Debug, Clone, Copy)]
 pub struct Turn {
     /// `+1` clockwise (a drag up or right), `-1` anticlockwise (down or left).
     pub dir: i8,
-    /// The last step of this turn: how long the light has left to show.
+    /// When the light last moved: how long it has left to show.
     pub at: std::time::Instant,
-    /// The first step of this turn: where the light is along its orbit.
-    pub started: std::time::Instant,
+    /// Degrees travelled, signed by direction and free-running: the light's angle.
+    pub phase: f32,
+    /// Degrees a second, smoothed: the rate the next move advances at.
+    pub speed: f32,
 }
 
 /// One held finger's gesture state: everything `pointer_move` and `pointer_up` need without
@@ -137,6 +152,48 @@ pub(crate) fn knob_index(id: &str) -> Option<usize> {
 fn turn_steps(acc: f32) -> i32 {
     let over = acc.abs() - DEAD_ZONE_PX;
     if over < 0.0 { 0 } else { (over / PIXELS_PER_STEP) as i32 * acc.signum() as i32 }
+}
+
+/// One move's contribution to a turn light: `slot` advanced by `drag` pixels of turning, or `None`
+/// while the gesture has not turned anything yet.
+///
+/// The light's **speed** is the hand's, and that is the whole answer to "micro drags versus fast
+/// ones": one detent in half a second moves it 20° and a 300 px/s drag moves it 1000°/s, because
+/// the rate comes from this move's pixels over this move's time, not from a fixed clock. The rate is
+/// smoothed (pointer events land unevenly, and an unsmoothed one flickers the speed) and capped
+/// ([`TURN_MAX_SPEED`]), past which a 60 Hz frame would jump further than the trail is long and the
+/// whirl would read as sparkle.
+///
+/// A move that does not move the pointer leaves the phase alone and lets the speed decay: a finger
+/// resting on a knob has stopped turning it, so the light fades rather than freezing lit. And
+/// nothing shows until a step has landed, so the dead zone never lights the panel.
+pub(crate) fn moved(prev: Option<Turn>, drag: f32, turned: bool, now: std::time::Instant) -> Option<Turn> {
+    if !turned {
+        return None;
+    }
+    let mut turn = prev.unwrap_or(Turn { dir: 1, at: now, phase: 0.0, speed: 0.0 });
+    if drag.abs() < 0.01 {
+        // Held, not turned: nothing to measure, and the light coasts to a stop so it fades while
+        // the finger rests instead of freezing lit.
+        turn.speed *= 0.5;
+        return Some(turn);
+    }
+    turn.dir = if drag > 0.0 { 1 } else { -1 };
+    let positional = drag * TURN_DEG_PER_PIXEL;
+    let dt = now.saturating_duration_since(turn.at).as_secs_f32();
+    if dt <= 0.0 {
+        // Two moves inside one clock tick (a synthetic gesture, or a very fast flick): there is no
+        // rate to measure, so the light takes this move's distance at face value.
+        turn.phase += positional;
+        return Some(turn);
+    }
+    // The rate this move implies, smoothed because pointer events land unevenly, and capped so a
+    // frame never jumps further than the trail is long.
+    let target = (positional / dt).clamp(-TURN_MAX_SPEED, TURN_MAX_SPEED);
+    turn.speed = turn.speed * 0.55 + target * 0.45;
+    turn.phase += turn.speed * dt;
+    turn.at = now;
+    Some(turn)
 }
 
 /// The strip position of a pointer: the horizontal fraction across the strip, clamped to 0..1.
@@ -219,34 +276,34 @@ impl Panel {
             }
             DragState::Knob { index, last, acc, sent } => {
                 // Right and up both turn clockwise; the remainder stays in the accumulator.
-                *acc += (p.x - last.x) - (p.y - last.y);
+                let drag = (p.x - last.x) - (p.y - last.y);
+                *acc += drag;
                 *last = p;
                 let steps = turn_steps(*acc) - *sent;
                 if steps != 0 {
                     *sent += steps;
                     out.push(Event::Knob(*index, steps as f64 * KNOB_STEP));
-                    // Remembered so the panel can show that this knob is being turned — the one
-                    // thing an endless encoder can report about itself.
-                    if let Some(slot) = turning.get_mut(*index) {
-                        let now = std::time::Instant::now();
-                        let dir = if steps > 0 { 1 } else { -1 };
-                        // A new gesture — nothing shown, shown long ago, or turned the other way —
-                        // starts the light from the top; within one gesture its phase runs on.
-                        let started = match *slot {
-                            Some(t) if t.dir == dir && now.saturating_duration_since(t.at) <= TURN_SHOW => t.started,
-                            _ => now,
-                        };
-                        *slot = Some(Turn { dir, at: now, started });
-                    }
+                }
+                // Every move, not every step: the light's speed is the hand's, so a slow drag that
+                // has not earned its next step yet still moves it. Remembered because a turn is the
+                // one thing an endless encoder can report about itself.
+                if let Some(slot) = turning.get_mut(*index) {
+                    *slot = moved(*slot, drag, *sent != 0, std::time::Instant::now());
                 }
             }
             DragState::Jog { last, acc, sent } => {
-                *acc += (p.x - last.x) - (p.y - last.y);
+                let drag = (p.x - last.x) - (p.y - last.y);
+                *acc += drag;
                 *last = p;
                 let steps = turn_steps(*acc) - *sent;
                 if steps != 0 {
                     *sent += steps;
                     out.push(Event::Wheel(steps));
+                }
+                // The wheel shows its turn the way the knobs do, from the same state and the same
+                // painter: one gesture, one light.
+                if let Some(slot) = turning.get_mut(JOG_TURN) {
+                    *slot = moved(*slot, drag, *sent != 0, std::time::Instant::now());
                 }
             }
             DragState::Strip { slot, rect, pos } => {
@@ -314,12 +371,15 @@ impl Panel {
         self.turning.get(index).copied().flatten()
     }
 
-    /// The turn to draw beside control `id`, if it is a knob showing one. The one place the
-    /// painter asks, so the index it reads is the index the panel recorded (see
-    /// [`knob_index`]): parsed per call site, they drifted and the chase lit the knob before
-    /// the one that was turned.
+    /// The turn to draw beside control `id`, if it has one showing: a knob's, or the jog's. The one
+    /// place the painter asks, so the index it reads is the index the panel recorded (see
+    /// [`knob_index`]): parsed per call site, they drifted and the chase lit the knob before the one
+    /// that was turned.
     pub(crate) fn turning_of(&self, id: &str) -> Option<Turn> {
-        self.turning(knob_index(id)?)
+        match id {
+            "jog" => self.turning(JOG_TURN),
+            _ => self.turning(knob_index(id)?),
+        }
     }
 
     /// Let go of everything held, in a deterministic order: pads by number, then buttons in press

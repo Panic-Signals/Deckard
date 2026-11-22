@@ -76,8 +76,68 @@ fn a_turn_is_shown_on_the_knob_that_was_turned() {
     for other in ["knob1", "knob2", "knob4", "knob8"] {
         assert!(panel.turning_of(other).is_none(), "{other} was not turned and shows nothing");
     }
-    // A control that is not a knob has no chase to show, whatever its id says.
-    assert!(panel.turning_of("jog").is_none() && panel.turning_of("pad1").is_none());
+    // Only the jog and the knobs turn; a pad has no light of its own.
+    assert!(panel.turning_of("jog").is_none(), "the jog was not touched");
+    assert!(panel.turning_of("pad1").is_none(), "a pad does not turn");
+}
+
+/// The light's speed is the hand's. Two drags of the same length, one made of small slow moves and
+/// one of big quick ones, must not travel the same distance — that sameness was the defect: one
+/// clock for every gesture made a single-detent nudge whirl like a flick.
+///
+/// Driven through `moved` with invented timestamps, so the assertion is about the physics rather
+/// than about how fast this machine happens to deliver pointer events.
+#[test]
+fn a_micro_drag_moves_the_light_less_than_a_flick() {
+    use std::time::{Duration, Instant};
+    let run = |step: f32, gap: Duration| {
+        let mut at = Instant::now();
+        let mut turn = crate::onscreen_mk3::moved(None, step, true, at);
+        for _ in 0..12 {
+            at += gap;
+            turn = crate::onscreen_mk3::moved(turn, step, true, at);
+        }
+        turn.expect("turning")
+    };
+    // 2 px every 25 ms: 24 px over 300 ms, a deliberate nudge. 30 px every 5 ms: 360 px over 60 ms,
+    // a flick the length of the panel.
+    let nudge_px = 2.0 * 12.0;
+    let slow = run(2.0, Duration::from_millis(25)).phase.abs();
+    let fast_turn = run(30.0, Duration::from_millis(5));
+    let fast = fast_turn.phase.abs();
+    assert!(slow > 0.0 && fast > 0.0, "both move the light: {slow} and {fast}");
+    // A drag the hand can follow turns the light about as far as the hand went: no clock, no
+    // fudge, one detent of drag is a fifth of a turn of light.
+    let expected = nudge_px * crate::onscreen_mk3::TURN_DEG_PER_PIXEL;
+    assert!((slow - expected).abs() < expected * 0.2, "the nudge travelled {slow}, the hand's {expected}");
+    // And a flick outruns it, capped so that it stays a whirl rather than a strobe.
+    assert!(fast > slow * 2.0, "the flick travels further than the nudge: {fast} against {slow}");
+    // The speed, not the distance, is what the cap holds: a longer flick goes further.
+    assert!(fast_turn.speed.abs() <= crate::onscreen_mk3::TURN_MAX_SPEED + 1.0, "the cap holds the rate: {} deg/s", fast_turn.speed);
+}
+
+/// Nothing lights until the drag has actually turned something: the dead zone is not a gesture.
+#[test]
+fn the_dead_zone_lights_nothing() {
+    use std::time::Instant;
+    assert!(crate::onscreen_mk3::moved(None, 2.0, false, Instant::now()).is_none());
+}
+
+/// The jog shows its turn the way a knob does, from the same state and through the same painter:
+/// the wheel is a control you can turn, so it reports a turn.
+#[test]
+fn the_jog_shows_its_turn() {
+    let mut panel = Panel::default();
+    let jog = mk3_layout::control("jog").expect("the jog is in the table");
+    // A point the wheel's four dots leave free, so this is the jog and not one of them.
+    let at = jog.rect.center() + egui::vec2(jog.rect.width() * 0.3, jog.rect.height() * 0.3);
+    panel.pointer_down(0, at, None);
+    panel.pointer_move(0, at + egui::vec2(0.0, -14.0));
+    assert!(!panel.take().is_empty(), "the drag clicked the wheel");
+    let turn = panel.turning_of("jog").expect("the wheel shows its turn");
+    assert!(turn.phase != 0.0, "the light has travelled: {}", turn.phase);
+    assert!(turn.dir > 0, "an upward drag turns the wheel clockwise");
+    assert!(panel.turning_of("knob1").is_none(), "no knob was touched");
 }
 
 #[test]

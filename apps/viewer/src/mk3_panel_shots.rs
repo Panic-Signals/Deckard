@@ -230,6 +230,19 @@ fn mk3_panel_live_jog() {
     shot("jog-live.png", live(&[]), Some(jog_crop()));
 }
 
+/// The wheel mid-turn: the same light the knobs show, on the bigger disc.
+#[test]
+#[ignore = "writes pictures"]
+fn mk3_panel_jog_turn() {
+    let mut host = host();
+    let jog = mk3_layout::control("jog").expect("the jog").rect;
+    let at = jog.center() + egui::vec2(jog.width() * 0.3, jog.height() * 0.3);
+    host.panel.pointer_down(0, at, None);
+    host.panel.pointer_move(0, at + egui::vec2(0.0, -40.0));
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    shot("jog-turn.png", host, Some(jog_crop()));
+}
+
 /// The same after SETTINGS, whose tabs light the wheel's right dot: a live frame's light
 /// reaching the wheel, not just a hand-built one.
 #[test]
