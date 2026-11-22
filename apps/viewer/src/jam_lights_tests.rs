@@ -260,6 +260,6 @@ fn a_meter_byte_is_a_level_and_never_a_colour() {
         leds.buttons[offset] = byte;
         let light = jam_lights::meter(&leds, 0).expect("column 0")[7].expect("the bottom LED is lit");
         assert_eq!(light.rgb, crate::jam_lights::SINGLE, "byte {byte} is the white single, not a palette slot");
-        assert!(light.drive > 0.0 && light.drive <= 1.0, "and it drives: {byte} -> {}", light.drive);
+        assert_eq!(light.drive, 1.0, "a meter segment is on, not a fraction of a ramp: {byte}");
     }
 }

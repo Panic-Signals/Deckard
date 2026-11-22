@@ -109,6 +109,20 @@ fn from_level(byte: u8, id: &str) -> Option<Light> {
     Some(Light { rgb: single(id), drive: (f32::from(byte) / f32::from(leds::BRIGHT)).clamp(0.0, 1.0) })
 }
 
+/// The light one meter segment is: on or off, never a ramp.
+///
+/// The meter is a count of segments, not a brightness — the scripts put a level on the dB scale, turn it
+/// into `count` LEDs and send `1` for each lit one (`maschine_jam`'s `light_meters`: `led <= count and 1
+/// or 0`). Reading that `1` as a level of one in 127 is why the meters looked dead while the app was
+/// driving them: every lit segment came out at 0.8% of the white. Any non-zero byte is therefore a lit
+/// segment at full; the byte's *presence* is the light.
+fn from_meter(byte: u8) -> Option<Light> {
+    if byte == 0 {
+        return None;
+    }
+    Some(Light { rgb: SINGLE, drive: 1.0 })
+}
+
 /// Whether a decoded name is on the palette bank: the tops, the matrix and the groups. A name on
 /// neither bank has no light at all, which is how the encoder's push comes out dark.
 fn palette_bank(name: &str) -> bool {
@@ -155,7 +169,7 @@ pub fn meter(leds: &Leds, column: usize) -> Option<[Option<Light>; METER_HEIGHT]
     }
     Some(std::array::from_fn(|at| {
         let offset = 1 + METER_LEDS + column * METER_HEIGHT + (METER_HEIGHT - 1 - at);
-        from_level(leds.buttons[offset], "")
+        from_meter(leds.buttons[offset])
     }))
 }
 

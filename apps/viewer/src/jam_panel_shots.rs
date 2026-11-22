@@ -111,9 +111,12 @@ fn jam_panel_dpad() {
 #[test]
 #[ignore = "writes pictures"]
 fn jam_panel_meters() {
+    // The byte the app actually sends: `light_meters` in `maschine_jam`'s main.lua counts segments and
+    // writes 1 for each lit one, so a frame of `1`s is the frame the panel really draws. A `BRIGHT`
+    // here would hide exactly the bug this picture is for.
     let mut leds = Leds::default();
     for led in 1..=6 {
-        leds.buttons[1 + deckard_jam::map::METER_LEDS + (led - 1)] = deckard_jam::deckard::leds::BRIGHT;
+        leds.buttons[1 + deckard_jam::map::METER_LEDS + (led - 1)] = 1;
     }
     shot("jam-meters.png", host_with(&leds), None);
 }
