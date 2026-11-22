@@ -330,6 +330,33 @@ fn the_four_way_pad_has_bars_not_printed_arrows() {
     assert!(crate::onscreen_jam_paint::dpad("BUTTON_PLAY").is_none(), "and nothing else is a direction");
 }
 
+/// The pad is one plate, four keys and a seam over them, and the seam runs between the keys — not
+/// across them. Its four ends are where two keys' inner edges cross, so a key that grew a unit would
+/// pull a seam with it; and its width is the drawing's, 4 of the 90 units a key is across.
+#[test]
+fn the_pad_s_seams_run_between_the_keys_and_not_across_them() {
+    let cell = |id: &str| jam_layout::control(id).unwrap_or_else(|| panic!("{id} is in the table")).rect;
+    let (up, down, left, right) = (cell("BUTTON_DPAD_UP"), cell("BUTTON_DPAD_DOWN"), cell("BUTTON_DPAD_LEFT"), cell("BUTTON_DPAD_RIGHT"));
+    let (centre, corners, unit) = crate::onscreen_jam_paint::dpad_frame(up, down, left, right);
+    // The centre is the pad's, and every nose reaches it.
+    assert!((centre.x - (left.max.x + right.min.x) / 2.0).abs() < 1e-3, "centred between the side keys");
+    assert!((centre.y - (up.max.y + down.min.y) / 2.0).abs() < 1e-3, "and between the top and bottom ones");
+    // Each corner is one edge of each neighbouring key: the seams start where the keys stop.
+    let (tl, tr, bl, br) = (corners[0], corners[1], corners[2], corners[3]);
+    assert!(tl.x == left.max.x && tl.y == up.max.y, "top left is left's inner edge and up's: {tl:?}");
+    assert!(tr.x == right.min.x && tr.y == up.max.y, "top right is right's and up's: {tr:?}");
+    assert!(bl.x == left.max.x && bl.y == down.min.y, "bottom left is left's and down's: {bl:?}");
+    assert!(br.x == right.min.x && br.y == down.min.y, "bottom right is right's and down's: {br:?}");
+    // The drawing's unit, and the seam it measures: 1/90 of a key's width, four units wide.
+    assert!((unit - up.width() / 90.0).abs() < 1e-6, "one unit is a ninetieth of a key: {unit}");
+    assert!((4.0 * unit - up.width() * 4.0 / 90.0).abs() < 1e-6, "and the seam is four of them");
+    // The seams are diagonals of that square, so they cross at its centre rather than near it.
+    for (name, a, b) in [("one", tl, br), ("the other", tr, bl)] {
+        let mid = egui::pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+        assert!((mid - centre).length() < 1e-3, "{name} seam is centred on the pad's centre: {mid:?}");
+    }
+}
+
 /// The SHIFT print is the hardware's, in the hardware's place: a small line *above* the cap, on the
 /// buttons whose glass carries one. The middle of the matrix, the strip modes and the pages whose
 /// second function is contextual have none, and a line invented there would lie on most of the

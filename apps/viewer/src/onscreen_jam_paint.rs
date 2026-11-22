@@ -71,11 +71,13 @@ const STRIP_RULE_HEIGHT: f32 = 1.2;
 
 /// The four-way pad: one body shade, and the wedge and neck that run into it in a second — the
 /// drawing darkens the two keys the light comes from behind, so up and left are the near shade and
-/// right and down the far one. The pill is dark until its LED lights.
+/// right and down the far one. Under the four keys lies one black plate, a plus with rounded corners,
+/// and over their noses lies a black X: the plate is what the seams between the keys are made of, so
+/// no key carries an outline of its own. The pill is dark until its LED lights.
 const DPAD_KEY: egui::Color32 = egui::Color32::from_rgb(0x2c, 0x2c, 0x2c);
 const DPAD_NEAR: egui::Color32 = egui::Color32::from_rgb(0x13, 0x13, 0x13);
 const DPAD_FAR: egui::Color32 = egui::Color32::from_rgb(0x39, 0x39, 0x39);
-const DPAD_EDGE: egui::Color32 = egui::Color32::from_rgb(0x14, 0x14, 0x14);
+const DPAD_PLATE: egui::Color32 = egui::Color32::BLACK;
 const DPAD_BAR_OFF: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
 
 /// A meter or segment that is off; a lit one takes the colour the frame asked for.
@@ -235,16 +237,49 @@ pub(crate) fn dpad(id: &str) -> Option<egui::Vec2> {
     }
 }
 
-/// One key of the four-way pad, as the moulding is drawn: a body with rounded corners, a wedge from
-/// its inner edge to the pad's centre, and a neck of the wedge's shade running on into the body, so
-/// the key is three steps of shade with the darkest at the centre. The four wedges tile the diamond
-/// between the bodies. The direction is a lit pill set in the body, its long axis on the travel
-/// axis — not a printed arrow.
+/// The pad's plate: a plus of two black bars with rounded corners, lying under the four keys. It is
+/// what the seams between the keys are made of — the drawing gives a key no outline of its own, so
+/// every dark line in the pad is this plate showing through.
+pub(crate) fn dpad_frame(up: egui::Rect, down: egui::Rect, left: egui::Rect, right: egui::Rect) -> (egui::Pos2, [egui::Pos2; 4], f32) {
+    let centre = up.union(down).union(left).union(right).center();
+    // The square the four noses tile is bounded by the keys' *inner* edges, so its corners are two
+    // keys' edges crossing — which is exactly where the seams begin and end.
+    let corners = [
+        egui::pos2(left.max.x, up.max.y),
+        egui::pos2(right.min.x, up.max.y),
+        egui::pos2(left.max.x, down.min.y),
+        egui::pos2(right.min.x, down.min.y),
+    ];
+    (centre, corners, up.width() / 90.0)
+}
+
+fn paint_dpad_plate(painter: &egui::Painter, centre: egui::Pos2, unit: f32) {
+    // The drawing's bars: 87 units wide and 245 long of the pad's 248, corners 2.5.
+    let (thick, long) = (87.0 * unit, 245.0 * unit);
+    let radius = 2.5 * unit;
+    painter.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(thick, long)), radius, DPAD_PLATE);
+    painter.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(long, thick)), radius, DPAD_PLATE);
+}
+
+/// The X the noses meet along: two black lines of 4 units, corner to corner of the square they make,
+/// laid over their tips. Without it the four noses tile that square seamlessly and the pad reads as
+/// one shape instead of four keys.
+fn paint_dpad_seams(painter: &egui::Painter, corners: [egui::Pos2; 4], unit: f32) {
+    let stroke = egui::Stroke::new(4.0 * unit, DPAD_PLATE);
+    painter.line_segment([corners[0], corners[3]], stroke);
+    painter.line_segment([corners[1], corners[2]], stroke);
+}
+
+/// One key of the four-way pad, as the moulding is drawn: a body with rounded corners, a nose from its
+/// inner edge to the pad's centre, and a neck of the nose's shade running on into the body, so the key
+/// is three steps of shade with the darkest at the centre. The four noses tile the square between the
+/// bodies. The direction is a lit pill set in the body, its long axis on the travel axis — not a
+/// printed arrow.
 ///
 /// Every measurement is a fraction of the key, off the drawing's 248-unit square: each body 90 wide
-/// across its travel by 77.687 deep along it, corner radius 3.181, the neck 19.67 deep, and the pill
-/// 22.62 by 6.792 centred 55% of the way out. That the key is wider across than deep is the
-/// moulding's rule for all four, not a portrait/landscape split.
+/// across its travel by 77.687 deep along it, corner radius 3.181, the neck 19.67, and the pill 22.62
+/// by 6.792 centred 55% of the way out. That the key is wider across than deep is the moulding's rule
+/// for all four, not a portrait/landscape split.
 fn paint_dpad_key(painter: &egui::Painter, r: egui::Rect, pad: egui::Pos2, away: egui::Vec2, light: Option<Light>, scale: f32) {
     let vertical = away.y != 0.0;
     let depth = if vertical { r.height() } else { r.width() };
@@ -254,18 +289,17 @@ fn paint_dpad_key(painter: &egui::Painter, r: egui::Rect, pad: egui::Pos2, away:
     let inner = r.center() - away * (depth / 2.0);
     let side = egui::vec2(-away.y, away.x) * (across / 2.0);
 
+    // The body, and no stroke: its edge is where it meets the plate, not a line of its own.
     painter.rect_filled(r, 0.0353 * across, DPAD_KEY);
-    painter.rect_stroke(r.shrink(0.3 * scale), 0.0353 * across, egui::Stroke::new(0.6 * scale, DPAD_EDGE), egui::StrokeKind::Middle);
-    // The two keys on the light's far side are a shade darker than the two on its near side. The
-    // wedge and the neck share one shade, which is what reads as a single face turning inwards.
+    // The two keys on the light's far side are a shade darker than the two on its near side. The nose
+    // and the neck share one shade, which is what reads as a single face turning inwards.
     let shade = if away.x < 0.0 || away.y < 0.0 { DPAD_NEAR } else { DPAD_FAR };
-    // The nose overshoots its own key on both axes, as the drawing's does: wider than the body by 4.298
-    // units a side and past the pad's centre by 2.9. That overshoot is what closes the corners of the
-    // diamond, so the four leave a pinhole rather than an X of background between them.
-    let reach = egui::vec2(-away.y, away.x) * (across / 2.0 + 0.0478 * across);
-    painter.add(egui::Shape::convex_polygon(vec![pad + away * (0.032 * across), inner - reach, inner + reach], shade, egui::Stroke::NONE));
+    // The nose is exactly the body's own width: one unit wider and it outgrows the key it belongs to,
+    // which is a step the moulding does not have. The seams between noses are the plate's, drawn over
+    // them, so nothing here has to reach past its key to close a corner.
+    painter.add(egui::Shape::convex_polygon(vec![pad, inner - side, inner + side], shade, egui::Stroke::NONE));
     // The neck runs *into* the body from its inner edge — outward, the way `away` points — and not on
-    // into the pad, where it would bury the neighbouring keys' wedges.
+    // into the pad, where it would bury the neighbouring keys' noses.
     let neck = inner + away * (0.2532 * depth);
     painter.add(egui::Shape::convex_polygon(vec![inner - side, inner + side, neck + side, neck - side], shade, egui::Stroke::NONE));
 
@@ -503,14 +537,16 @@ impl Host {
             ],
             egui::Stroke::new(1.0 * scale, egui::Color32::from_white_alpha(HOUSING_LIP_ALPHA)),
         );
-        // The four-way pad's centre, which each key's inner point reaches toward.
-        let pad_centre = {
-            let a = place(jam_layout::control("BUTTON_DPAD_UP").expect("the pad").rect);
-            let b = place(jam_layout::control("BUTTON_DPAD_DOWN").expect("the pad").rect);
-            let c = place(jam_layout::control("BUTTON_DPAD_LEFT").expect("the pad").rect);
-            let d = place(jam_layout::control("BUTTON_DPAD_RIGHT").expect("the pad").rect);
-            a.union(b).union(c).union(d).center()
-        };
+        // The four-way pad's centre, which each key's nose points at; the four corners those noses
+        // make, which is where the seams run; and the drawing's unit, since the plate and the seams
+        // are measured in it and the keys are not.
+        let (pad_centre, pad_seams, pad_unit) = dpad_frame(
+            place(jam_layout::control("BUTTON_DPAD_UP").expect("the pad").rect),
+            place(jam_layout::control("BUTTON_DPAD_DOWN").expect("the pad").rect),
+            place(jam_layout::control("BUTTON_DPAD_LEFT").expect("the pad").rect),
+            place(jam_layout::control("BUTTON_DPAD_RIGHT").expect("the pad").rect),
+        );
+        paint_dpad_plate(&painter, pad_centre, pad_unit);
         let Some(frame) = self.leds.as_ref() else { return };
         // The two level meters, over the column's pair of buttons: a segment per LED, lit from the
         // bottom as the hardware fills them.
@@ -586,5 +622,8 @@ impl Host {
                 Kind::Jog | Kind::Screen => {}
             }
         }
+        // Over the noses, not under them: the seams are what parts the four keys, and a key that
+        // reached their corners would close them.
+        paint_dpad_seams(&painter, pad_seams, pad_unit);
     }
 }
