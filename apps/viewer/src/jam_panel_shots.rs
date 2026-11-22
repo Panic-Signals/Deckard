@@ -1,0 +1,94 @@
+//! Pictures of the on-screen Jam's panel, rendered headless: `cargo test -p deckard --bin
+//! deckard -- --ignored jam_panel_shots` writes them to `$DECKARD_SHOTS` (else a folder of this
+//! process's own).
+//!
+//! The Jam's wheel is drawn with the MK3's knob material and the same travelling turn light, so its
+//! picture is the evidence that the two panels agree: one knob, and one kind of light, both places.
+
+use std::path::PathBuf;
+
+use eframe::egui;
+use egui_kittest::Harness;
+
+use crate::jam_layout;
+use crate::onscreen_jam::Host;
+use deckard_jam::deckard::leds::Leds;
+
+fn dir() -> PathBuf {
+    let d = std::env::var_os("DECKARD_SHOTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("deckard-jam-{}", std::process::id())));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+const SIZE: egui::Vec2 = egui::vec2(700.0, 760.0);
+
+/// The scale the panel is drawn at in a picture: the painter's own, so a changed docking rule moves
+/// the crops with it.
+fn scale() -> f32 {
+    let s = crate::onscreen_jam_paint::docked_scale(SIZE, crate::onscreen_jam::surface_size());
+    assert!(s <= SIZE.y / crate::onscreen_jam::surface_size().y, "width binds at {SIZE:?}");
+    s
+}
+
+fn host() -> Host {
+    let mut host = Host::default();
+    host.open = true;
+    host.show(&Leds::default());
+    host
+}
+
+fn shot(name: &str, host: Host, crop: Option<(u32, u32, u32, u32)>) {
+    let mut h = Harness::builder().with_size(SIZE).with_step_dt(1.0 / 60.0).build_ui_state(|ui, host: &mut Host| host.ui(ui), host);
+    h.run_steps(6);
+    let img = h.render().unwrap();
+    let img = match crop {
+        Some((x, y, w, ht)) => image::imageops::crop_imm(&img, x, y, w, ht).to_image(),
+        None => img,
+    };
+    let path = dir().join(name);
+    img.save(&path).unwrap();
+    println!("{}", path.display());
+}
+
+/// The wheel with a margin, at the docked scale.
+fn wheel_crop() -> (u32, u32, u32, u32) {
+    let scale = scale();
+    let wheel = jam_layout::control("BUTTON_WHEEL").expect("the wheel").rect;
+    let pad = 12.0;
+    let c = wheel.center();
+    (
+        ((c.x - wheel.width() / 2.0 - pad) * scale) as u32,
+        ((c.y - wheel.height() / 2.0 - pad) * scale) as u32,
+        ((wheel.width() + 2.0 * pad) * scale) as u32,
+        ((wheel.height() + 2.0 * pad) * scale) as u32,
+    )
+}
+
+/// The whole panel.
+#[test]
+#[ignore = "writes pictures"]
+fn jam_panel_whole() {
+    shot("jam.png", host(), None);
+}
+
+/// The wheel at rest: the MK3's knob material, on the Jam.
+#[test]
+#[ignore = "writes pictures"]
+fn jam_panel_wheel() {
+    shot("jam-wheel.png", host(), Some(wheel_crop()));
+}
+
+/// The wheel mid-turn: a drag of several clicks, then 90 ms of the light travelling, so the picture
+/// catches the head off its start and the trail behind it.
+#[test]
+#[ignore = "writes pictures"]
+fn jam_panel_wheel_turn() {
+    let mut host = host();
+    let wheel = jam_layout::control("BUTTON_WHEEL").expect("the wheel").rect;
+    host.panel.pointer_down(0, wheel.center());
+    host.panel.pointer_move(0, wheel.center() + egui::vec2(0.0, -60.0));
+    std::thread::sleep(std::time::Duration::from_millis(90));
+    shot("jam-wheel-turn.png", host, Some(wheel_crop()));
+}

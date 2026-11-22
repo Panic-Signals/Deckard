@@ -301,7 +301,10 @@ fn led_dot(painter: &egui::Painter, c: egui::Pos2, radius: f32, led: Option<[u8;
 /// A knob, and the jog with it: one material, drawn once. The eight under the screens are
 /// small black cylinders and the wheel is a large one — same wall, edge, face and centre, so
 /// nothing on the panel reads as a brighter kind of object than the lights beside it.
-fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
+///
+/// The Jam's wheel draws with this too: its encoder is the same control, one size up, and the two
+/// panels sit in one window, so a second chrome version on the Jam read as a different device.
+pub(crate) fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     let c = r.center();
     let radius = r.width().min(r.height()) / 2.0;
     // Black, concentric, and unmarked. An encoder is endless — it has no twelve o'clock to show, so
@@ -351,7 +354,16 @@ pub(crate) fn turn_trail(speed: f32) -> f32 {
 ///
 /// Clockwise takes the right rim *down* and the left rim *up*, as a wheel does: in this
 /// convention (0° at twelve, growing clockwise) that is an increasing angle.
-fn paint_turn(painter: &egui::Painter, r: egui::Rect, dir: i8, speed: f32, age: std::time::Duration, phase: f32, rim: f32, scale: f32) {
+pub(crate) fn paint_turn(
+    painter: &egui::Painter,
+    r: egui::Rect,
+    dir: i8,
+    speed: f32,
+    age: std::time::Duration,
+    phase: f32,
+    rim: f32,
+    scale: f32,
+) {
     if age > crate::onscreen_mk3::TURN_SHOW {
         return;
     }

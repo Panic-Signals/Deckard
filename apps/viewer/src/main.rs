@@ -80,6 +80,8 @@ mod jam_lights;
 #[cfg(test)]
 mod jam_lights_tests;
 mod jam_map;
+#[cfg(test)]
+mod jam_panel_shots;
 mod jam_server;
 #[cfg(test)]
 mod jam_server_tests;

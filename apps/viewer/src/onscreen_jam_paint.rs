@@ -58,13 +58,6 @@ const RGB_LIT: egui::Color32 = egui::Color32::from_rgb(0x28, 0x26, 0x24);
 const INK: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 
-/// The encoder's ring, its stepped face from edge to crown, and its tick.
-const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0x50, 0x50, 0x50);
-const ENCODER_EDGE: egui::Color32 = egui::Color32::from_rgb(0x33, 0x33, 0x33);
-const ENCODER_MID: egui::Color32 = egui::Color32::from_rgb(0x3c, 0x3c, 0x3c);
-const ENCODER_CROWN: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
-const ENCODER_TICK: egui::Color32 = egui::Color32::from_rgb(0x88, 0x88, 0x88);
-
 /// The touch surface: a black well with a hairline border and faint rules across it.
 const STRIP_WELL: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 const STRIP_RULE: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x2a, 0x2a);
@@ -307,56 +300,6 @@ pub(crate) fn label_font(painter: &egui::Painter, text: &str, cap_width: f32, sc
     font
 }
 
-/// The encoder's drawn parts, in surface units: the one centre the shadow, the ring and every
-/// face ring share, and the fork's nub at the cap's top edge. Split out from the drawing so a test
-/// can check the centring without a painter — "not vertically centred" is a geometry fact.
-pub(crate) struct EncoderParts {
-    /// The one centre: rim, face rings and the nub's midline all take their x from here.
-    pub centre: egui::Pos2,
-    pub radius: f32,
-    /// The face inset behind the rim.
-    pub face: f32,
-    /// Where the shadow disc hangs: a hair below the centre, never a radius.
-    pub shadow: egui::Pos2,
-    pub shadow_radius: f32,
-    /// The tick: a nub at the top of the cap, as the fork's `.encoder::after` draws it (top 2 px,
-    /// 3 px tall), not a needle floating above the centre.
-    pub nub: egui::Rect,
-}
-
-pub(crate) fn encoder_parts(r: egui::Rect, scale: f32) -> EncoderParts {
-    let centre = r.center();
-    let radius = r.width().min(r.height()) / 2.0;
-    let face = (radius - 2.0 * scale).max(0.0);
-    let w = (face * 0.10).max(1.0 * scale);
-    let tall = (radius * 0.26).max(2.0 * scale);
-    let top = centre.y - radius + 2.0 * scale;
-    EncoderParts {
-        centre,
-        radius,
-        face,
-        shadow: centre + egui::vec2(0.0, 1.0 * scale),
-        shadow_radius: (radius * 0.97).max(0.0),
-        nub: egui::Rect::from_min_size(egui::pos2(centre.x - w / 2.0, top), egui::vec2(w, tall)),
-    }
-}
-
-/// The encoder: drop shadow, dark ring, stepped face, and the fork's nub tick at twelve o'clock.
-/// Rim, face and crown share one centre, and the shadow sits under that same centre: a shadow
-/// drawn a full radius lower reads as a black crescent and makes the cap look off-centre.
-fn paint_encoder(painter: &egui::Painter, r: egui::Rect, scale: f32) {
-    let parts = encoder_parts(r, scale);
-    let (c, face) = (parts.centre, parts.face);
-    // A shadow under the cap, not a crescent: a smaller disc drawn a hair lower keeps a rim of
-    // shadow all round instead of a black band along the bottom edge only.
-    painter.circle_filled(parts.shadow, parts.shadow_radius, egui::Color32::from_black_alpha(90));
-    painter.circle_filled(c, parts.radius, ENCODER_RING);
-    painter.circle_filled(c, face, ENCODER_EDGE);
-    painter.circle_filled(c, face * 0.78, ENCODER_MID);
-    painter.circle_filled(c, face * 0.55, ENCODER_CROWN);
-    painter.rect_filled(parts.nub, 1.0 * scale, ENCODER_TICK);
-}
-
 /// The touch surface: a black well, its hairline border, and the faint rules a finger reads
 /// its place between.
 fn paint_strip(painter: &egui::Painter, r: egui::Rect, scale: f32) {
@@ -498,7 +441,16 @@ impl Host {
                         painter.text(r.center(), egui::Align2::CENTER_CENTER, text, font, ink(face(control.id), lit));
                     }
                 }
-                Kind::Knob => paint_encoder(&painter, r, scale),
+                // The Jam's encoder is the MK3's knob, larger: one material across both panels, and
+                // the same travelling light while it turns (phase and speed are the panel's own,
+                // from `moved`, so a slow nudge crawls and a flick whirls whichever control it is).
+                Kind::Knob => {
+                    crate::onscreen_mk3_paint::paint_knob(&painter, r, scale);
+                    if let Some(turn) = self.panel.turning() {
+                        let age = std::time::Instant::now().saturating_duration_since(turn.at);
+                        crate::onscreen_mk3_paint::paint_turn(&painter, r, turn.dir, turn.speed, age, turn.phase, 0.90, scale);
+                    }
+                }
                 Kind::Strip => {
                     let row = strip_row(control.rect);
                     paint_strip(&painter, r, scale);

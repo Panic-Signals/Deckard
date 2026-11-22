@@ -29,6 +29,7 @@
 
 use crate::jam_layout::{self, Control, Input, Kind};
 use crate::jam_map;
+use crate::onscreen_mk3::{Turn, moved};
 use deckard_jam::{Event, Touch};
 use eframe::egui;
 use std::collections::HashMap;
@@ -54,6 +55,10 @@ pub struct Panel {
     down: HashMap<usize, &'static Control>,
     drags: Vec<Drag>,
     out: Vec<Event>,
+    /// The wheel's last turn: which way, how far, how fast. The Jam has one encoder, so one slot —
+    /// and it is the MK3 knobs' own state ([`crate::onscreen_mk3::moved`]), because a turn is one
+    /// gesture whatever the panel it happens on.
+    turning: Option<Turn>,
 }
 
 /// One held finger's gesture state: everything `pointer_move` and `pointer_up` need without
@@ -109,9 +114,16 @@ fn turn_clicks(acc: f32) -> i32 {
     if over < 0.0 { 0 } else { (over / PIXELS_PER_CLICK) as i32 * acc.signum() as i32 }
 }
 
-/// The position of a pointer across a strip: the horizontal fraction, clamped to 0..1.
+/// The position of a pointer along a strip: how far **up** it, 0 at the bottom and 1 at the top.
+///
+/// The Jam's eight strips are vertical columns, and the scripts count a strip's LEDs from the bottom
+/// (`devices/maschine_jam/main.lua:13`), so that is the axis and the direction a finger's place is
+/// reported in. This read the *horizontal* fraction, copied from the MK3 whose strip is one long
+/// horizontal ribbon: on a 30 px-wide column a drag up or down reported the same number every time,
+/// so a strip answered only a sideways twitch and a tap landed wherever the pointer happened to be
+/// across it.
 fn strip_pos(rect: egui::Rect, p: egui::Pos2) -> f64 {
-    ((p.x - rect.min.x) / rect.width()).clamp(0.0, 1.0) as f64
+    (1.0 - (p.y - rect.min.y) / rect.height()).clamp(0.0, 1.0) as f64
 }
 
 /// A press or a release on `input`: the event the hardware's own report of that control is.
@@ -204,13 +216,17 @@ impl Panel {
         match &mut drag.state {
             Gesture::Encoder { last, acc, sent } => {
                 // Right and up both turn clockwise; the remainder stays in the accumulator.
-                *acc += (p.x - last.x) - (p.y - last.y);
+                let drag = (p.x - last.x) - (p.y - last.y);
+                *acc += drag;
                 *last = p;
                 let clicks = turn_clicks(*acc) - *sent;
                 if clicks != 0 {
                     *sent += clicks;
                     push_turn(out, clicks);
                 }
+                // The light's phase and speed come from the drag itself, per move: the wheel turns
+                // as fast as the hand does, exactly as a knob does on the MK3.
+                self.turning = moved(self.turning, drag, *sent != 0, std::time::Instant::now());
             }
             Gesture::Strip { strip, rect, pos } => {
                 *pos = strip_pos(*rect, p);
@@ -229,6 +245,15 @@ impl Panel {
     /// A mouse-wheel tick over the panel: the encoder's own turn, in the hardware's own reports.
     pub fn wheel(&mut self, clicks: i32) {
         push_turn(&mut self.out, clicks);
+        // A mouse-wheel tick is the same turn the drag reports: the same pixels of travel, so the
+        // light moves the same way for the same gesture.
+        let drag = clicks as f32 * PIXELS_PER_CLICK;
+        self.turning = moved(self.turning, drag, true, std::time::Instant::now());
+    }
+
+    /// The wheel's last turn, for the painter to show while it is fresh.
+    pub(crate) fn turning(&self) -> Option<Turn> {
+        self.turning
     }
 
     /// Drain and return the queued events; nothing else drains the queue.
@@ -679,21 +704,62 @@ mod tests {
         assert_eq!(panel.take(), Vec::new(), "zero clicks are silent");
     }
 
+    /// The wheel shows its turn the way an MK3 knob does — same state, same painter — so a drag on it
+    /// lights a travelling light round its rim, and the direction is the hand's.
+    #[test]
+    fn the_wheel_shows_its_turn() {
+        let mut panel = Panel::default();
+        assert!(panel.turning().is_none(), "a wheel at rest shows nothing");
+        let grip = center("BUTTON_WHEEL");
+        panel.pointer_down(0, grip);
+        panel.pointer_move(0, grip + egui::vec2(0.0, -14.0));
+        assert!(!panel.take().is_empty(), "the drag turned the wheel");
+        let turn = panel.turning().expect("the wheel shows its turn");
+        assert!(turn.phase != 0.0, "the light has travelled: {}", turn.phase);
+        assert!(turn.dir > 0, "an upward drag turns it clockwise");
+        // The mouse wheel over the panel is the same gesture, and moves the same light.
+        let before = turn.phase;
+        panel.wheel(3);
+        let after = panel.turning().expect("still turning").phase;
+        assert!(after > before, "a wheel tick advances the light the drag's way: {after} against {before}");
+    }
+
     #[test]
     fn a_strip_touch_is_its_touch_id_and_position() {
         let letters = ["a", "b", "c", "d", "e", "f", "g", "h"];
         for (touch_id, letter) in letters.iter().enumerate() {
             let id = format!("strip_{letter}");
             let strip = jam_layout::control(&id).unwrap_or_else(|| panic!("{id} is in the table"));
-            let across = |frac: f32| egui::pos2(strip.rect.min.x + strip.rect.width() * frac, strip.rect.center().y);
+            // A strip is a column, so a finger's place is how far *up* it: a quarter up is 0.25,
+            // three quarters is 0.75 (the scripts count a strip's LEDs from the bottom).
+            let up = |frac: f32| egui::pos2(strip.rect.center().x, strip.rect.max.y - strip.rect.height() * frac);
             let mut panel = Panel::default();
-            panel.pointer_down(0, across(0.25));
+            panel.pointer_down(0, up(0.25));
             assert_touches(&panel.take(), &[(touch_id as u8, Touch::Down, 0.25)]);
-            panel.pointer_move(0, across(0.75));
+            panel.pointer_move(0, up(0.75));
             assert_touches(&panel.take(), &[(touch_id as u8, Touch::Move, 0.75)]);
             panel.pointer_up(0);
             assert_touches(&panel.take(), &[(touch_id as u8, Touch::Up, 0.75)]);
         }
+    }
+
+    /// The strip's position is a finger's place *up* it, and the strip is a column: a drag across it
+    /// must not move the position at all. Reading the horizontal fraction, as this did, made a
+    /// vertical drag report the same number every time — a strip that answered only a sideways
+    /// twitch, and a tap that landed wherever the pointer crossed its 30 px width.
+    #[test]
+    fn a_strip_reads_a_finger_up_it_not_across_it() {
+        let strip = jam_layout::control("strip_d").expect("strip D").rect;
+        let at = |up: f32| egui::pos2(strip.center().x, strip.max.y - strip.height() * up);
+        let mut panel = Panel::default();
+        panel.pointer_down(0, at(0.25));
+        assert_touches(&panel.take(), &[(3, Touch::Down, 0.25)]);
+        // Across the column: same height, so the same position — within the table's f32 coordinates.
+        panel.pointer_move(0, egui::pos2(strip.min.x + 2.0, at(0.25).y));
+        assert_touches(&panel.take(), &[(3, Touch::Move, 0.25)]);
+        // Up it: the position follows the finger.
+        panel.pointer_move(0, at(0.8));
+        assert_touches(&panel.take(), &[(3, Touch::Move, 0.8)]);
     }
 
     #[test]
@@ -709,14 +775,17 @@ mod tests {
         // second touch on the same TouchID would read downstream as one finger teleporting.
         panel.pointer_down(2, center("strip_a"));
         assert_eq!(panel.take(), Vec::new(), "a strip another finger holds starts nothing");
-        panel.pointer_move(1, center("strip_c") + egui::vec2(0.0, -40.0));
+        // Up to three quarters of the way, by the strip's own height.
+        let strip_c = jam_layout::control("strip_c").expect("strip C").rect;
+        panel.pointer_move(1, egui::pos2(strip_c.center().x, strip_c.max.y - strip_c.height() * 0.75));
         assert!(
             matches!(panel.take().as_slice(), [Event::Strip { strip: 2, kind: Touch::Move, .. }]),
             "the held finger still tracks its own strip"
         );
         panel.release_all();
         panel.release_all();
-        assert_touches(&panel.take(), &[(0, Touch::Up, 0.5), (2, Touch::Up, 0.5)]);
+        // Each strip lifts where its finger left it: A never moved, C went to three quarters.
+        assert_touches(&panel.take(), &[(0, Touch::Up, 0.5), (2, Touch::Up, 0.75)]);
     }
 
     #[test]

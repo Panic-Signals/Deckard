@@ -5,7 +5,7 @@
 use crate::jam_layout::{self, Kind};
 use crate::onscreen_jam::Host;
 use crate::onscreen_jam_paint::{
-    Contact, LABEL_SIZE, contact_step, docked_scale, encoder_parts, label_font, light, palette_light, strip_row, table_point,
+    Contact, LABEL_SIZE, contact_step, docked_scale, label_font, light, palette_light, strip_row, table_point,
 };
 use deckard_jam::deckard::leds::{self, Leds};
 use eframe::egui;
@@ -216,32 +216,6 @@ fn a_click_is_a_press_and_a_release_without_travel() {
     assert_eq!(contact_step(true, true), Contact::Move, "a held button keeps the contact alive");
     assert_eq!(contact_step(false, true), Contact::Release, "the release frame ends it");
     assert_eq!(contact_step(false, false), Contact::None, "an idle pointer says nothing");
-}
-
-/// The encoder was drawn with a shadow a full radius below the cap, a crown pushed up out of the
-/// middle, and a needle floating above the centre: three ways of reading as "not centred". One
-/// centre now, with the fork's nub at the cap's top edge instead of a needle.
-#[test]
-fn the_encoder_rounds_on_one_centre_with_a_nub_not_a_needle() {
-    let r = jam_layout::control("BUTTON_WHEEL").expect("the encoder is in the table").rect;
-    for scale in [0.5, 1.0, 1.7] {
-        let parts = encoder_parts(r, scale);
-        assert_eq!(parts.centre, r.center(), "the parts are centred on the control at scale {scale}");
-        assert!(parts.face < parts.radius, "the face is inset behind the rim");
-        // The shadow is a hair below the centre, never a radius: a radius of offset is a crescent.
-        assert!(parts.shadow.x == parts.centre.x, "the shadow sits straight under the centre");
-        assert!(
-            (parts.shadow.y - parts.centre.y).abs() <= 1.5 * scale,
-            "the shadow hangs a hair, not a radius: {}",
-            parts.shadow.y - parts.centre.y
-        );
-        assert!(parts.shadow_radius < parts.radius, "and it is the smaller disc, so a rim of it shows all round");
-        // The nub: centred on the cap's midline, at its top edge, inside the radius.
-        assert!((parts.nub.center().x - parts.centre.x).abs() < 1e-4, "the nub is on the cap's midline");
-        assert!((parts.nub.min.y - (parts.centre.y - parts.radius + 2.0 * scale)).abs() < 1e-4, "the nub starts at the cap's top edge");
-        assert!(parts.nub.max.y < parts.centre.y, "the nub is a tick at twelve o'clock, not a needle through the middle");
-        assert!(parts.nub.max.y - parts.nub.min.y > parts.nub.width(), "the nub is taller than it is wide");
-    }
 }
 
 /// The labels are bold Roboto once the app's fonts are installed, and egui's own face when they are
