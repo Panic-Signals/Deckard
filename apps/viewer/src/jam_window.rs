@@ -10,8 +10,14 @@
 //! the left, and nothing at the right — the reference has NI's mark there and this is not
 //! Maschine), its geometry, and where it goes. What it must
 //! not own: the page, the cursor, or the edit flag — those are the script's, published
-//! through `deckard_surface::OsoPage`, and `jam_strip` draws them. This module keeps no
-//! state; the only thing it remembers between frames is the settings' saved offset.
+//! through `deckard_surface::OsoPage`, and `jam_strip` draws them.
+//!
+//! Between frames it remembers three things, all in egui's own store: the place it asked for last
+//! frame, the place it was told the window is, and the last monitor size it saw. They are not state of
+//! the app's; they are what it takes to tell a window's *report* from its *echo*. egui turns any change
+//! in the viewport's builder into a move command (`ViewportBuilder::patch`), so a report read naively —
+//! "the window is not where I asked, save where it is" — re-requests the place it was told to be at a
+//! frame ago, and the strip shivers for as long as it is open. The user's placement is the settings'.
 //!
 //! Lifetimes: the script owns the page's, and the window follows it exactly — no page, no
 //! viewport. There is no mode, and no "shown" flag to drift from the script's own.
@@ -28,6 +34,18 @@ pub const BAR_H: f32 = 28.0;
 const KEEP: f32 = 40.0;
 /// The bar's text inset.
 const PAD: f32 = 8.0;
+
+/// Where egui keeps what this window asked for, and what it was last told: the request from the frame
+/// before, the report it got then, and the last monitor size it saw.
+fn asked() -> egui::Id {
+    egui::Id::new("deckard-jam-strip-asked")
+}
+fn reported() -> egui::Id {
+    egui::Id::new("deckard-jam-strip-reported")
+}
+fn monitor_seen() -> egui::Id {
+    egui::Id::new("deckard-jam-strip-monitor")
+}
 
 /// The window's id: one strip. `from_hash_of`, as the splash window's.
 pub fn id() -> egui::ViewportId {
@@ -75,8 +93,22 @@ pub fn show(ctx: &egui::Context, page: Option<(&OsoPage, &[Row])>, saved: Option
     let (main, monitor) = ctx.input_for(egui::ViewportId::ROOT, |i| (i.viewport().outer_rect, i.viewport().monitor_size));
     // (Headless or first frame: no main window yet, so the strip has nothing to sit beside.)
     let main = main.unwrap_or(Rect::from_min_size(Pos2::ZERO, Vec2::new(1500.0, 930.0)));
-    let monitor = monitor.unwrap_or(main.size());
-    let width = jam_strip::width_for(main.width());
+    // The monitor is not reported every frame. Falling back to the main window's own size whenever it
+    // is missing moves the requested place by hundreds of points and back again, and since egui turns
+    // any change in the builder into a move command (`ViewportBuilder::patch`), that alone is a window
+    // that shivers. The last monitor seen is the better guess, and the first one only ever costs a
+    // frame at creation.
+    let monitor = match monitor {
+        Some(monitor) => {
+            ctx.data_mut(|d| d.insert_temp(monitor_seen(), monitor));
+            monitor
+        }
+        None => ctx.data(|d| d.get_temp::<Vec2>(monitor_seen())).unwrap_or_else(|| main.size()),
+    };
+    // In whole steps, so dragging the app's edge does not ask for a new window size sixty times a
+    // second — every request egui issues is a resize, and a resize that lands a frame after the
+    // contents were laid out is the flicker rather than the vibration.
+    let width = (jam_strip::width_for(main.width()) / 4.0).round() * 4.0;
     let size = window_size(width);
     let at = position(saved, main, size, monitor);
     let builder = egui::ViewportBuilder::default()
@@ -100,13 +132,40 @@ pub fn show(ctx: &egui::Context, page: Option<(&OsoPage, &[Row])>, saved: Option
         }
         paint(ui, &name, counter.as_deref(), rows, width, true);
     });
-    // What the window (or the window manager) made of that place. With mouse passthrough on
-    // the window cannot be dragged, so a difference here is the manager's placement, or a
-    // platform that ignores passthrough — either way it is where the user now has it.
-    let placed = ctx.input_for(id(), |i| i.viewport().outer_rect)?;
-    let found = offset_of(placed, main);
-    ((found - (at - main.min)).length() > 1.0).then_some(found)
+    // What the window made of that place, and whether it is worth keeping. The report is a frame or
+    // more behind our own request, so it must not be read as a move: taking the echo of what we asked
+    // for as the user's placement feeds the request back into itself, and the window spends every
+    // frame chasing the place it was told to be at a frame ago.
+    let placed = ctx.input_for(id(), |i| i.viewport().outer_rect).map(|r| r.min);
+    let asked_before = ctx.data(|d| d.get_temp::<Pos2>(asked()));
+    let reported_before = ctx.data(|d| d.get_temp::<Pos2>(reported()));
+    let keep = adopt(asked_before, placed, reported_before).map(|placed| offset_of(Rect::from_min_size(placed, size), main));
+    ctx.data_mut(|d| {
+        d.insert_temp(asked(), at);
+        if let Some(placed) = placed {
+            d.insert_temp(reported(), placed);
+        }
+    });
+    keep
 }
+
+/// Whether a window's own report is a placement worth keeping.
+///
+/// Three things have to hold, and leaving any of them out is a window that shakes:
+/// - it differs from what we asked for last frame (otherwise it is our own request coming back);
+/// - it is not the position it reported last frame (a window on its way somewhere reports waypoints,
+///   and a waypoint is not a choice anybody made);
+/// - both of those only when there is something to compare against at all (the first frames).
+pub(crate) fn adopt(asked: Option<Pos2>, reported: Option<Pos2>, reported_before: Option<Pos2>) -> Option<Pos2> {
+    let (Some(asked), Some(reported), Some(before)) = (asked, reported, reported_before) else { return None };
+    ((reported - before).length() < 0.5 && (reported - asked).length() > DRAG).then_some(reported)
+}
+
+/// How far a report has to sit from the request before it counts as a drag rather than as the
+/// platform's own rounding. A window system that rounds to whole pixels lands a point or so away from
+/// what it was asked for; at a one-point threshold every one of those roundings was adopted, stored and
+/// then *re-requested*, which walks the window a point at a time, every frame, forever.
+const DRAG: f32 = 6.0;
 
 /// The window's contents: its bar, then the published page's slots.
 ///

@@ -6,6 +6,7 @@ use crate::jam_io::{DEVICE, coalesced};
 use deckard_jam::{Event, Touch};
 use deckard_surface::Action as A;
 use deckard_surface::device::{Device, PadMap};
+use eframe::egui;
 use std::time::Instant;
 
 fn app() -> crate::App {
@@ -574,4 +575,111 @@ fn closing_the_jams_window_stops_asking_for_it() {
     app.jam_panel.as_ref().unwrap().lock().unwrap_or_else(|e| e.into_inner()).open = true;
     app.settings.jam_panel_viewport = false;
     assert!(app.jam_panel_window().is_none(), "docked panels have no window of their own");
+}
+
+/// A window that is told where to be and then asked where it is will chase itself unless the answer
+/// is read carefully: egui turns any change in the viewport's builder into a move command, and the
+/// report of where the window ended up arrives a frame late. Reading that late report as the user's
+/// placement feeds the request back into itself — request, stale report, re-request — which is a strip
+/// that vibrates for as long as the app is open, worst right after a resize moves the main window
+/// under it.
+///
+/// So a report is adopted only when it is a placement and not an echo: not what we asked for, and no
+/// longer moving.
+#[test]
+fn the_strip_does_not_adopt_the_echo_of_its_own_request() {
+    use egui::pos2;
+    let (asked, elsewhere) = (pos2(100.0, 50.0), pos2(140.0, 64.0));
+    assert_eq!(crate::jam_window::adopt(None, Some(asked), Some(asked)), None, "the first frames have nothing to compare against");
+    assert_eq!(crate::jam_window::adopt(Some(asked), Some(asked), Some(asked)), None, "our own request, coming back: not a move");
+    assert_eq!(crate::jam_window::adopt(Some(asked), Some(elsewhere), Some(asked)), None, "still moving: a waypoint is nobody's choice");
+    assert_eq!(
+        crate::jam_window::adopt(Some(asked), Some(elsewhere), Some(elsewhere)),
+        Some(elsewhere),
+        "settled somewhere we did not ask for: the user moved it"
+    );
+    // A platform rounds a window's position to whole pixels, and lands it a point or so off what it
+    // was asked for. Adopting that rounding stores it and re-requests it, which walks the window a
+    // point at a time, every frame — so the threshold is a drag's, not a pixel's.
+    for rounding in [0.6, 1.5, 2.0, 4.0] {
+        let off = asked + egui::vec2(rounding, -rounding);
+        assert_eq!(crate::jam_window::adopt(Some(asked), Some(off), Some(off)), None, "a {rounding} point rounding is not a move");
+    }
+    let dragged = asked + egui::vec2(9.0, 0.0);
+    assert_eq!(crate::jam_window::adopt(Some(asked), Some(dragged), Some(dragged)), Some(dragged), "but a real drag is");
+}
+
+/// The window is asked for its size in whole steps, so a drag of the app's edge is a few resize
+/// requests rather than one a frame. Two nearby widths of the app therefore ask for one strip width —
+/// and the strip's own width still tracks the app's.
+#[test]
+fn the_strip_asks_for_its_width_in_whole_steps() {
+    let width = |main: f32| (crate::jam_strip::width_for(main) / 4.0).round() * 4.0;
+    let base = crate::jam_strip::width_for(1500.0);
+    assert_eq!(width(1500.0), width(1501.0), "a point of the app's edge is not a resize of the strip");
+    assert!(width(1300.0) < width(1500.0), "but a real change of the app's width still moves it");
+    for main in [1200.0f32, 1400.0, 1500.0, 1700.0] {
+        assert_eq!(width(main) % 4.0, 0.0, "every width asked for is a whole step: {main} -> {}", width(main));
+    }
+}
+
+/// The place asked for is a function of the two windows and nothing else, so an unchanged pair must
+/// ask for an unchanged place: identical builders are what stop egui emitting a move every frame.
+#[test]
+fn the_strip_asks_for_the_same_place_when_nothing_moved() {
+    use egui::{Rect, pos2, vec2};
+    let main = Rect::from_min_size(pos2(40.0, 30.0), vec2(1500.0, 930.0));
+    let monitor = vec2(1920.0, 1080.0);
+    let size = crate::jam_window::window_size(crate::jam_strip::width_for(main.width()));
+    let saved = Some(vec2(120.0, 80.0));
+    assert_eq!(crate::jam_window::position(saved, main, size, monitor), crate::jam_window::position(saved, main, size, monitor));
+    // And the strip rides the app: moving the main window moves the place asked for by the same amount.
+    let moved = main.translate(vec2(60.0, 25.0));
+    let (a, b) = (crate::jam_window::position(saved, main, size, monitor), crate::jam_window::position(saved, moved, size, monitor));
+    assert_eq!(b - a, vec2(60.0, 25.0), "the strip follows the app it sits beside");
+}
+
+/// The frame loop itself, driven the way the platform drives it: egui turns a changed builder into one
+/// move, the window lands there a frame later and a point and a half off because window systems round,
+/// and it *stays* where it was put until something asks it to move again. The request has to stop
+/// changing. Read naively, every rounding was stored and re-requested and the strip walked a point at a
+/// time for as long as the app was open, which is the vibration.
+#[test]
+fn the_strip_settles_when_the_platform_rounds_its_position() {
+    use egui::{Rect, pos2, vec2};
+    let main = Rect::from_min_size(pos2(40.0, 30.0), vec2(1500.0, 930.0));
+    let monitor = vec2(1920.0, 1080.0);
+    let size = crate::jam_window::window_size(crate::jam_strip::width_for(main.width()));
+    let mut saved = Some(vec2(120.0, 80.0));
+    let (mut asked_before, mut reported_before) = (None, None);
+    let mut standing: Option<egui::Pos2> = None;
+    let mut asked = Vec::new();
+    for frame in 0..30 {
+        let at = crate::jam_window::position(saved, main, size, monitor);
+        // A changed request is one move, and the platform lands it rounded.
+        if asked_before != Some(at) {
+            standing = Some(at + vec2(1.5, -1.5));
+        }
+        // At frame 12 the user drags the window out by thirty points and down by twenty. One drag: the
+        // window then stays there, because nothing has asked it to move since.
+        if frame == 12
+            && let Some(now) = standing
+        {
+            standing = Some(now + vec2(30.0, 20.0));
+        }
+        let report = standing;
+        if let Some(placed) = crate::jam_window::adopt(asked_before, report, reported_before) {
+            saved = Some(placed - main.min);
+        }
+        asked_before = Some(at);
+        reported_before = report;
+        asked.push(at);
+    }
+    // The place asked for only ever changes when something real changed: the drag, and the adoption
+    // after it. Nothing else, over thirty frames of a platform that rounds every landing.
+    let changes: Vec<usize> = asked.windows(2).enumerate().filter(|(_, w)| (w[1] - w[0]).length() > 0.01).map(|(at, _)| at).collect();
+    assert_eq!(changes, [13], "one move for the drag and nothing else: {changes:?} in {asked:?}");
+    // And the drag took, with the platform's rounding on it.
+    let moved = asked[14] - asked[11];
+    assert!((moved - vec2(31.5, 18.5)).length() < 1.0, "the drag lands: {moved:?}");
 }
