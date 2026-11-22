@@ -513,15 +513,22 @@ impl Host {
     ) -> Option<ViewportOutcome> {
         let shared = std::sync::Arc::clone(host);
         let id = egui::ViewportId::from_hash_of("deckard-mk3-panel");
-        // The window is the panel's own size and cannot be resized: the surface is a picture of a
-        // controller, and a window wider or taller than it is empty moulding the hardware does not
-        // have. It is asked for from the orientation, so the only time it changes is the flip itself —
-        // a footprint the user cannot drag also cannot chase its own lagging report, which is what
-        // made these windows flicker while they were being resized.
-        let size = surface_size(portrait);
+        // The window's size is the panel's own on the frame it is created — from the orientation, so the
+        // flip is the one time it changes by itself — and the panel's *ratio* every frame after it. A
+        // window wider or taller than the surface is empty moulding the hardware does not have; the ratio
+        // is restored once a resize comes to rest, because asking for a size every frame is a resize
+        // command every frame, which is the flicker these windows had while they were being dragged.
+        let surface = surface_size(portrait);
         let (at, moved_to) = crate::jam_window::place_window(ctx, id, pos);
-        let mut builder =
-            egui::ViewportBuilder::default().with_title("DECKARD MK3").with_inner_size([size.x, size.y]).with_resizable(false);
+        let asked = crate::jam_window::snap_to_ratio(ctx, id, surface.x / surface.y);
+        let mut builder = egui::ViewportBuilder::default().with_title("DECKARD MK3");
+        // The panel's own size, on the frame the window does not exist yet — and never again: a size
+        // asked for on every frame is a resize every frame, which is the loop that made these windows
+        // impossible to resize and impossible to sit still.
+        let fresh = ctx.input_for(id, |i| i.viewport().inner_rect.is_none());
+        if let Some(size) = asked.or(fresh.then_some([surface.x, surface.y])) {
+            builder = builder.with_inner_size(size);
+        }
         if let Some([x, y]) = at {
             builder = builder.with_position([x, y]);
         }

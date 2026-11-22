@@ -47,6 +47,11 @@ fn monitor_seen() -> egui::Id {
     egui::Id::new("deckard-jam-strip-monitor")
 }
 
+/// The app's own rect last frame: the strip follows the app, and only the app.
+fn app_seen() -> egui::Id {
+    egui::Id::new("deckard-jam-strip-app")
+}
+
 /// The window's id: one strip. `from_hash_of`, as the splash window's.
 pub fn id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("deckard-jam-strip")
@@ -111,16 +116,25 @@ pub fn show(ctx: &egui::Context, page: Option<(&OsoPage, &[Row])>, saved: Option
     let width = (jam_strip::width_for(main.width()) / 4.0).round() * 4.0;
     let size = window_size(width);
     let at = position(saved, main, size, monitor);
-    let builder = egui::ViewportBuilder::default()
+    // The strip rides the app, so it is asked for a place when it is created and whenever the app itself
+    // moved — and at no other time. Asking every frame means asking for the remembered place while the
+    // user is dragging the strip away from it, and the window system obeys: the strip jumps out from
+    // under the pointer, once a frame, for as long as the drag lasts.
+    let reported_rect = ctx.input_for(id(), |i| i.viewport().outer_rect);
+    let app_before = ctx.data(|d| d.get_temp::<Rect>(app_seen()));
+    let ask = (reported_rect.is_none() || app_before != Some(main)).then_some(at);
+    let mut builder = egui::ViewportBuilder::default()
         .with_title(jam_strip::title(page))
         .with_inner_size(size)
-        .with_position(at)
         .with_decorations(false)
         .with_resizable(false)
         // (Shown, never focused: the strip must not take the keyboard from the app.)
         .with_active(false)
         .with_taskbar(false)
         .with_window_level(egui::WindowLevel::AlwaysOnTop);
+    if let Some(ask) = ask {
+        builder = builder.with_position(ask);
+    }
     let (name, counter) = (jam_strip::name(page), jam_strip::counter(page));
     let trace = std::env::var_os("DECKARD_JAM_TRACE").is_some();
     ctx.show_viewport_immediate(id(), builder, |ui, class| {
@@ -136,12 +150,13 @@ pub fn show(ctx: &egui::Context, page: Option<(&OsoPage, &[Row])>, saved: Option
     // more behind our own request, so it must not be read as a move: taking the echo of what we asked
     // for as the user's placement feeds the request back into itself, and the window spends every
     // frame chasing the place it was told to be at a frame ago.
-    let placed = ctx.input_for(id(), |i| i.viewport().outer_rect).map(|r| r.min);
+    let placed = reported_rect.map(|r| r.min);
     let asked_before = ctx.data(|d| d.get_temp::<Pos2>(asked()));
     let reported_before = ctx.data(|d| d.get_temp::<Pos2>(reported()));
     let keep = adopt(asked_before, placed, reported_before).map(|placed| offset_of(Rect::from_min_size(placed, size), main));
     ctx.data_mut(|d| {
-        d.insert_temp(asked(), at);
+        d.insert_temp(asked(), ask);
+        d.insert_temp(app_seen(), main);
         if let Some(placed) = placed {
             d.insert_temp(reported(), placed);
         }
@@ -183,13 +198,65 @@ pub(crate) fn place_window(ctx: &egui::Context, id: egui::ViewportId, saved: Opt
     let asked = ctx.data(|d| d.get_temp::<Pos2>(asked_key));
     let before = ctx.data(|d| d.get_temp::<Pos2>(reported_key));
     let kept = adopt(asked, reported, before).map(|at| [at.x, at.y]);
+    // A place is asked for only while the window has not reported one: that is the creation frame, the
+    // one time the builder decides where the window goes. Asking again afterwards is asking for the
+    // place we remembered *while the user is dragging the window away from it* — the window system
+    // obeys and the window jumps out from under the pointer, once a frame.
+    let ask = reported.is_none().then_some(saved).flatten();
     ctx.data_mut(|d| {
-        d.insert_temp(asked_key, saved.map(|[x, y]| Pos2::new(x, y)));
+        d.insert_temp(asked_key, ask.map(|[x, y]| Pos2::new(x, y)));
         if let Some(reported) = reported {
             d.insert_temp(reported_key, reported);
         }
     });
-    ((kept.or(saved)), kept)
+    (ask, kept)
+}
+
+/// A panel window's size, corrected back onto the panel's own ratio, when the window has been dragged
+/// out of it and has come to rest.
+///
+/// The window has to be resizable — a panel on a large display should scale — but a panel is a picture
+/// of a controller, and a window whose ratio is not the controller's is empty moulding the hardware does
+/// not have. egui cannot lock an aspect ratio, so the ratio is restored instead: the width the user
+/// chose is kept and the height follows from it, which makes a vertical drag a no-op rather than a
+/// letterbox. `None` when the window is already on the ratio (within `SLACK`), which is every frame the
+/// user is not resizing — a size asked for every frame is a resize command every frame, and a resize a
+/// frame is the flicker.
+///
+/// The window is only corrected once it has stopped changing and reported the same size twice: a window
+/// still being dragged must not be pulled out from under the pointer.
+pub(crate) fn snap_to_ratio(ctx: &egui::Context, id: egui::ViewportId, ratio: f32) -> Option<[f32; 2]> {
+    let seen_key = egui::Id::new((id, "size"));
+    let reported = ctx.input_for(id, |i| i.viewport().inner_rect).map(|r| r.size());
+    let before = ctx.data(|d| d.get_temp::<Vec2>(seen_key));
+    ctx.data_mut(|d| {
+        if let Some(reported) = reported {
+            d.insert_temp(seen_key, reported);
+        }
+    });
+    let reported = reported?;
+    if (reported - before?).length() > 0.5 {
+        return None;
+    }
+    snap_ratio(reported, ratio)
+}
+
+/// A panel's ratio: its width over its height. The window is held to this one number.
+pub(crate) fn surface_ratio(size: Vec2) -> f32 {
+    if size.y == 0.0 { 0.0 } else { size.x / size.y }
+}
+
+/// [`snap_to_ratio`]'s arithmetic, without a window: the same width, the height the ratio asks for, or
+/// `None` when it is already right.
+pub(crate) fn snap_ratio(reported: Vec2, ratio: f32) -> Option<[f32; 2]> {
+    if ratio <= 0.0 || !ratio.is_finite() || reported.x <= 0.0 {
+        return None;
+    }
+    // A point of slack: a pixel of rounding on a 700-point window is not a resize.
+    if (reported.y - reported.x / ratio).abs() <= 1.0 {
+        return None;
+    }
+    Some([reported.x, (reported.x / ratio).round()])
 }
 
 /// How far a report has to sit from the request before it counts as a drag rather than as the
