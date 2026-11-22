@@ -157,8 +157,39 @@ pub fn show(ctx: &egui::Context, page: Option<(&OsoPage, &[Row])>, saved: Option
 ///   and a waypoint is not a choice anybody made);
 /// - both of those only when there is something to compare against at all (the first frames).
 pub(crate) fn adopt(asked: Option<Pos2>, reported: Option<Pos2>, reported_before: Option<Pos2>) -> Option<Pos2> {
-    let (Some(asked), Some(reported), Some(before)) = (asked, reported, reported_before) else { return None };
-    ((reported - before).length() < 0.5 && (reported - asked).length() > DRAG).then_some(reported)
+    let (Some(reported), Some(before)) = (reported, reported_before) else { return None };
+    // A window still on its way reports waypoints, and a waypoint is nobody's choice.
+    if (reported - before).length() >= 0.5 {
+        return None;
+    }
+    match asked {
+        // What we asked for, or the platform's rounding of it.
+        Some(asked) if (reported - asked).length() <= DRAG => None,
+        // Nothing was asked for (a window the window system placed on its own), or a place that is
+        // not the one we asked for: the user's.
+        _ => Some(reported),
+    }
+}
+
+/// Where one of the panels' own windows should be asked to sit this frame, and the place worth saving.
+///
+/// `saved` is where the user left it, and is what the builder asks for. What the window reports is a
+/// frame late and a point or so off, so it is read through [`adopt`]: an echo is not a move, and
+/// feeding an echo back into the request is a window that shivers in place — egui issues one move
+/// command for every frame the builder differs from the last (`ViewportBuilder::patch`).
+pub(crate) fn place_window(ctx: &egui::Context, id: egui::ViewportId, saved: Option<[f32; 2]>) -> (Option<[f32; 2]>, Option<[f32; 2]>) {
+    let (asked_key, reported_key) = (egui::Id::new((id, "asked")), egui::Id::new((id, "reported")));
+    let reported = ctx.input_for(id, |i| i.viewport().outer_rect).map(|r| r.min);
+    let asked = ctx.data(|d| d.get_temp::<Pos2>(asked_key));
+    let before = ctx.data(|d| d.get_temp::<Pos2>(reported_key));
+    let kept = adopt(asked, reported, before).map(|at| [at.x, at.y]);
+    ctx.data_mut(|d| {
+        d.insert_temp(asked_key, saved.map(|[x, y]| Pos2::new(x, y)));
+        if let Some(reported) = reported {
+            d.insert_temp(reported_key, reported);
+        }
+    });
+    ((kept.or(saved)), kept)
 }
 
 /// How far a report has to sit from the request before it counts as a drag rather than as the

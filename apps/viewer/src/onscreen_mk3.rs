@@ -490,10 +490,8 @@ pub struct Host {
 pub struct ViewportOutcome {
     /// The user clicked the window's close button: hiding it is the app's job.
     pub close_requested: bool,
-    /// The window's content size, in points.
-    pub inner_size: Option<[f32; 2]>,
-    /// The window's outer top-left, in monitor points.
-    pub outer_pos: Option<[f32; 2]>,
+    /// A place the user moved the window to, worth remembering.
+    pub moved_to: Option<[f32; 2]>,
 }
 
 impl Host {
@@ -510,32 +508,30 @@ impl Host {
     pub fn viewport(
         ctx: &egui::Context,
         host: &std::sync::Arc<std::sync::Mutex<Host>>,
-        size: [f32; 2],
+        portrait: bool,
         pos: Option<[f32; 2]>,
     ) -> Option<ViewportOutcome> {
         let shared = std::sync::Arc::clone(host);
         let id = egui::ViewportId::from_hash_of("deckard-mk3-panel");
-        let mut builder = egui::ViewportBuilder::default().with_title("DECKARD MK3").with_inner_size(size);
-        if let Some([x, y]) = pos {
+        // The window is the panel's own size and cannot be resized: the surface is a picture of a
+        // controller, and a window wider or taller than it is empty moulding the hardware does not
+        // have. It is asked for from the orientation, so the only time it changes is the flip itself —
+        // a footprint the user cannot drag also cannot chase its own lagging report, which is what
+        // made these windows flicker while they were being resized.
+        let size = surface_size(portrait);
+        let (at, moved_to) = crate::jam_window::place_window(ctx, id, pos);
+        let mut builder =
+            egui::ViewportBuilder::default().with_title("DECKARD MK3").with_inner_size([size.x, size.y]).with_resizable(false);
+        if let Some([x, y]) = at {
             builder = builder.with_position([x, y]);
         }
-        // The builder applies when the window is created; afterwards the user moves
-        // and resizes freely, and the outcome below reports where it went.
         ctx.show_viewport_deferred(id, builder, move |ui, _class| {
-            // A poisoned lock recovers onto the data it holds: the window must keep
-            // painting and reporting instead of going dark silently.
+            // A poisoned lock recovers onto the data it holds: the window must keep painting and
+            // reporting instead of going dark silently.
             let mut host = shared.lock().unwrap_or_else(|e| e.into_inner());
             host.ui(ui);
-            let outcome = ui.ctx().input_for(id, |i| {
-                let v = i.viewport();
-                let fullscreen = v.fullscreen.unwrap_or(false);
-                ViewportOutcome {
-                    close_requested: v.close_requested(),
-                    inner_size: (!fullscreen).then(|| v.inner_rect.map(|r| [r.size().x, r.size().y])).flatten(),
-                    outer_pos: (!fullscreen).then(|| v.outer_rect.map(|r| [r.min.x, r.min.y])).flatten(),
-                }
-            });
-            host.outcome = Some(outcome);
+            let close_requested = ui.ctx().input_for(id, |i| i.viewport().close_requested());
+            host.outcome = Some(ViewportOutcome { close_requested, moved_to });
         });
         host.lock().unwrap_or_else(|e| e.into_inner()).outcome.take()
     }

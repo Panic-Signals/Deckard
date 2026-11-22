@@ -2498,7 +2498,6 @@ impl App {
             C::Mk3Portrait => {
                 self.settings.panel_portrait = !self.settings.panel_portrait;
                 // The window keeps its area but flips its aspect: 1280x800 becomes 800x1280.
-                self.settings.panel_size = [self.settings.panel_size[1], self.settings.panel_size[0]];
                 if let Some(mut panel) = self.mk3_sinks.panel_mut() {
                     panel.portrait = self.settings.panel_portrait;
                 }
@@ -5606,34 +5605,21 @@ impl App {
         }
         self.mk3_sinks.show(&out);
         if self.mk3_sinks.panel_open() && self.settings.panel_viewport {
-            // The panel's own window: a deferred viewport sized and placed from what it last
-            // reported. The report lags a frame; closing and geometry both persist.
+            // The panel's own window. Its size is the panel's and its orientation's — the viewport says
+            // so itself — so all that comes back is where it was moved to, and whether it was closed.
+            let portrait = self.settings.panel_portrait;
             let outcome = self
                 .mk3_sinks
                 .panel_shared()
-                .and_then(|shared| crate::onscreen_mk3::Host::viewport(ctx, &shared, self.settings.panel_size, self.settings.panel_pos));
+                .and_then(|shared| crate::onscreen_mk3::Host::viewport(ctx, &shared, portrait, self.settings.panel_pos));
             if let Some(outcome) = outcome {
                 if outcome.close_requested {
                     self.mk3_sinks.set_panel_open(false);
                     self.settings.mk3_panel = false;
                     self.settings.save();
-                } else {
-                    let mut changed = false;
-                    if let Some(size) = outcome.inner_size
-                        && size != self.settings.panel_size
-                    {
-                        self.settings.panel_size = size;
-                        changed = true;
-                    }
-                    if let Some(pos) = outcome.outer_pos
-                        && Some(pos) != self.settings.panel_pos
-                    {
-                        self.settings.panel_pos = Some(pos);
-                        changed = true;
-                    }
-                    if changed {
-                        self.settings.save();
-                    }
+                } else if let Some(pos) = outcome.moved_to {
+                    self.settings.panel_pos = Some(pos);
+                    self.settings.save();
                 }
             }
         }
@@ -12305,34 +12291,19 @@ impl App {
             #[cfg(not(test))]
             self.settings.save();
         }
-        // The Jam panel's own window, when it is not docked: a deferred viewport sized and placed
-        // from what it last reported. The report lags a frame; closing and geometry both persist.
+        // The Jam panel's own window, when it is not docked. Its size is the panel's — the viewport
+        // says so itself — so all that comes back is where it was moved to, and whether it was closed.
         if let Some(shared) = self.jam_panel_window() {
-            let (size, place) = (self.settings.jam_panel_size, self.settings.jam_panel_pos);
-            let outcome = onscreen_jam::Host::viewport(&shared, ctx, size, place);
-            if let Some(outcome) = outcome {
+            let place = self.settings.jam_panel_pos;
+            if let Some(outcome) = onscreen_jam::Host::viewport(&shared, ctx, place) {
                 if outcome.close_requested {
                     // Closing the window hides the panel, so a restart honours it.
                     shared.lock().unwrap_or_else(|e| e.into_inner()).open = false;
                     self.settings.jam_panel = false;
                     self.settings.save();
-                } else {
-                    let mut changed = false;
-                    if let Some(size) = outcome.inner_size
-                        && size != self.settings.jam_panel_size
-                    {
-                        self.settings.jam_panel_size = size;
-                        changed = true;
-                    }
-                    if let Some(pos) = outcome.outer_pos
-                        && Some(pos) != self.settings.jam_panel_pos
-                    {
-                        self.settings.jam_panel_pos = Some(pos);
-                        changed = true;
-                    }
-                    if changed {
-                        self.settings.save();
-                    }
+                } else if let Some(pos) = outcome.moved_to {
+                    self.settings.jam_panel_pos = Some(pos);
+                    self.settings.save();
                 }
             }
         }

@@ -143,8 +143,8 @@ pub struct Settings {
     /// The MK3 panel in its own window rather than docked; closing that window clears this
     /// and `mk3_panel`, so a restart honours it.
     pub panel_viewport: bool,
-    /// The MK3 panel window's content size and outer position, as it last reported them.
-    pub panel_size: [f32; 2],
+    /// The MK3 panel window's outer position, as it last reported it. There is no size: the window is
+    /// the panel's own and cannot be resized, so a remembered one could only disagree with the surface.
     pub panel_pos: Option<[f32; 2]>,
     /// The panel turned 90° clockwise, for a vertical monitor.
     pub panel_portrait: bool,
@@ -158,8 +158,7 @@ pub struct Settings {
     /// The Jam panel in its own window rather than docked; closing that window clears this and
     /// `jam_panel`, so a restart honours it.
     pub jam_panel_viewport: bool,
-    /// The Jam panel window's content size and outer position, as it last reported them.
-    pub jam_panel_size: [f32; 2],
+    /// The Jam panel window's outer position, as it last reported it, and likewise no size.
     pub jam_panel_pos: Option<[f32; 2]>,
     /// The docked column's width, in points: seeded from what the stack implies the first time a
     /// panel docks, then the user's for as long as they keep dragging it.
@@ -446,14 +445,12 @@ impl Default for Settings {
             mk3_panel: false,
             serve: None,
             panel_viewport: true,
-            panel_size: [640.0, 300.0],
             panel_pos: None,
             panel_portrait: false,
             jam_panel: false,
             jam_serve: None,
             jam_serve_token: true,
             jam_panel_viewport: true,
-            jam_panel_size: [500.0, 560.0],
             jam_panel_pos: None,
             dock_width: None,
             serve_token: true,
@@ -656,12 +653,6 @@ impl Settings {
                         s.dock_width = Some(w)
                     }
                 }
-                "jam_panel_size" => {
-                    let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
-                    if let (Some(w), Some(h)) = (it.next(), it.next()) {
-                        s.jam_panel_size = [w, h];
-                    }
-                }
                 "jam_panel_pos" => {
                     let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
                     if let (Some(x), Some(y)) = (it.next(), it.next()) {
@@ -670,12 +661,6 @@ impl Settings {
                 }
                 "panel_portrait" => s.panel_portrait = v == "true",
                 "serve_token" => s.serve_token = v == "true",
-                "panel_size" => {
-                    let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
-                    if let (Some(w), Some(h)) = (it.next(), it.next()) {
-                        s.panel_size = [w, h];
-                    }
-                }
                 "panel_pos" => {
                     let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
                     if let (Some(x), Some(y)) = (it.next(), it.next()) {
@@ -968,13 +953,11 @@ impl Settings {
         if let Some(w) = self.dock_width {
             out += &format!("dock_width = {w}\n");
         }
-        out += &format!("jam_panel_size = {}, {}\n", self.jam_panel_size[0], self.jam_panel_size[1]);
         if let Some([x, y]) = self.jam_panel_pos {
             out += &format!("jam_panel_pos = {x}, {y}\n");
         }
         out += &format!("panel_portrait = {}\n", self.panel_portrait);
         out += &format!("serve_token = {}\n", self.serve_token);
-        out += &format!("panel_size = {}, {}\n", self.panel_size[0], self.panel_size[1]);
         if let Some([x, y]) = self.panel_pos {
             out += &format!("panel_pos = {x}, {y}\n");
         }

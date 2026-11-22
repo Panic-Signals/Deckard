@@ -590,7 +590,10 @@ fn closing_the_jams_window_stops_asking_for_it() {
 fn the_strip_does_not_adopt_the_echo_of_its_own_request() {
     use egui::pos2;
     let (asked, elsewhere) = (pos2(100.0, 50.0), pos2(140.0, 64.0));
-    assert_eq!(crate::jam_window::adopt(None, Some(asked), Some(asked)), None, "the first frames have nothing to compare against");
+    // Nothing asked for yet: the window system placed it, and where it settled is the first placement
+    // worth keeping — the alternative is a window that forgets where it opened.
+    assert_eq!(crate::jam_window::adopt(None, Some(asked), Some(asked)), Some(asked), "a placement we did not ask for is the user's");
+    assert_eq!(crate::jam_window::adopt(None, Some(asked), None), None, "but not before it has come to rest");
     assert_eq!(crate::jam_window::adopt(Some(asked), Some(asked), Some(asked)), None, "our own request, coming back: not a move");
     assert_eq!(crate::jam_window::adopt(Some(asked), Some(elsewhere), Some(asked)), None, "still moving: a waypoint is nobody's choice");
     assert_eq!(
@@ -682,4 +685,18 @@ fn the_strip_settles_when_the_platform_rounds_its_position() {
     // And the drag took, with the platform's rounding on it.
     let moved = asked[14] - asked[11];
     assert!((moved - vec2(31.5, 18.5)).length() < 1.0, "the drag lands: {moved:?}");
+}
+
+/// A panel's own window is the panel's size, to the point: the surface it draws is a picture of a
+/// controller, and a window wider or taller than that is empty moulding the hardware does not have.
+/// There is no remembered size to disagree with it — the windows ask for the surface's every frame and
+/// cannot be resized — so the only size a panel window ever has is this one.
+#[test]
+fn a_panel_window_is_the_panel_and_nothing_else() {
+    let jam = crate::onscreen_jam::surface_size();
+    assert_eq!((jam.x, jam.y), (crate::jam_layout::WIDTH, crate::jam_layout::HEIGHT), "the Jam's window is the Jam's stage");
+    let landscape = crate::onscreen_mk3::surface_size(false);
+    let portrait = crate::onscreen_mk3::surface_size(true);
+    assert_eq!((landscape.x, landscape.y), (crate::mk3_layout::WIDTH, crate::mk3_layout::HEIGHT), "the MK3's window is the MK3's stage");
+    assert_eq!((portrait.x, portrait.y), (landscape.y, landscape.x), "and the flip is the same panel on its side");
 }
