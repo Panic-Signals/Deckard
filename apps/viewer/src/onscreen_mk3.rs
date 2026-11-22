@@ -110,8 +110,12 @@ fn pad_number(id: &str) -> Option<usize> {
     id.strip_prefix("pad")?.parse::<usize>().ok().filter(|&n| (1..=16).contains(&n))
 }
 
-/// The knob index of a `knobN` id (knob 1 is index 0), if it names one.
-fn knob_index(id: &str) -> Option<usize> {
+/// The knob index of a `knobN` id (knob 1 is index 0), if it names one. Both the panel
+/// (which records a turn under this index) and the painter (which draws that turn beside
+/// this control) read it here. Parsed twice, the two drifted by one: `knobN` reads one
+/// higher than the index the panel records, so the chase lit the knob *before* the one that
+/// was turned, and a turn on knob 1 lit nothing at all.
+pub(crate) fn knob_index(id: &str) -> Option<usize> {
     id.strip_prefix("knob")?.parse::<usize>().ok().filter(|&n| (1..=8).contains(&n)).map(|n| n - 1)
 }
 
@@ -284,14 +288,22 @@ impl Panel {
         }
     }
 
-    /// Let go of everything held, in a deterministic order: pads by number, then buttons in press
-    /// order, then strip fingers by slot. Knobs, the jog and screens hold nothing downstream, so
-    /// they clear silently. A client that disconnects must never leave a note or a light stuck.
     /// Encoder `index`'s most recent turn, for the panel to show while it is fresh.
     pub fn turning(&self, index: usize) -> Option<Turn> {
         self.turning.get(index).copied().flatten()
     }
 
+    /// The turn to draw beside control `id`, if it is a knob showing one. The one place the
+    /// painter asks, so the index it reads is the index the panel recorded (see
+    /// [`knob_index`]): parsed per call site, they drifted and the chase lit the knob before
+    /// the one that was turned.
+    pub(crate) fn turning_of(&self, id: &str) -> Option<Turn> {
+        self.turning(knob_index(id)?)
+    }
+
+    /// Let go of everything held, in a deterministic order: pads by number, then buttons in press
+    /// order, then strip fingers by slot. Knobs, the jog and screens hold nothing downstream, so
+    /// they clear silently. A client that disconnects must never leave a note or a light stuck.
     pub fn release_all(&mut self) {
         let mut pads: Vec<usize> = Vec::new();
         let mut strips: Vec<(usize, f64)> = Vec::new();

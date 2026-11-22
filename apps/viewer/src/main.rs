@@ -118,6 +118,8 @@ mod mk3_layout_tests;
 mod mk3_lights;
 #[cfg(test)]
 mod mk3_lights_tests;
+#[cfg(test)]
+mod mk3_panel_shots;
 mod mk3_server;
 #[cfg(test)]
 mod mk3_server_tests;

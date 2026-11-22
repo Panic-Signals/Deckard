@@ -47,7 +47,8 @@ const STRIP_BAR: egui::Color32 = egui::Color32::from_rgb(0x33, 0x33, 0x31);
 const STRIP_RECESS: egui::Color32 = egui::Color32::from_rgb(0x12, 0x12, 0x11);
 const STRIP_EDGE_DARK: egui::Color32 = egui::Color32::from_rgb(0x0a, 0x0a, 0x09);
 const STRIP_EDGE_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x5a, 0x5a, 0x57);
-/// An unlit dot in the strip's LED row: the moulding, visible as a dot but carrying no light.
+/// An unlit dot in a dot row — the strip's segments and the wheel's four detent dots: the
+/// moulding, visible as a dot but carrying no light.
 const STRIP_DOT_OFF: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x3a, 0x38);
 /// The end caps: a shade above the bar, so the slot has ends you can see.
 const STRIP_CAP: egui::Color32 = egui::Color32::from_rgb(0x3d, 0x3d, 0x3b);
@@ -62,21 +63,12 @@ const SCREEN_OFF: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1b, 0x1a);
 /// Silkscreen ink, unlit and lit: the fork's `.jam-btn` keeps `#1a1a1a`, `.lit` `#111`.
 const INK: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
-/// The encoder ring and face: the fork's `.encoder` border and radial stops.
-/// The jog: a chrome ring around a dark cap, its face lit from the top.
-/// The jog's housing: the dark ring the chrome sits in, and the ground the detent dots read on.
-const JOG_HOUSING: egui::Color32 = egui::Color32::from_rgb(0x17, 0x17, 0x16);
-const ENCODER_RING: egui::Color32 = egui::Color32::from_rgb(0x9c, 0x9c, 0x99);
-const ENCODER_EDGE: egui::Color32 = egui::Color32::from_rgb(0x62, 0x62, 0x5f);
-const ENCODER_MID: egui::Color32 = egui::Color32::from_rgb(0x15, 0x15, 0x14);
-const ENCODER_TOP: egui::Color32 = egui::Color32::from_rgb(0x1d, 0x1d, 0x1c);
-const ENCODER_TICK: egui::Color32 = egui::Color32::from_rgb(0xb4, 0xb4, 0xb2);
 /// A knob's body is black and its top face steel: the eight under the screens are dark cylinders
-/// with a machined cap, not the jog's all-chrome wheel.
-/// A knob's ring is dark grey, not polished chrome: eight bright rings across the panel read as a
-/// row of lights, and the LED is what is supposed to show there.
-/// A knob is a black cylinder with a machined top: wall, edge, face, and the light catching the
-/// face's upper half. The hardware's eight are the brightest small objects on the panel.
+/// with a machined cap. The jog is the same material at a larger size — one wheel, one palette —
+/// because the jog's only other distinction is its four LEDs, and a bright ring of its own
+/// competed with them.
+/// A knob is a black cylinder with a machined top: wall, edge, face, and a lighter centre.
+/// Concentric and unmarked, in four dark discs, because the panel's job is the lights.
 const KNOB_WALL: egui::Color32 = egui::Color32::from_rgb(0x0b, 0x0b, 0x0a);
 const KNOB_METAL_EDGE: egui::Color32 = egui::Color32::from_rgb(0x2c, 0x2c, 0x2a);
 const KNOB_METAL: egui::Color32 = egui::Color32::from_rgb(0x1d, 0x1d, 0x1c);
@@ -101,7 +93,8 @@ fn strip_dots() -> egui::Rect {
     deco(4.546, 63.243, 29.743, 0.217)
 }
 
-/// The jog's four detent dots: the fork's `.mk3-jdot.jd1-4`, each 0.198% x 0.217%.
+/// The jog's four detent dots, the fork's `.mk3-jdot.jd1-4` at the strip row's size: LEDs,
+/// painted by [`led_dot`] like the strip's segments.
 fn jog_dots() -> [egui::Rect; 4] {
     // On the ring, at its four compass points — not four hand-placed corners around it. The
     // transcription put their mid 1.27% below the jog's centre and 0.39% right of it, with the
@@ -277,41 +270,36 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
     painter.rect_filled(hi, rounding, egui::Color32::from_white_alpha(if lit.is_some() { 76 } else { 24 }));
     base
 }
-
-/// An encoder: drop shadow, dark ring, stepped face, tick at twelve o'clock —
-/// the fork's `.encoder` (2 px `#505050` border, dark radial face, `#888` tick).
-/// Knobs and the jog draw the same; the jog's four detent dots are decoration
-/// drawn once around it, not part of the control.
-fn paint_encoder(painter: &egui::Painter, r: egui::Rect, scale: f32) {
-    let c = r.center();
-    let radius = r.width().min(r.height()) / 2.0;
-    // A shadow under the cap, not a crescent: the same radius drawn a hair lower shows up
-    // as a black rim at the bottom and makes the ring read as if it were cut off, which is
-    // exactly how "not vertically centred" looks.
-    painter.circle_filled(c + egui::vec2(0.0, 1.0 * scale), (radius * 0.97).max(0.0), egui::Color32::from_black_alpha(90));
-    // The fork's cap: a 2 px rim, then a radial face lit from the middle — centred, with no
-    // vertical offset, so rim and face share one centre.
-    // A dark housing around a chrome ring around a dark cap, as the reference draws the wheel —
-    // and the housing is what the four detent dots sit on, which is why they are light.
-    painter.circle_filled(c, radius, JOG_HOUSING);
-    // The wheel: a bright turned-metal ring around a black grip, which is what the hardware shows
-    // and what the dot row sits on.
-    let chrome = radius * 0.84;
-    painter.circle_filled(c, chrome, ENCODER_RING);
-    painter.circle_filled(c, chrome * 0.93, ENCODER_EDGE);
-    let face = (chrome * 0.80).max(0.0);
-    painter.circle_filled(c, face, ENCODER_MID);
-    painter.circle_filled(c - egui::vec2(0.0, face * 0.14), face * 0.82, ENCODER_TOP);
-    // The fork's tick is a nub at the top of the cap (`.encoder::after`: top 2 px, 3 px
-    // tall), not a needle floating above the centre.
-    let w = (face * 0.10).max(1.0 * scale);
-    let tall = (radius * 0.26).max(2.0 * scale);
-    let top = c.y - radius + 2.0 * scale;
-    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(c.x - w / 2.0, top), egui::vec2(w, tall)), 1.0 * scale, ENCODER_TICK);
+/// One LED in a row: the strip's segments above the ribbon and the wheel's four detent dots.
+/// One function for both, so the two rows cannot drift apart in appearance, and the unlit
+/// state is the moulding a dot sits in rather than a hole. `led` is the RGB the frame lights
+/// it with, or [`None`] for off.
+///
+/// A lit dot carries a glow, as the caps do. The scripts light the wheel's dots at the LED's
+/// **dim** shade, which is a third of white: on a 2 px dot against the wheel's black disc that
+/// is a grey smudge, and grey smudges read as moulding rather than as light. The glow is what
+/// makes the difference — it is the only cue that survives at panel size, because the dot
+/// itself is barely more than a pixel.
+///
+/// The glow is sized in device pixels, not in the dot's own radius: light bleed is a
+/// scale-drawing artifact, and a glow proportional to the dot closes the gap between
+/// neighbouring dots at the panel's narrowest width, where 25 of them share one strip.
+fn led_dot(painter: &egui::Painter, c: egui::Pos2, radius: f32, led: Option<[u8; 3]>, scale: f32) {
+    match led {
+        Some([r, g, b]) => {
+            let ink = egui::Color32::from_rgb(r, g, b);
+            painter.circle_filled(c, radius + 1.2 * scale, ink.gamma_multiply(0.28));
+            painter.circle_filled(c, radius, ink);
+        }
+        None => {
+            painter.circle_filled(c, radius, STRIP_DOT_OFF);
+        }
+    }
 }
 
-/// A knob: a black cylinder with a machined steel face and the same twelve o'clock tick, so the
-/// travelled position reads the same as the jog's.
+/// A knob, and the jog with it: one material, drawn once. The eight under the screens are
+/// small black cylinders and the wheel is a large one — same wall, edge, face and centre, so
+/// nothing on the panel reads as a brighter kind of object than the lights beside it.
 fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     let c = r.center();
     let radius = r.width().min(r.height()) / 2.0;
@@ -486,12 +474,9 @@ impl Host {
             let radius = (pitch * 0.20).max(1.0 * scale);
             for i in 0..n {
                 let c = egui::pos2(strip.min.x + pitch * (i as f32 + 0.5), row.center().y);
-                let ink = match crate::mk3_lights::strip_segment(leds, i, now) {
-                    Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
-                    // Unlit, a dot is still a dot: the moulding it sits in, not nothing.
-                    None => STRIP_DOT_OFF,
-                };
-                painter.circle_filled(c, radius, ink);
+                // A lit segment is its palette colour; unlit it is still a dot — the moulding it
+                // sits in, not nothing.
+                led_dot(&painter, c, radius, crate::mk3_lights::strip_segment(leds, i, now), scale);
             }
         }
         let label_family = crate::layout::mk3_family(ui.ctx());
@@ -521,7 +506,7 @@ impl Host {
                     let cap = mk3_layout::cap(control.id);
                     if cap == mk3_layout::Cap::Bare {
                         // The wheel's press is a touch target on the jog: the disc under it is
-                        // the chrome, so there is nothing to paint (nor any label to ink).
+                        // the wheel itself, so there is nothing to paint (nor any label to ink).
                         continue;
                     }
                     let base = paint_cap(&painter, r, cap == mk3_layout::Cap::Silicon, lit, scale);
@@ -576,13 +561,11 @@ impl Host {
                 // gesture: an endless encoder has no position, but it does have a turn.
                 Kind::Knob => {
                     paint_knob(&painter, r, scale);
-                    if let Some(turn) =
-                        control.id.strip_prefix("knob").and_then(|n| n.parse::<usize>().ok()).and_then(|i| self.panel.turning(i))
-                    {
+                    if let Some(turn) = self.panel.turning_of(control.id) {
                         paint_turn(&painter, r, turn.dir, now.saturating_duration_since(turn.at), scale);
                     }
                 }
-                Kind::Jog => paint_encoder(&painter, r, scale),
+                Kind::Jog => paint_knob(&painter, r, scale),
                 Kind::Strip => {
                     // A machined slot, as the hardware has one: the bar, a recess set into it with
                     // its top edge in shadow and its bottom edge catching the light, and the two end
@@ -627,12 +610,14 @@ impl Host {
                 }
             }
         }
-        // The jog's four dots, over the housing that carries them — and they are LEDs, not decoration:
-        // `LED_WHEEL_BUTTON_UP/DOWN/LEFT/RIGHT` light to say the ring can be pushed that way. Drawn
-        // after the controls, because the housing sits where they do.
+        // The jog's four dots, and they are LEDs, not decoration: `LED_WHEEL_BUTTON_UP/DOWN/LEFT/
+        // RIGHT` light to say the wheel can be pushed that way. Painted through the same
+        // `led_dot` the strip's row uses, so the two families cannot drift apart in size or in
+        // their unlit colour. After the controls, because the wheel's black disc is what they
+        // sit on.
         for (dot, id) in jog_dots().into_iter().zip(["BUTTON_WHEEL_UP", "BUTTON_WHEEL_LEFT", "BUTTON_WHEEL_RIGHT", "BUTTON_WHEEL_DOWN"]) {
-            let ink = mk3_lights::color(leds, id, now).map_or(STRIP_DOT_OFF, |[r, g, b]| egui::Color32::from_rgb(r, g, b));
-            painter.circle_filled(place(dot).center(), place(dot).height().max(1.5 * scale) * 0.5, ink);
+            let dot = place(dot);
+            led_dot(&painter, dot.center(), dot.height().max(1.5 * scale) * 0.5, mk3_lights::color(leds, id, now), scale);
         }
     }
 }

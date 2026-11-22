@@ -54,6 +54,32 @@ fn a_knob_drag_emits_turns_and_a_dead_zone() {
     assert!(inc < 0.0, "a down drag turns counter-clockwise (inc {inc})");
 }
 
+/// The knob that shows the chase is the knob that was turned. The painter used to parse the
+/// index out of the control's id itself (`knob1` → 1) while the panel recorded it zero-based:
+/// the chase lit the knob *before* the one turned, and a turn on knob 1 lit nothing, because
+/// no control ever asked for index 0.
+#[test]
+fn a_turn_is_shown_on_the_knob_that_was_turned() {
+    let mut panel = Panel::default();
+    let at = center("knob3");
+    panel.pointer_down(0, at, None);
+    panel.pointer_move(0, at + egui::vec2(0.0, -12.0));
+    assert!(!panel.take().is_empty(), "the drag turned knob 3");
+
+    // The id-to-index map is the one thing both sides read: `knobN` is index N - 1, and the
+    // painter asks for the turn under exactly that index.
+    assert_eq!(crate::onscreen_mk3::knob_index("knob1"), Some(0), "the first knob is index 0");
+    assert_eq!(crate::onscreen_mk3::knob_index("knob3"), Some(2), "knob 3 is index 2");
+    assert!(panel.turning(2).is_some(), "the turn is recorded under the index the painter asks for");
+
+    assert!(panel.turning_of("knob3").is_some(), "knob 3 shows its own turn");
+    for other in ["knob1", "knob2", "knob4", "knob8"] {
+        assert!(panel.turning_of(other).is_none(), "{other} was not turned and shows nothing");
+    }
+    // A control that is not a knob has no chase to show, whatever its id says.
+    assert!(panel.turning_of("jog").is_none() && panel.turning_of("pad1").is_none());
+}
+
 #[test]
 fn wheel_ticks_and_jog_drags_turn() {
     let mut panel = Panel::default();
