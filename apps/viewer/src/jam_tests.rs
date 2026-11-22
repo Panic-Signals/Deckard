@@ -550,3 +550,28 @@ fn every_control_runs() {
     assert_eq!(app.jam_error, None);
     let _ = project(&app);
 }
+
+/// Closing the Jam's own window must stop the panel being asked for, not merely blank it.
+///
+/// The window is requested from the settings flag, which the close leaves alone (the panel is
+/// hidden, not moved to the dock). Gating the request on the host's `open` as well is what makes
+/// the window go away: a closed host draws nothing, so the frame had a window with no panel in it.
+#[test]
+fn closing_the_jams_window_stops_asking_for_it() {
+    let mut app = app();
+    app.jam_panel = Some(std::sync::Arc::new(std::sync::Mutex::new(crate::onscreen_jam::Host { open: true, ..Default::default() })));
+    app.settings.jam_panel_viewport = true;
+    app.settings.jam_panel = true;
+
+    assert!(app.jam_panel_window().is_some(), "an open panel in the window presentation is asked for");
+
+    // What the close handler does: the host closes, the settings keep the presentation.
+    app.jam_panel.as_ref().unwrap().lock().unwrap_or_else(|e| e.into_inner()).open = false;
+    app.settings.jam_panel = false;
+    assert!(app.jam_panel_window().is_none(), "a closed panel is not asked for, whatever the flag says");
+
+    // And docked is not a window, even open.
+    app.jam_panel.as_ref().unwrap().lock().unwrap_or_else(|e| e.into_inner()).open = true;
+    app.settings.jam_panel_viewport = false;
+    assert!(app.jam_panel_window().is_none(), "docked panels have no window of their own");
+}

@@ -5657,6 +5657,18 @@ impl App {
         Some(host.state.borrow().hw.page_stack.last().copied() == Some(page))
     }
 
+    /// The Jam panel's own window, if it should exist this frame: a panel the user has not closed,
+    /// in the window presentation.
+    ///
+    /// Closing that window sets the host's `open` false, and *that* is what must stop the window
+    /// being asked for. Asking for it on the settings flag alone left the window on screen and
+    /// empty: a closed host draws nothing, so the frame had no panel in it.
+    fn jam_panel_window(&self) -> Option<std::sync::Arc<std::sync::Mutex<onscreen_jam::Host>>> {
+        let shared = self.jam_panel.as_ref()?;
+        let open = shared.lock().unwrap_or_else(|e| e.into_inner()).open;
+        (open && self.settings.jam_panel_viewport).then(|| std::sync::Arc::clone(shared))
+    }
+
     /// The MK3's events since the last frame, to the layer that runs it (Maschine's
     /// scripts, or DECKARD's own): what the pads play, the lights and new screens.
     /// Hardware-free, so tests drive it with made-up events.
@@ -12295,10 +12307,7 @@ impl App {
         }
         // The Jam panel's own window, when it is not docked: a deferred viewport sized and placed
         // from what it last reported. The report lags a frame; closing and geometry both persist.
-        if self.jam_panel.is_some()
-            && self.settings.jam_panel_viewport
-            && let Some(shared) = self.jam_panel.clone()
-        {
+        if let Some(shared) = self.jam_panel_window() {
             let (size, place) = (self.settings.jam_panel_size, self.settings.jam_panel_pos);
             let outcome = onscreen_jam::Host::viewport(&shared, ctx, size, place);
             if let Some(outcome) = outcome {

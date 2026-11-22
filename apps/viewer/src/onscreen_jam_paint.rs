@@ -450,7 +450,24 @@ impl Host {
                         // shrinks to fit its cap (see `label_font`).
                         let text = control.label.to_uppercase();
                         let font = label_font(&painter, &text, r.width(), scale, &label_family);
-                        painter.text(r.center(), egui::Align2::CENTER_CENTER, text, font, ink(face(control.id), lit));
+                        let ink = ink(face(control.id), lit);
+                        // A second line, under the first, a step down and dimmer: what SHIFT + this
+                        // does. Two centred lines, so a short cap only tightens the pair.
+                        let sub = jam_layout::sub(control.id);
+                        if sub.is_empty() {
+                            painter.text(r.center(), egui::Align2::CENTER_CENTER, text, font, ink);
+                        } else {
+                            let pair = font.size * 1.05;
+                            painter.text(r.center() - egui::vec2(0.0, pair * 0.34), egui::Align2::CENTER_CENTER, text, font.clone(), ink);
+                            let small = egui::FontId::new((font.size * 0.54).max(5.0), label_family.clone());
+                            painter.text(
+                                r.center() + egui::vec2(0.0, pair * 0.42),
+                                egui::Align2::CENTER_CENTER,
+                                sub,
+                                small,
+                                ink.gamma_multiply(0.66),
+                            );
+                        }
                     }
                 }
                 // The Jam's encoder is the MK3's knob, larger: one material across both panels, and

@@ -350,3 +350,23 @@ fn the_arrow_glyphs_are_drawn_from_a_real_face_not_the_replacement() {
         assert!((*width - absent).abs() > 1e-3, "{c} is drawn from a real face, not the replacement glyph ({width} vs {absent})");
     }
 }
+
+/// The SHIFT print is a second line on buttons that have one, and only on those: the matrix cells,
+/// the group row and the strip modes have no fixed second function, and a line invented there would
+/// be a lie on nine tenths of the surface.
+#[test]
+fn the_shift_print_is_a_second_line_on_the_buttons_that_have_one() {
+    for control in jam_layout::controls() {
+        let sub = jam_layout::sub(control.id);
+        if sub.is_empty() {
+            continue;
+        }
+        assert_eq!(control.kind, Kind::Button, "{} prints a SHIFT line, so it is a button", control.id);
+        assert!(!control.label.is_empty(), "{} has a first line to sit under", control.id);
+        assert!(sub.chars().count() <= 8, "{}: {sub:?} is small print, not a sentence", control.id);
+        assert!(sub.is_ascii(), "{}: {sub:?} is silkscreen", control.id);
+    }
+    // The row above the matrix is where most of them are.
+    let shift_layer: Vec<&str> = jam_layout::controls().iter().map(|c| jam_layout::sub(c.id)).filter(|s| !s.is_empty()).collect();
+    assert_eq!(shift_layer.len(), 15, "fifteen buttons print a second line: {:?}", shift_layer);
+}

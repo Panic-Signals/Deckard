@@ -316,6 +316,33 @@ pub fn controls() -> &'static [Control] {
     &TABLE
 }
 
+/// The small print under a button: what SHIFT + it does, as the script defines it (`M.button`'s
+/// shift branches). Empty where the hardware prints nothing — the matrix cells, the group row, the
+/// meter pair, the strip modes and the pages whose second function is contextual.
+///
+/// The wording is the function, not a transcription of the glass: the panel should say what the key
+/// does, and the script is the only thing that knows.
+pub fn sub(id: &str) -> &'static str {
+    match id {
+        "BUTTON_SOLO" => "LENGTH",
+        "BUTTON_MUTE" => "CHOKE",
+        "BUTTON_SELECT" => "ACCENT",
+        "BUTTON_DUPLICATE" => "DOUBLE",
+        "BUTTON_CLEAR" => "CLR MOD",
+        "BUTTON_PAD_MODE" => "KEYBOARD",
+        "BUTTON_ARP_REPEAT" => "ARP",
+        "BUTTON_PERFORM" => "PERF FX",
+        "BUTTON_LOCK" => "LOCK",
+        "BUTTON_PLAY" => "RESTART",
+        "BUTTON_RECORD" => "REC MODE",
+        "BUTTON_ARROW_LEFT" => "METRO",
+        "BUTTON_ARROW_RIGHT" => "LOOP",
+        "BUTTON_TEMPO" => "TAP",
+        "BUTTON_GRID" => "REC MODE",
+        _ => "",
+    }
+}
+
 /// The control called `id`, if there is one.
 pub fn control(id: &str) -> Option<&'static Control> {
     TABLE.iter().find(|c| c.id == id)
