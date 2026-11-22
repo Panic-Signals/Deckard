@@ -54,6 +54,10 @@ const RECESSED_GLYPH: egui::Color32 = egui::Color32::from_rgb(0x55, 0x55, 0x55);
 const RGB_BASE: egui::Color32 = egui::Color32::from_rgb(0x38, 0x37, 0x36);
 /// The end a lit dark cap mixes its LED into: dark enough to keep the hue saturated.
 const RGB_LIT: egui::Color32 = egui::Color32::from_rgb(0x28, 0x26, 0x24);
+/// The small print in the gaps between the caps: what SHIFT + a button does. It is printed on the
+/// *panel*, not on the cap, so it is light grey whatever the button's face is — taking the cap's own
+/// ink put dark print on a dark panel, which is why most of the SHIFT layer was invisible.
+const SILK_DIM: egui::Color32 = egui::Color32::from_rgb(0x8e, 0x8b, 0x88);
 /// Silkscreen ink, unlit and lit.
 const INK: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
@@ -444,29 +448,29 @@ impl Host {
                 // A matrix cell is a cap like a button's: same shape, its own LED.
                 Kind::Button | Kind::Pad => {
                     paint_cap(&painter, r, jam_layout::cap(control.id), face(control.id), lit, scale);
+                    // The glass prints three things here, in three places: the label centred in
+                    // the cap, the SHIFT function in the gap *above* the cap in a smaller face, and
+                    // — on a matrix cell that carries one — a number in the cap's top-left corner.
+                    let ink = ink(face(control.id), lit);
+                    let sub = jam_layout::sub(control.id);
+                    if !sub.is_empty() {
+                        let small = egui::FontId::new((15.5 * scale * 0.52).max(5.0), label_family.clone());
+                        painter.text(egui::pos2(r.center().x, r.min.y - 1.0 * scale), egui::Align2::CENTER_BOTTOM, sub, small, SILK_DIM);
+                    }
                     if !control.label.is_empty() {
-                        // Bold Roboto at the print's weight: the fork's 600-weight condensed
-                        // face is not in the tree, and egui's default is thin. Long silkscreen
-                        // shrinks to fit its cap (see `label_font`).
                         let text = control.label.to_uppercase();
                         let font = label_font(&painter, &text, r.width(), scale, &label_family);
-                        let ink = ink(face(control.id), lit);
-                        // A second line, under the first, a step down and dimmer: what SHIFT + this
-                        // does. Two centred lines, so a short cap only tightens the pair.
-                        let sub = jam_layout::sub(control.id);
-                        if sub.is_empty() {
-                            painter.text(r.center(), egui::Align2::CENTER_CENTER, text, font, ink);
-                        } else {
-                            let pair = font.size * 1.05;
-                            painter.text(r.center() - egui::vec2(0.0, pair * 0.34), egui::Align2::CENTER_CENTER, text, font.clone(), ink);
-                            let small = egui::FontId::new((font.size * 0.54).max(5.0), label_family.clone());
+                        if control.kind == Kind::Pad {
+                            // A number in the cap's own corner, as the step block prints it.
                             painter.text(
-                                r.center() + egui::vec2(0.0, pair * 0.42),
-                                egui::Align2::CENTER_CENTER,
-                                sub,
-                                small,
-                                ink.gamma_multiply(0.66),
+                                egui::pos2(r.min.x + r.width() * 0.07, r.min.y + r.height() * 0.12),
+                                egui::Align2::LEFT_TOP,
+                                text,
+                                egui::FontId::new((r.height() * 0.34).max(5.0), label_family.clone()),
+                                ink,
                             );
+                        } else {
+                            painter.text(r.center(), egui::Align2::CENTER_CENTER, text, font, ink);
                         }
                     }
                 }

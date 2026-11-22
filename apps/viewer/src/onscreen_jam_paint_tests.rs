@@ -351,22 +351,47 @@ fn the_arrow_glyphs_are_drawn_from_a_real_face_not_the_replacement() {
     }
 }
 
-/// The SHIFT print is a second line on buttons that have one, and only on those: the matrix cells,
-/// the group row and the strip modes have no fixed second function, and a line invented there would
-/// be a lie on nine tenths of the surface.
+/// The SHIFT print is the hardware's, in the hardware's place: a small line *above* the cap, on the
+/// buttons whose glass carries one. The middle of the matrix, the strip modes and the pages whose
+/// second function is contextual have none, and a line invented there would lie on most of the
+/// surface.
 #[test]
-fn the_shift_print_is_a_second_line_on_the_buttons_that_have_one() {
+fn the_shift_print_is_above_the_caps_that_carry_one() {
     for control in jam_layout::controls() {
         let sub = jam_layout::sub(control.id);
         if sub.is_empty() {
             continue;
         }
-        assert_eq!(control.kind, Kind::Button, "{} prints a SHIFT line, so it is a button", control.id);
-        assert!(!control.label.is_empty(), "{} has a first line to sit under", control.id);
-        assert!(sub.chars().count() <= 8, "{}: {sub:?} is small print, not a sentence", control.id);
+        // A shift function belongs to a control that is pressed: a button, or a matrix cell.
+        assert!(matches!(control.kind, Kind::Button | Kind::Pad), "{} prints a SHIFT line, so it is pressed", control.id);
+        assert!(sub.chars().count() <= 10, "{}: {sub:?} is small print, not a sentence", control.id);
         assert!(sub.is_ascii(), "{}: {sub:?} is silkscreen", control.id);
     }
-    // The row above the matrix is where most of them are.
-    let shift_layer: Vec<&str> = jam_layout::controls().iter().map(|c| jam_layout::sub(c.id)).filter(|s| !s.is_empty()).collect();
-    assert_eq!(shift_layer.len(), 15, "fifteen buttons print a second line: {:?}", shift_layer);
+    // The layer, as the glass has it: the left column, the matrix's top row, half the group row, the
+    // meter pair's second functions, PERFORM, and the bottom row.
+    let printed: Vec<&str> = jam_layout::controls().iter().map(|c| jam_layout::sub(c.id)).filter(|s| !s.is_empty()).collect();
+    assert_eq!(printed.len(), 30, "thirty controls carry a SHIFT line: {printed:?}");
+    for want in ["PIN", "PIANO ROLL", "KEYBOARD", "CLR AUTO", "DOUBLE", "ARP", "UNDO", "QUANT 50%", "OCT+"] {
+        assert!(printed.contains(&want), "{want} is on the glass: {printed:?}");
+    }
+    for want in ["VARIATION", "TS EDIT", "SAVE", "INSTANCE", "IN 2", "MIX", "FX SELECT"] {
+        assert!(printed.contains(&want), "{want} is on the glass: {printed:?}");
+    }
+    for want in ["RESTART", "COUNT-IN", "METRO", "LOOP", "TAP", "REC MODE", "PAT LENGTH", "CHOKE", "ACCENT"] {
+        assert!(printed.contains(&want), "{want} is on the glass: {printed:?}");
+    }
+}
+
+/// The step block's numbers are the glass's own, 1 at the block's bottom left.
+#[test]
+fn the_step_block_is_numbered_as_the_glass_numbers_it() {
+    let step = |id: &str| jam_layout::control(id).unwrap_or_else(|| panic!("{id}")).label;
+    assert_eq!(step("BUTTON_E8"), "1", "the block's bottom left is step 1");
+    assert_eq!(step("BUTTON_F8"), "2");
+    assert_eq!(step("BUTTON_H8"), "4", "the bottom row runs left to right");
+    assert_eq!(step("BUTTON_E7"), "5", "and the next row up carries on");
+    assert_eq!(step("BUTTON_H5"), "16", "the block's top right is the sixteenth");
+    // And nowhere else: the rest of the matrix is blank glass.
+    let numbered = jam_layout::controls().iter().filter(|c| c.kind == Kind::Pad && !c.label.is_empty()).count();
+    assert_eq!(numbered, 16, "sixteen cells are numbered");
 }
