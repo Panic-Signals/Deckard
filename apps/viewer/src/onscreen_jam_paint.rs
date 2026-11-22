@@ -40,10 +40,10 @@ const HOUSING_RADIUS: f32 = 3.0;
 /// An unlit silicon cap: the dark end of the moulding's own ramp.
 const SILICON_BASE: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x77, 0x72);
 /// The end a lit silicon cap shines through: the same moulding, lit from behind.
-const SILICON_LIT: egui::Color32 = egui::Color32::from_rgb(0xd0, 0xcc, 0xc8);
+const SILICON_LIT: egui::Color32 = egui::Color32::from_rgb(0xf6, 0xf4, 0xf2);
 /// The rim of an inverted cap, and the end it lights to.
 const INVERTED_BASE: egui::Color32 = egui::Color32::from_rgb(0x7e, 0x7a, 0x76);
-const INVERTED_LIT: egui::Color32 = egui::Color32::from_rgb(0x90, 0x8c, 0x88);
+const INVERTED_LIT: egui::Color32 = egui::Color32::from_rgb(0xcc, 0xc8, 0xc4);
 /// An inverted cap's cut-out face, and the ink that reads as the cut-out.
 const FACE_BASE: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const FACE_INK: egui::Color32 = egui::Color32::from_rgb(0xe8, 0xe8, 0xe8);
@@ -103,17 +103,12 @@ enum Face {
     Inverted,
     /// The four-way pad's dark recessed caps.
     Recessed,
-    /// A coloured unlit end: Play, Rec and In1 each carry their own.
-    Tinted([u8; 3]),
 }
 
 /// The finish the named control is moulded in. The panel has exactly these exceptions; every
 /// other cap is [`Face::Steel`]. A finish is not a rect and never becomes one.
 fn face(id: &str) -> Face {
     match id {
-        "BUTTON_PLAY" => Face::Tinted([0x4e, 0x7a, 0x5e]),
-        "BUTTON_RECORD" => Face::Tinted([0x7a, 0x54, 0x54]),
-        "BUTTON_IN1" => Face::Tinted([0x54, 0x6a, 0x7a]),
         "BUTTON_DPAD_UP" | "BUTTON_DPAD_LEFT" | "BUTTON_DPAD_RIGHT" | "BUTTON_DPAD_DOWN" => Face::Recessed,
         "BUTTON_STEP" | "BUTTON_PAD_MODE" | "BUTTON_MACRO" | "BUTTON_LEVEL" | "BUTTON_AUX" | "BUTTON_CONTROL" | "BUTTON_AUTO"
         | "BUTTON_PERFORM" | "BUTTON_NOTES" | "BUTTON_LOCK" | "BUTTON_TUNE" | "BUTTON_SWING" | "BUTTON_SHIFT" => Face::Inverted,
@@ -142,7 +137,6 @@ fn lit_cap(face: Face, cap: Cap, light: Option<Light>) -> egui::Color32 {
     let base = match (cap, face) {
         (Cap::Rgb, _) => RGB_LIT,
         (Cap::Silicon, Face::Inverted) => INVERTED_LIT,
-        (Cap::Silicon, Face::Tinted(end)) => egui::Color32::from_rgb(end[0], end[1], end[2]),
         (Cap::Silicon, Face::Recessed) => RECESSED_BASE,
         (Cap::Silicon, Face::Steel) => SILICON_LIT,
     };
@@ -154,7 +148,6 @@ fn unlit_cap(face: Face, cap: Cap) -> egui::Color32 {
     match (cap, face) {
         (Cap::Rgb, _) => RGB_BASE,
         (Cap::Silicon, Face::Inverted) => INVERTED_BASE,
-        (Cap::Silicon, Face::Tinted(end)) => egui::Color32::from_rgb(end[0], end[1], end[2]),
         (Cap::Silicon, Face::Recessed) => RECESSED_BASE,
         (Cap::Silicon, Face::Steel) => SILICON_BASE,
     }
@@ -166,7 +159,7 @@ fn ink(face: Face, light: Option<Light>) -> egui::Color32 {
     match face {
         Face::Inverted => FACE_INK,
         Face::Recessed => RECESSED_GLYPH,
-        Face::Steel | Face::Tinted(_) => {
+        Face::Steel => {
             if light.is_some() {
                 INK_LIT
             } else {
@@ -265,7 +258,7 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, cap: Cap, face: Face, light
     if let Some(light) = light {
         // The light behind the cap, as the LEDs on the glass bleed through the moulding.
         let led = egui::Color32::from_rgb(light.rgb[0], light.rgb[1], light.rgb[2]);
-        painter.rect_filled(r.expand(2.0 * scale), radius + 2.0 * scale, led.gamma_multiply(0.30 * light.drive));
+        painter.rect_filled(r.expand(2.0 * scale), radius + 2.0 * scale, led.gamma_multiply(0.45 * light.drive));
     }
     painter.rect_filled(r, radius, lit_cap(face, cap, light));
     // The highlight: light from above, the cap's top edge catching it. A pixel's worth, as the

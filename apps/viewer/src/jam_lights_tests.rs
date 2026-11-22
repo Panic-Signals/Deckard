@@ -77,7 +77,7 @@ fn the_two_banks_decode_apart() {
     let button = jam_lights::control(&leds, "BUTTON_PLAY").expect("a lit button");
     assert_eq!(cell.rgb, crate::led_palette::PALETTE[5], "the palette byte's index is its colour: {cell:?}");
     assert_eq!(cell.drive, 1.0, "level 3 is full");
-    assert_eq!(button.rgb, SINGLE, "a brightness byte names no hue: {button:?}");
+    assert_eq!(button.rgb, crate::led_palette::PALETTE[6], "a brightness byte names no hue — but PLAY's LED is green: {button:?}");
     assert!((button.drive - 27.0 / f32::from(leds::BRIGHT)).abs() < 1e-6, "the byte is the drive: {button:?}");
 }
 
@@ -207,4 +207,22 @@ fn a_frame_scales_the_brightness_bank_and_keeps_the_colours() {
     assert!(half.get("play").unwrap() > 0, "a lit button stays lit");
     assert_eq!(half.get("top_1"), Some(bright), "a colour keeps its byte: the palette has no dimmer");
     assert!(crate::jam_lights::scaled(&frame, 100).get("play") == frame.get("play"), "top is identity");
+}
+
+/// Three level LEDs are not white on the glass: PLAY is green, REC red and IN 1 blue. The brightness
+/// bank names no hue, so the colour has to come from the control — painting them white made a lit
+/// PLAY look like a lit SHIFT, and washed its green cap toward grey when it came on.
+#[test]
+fn the_level_leds_that_have_a_colour_of_their_own() {
+    let turn_on = |id: &'static str, hid: &str| {
+        let mut leds = Leds::default();
+        assert!(leds.set(hid, leds::BRIGHT), "{hid} is in the bank");
+        jam_lights::control(&leds, id).expect("a lit button").rgb
+    };
+    assert_eq!(turn_on("BUTTON_PLAY", "play"), crate::led_palette::PALETTE[6], "PLAY is green");
+    assert_eq!(turn_on("BUTTON_RECORD", "rec"), crate::led_palette::PALETTE[0], "REC is red");
+    assert_eq!(turn_on("BUTTON_IN1", "in"), crate::led_palette::PALETTE[10], "IN 1 is blue");
+    // And the rest of the level bank stays white.
+    assert_eq!(turn_on("BUTTON_SHIFT", "shift"), SINGLE, "SHIFT is white");
+    assert_eq!(turn_on("BUTTON_NOTES", "notes"), SINGLE, "NOTES is white");
 }

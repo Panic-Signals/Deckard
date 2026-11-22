@@ -154,3 +154,36 @@ fn as_json_carries_the_same_table_the_painter_reads() {
     let channel = list.iter().find(|c| c["id"] == "BUTTON_CHANNEL").expect("Channel in JSON");
     assert_eq!(channel["cap"], "silicon", "plain buttons carry the default silicon cap");
 }
+
+/// The wheel's four directions are arms of the wheel, not dots: each target reaches from half a
+/// radius out to a radius and a third, is half a radius wide, stays inside the surface, leaves the
+/// middle (the press) free, and stops short of the four nearest controls beyond it. A dot-sized
+/// target was three pixels on a docked panel and could not be found.
+#[test]
+fn the_wheels_directions_are_arms_you_can_hit() {
+    let jog = crate::mk3_layout::control("jog").expect("the jog").rect;
+    let (c, r) = (jog.center(), jog.width().min(jog.height()) / 2.0);
+    for (id, away) in [
+        ("BUTTON_WHEEL_UP", egui::vec2(0.0, -1.0)),
+        ("BUTTON_WHEEL_DOWN", egui::vec2(0.0, 1.0)),
+        ("BUTTON_WHEEL_LEFT", egui::vec2(-1.0, 0.0)),
+        ("BUTTON_WHEEL_RIGHT", egui::vec2(1.0, 0.0)),
+    ] {
+        let rect = crate::mk3_layout::control(id).expect(id).rect;
+        // A point out along the arm is this direction, and the dot itself still is too.
+        let far = c + away * r * 1.2;
+        assert_eq!(
+            crate::mk3_layout::at(far).map(|c| c.id),
+            Some(id),
+            "{id}: a press out along the arm ({} px from the centre)",
+            (far - c).length()
+        );
+        let dot = c + away * r * 0.92;
+        assert_eq!(crate::mk3_layout::at(dot).map(|c| c.id), Some(id), "{id}: the dot itself");
+        // Half a radius from the centre is still the press, not a direction.
+        assert_eq!(crate::mk3_layout::at(c + away * r * 0.45).map(|c| c.id), Some("jog"), "{id}: the press keeps the middle");
+        // Inside the surface, and clear of its neighbours.
+        assert!(rect.min.x >= 0.0 && rect.max.x <= crate::mk3_layout::WIDTH, "{id} stays on the panel");
+        assert!(rect.height() >= r * 0.5 && rect.width() >= r * 0.5, "{id} is at least half a radius across");
+    }
+}

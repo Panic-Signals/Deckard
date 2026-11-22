@@ -33,10 +33,32 @@ fn scale() -> f32 {
 }
 
 fn host() -> Host {
+    host_with(&Leds::default())
+}
+
+/// A panel showing a frame: the lights the app would hand it.
+fn host_with(leds: &Leds) -> Host {
     let mut host = Host::default();
     host.open = true;
-    host.show(&Leds::default());
+    host.show(leds);
     host
+}
+
+/// The transport row lit as a session lights it: PLAY green, REC red at full, and a few white
+/// buttons at the levels the scripts use, so the picture says whether a lit button reads as lit.
+fn playing() -> Leds {
+    let mut leds = Leds::default();
+    for (name, byte) in [
+        ("play", deckard_jam::deckard::leds::BRIGHT),
+        ("rec", deckard_jam::deckard::leds::BRIGHT),
+        ("shift", deckard_jam::deckard::leds::BRIGHT),
+        ("notes", deckard_jam::deckard::leds::DIM),
+        ("lock", deckard_jam::deckard::leds::BRIGHT),
+        ("in", deckard_jam::deckard::leds::BRIGHT),
+    ] {
+        leds.set(name, byte);
+    }
+    leds
 }
 
 fn shot(name: &str, host: Host, crop: Option<(u32, u32, u32, u32)>) {
@@ -64,6 +86,13 @@ fn wheel_crop() -> (u32, u32, u32, u32) {
         ((wheel.width() + 2.0 * pad) * scale) as u32,
         ((wheel.height() + 2.0 * pad) * scale) as u32,
     )
+}
+
+/// The transport row lit: the colours and the contrast a session shows.
+#[test]
+#[ignore = "writes pictures"]
+fn jam_panel_lit() {
+    shot("jam-lit.png", host_with(&playing()), None);
 }
 
 /// The whole panel.

@@ -255,14 +255,17 @@ static TABLE: [Control; 90] = [
     // the press, and the label is empty because the fork's "Push" is not printed on the
     // hardware. The directions are unlabelled too — at this size the words do not fit and
     // the hardware prints nothing there either, so the pips are the legend.
-    // The four directions are the wheel's LED dots, and pressing one is clicking that dot. The dot
-    // is the strip row's size (nothing is painted here that the hardware does not have); the hit
-    // rect is twice it, because an 8-unit dot is three pixels on a docked panel and nothing that
-    // small can be hit on purpose.
-    Control { id: "BUTTON_WHEEL_UP", kind: Kind::Button, label: "", sub: "", rect: pct(10.721, 44.137, 1.090, 1.197) },
-    Control { id: "BUTTON_WHEEL_DOWN", kind: Kind::Button, label: "", sub: "", rect: pct(10.721, 52.510, 1.090, 1.197) },
-    Control { id: "BUTTON_WHEEL_LEFT", kind: Kind::Button, label: "", sub: "", rect: pct(6.903, 48.315, 1.090, 1.197) },
-    Control { id: "BUTTON_WHEEL_RIGHT", kind: Kind::Button, label: "", sub: "", rect: pct(14.539, 48.315, 1.090, 1.197) },
+    // The four directions are the wheel's LED dots, and pressing one is clicking that dot. The dot is
+    // painted at the strip row's size (nothing is drawn here that the hardware does not have), but its
+    // *target* is an arm of the wheel: from half a radius out to a radius and a third, and half a
+    // radius wide. A dot's own box is three pixels on a docked panel — the user could not find it, and
+    // a target nobody can find is a target that is not there. Each arm reaches past the disc so the
+    // direction is where a hand goes looking for it, and stops short of the controls beyond: the right
+    // arm ends at the VOLUME column, the left one inside the panel's margin.
+    Control { id: "BUTTON_WHEEL_UP", kind: Kind::Button, label: "", sub: "", rect: pct(9.356, 43.075, 3.820, 3.332) },
+    Control { id: "BUTTON_WHEEL_DOWN", kind: Kind::Button, label: "", sub: "", rect: pct(9.356, 51.422, 3.820, 3.332) },
+    Control { id: "BUTTON_WHEEL_LEFT", kind: Kind::Button, label: "", sub: "", rect: pct(5.953, 46.817, 3.029, 4.096) },
+    Control { id: "BUTTON_WHEEL_RIGHT", kind: Kind::Button, label: "", sub: "", rect: pct(13.549, 46.817, 3.029, 4.096) },
     // The pads, four to a row with pad 1 at the BOTTOM left, as the hardware numbers them:
     // the user plays them against a real MK3, and the fork's mirroring (Mk3Pad1..4 on the
     // top row) is the reference's error, not a measurement to keep. Drawn last so they win

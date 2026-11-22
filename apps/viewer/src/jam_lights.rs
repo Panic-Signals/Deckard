@@ -44,9 +44,23 @@ use deckard_jam::deckard::leds::{self, Leds};
 /// shared with the MK3: the same index at the same shade is the same light on both panels.
 pub const DIM_DRIVE: f32 = crate::led_palette::DIM_DRIVE;
 
-/// The colour a level-only LED shows: the brightness bank names no hue, and the glass is
-/// white-backlit.
+/// The colour a level-only LED shows when its own is white: the brightness bank names no hue, and
+/// most of the glass is white-backlit.
 pub const SINGLE: [u8; 3] = [0xdd, 0xdd, 0xdd];
+
+/// The colour a one-colour LED is *made* of, where the glass is not white. The brightness bank names
+/// no hue, so a level byte cannot say green or red — but the LED under PLAY is green and the one
+/// under REC is red, and they light that way whatever the level. Painting every level LED white is
+/// what made a lit PLAY look like a lit SHIFT.
+fn single(id: &str) -> [u8; 3] {
+    match id {
+        "BUTTON_PLAY" => crate::led_palette::PALETTE[6],
+        "BUTTON_RECORD" => crate::led_palette::PALETTE[0],
+        // IN 1's LED is the cool one the cap's old tint was standing in for: blue, not white.
+        "BUTTON_IN1" => crate::led_palette::PALETTE[10],
+        _ => SINGLE,
+    }
+}
 
 /// One control's light: the colour the glass shows and how hard it drives, `0..=1`. The drive is
 /// the cap's glow and how far it mixes toward the LED, so a painter never re-derives brightness
@@ -87,11 +101,11 @@ pub fn from_palette(byte: u8) -> Option<Light> {
 }
 
 /// The light a brightness-bank byte is: 0 is off, and the byte is the drive itself.
-fn from_level(byte: u8) -> Option<Light> {
+fn from_level(byte: u8, id: &str) -> Option<Light> {
     if byte == 0 {
         return None;
     }
-    Some(Light { rgb: SINGLE, drive: (f32::from(byte) / f32::from(leds::BRIGHT)).clamp(0.0, 1.0) })
+    Some(Light { rgb: single(id), drive: (f32::from(byte) / f32::from(leds::BRIGHT)).clamp(0.0, 1.0) })
 }
 
 /// Whether a decoded name is on the palette bank: the tops, the matrix and the groups. A name on
@@ -123,7 +137,7 @@ pub fn control(leds: &Leds, id: &str) -> Option<Light> {
     crate::jam_layout::control(id)?;
     let name = hid_name(id)?;
     let byte = leds.get(name)?;
-    if palette_bank(name) { from_palette(byte) } else { from_level(byte) }
+    if palette_bank(name) { from_palette(byte) } else { from_level(byte, id) }
 }
 
 /// A strip's eleven segment lights this frame, top segment first, or `None` when `id` is not a

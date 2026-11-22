@@ -125,12 +125,13 @@ fn a_lit_matrix_cell_shows_the_colour_the_scripts_asked_for() {
     assert_eq!(light(&leds, "BUTTON_E3").map(|(_, drive)| drive), Some(1.0));
     assert!(leds.set("matrix_3_5", leds::PALETTE_OFF));
     assert_eq!(light(&leds, "BUTTON_E3"), None, "off is dark, not black-on");
-    // And a mono button LED is one brightness: `play` at full is the brightest it can be.
-    assert!(leds.set("play", leds::BRIGHT));
-    let (rgb, drive) = light(&leds, "BUTTON_PLAY").expect("play shows");
+    // And a mono button LED is one brightness: `shift` at full is the brightest it can be, and it is
+    // white — while PLAY's own LED is green (`jam_lights_tests::the_level_leds_that_have_a_colour_of_their_own`).
+    assert!(leds.set("shift", leds::BRIGHT));
+    let (rgb, drive) = light(&leds, "BUTTON_SHIFT").expect("shift shows");
     assert_eq!((rgb, drive), ([0xdd, 0xdd, 0xdd], 1.0), "a level-only LED is white at its own level");
-    assert!(leds.set("play", leds::BRIGHT / 2));
-    assert!(light(&leds, "BUTTON_PLAY").is_some_and(|(_, drive)| (0.4..0.6).contains(&drive)), "half drive is half");
+    assert!(leds.set("shift", leds::BRIGHT / 2));
+    assert!(light(&leds, "BUTTON_SHIFT").is_some_and(|(_, drive)| (0.4..0.6).contains(&drive)), "half drive is half");
 }
 
 #[test]
