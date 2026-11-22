@@ -77,12 +77,25 @@ pub struct Panel {
     turning: [Option<Turn>; 16],
 }
 
-/// A turn in progress: which way, and when its last step landed.
+/// How long a turn stays on show after its last step: long enough to see, short enough that the
+/// panel is plain black the moment you stop. The core owns it because a new gesture is decided
+/// here (see [`Turn::started`]); the painter only reads it to fade out.
+pub(crate) const TURN_SHOW: std::time::Duration = std::time::Duration::from_millis(320);
+
+/// A turn in progress: which way, when its last step landed, and when the gesture began.
+///
+/// `started` is what the panel's light runs on. Phase from `at` would restart the light on
+/// every step, so a quick drag would show it frozen at the start of its arc and a slow one a
+/// slideshow; from `started` it travels continuously for as long as the gesture lasts, and
+/// `at` alone decides when it fades.
 #[derive(Debug, Clone, Copy)]
 pub struct Turn {
     /// `+1` clockwise (a drag up or right), `-1` anticlockwise (down or left).
     pub dir: i8,
+    /// The last step of this turn: how long the light has left to show.
     pub at: std::time::Instant,
+    /// The first step of this turn: where the light is along its orbit.
+    pub started: std::time::Instant,
 }
 
 /// One held finger's gesture state: everything `pointer_move` and `pointer_up` need without
@@ -215,7 +228,15 @@ impl Panel {
                     // Remembered so the panel can show that this knob is being turned — the one
                     // thing an endless encoder can report about itself.
                     if let Some(slot) = turning.get_mut(*index) {
-                        *slot = Some(Turn { dir: if steps > 0 { 1 } else { -1 }, at: std::time::Instant::now() });
+                        let now = std::time::Instant::now();
+                        let dir = if steps > 0 { 1 } else { -1 };
+                        // A new gesture — nothing shown, shown long ago, or turned the other way —
+                        // starts the light from the top; within one gesture its phase runs on.
+                        let started = match *slot {
+                            Some(t) if t.dir == dir && now.saturating_duration_since(t.at) <= TURN_SHOW => t.started,
+                            _ => now,
+                        };
+                        *slot = Some(Turn { dir, at: now, started });
                     }
                 }
             }

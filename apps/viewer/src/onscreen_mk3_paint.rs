@@ -314,41 +314,54 @@ fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     painter.circle_filled(c, face * 0.58, KNOB_METAL_LIGHT);
 }
 
-/// How long a knob keeps showing its turn after the last step: long enough to see, short enough that
-/// the panel returns to plain black the moment you stop.
-const TURN_SHOW: std::time::Duration = std::time::Duration::from_millis(320);
-/// The dots in one turn's chase, and how far apart they sit on the rim.
-const TURN_DOTS: usize = 5;
-const TURN_SPREAD: f32 = 23.0;
+/// Degrees per second the light travels: about one and a half turns a second, which is motion at
+/// 60 fps (10° a frame) without strobing.
+const TURN_SPEED: f32 = 560.0;
+/// The trail behind the light, in degrees, and how many dots draw it. Dense on purpose: at a
+/// docked knob's 4 px radius the dots overlap into one streak, which is what makes it read as a
+/// smooth chase rather than as beads.
+const TURN_TRAIL: f32 = 88.0;
+const TURN_DOTS: usize = 16;
 
-/// A knob being turned: a short chase of dots on the side the gesture belongs to — down the left for
-/// a downward drag, up the right for an upward one — fading out after the last step.
+/// A knob being turned: a light travelling round its rim, in the direction the knob turns.
 ///
-/// This is the only affordance an endless encoder can honestly offer. It is not a marker: the dots
-/// are identical, they never come to rest anywhere, and there is nothing to read as a position.
-fn paint_turn(painter: &egui::Painter, r: egui::Rect, dir: i8, age: std::time::Duration, scale: f32) {
-    if age > TURN_SHOW {
+/// This is the only affordance an endless encoder can honestly offer. It is not a marker: the
+/// light never comes to rest anywhere, so there is nothing to read as a position — only as
+/// motion, which is all the control has to report.
+///
+/// The light orbits; it does not blink. A ring of fixed dots whose *brightness* moves was the
+/// first attempt and it failed on the bench: the eye tracks position, not luminance, so five
+/// stationary dots winking on and off read as flicker. The position has to move, and it has to
+/// move on a clock finer than one step of the drag, or a slow drag is a slideshow — which is why
+/// the phase comes from when the gesture *started* rather than from the last step.
+///
+/// Clockwise takes the right rim *down* and the left rim *up*, as a wheel does: in this
+/// convention (0° at twelve, growing clockwise) that is an increasing angle.
+fn paint_turn(painter: &egui::Painter, r: egui::Rect, dir: i8, age: std::time::Duration, phase: f32, scale: f32) {
+    if age > crate::onscreen_mk3::TURN_SHOW {
         return;
     }
-    let fade = 1.0 - (age.as_secs_f32() / TURN_SHOW.as_secs_f32()).clamp(0.0, 1.0);
+    let fade = 1.0 - (age.as_secs_f32() / crate::onscreen_mk3::TURN_SHOW.as_secs_f32()).clamp(0.0, 1.0);
     let c = r.center();
-    let radius = (r.width().min(r.height()) / 2.0) * 1.22;
-    let dot = (radius * 0.095).max(1.4 * scale);
-    // The side names the gesture — down the left, up the right — and on both sides the dots travel
-    // the way that part of a wheel moves: **clockwise takes the left rim down and the right rim up**,
-    // which in this convention (0° at twelve, growing clockwise) is a decreasing angle on either side.
-    let centre = if dir > 0 { 90.0_f32 } else { 270.0 };
-    let travel = -1.0_f32;
-    let phase = (age.as_secs_f32() * 9.0) % TURN_DOTS as f32;
-    for k in 0..TURN_DOTS {
-        let along = (k as f32 - (TURN_DOTS as f32 - 1.0) / 2.0) * TURN_SPREAD;
-        let angle = (centre + along * travel).to_radians();
-        let at = egui::pos2(c.x + angle.sin() * radius, c.y - angle.cos() * radius);
-        // One head and a wake trailing behind it, so the chase has a direction on screen.
-        let behind = ((k as f32) - phase).rem_euclid(TURN_DOTS as f32);
-        let lit = (1.0 - behind / 3.0).max(0.0) * fade;
-        if lit > 0.02 {
-            painter.circle_filled(at, dot, mix(egui::Color32::from_rgb(0x0e, 0x0e, 0x0d), egui::Color32::from_rgb(0xd9, 0xd9, 0xd3), lit));
+    // On the knob's own rim, inside its silhouette: outside it the light floated in the gap
+    // between knobs and read as debris beside the control instead of as light from it.
+    let radius = (r.width().min(r.height()) / 2.0) * 0.94;
+    let dot = (radius * 0.15).max(1.0 * scale);
+    let ink = egui::Color32::from_rgb(0xd9, 0xd9, 0xd3);
+    let at = |angle: f32| {
+        let a = angle.to_radians();
+        egui::pos2(c.x + a.sin() * radius, c.y - a.cos() * radius)
+    };
+    let head = phase * dir as f32;
+    // The head first, with the glow a light needs to look lit, then the trail behind it: each dot
+    // a little dimmer, so the streak has a direction you can read without watching it move.
+    painter.circle_filled(at(head), dot * 2.4, ink.gamma_multiply(0.18 * fade));
+    painter.circle_filled(at(head), dot, ink.gamma_multiply(fade));
+    for k in 1..=TURN_DOTS {
+        let behind = k as f32 / TURN_DOTS as f32;
+        let lit = (1.0 - behind).powf(1.2) * fade;
+        if lit > 0.03 {
+            painter.circle_filled(at(head - TURN_TRAIL * behind), dot * 0.85, ink.gamma_multiply(lit));
         }
     }
 }
@@ -562,7 +575,10 @@ impl Host {
                 Kind::Knob => {
                     paint_knob(&painter, r, scale);
                     if let Some(turn) = self.panel.turning_of(control.id) {
-                        paint_turn(&painter, r, turn.dir, now.saturating_duration_since(turn.at), scale);
+                        // The light's orbit is timed from when the gesture began, not from its last
+                        // step: a phase that restarts per step is a light that never travels.
+                        let phase = now.saturating_duration_since(turn.started).as_secs_f32() * TURN_SPEED;
+                        paint_turn(&painter, r, turn.dir, now.saturating_duration_since(turn.at), phase, scale);
                     }
                 }
                 Kind::Jog => paint_knob(&painter, r, scale),

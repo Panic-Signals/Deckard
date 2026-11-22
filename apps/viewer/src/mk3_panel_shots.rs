@@ -156,23 +156,52 @@ fn mk3_panel_jog() {
     shot("jog.png", host(), Some(jog_crop()));
 }
 
+/// The eight knobs with a margin, for the material the jog has to match.
+fn knobs_crop() -> (u32, u32, u32, u32) {
+    let scale = scale();
+    let first = mk3_layout::control("knob1").expect("knob 1").rect;
+    let last = mk3_layout::control("knob8").expect("knob 8").rect;
+    let margin = 12.0;
+    (
+        ((first.min.x - margin) * scale) as u32,
+        ((first.min.y - margin) * scale) as u32,
+        ((last.max.x - first.min.x + 2.0 * margin) * scale) as u32,
+        ((first.height() + 2.0 * margin) * scale) as u32,
+    )
+}
+
 /// The eight knobs, for the material the jog has to match.
 #[test]
 #[ignore = "writes pictures"]
 fn mk3_panel_knobs() {
-    let scale = scale();
-    let first = mk3_layout::control("knob1").expect("knob 1").rect;
-    let last = mk3_layout::control("knob8").expect("knob 8").rect;
-    shot(
-        "knobs.png",
-        host(),
-        Some((
-            (first.min.x * scale) as u32,
-            (first.min.y * scale) as u32,
-            ((last.max.x - first.min.x) * scale) as u32,
-            (first.height() * scale) as u32,
-        )),
-    );
+    shot("knobs.png", host(), Some(knobs_crop()));
+}
+
+/// A knob mid-turn: a drag of several steps, then 90 ms of the light travelling, so the picture
+/// catches the head off its start and the trail behind it. A picture at age zero would show a
+/// stationary dot at twelve o'clock and prove nothing about the chase.
+#[test]
+#[ignore = "writes pictures"]
+fn mk3_panel_turn() {
+    let mut host = host();
+    let at = mk3_layout::control("knob4").expect("knob 4").rect.center();
+    host.panel.pointer_down(0, at, None);
+    host.panel.pointer_move(0, at + egui::vec2(0.0, -80.0));
+    std::thread::sleep(std::time::Duration::from_millis(90));
+    shot("turn.png", host, Some(knobs_crop()));
+}
+
+/// The same drag 220 ms in: a second frame of the chase, so two pictures say whether the light
+/// travels. One picture cannot.
+#[test]
+#[ignore = "writes pictures"]
+fn mk3_panel_turn_later() {
+    let mut host = host();
+    let at = mk3_layout::control("knob4").expect("knob 4").rect.center();
+    host.panel.pointer_down(0, at, None);
+    host.panel.pointer_move(0, at + egui::vec2(0.0, -80.0));
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    shot("turn-later.png", host, Some(knobs_crop()));
 }
 
 /// The strip and its dot row, the family the wheel's dots are supposed to be.

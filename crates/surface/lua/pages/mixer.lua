@@ -145,9 +145,9 @@ function mixer.leds()
   deckard.led("MUTE", deckard.held("MUTE") and "on" or "dim")
   deckard.led("LEFT", bank > 1 and "dim" or "off")
   deckard.led("RIGHT", bank * STRIPS < #list and "dim" or "off")
-  deckard.led(groups_shown and "WHEEL_DOWN" or "WHEEL_UP", 16, false)
-  if focused > 1 then deckard.led("WHEEL_LEFT", 16, false) end
-  if focused < #list then deckard.led("WHEEL_RIGHT", 16, false) end
+  deckard.led(groups_shown and "WHEEL_DOWN" or "WHEEL_UP", 16)
+  if focused > 1 then deckard.led("WHEEL_LEFT", 16) end
+  if focused < #list then deckard.led("WHEEL_RIGHT", 16) end
 end
 
 -- Where the meters draw `db`: how far above their foot (the scale isn't linear: the

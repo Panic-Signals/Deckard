@@ -218,8 +218,8 @@ function module.leds()
   deckard.led("RIGHT", can_slot(c, true) and "dim" or "off")
   deckard.led("WHEEL_UP", "off")
   deckard.led("WHEEL_DOWN", "off")
-  if can_slot(c, false) then deckard.led("WHEEL_LEFT", 16, false) else deckard.led("WHEEL_LEFT", "off") end
-  if can_slot(c, true) then deckard.led("WHEEL_RIGHT", 16, false) else deckard.led("WHEEL_RIGHT", "off") end
+  if can_slot(c, false) then deckard.led("WHEEL_LEFT", 16) else deckard.led("WHEEL_LEFT", "off") end
+  if can_slot(c, true) then deckard.led("WHEEL_RIGHT", 16) else deckard.led("WHEEL_RIGHT", "off") end
 end
 
 -- The list on the right screen: the chosen one filled, a scrollbar while it's longer
