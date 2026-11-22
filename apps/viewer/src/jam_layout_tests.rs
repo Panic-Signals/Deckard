@@ -358,10 +358,10 @@ fn every_column_and_every_strip_is_one_width() {
 /// The print's frame is hand-measured, and the transcription from it was 0.48 short of centred with
 /// two different horizontal gaps — visible as a cluster that hangs right of the buttons above and
 /// below it. The axis is the column's, so the fix is the column's width, not a hand-tuned offset.
-/// The four-way pad as the moulding is: four separate keys in a plus, the up and down ones standing
-/// taller than they are wide and the left and right ones lying wider than they are tall, the track
-/// centred on the column above — and no two of them touching, which is what leaves the diagonal gaps
-/// and the small gap at the centre.
+/// The four-way pad as the moulding is drawn: four separate keys in a plus, every one of them wider
+/// across its travel than deep along it — up and down wider than they are tall, left and right
+/// taller than they are wide — the track centred on the column above, and no two of them touching,
+/// which is what leaves the diagonal gaps and the small gap at the centre.
 #[test]
 fn the_four_way_sits_on_the_column_axis() {
     let column = jam_layout::control("BUTTON_DUPLICATE").expect("the column");
@@ -373,15 +373,34 @@ fn the_four_way_sits_on_the_column_axis() {
     assert!((track.center().x - axis).abs() < 1e-3, "the track is centred on the column: {} against {axis}", track.center().x);
     assert!(up.max.y < track.center().y && track.center().y < down.min.y, "the track's middle falls in the gap between up and down");
 
-    // The hardware's own proportions: portrait at the top and bottom, landscape at the sides. All four
-    // are squares in real units — the stage's two axes are different lengths, so the percentages differ.
+    // The drawing's own proportions, in surface units: the pad is one square of 248, each body 90
+    // across by 77.687 deep with a 1.313 gap between neighbours. So a key is wider across its travel
+    // than deep along it, which makes the up and down keys wider than they are tall and the left and
+    // right keys taller than they are wide — two faces of one rule, not a portrait/landscape split.
     for (name, r) in [("up", up), ("down", down)] {
         assert!((r.width() - up.width()).abs() < 1e-3 && (r.height() - up.height()).abs() < 1e-3, "{name} is the up key's size");
+        assert!(r.width() > r.height(), "{name} is wider across its travel than deep along it");
     }
     for (name, r) in [("left", left), ("right", right)] {
         assert!((r.width() - left.width()).abs() < 1e-3 && (r.height() - left.height()).abs() < 1e-3, "{name} is the left key's size");
-        assert!(r.width() > r.height(), "{name} lies wider than it is tall");
+        assert!(r.height() > r.width(), "{name} is wider across its travel than deep along it");
     }
+    // The four bodies fill the pad's square between them: 2 deep + 2 gaps + 1 across, on both axes,
+    // with the same gap agreeing on both — the drawing's one measurement, not two hand-tuned ones.
+    let (gap_x, gap_y) = (up.min.x - left.max.x, left.min.y - up.max.y);
+    assert!((gap_x - (right.min.x - up.max.x)).abs() < 1e-3, "one horizontal gap: {gap_x}");
+    assert!((gap_y - (down.min.y - left.max.y)).abs() < 1e-3, "one vertical gap: {gap_y}");
+    // In surface units, so the stage's two axes cannot hide a mismatch: the drawing's 248-unit square
+    // is the pad itself, so one of its units is its width over 248, and the gap it measures is 1.313.
+    let (x_span, y_span) = (right.max.x - left.min.x, down.max.y - up.min.y);
+    let unit = x_span / 248.0;
+    assert!((gap_x - 1.313 * unit).abs() < 0.05, "the drawing's horizontal gap, at this scale: {gap_x}");
+    assert!((gap_y - 1.313 * unit).abs() < 0.05, "the drawing's vertical gap, at this scale: {gap_y}");
+    // And the bodies and their gaps account for the whole square on both axes — nothing is left over
+    // for a hand-tuned offset to hide in.
+    assert!((x_span - (left.width() * 2.0 + gap_x * 2.0 + up.width())).abs() < 1e-3, "the pad's width is its bodies'");
+    assert!((y_span - (up.height() * 2.0 + gap_y * 2.0 + left.height())).abs() < 1e-3, "and its height is theirs");
+    assert!((y_span - x_span).abs() < 0.02 * x_span, "and it is a square to within the two axes: {x_span} by {y_span}");
 
     // Apart, not touching: the diagonal gaps, and the hole the four leave between them.
     let pairs = [("left", "up", left, up), ("up", "right", up, right), ("left", "down", left, down), ("right", "down", right, down)];

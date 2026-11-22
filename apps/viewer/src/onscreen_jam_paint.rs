@@ -69,11 +69,13 @@ const STRIP_RULE: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x2a, 0x2a);
 const STRIP_RULE_PITCH: f32 = 7.4;
 const STRIP_RULE_HEIGHT: f32 = 1.2;
 
-/// The four-way pad's key and its bar: black moulding, a slope face a shade apart from the body, and
-/// a bar that is dark until its LED lights.
-const DPAD_KEY: egui::Color32 = egui::Color32::from_rgb(0x2d, 0x2d, 0x2d);
-const DPAD_SLOPE: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x1c, 0x1c);
-const DPAD_EDGE: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
+/// The four-way pad: one body shade, and the wedge and neck that run into it in a second — the
+/// drawing darkens the two keys the light comes from behind, so up and left are the near shade and
+/// right and down the far one. The pill is dark until its LED lights.
+const DPAD_KEY: egui::Color32 = egui::Color32::from_rgb(0x2c, 0x2c, 0x2c);
+const DPAD_NEAR: egui::Color32 = egui::Color32::from_rgb(0x13, 0x13, 0x13);
+const DPAD_FAR: egui::Color32 = egui::Color32::from_rgb(0x39, 0x39, 0x39);
+const DPAD_EDGE: egui::Color32 = egui::Color32::from_rgb(0x14, 0x14, 0x14);
 const DPAD_BAR_OFF: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
 
 /// A meter or segment that is off; a lit one takes the colour the frame asked for.
@@ -221,57 +223,58 @@ pub(crate) fn contact_step(held: bool, was_down: bool) -> Contact {
     }
 }
 
-/// The four-way pad's keys: the direction each one is, and the way its LED bar runs.
-pub(crate) fn dpad(id: &str) -> Option<(egui::Vec2, egui::Vec2)> {
+/// The four-way pad's keys: which way each one points, away from the pad's centre. Every other
+/// measurement of a key is derived from its rectangle — see [`paint_dpad_key`].
+pub(crate) fn dpad(id: &str) -> Option<egui::Vec2> {
     match id {
-        // (the way the key points, the bar's own shape)
-        "BUTTON_DPAD_UP" => Some((egui::vec2(0.0, -1.0), egui::vec2(0.20, 0.55))),
-        "BUTTON_DPAD_DOWN" => Some((egui::vec2(0.0, 1.0), egui::vec2(0.20, 0.55))),
-        "BUTTON_DPAD_LEFT" => Some((egui::vec2(-1.0, 0.0), egui::vec2(0.55, 0.20))),
-        "BUTTON_DPAD_RIGHT" => Some((egui::vec2(1.0, 0.0), egui::vec2(0.55, 0.20))),
+        "BUTTON_DPAD_UP" => Some(egui::vec2(0.0, -1.0)),
+        "BUTTON_DPAD_DOWN" => Some(egui::vec2(0.0, 1.0)),
+        "BUTTON_DPAD_LEFT" => Some(egui::vec2(-1.0, 0.0)),
+        "BUTTON_DPAD_RIGHT" => Some(egui::vec2(1.0, 0.0)),
         _ => None,
     }
 }
 
-/// One key of the four-way pad, as the moulding is drawn: a rectangular body, and a slope from its
-/// inner edge to the pad's centre — the four slopes meet there and tile the diamond between the four
-/// bodies. The key's LED pill runs outward from just past where its slope begins, which is why the
-/// mark sits near the *inner* end of the body and not in the middle of it.
-fn paint_dpad_key(
-    painter: &egui::Painter,
-    r: egui::Rect,
-    pad: egui::Pos2,
-    away: egui::Vec2,
-    bar: egui::Vec2,
-    light: Option<Light>,
-    scale: f32,
-) {
-    let (tl, tr, br, bl) = (r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom());
-    let (inner_left, inner_right) = if away.y < 0.0 {
-        (bl, br)
-    } else if away.y > 0.0 {
-        (tl, tr)
-    } else if away.x < 0.0 {
-        (tr, br)
-    } else {
-        (tl, bl)
-    };
-    painter.add(egui::Shape::convex_polygon(vec![tl, tr, br, bl], DPAD_KEY, egui::Stroke::NONE));
-    painter.add(egui::Shape::convex_polygon(vec![inner_left, inner_right, pad], DPAD_SLOPE, egui::Stroke::NONE));
+/// One key of the four-way pad, as the moulding is drawn: a body with rounded corners, a wedge from
+/// its inner edge to the pad's centre, and a neck of the wedge's shade running on into the body, so
+/// the key is three steps of shade with the darkest at the centre. The four wedges tile the diamond
+/// between the bodies. The direction is a lit pill set in the body, its long axis on the travel
+/// axis — not a printed arrow.
+///
+/// Every measurement is a fraction of the key, off the drawing's 248-unit square: each body 90 wide
+/// across its travel by 77.687 deep along it, corner radius 3.181, the neck 19.67 deep, and the pill
+/// 22.62 by 6.792 centred 55% of the way out. That the key is wider across than deep is the
+/// moulding's rule for all four, not a portrait/landscape split.
+fn paint_dpad_key(painter: &egui::Painter, r: egui::Rect, pad: egui::Pos2, away: egui::Vec2, light: Option<Light>, scale: f32) {
+    let vertical = away.y != 0.0;
+    let depth = if vertical { r.height() } else { r.width() };
+    let across = if vertical { r.width() } else { r.height() };
+    // `away` points out of the pad, so the inner edge is one depth back from the outer one.
+    let outer = r.center() + away * (depth / 2.0);
+    let inner = r.center() - away * (depth / 2.0);
+    let side = egui::vec2(-away.y, away.x) * (across / 2.0);
 
-    // The pill: its inner end a hair past the slope's start, running outward.
-    let thickness = bar.x.min(bar.y) * if away.x == 0.0 { r.width() } else { r.height() };
-    let length = if away.x == 0.0 { r.height() } else { r.width() } * 0.34;
-    let bar = if away.y != 0.0 {
-        let inner = if away.y < 0.0 { r.max.y - r.height() * 0.05 } else { r.min.y + r.height() * 0.05 };
-        let from = if away.y < 0.0 { inner - length } else { inner };
-        egui::Rect::from_min_size(egui::pos2(r.center().x - thickness / 2.0, from), egui::vec2(thickness, length))
-    } else {
-        let inner = if away.x < 0.0 { r.max.x - r.width() * 0.05 } else { r.min.x + r.width() * 0.05 };
-        let from = if away.x < 0.0 { inner - length } else { inner };
-        egui::Rect::from_min_size(egui::pos2(from, r.center().y - thickness / 2.0), egui::vec2(length, thickness))
-    };
-    let radius = (thickness * 0.28).max(0.5 * scale);
+    painter.rect_filled(r, 0.0353 * across, DPAD_KEY);
+    painter.rect_stroke(r.shrink(0.3 * scale), 0.0353 * across, egui::Stroke::new(0.6 * scale, DPAD_EDGE), egui::StrokeKind::Middle);
+    // The two keys on the light's far side are a shade darker than the two on its near side. The
+    // wedge and the neck share one shade, which is what reads as a single face turning inwards.
+    let shade = if away.x < 0.0 || away.y < 0.0 { DPAD_NEAR } else { DPAD_FAR };
+    // The nose overshoots its own key on both axes, as the drawing's does: wider than the body by 4.298
+    // units a side and past the pad's centre by 2.9. That overshoot is what closes the corners of the
+    // diamond, so the four leave a pinhole rather than an X of background between them.
+    let reach = egui::vec2(-away.y, away.x) * (across / 2.0 + 0.0478 * across);
+    painter.add(egui::Shape::convex_polygon(vec![pad + away * (0.032 * across), inner - reach, inner + reach], shade, egui::Stroke::NONE));
+    // The neck runs *into* the body from its inner edge — outward, the way `away` points — and not on
+    // into the pad, where it would bury the neighbouring keys' wedges.
+    let neck = inner + away * (0.2532 * depth);
+    painter.add(egui::Shape::convex_polygon(vec![inner - side, inner + side, neck + side, neck - side], shade, egui::Stroke::NONE));
+
+    // The pill: a quarter of the key long, just past its middle.
+    let length = 0.2912 * depth;
+    let thickness = 0.0874 * depth;
+    let at = outer - away * (0.55 * depth);
+    let bar = egui::Rect::from_center_size(at, if vertical { egui::vec2(thickness, length) } else { egui::vec2(length, thickness) });
+    let radius = 0.2209 * thickness;
     match light {
         Some(light) => {
             let led = egui::Color32::from_rgb(light.rgb[0], light.rgb[1], light.rgb[2]);
@@ -281,12 +284,6 @@ fn paint_dpad_key(
         None => {
             painter.rect_filled(bar, radius, DPAD_BAR_OFF);
         }
-    }
-    // The gap between this key and its neighbours: a cut along both of its slope edges, drawn in the
-    // panel's own colour. The four keys' cuts meet at the centre and make the X the moulding has —
-    // which is what separates them, not an outline on each.
-    for edge in [[inner_left, pad], [pad, inner_right]] {
-        painter.line_segment(edge, egui::Stroke::new(2.6 * scale, HOUSING));
     }
 }
 
@@ -535,8 +532,8 @@ impl Host {
             match control.kind {
                 // A matrix cell is a cap like a button's: same shape, its own LED.
                 Kind::Button | Kind::Pad if dpad(control.id).is_some() => {
-                    let (away, bar) = dpad(control.id).expect("checked above");
-                    paint_dpad_key(&painter, r, pad_centre, away, bar, lit, scale);
+                    let away = dpad(control.id).expect("checked above");
+                    paint_dpad_key(&painter, r, pad_centre, away, lit, scale);
                 }
                 Kind::Button | Kind::Pad => {
                     paint_cap(&painter, r, jam_layout::cap(control.id), face(control.id), lit, scale);

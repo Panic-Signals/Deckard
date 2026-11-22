@@ -322,14 +322,10 @@ fn the_four_way_pad_has_bars_not_printed_arrows() {
     for id in ["BUTTON_DPAD_UP", "BUTTON_DPAD_DOWN", "BUTTON_DPAD_LEFT", "BUTTON_DPAD_RIGHT"] {
         let control = jam_layout::control(id).unwrap_or_else(|| panic!("{id} is in the table"));
         assert!(control.label.is_empty(), "{id} prints nothing: the bar is the mark");
-        let (away, bar) = crate::onscreen_jam_paint::dpad(id).unwrap_or_else(|| panic!("{id} is a direction"));
-        // The bar runs across the key it belongs to: a vertical tick for up and down, a horizontal
-        // one for left and right.
-        if away.y != 0.0 {
-            assert!(bar.y > bar.x, "{id}: a vertical tick, along its own axis: {bar:?}");
-        } else {
-            assert!(bar.x > bar.y, "{id}: a horizontal tick: {bar:?}");
-        }
+        let away = crate::onscreen_jam_paint::dpad(id).unwrap_or_else(|| panic!("{id} is a direction"));
+        // One of the four cardinal directions, and nothing diagonal: the painter derives the body, the
+        // wedge, the neck and the pill from the key's rectangle and this vector alone.
+        assert!(away.x == 0.0 && away.y.abs() == 1.0 || away.y == 0.0 && away.x.abs() == 1.0, "{id}: {away:?}");
     }
     assert!(crate::onscreen_jam_paint::dpad("BUTTON_PLAY").is_none(), "and nothing else is a direction");
 }
