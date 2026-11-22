@@ -15,9 +15,10 @@ use deckard_mk3::leds::{self, Leds, OFF};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// How much of the bright colour a dim LED paints (0..1): clearly darker per channel,
-/// still legible beside the bright one.
-pub const DIM_SCALE: f32 = 0.35;
+/// How much of the bright colour a dim LED paints (0..1), and the moulding it mixes into: the shared
+/// rule ([`crate::led_palette::DIM_DRIVE`], [`crate::led_palette::DIM_MOULDING`]), so a dim colour on
+/// this panel is the same dim colour the Jam shows rather than a darker cousin of it.
+pub const DIM_SCALE: f32 = crate::led_palette::DIM_DRIVE;
 
 /// The scripts flash at two pulses a second: `sampling.lua` (WAITING) tests
 /// `(deckard.now() * 4) % 2 < 1`, and `deckard.now()` is seconds, so the period is
@@ -70,7 +71,8 @@ fn decode(name: &str, byte: u8, now: Instant, id: &str) -> Option<[u8; 3]> {
         }
         let mut rgb = PALETTE[colour as usize - 1];
         if shade & 2 == 0 {
-            rgb = rgb.map(|c| (c as f32 * DIM_SCALE) as u8);
+            let dark = crate::led_palette::DIM_MOULDING;
+            rgb = [0, 1, 2].map(|i| (f32::from(dark[i]) * (1.0 - DIM_SCALE) + f32::from(rgb[i]) * DIM_SCALE) as u8);
         }
         // Pads and group buttons never blink: the scripts pass `flash` for a selection and for a
         // sounding pad, but the hardware holds those steady, and a pad that strobes under a finger

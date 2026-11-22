@@ -5,33 +5,28 @@
 //! same orange on both glasses. One table, then: [`crate::mk3_lights`] reads it for the MK3's
 //! packed palette byte and [`crate::jam_lights`] for the Jam's, and neither keeps a copy of its own.
 //!
-//! This is deliberately *not* [`crate::layout::PALETTE`]. That is the interface's group-colour table
-//! (`docs/ui-layout.md` §8: Maschine's `Colors.qml`, palette 1), the brighter set the project view
-//! draws scenes and groups with, and it is a screen table. The Jam used to read it, so the same
-//! index drew a paler colour on the panel than the hardware lights — the one visual change of the
-//! dual-stack work.
+//! The table is the **app's** ([`crate::layout::PALETTE`]), not the hardware's. These panels are a
+//! picture of DECKARD, so a group's button is the same orange as the group's bar in the arranger,
+//! and the same orange again wherever the scripts draw it on the MK3's screens — one colour, one
+//! table, across the window and both panels.
 //!
-//! The values are `crates/surface/lua/themes/maschine.lua`'s `PALETTE`, transcribed verbatim:
-//! that file is the copy the scripts run, and [`crate::led_palette_tests`] parses it to keep this
-//! one honest. A themed palette is a later concern, not this module's.
+//! The hardware keeps its own list. A real MK3 receives the same index and lights its `LEDColors`
+//! table from it ([`deckard_mk3::leds::PALETTE`]), which is the glass's business and is where that
+//! table still lives: the two are different colour spaces, index 9 a cyan on screen and a blue on
+//! the glass, and reading the app's index through the device's table is what made an on-screen
+//! cyan group light blue.
+//!
+//! [`crate::led_palette_tests`] parses `crates/surface/lua/themes/maschine.lua` and pins it to this
+//! table, so the scripts' idea of colour 9 is the app's too.
 
-/// The scripts' `LEDColors` index + 1 (17 is white), as the theme's `PALETTE`.
-pub(crate) const PALETTE: [[u8; 3]; 17] = [
-    [0xff, 0x13, 0x0f],
-    [0xff, 0x3c, 0x14],
-    [0xff, 0x78, 0x00],
-    [0xff, 0xb9, 0x00],
-    [0xff, 0xff, 0x00],
-    [0x92, 0xff, 0x00],
-    [0x26, 0xff, 0x26],
-    [0x00, 0xd1, 0x81],
-    [0x00, 0xb4, 0xe9],
-    [0x00, 0x78, 0xff],
-    [0x00, 0x48, 0xff],
-    [0x82, 0x00, 0xff],
-    [0xa2, 0x00, 0xc8],
-    [0xf5, 0x00, 0xc8],
-    [0xff, 0x00, 0x78],
-    [0xf7, 0x07, 0x3e],
-    [0xff, 0xff, 0xff],
-];
+/// The app's palette: 16 colours and white, as the window draws them.
+pub(crate) use crate::layout::PALETTE;
+
+/// How hard a dim light drives against a full one: a little under half, far enough from full to read
+/// as dim on a small cap and close enough that a dim colour still shows its hue.
+pub(crate) const DIM_DRIVE: f32 = 0.45;
+
+/// The near-black the light is mixed into when it is dim: the panels' own moulding. Both panels mix
+/// into it by [`DIM_DRIVE`], so the same index at the same shade is the same light on either — the
+/// MK3's group buttons sat darker than the Jam's beside them while each did its own arithmetic.
+pub(crate) const DIM_MOULDING: [u8; 3] = [0x28, 0x26, 0x24];

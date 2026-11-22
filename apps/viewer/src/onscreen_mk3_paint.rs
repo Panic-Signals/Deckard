@@ -235,20 +235,21 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, silicon: bool, lit: Option<
     let rounding = 1.6 * scale;
     // The drop shadow first: 2 px down, half black (egui blurs nothing).
     painter.rect_filled(r.translate(egui::vec2(0.0, 2.0 * scale)), rounding, egui::Color32::from_black_alpha(110));
-    // Two materials, two ways of taking the light, and in both the *level* decides how far — a dim
-    // LED is not a bright one in another colour.
+    // Two materials, two ways of taking the light, and only one of them reads a *level*.
     //
-    // A silicon button is dark rubber: dim light barely lifts it (a grey cap with white silkscreen
-    // is unreadable and reads as a different button), while a full LED owns the cap outright.
-    // A pad is a translucent cap over an LED: unlit it is grey, lit it is cream, and at full it is
-    // white — the three states the hardware shows.
+    // A silicon button is dark rubber lit through its legend: dim light barely lifts it (a grey cap
+    // with white silkscreen is unreadable), while a full LED lights the print outright. Its LED is
+    // a brightness, so `luminance` is the level.
+    //
+    // A pad or group cap is the light itself. Its LED is a *colour*, and the frame has already
+    // dimmed a dim one (the shade is in the byte), so there is no level to find here — the colour is
+    // the cap. Mixing it into the cap's own grey at a fixed share is what made every colour cap a
+    // muted approximation of itself, an MK3 group button browner than the Jam's beside it and
+    // browner than its own bar in the arranger.
     let level = lit.map_or(0.0, luminance);
     let base = match (lit, silicon) {
-        // The button's body stays rubber. The light comes through its *legend*, not its cap, and a
-        // lit one only bleeds a little around the print.
         (Some(led), true) => mix(SILICON_BASE, led, 0.20 * level),
-        // A pad is the opposite: the whole cap is the light.
-        (Some(led), false) => mix(RGB_BASE, led, 0.40 + 0.50 * level),
+        (Some(led), false) => led,
         (None, _) => {
             if silicon {
                 SILICON_BASE

@@ -327,8 +327,13 @@ fn group_color(p: &Project, g: usize) -> Color32 {
     palette(p.groups[g].color, g * 2 + 1)
 }
 
-/// Group `g`'s colour, or its sound `s`'s, as a palette index (0..17, 16 white): what
-/// the controller's lights show.
+/// Group `g`'s colour, or its sound `s`'s, as a palette index (0..17, 16 white): what the
+/// controller's lights show.
+///
+/// It is the window's own index, and the virtual panels paint it with the window's table
+/// ([`PALETTE`]): a virtual controller is a picture of this app, so its group button is the same
+/// orange as the group's bar in the arranger. A real MK3 lights its own `LEDColors` table from the
+/// same index — that is the device's business, not the panel's.
 pub(crate) fn colour_index(p: &Project, g: usize, s: Option<usize>) -> usize {
     let slot = |c: Color, default: usize| match c {
         Color::Palette(i) => (i as usize).min(16),

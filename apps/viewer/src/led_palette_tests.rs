@@ -15,6 +15,26 @@ fn the_table_is_the_themes_palette_verbatim() {
     assert_eq!(PALETTE.len(), 17, "16 colours and white");
 }
 
+/// The arranger, the Jam and the MK3 agree: one index is one colour on all three surfaces. That is
+/// the reason the panels read the window's table — a virtual controller is a picture of this app, so
+/// a group button is the same orange as the group's bar, and the same orange on the Jam's.
+#[test]
+fn one_index_is_one_colour_on_the_window_the_jam_and_the_mk3() {
+    use std::time::Instant;
+    for index in 0..17usize {
+        let want = crate::layout::PALETTE[index];
+        assert_eq!(PALETTE[index], want, "the panels' table is the window's, colour {index}");
+
+        let byte = deckard_mk3::leds::palette(index as i64, 4);
+        let mut leds = deckard_mk3::leds::Leds::default();
+        leds.set("LED_GROUP_A", byte);
+        assert_eq!(crate::mk3_lights::color(&leds, "BUTTON_GROUP_A", Instant::now()), Some(want), "the MK3's group button, colour {index}");
+
+        let light = crate::jam_lights::from_palette(byte).expect("a bright byte is a light");
+        assert_eq!(light.rgb, want, "the Jam's group button, colour {index}");
+    }
+}
+
 /// The theme's `PALETTE`, parsed out of the shipped Lua: the first `{` after the declaration to the
 /// `}` that closes it, and every `0xNN` inside in threes.
 fn theme_palette() -> Vec<[u8; 3]> {

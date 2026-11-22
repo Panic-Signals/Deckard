@@ -29,19 +29,20 @@
 //! by construction and no control on this panel ever pulses. Nothing here is time-dependent: one
 //! byte, one light.
 //!
-//! The palette is the theme's own ([`crate::led_palette::PALETTE`]), the one table both panels read:
-//! the MK3 and the Jam name a colour by the same `LEDColors` index (seventeen, red to white), so an
-//! index is one colour on either glass. It is deliberately not the interface's group-colour table
-//! ([`crate::layout::PALETTE`]): that one is brighter, it is the project view's, and reading it here
-//! made the panel a paler red than the hardware lights.
+//! The palette is the app's ([`crate::led_palette::PALETTE`], which is [`crate::layout::PALETTE`]),
+//! the one table the window, both panels and the scripts' screens read: a group button on the screen
+//! is the same colour as that group's bar in the arranger, and the same on the MK3 beside it. It is
+//! not the hardware's `LEDColors` table ([`deckard_mk3::leds::PALETTE`], where that table still
+//! lives for the device path): these panels are a picture of the app, not an imitation of the glass,
+//! and reading the app's index through the device's table painted a cyan group blue.
 
 use crate::led_palette::PALETTE;
 use crate::onscreen_jam::{hid_name, strip_index};
 use deckard_jam::deckard::leds::{self, Leds};
 
-/// How hard a dim LED drives against a full one: a little under half, far enough from full to read
-/// as dim on a 14-unit cap and close enough that a dim colour still shows its hue.
-pub const DIM_DRIVE: f32 = 0.45;
+/// How hard a dim LED drives against a full one. The number is [`crate::led_palette::DIM_DRIVE`]'s,
+/// shared with the MK3: the same index at the same shade is the same light on both panels.
+pub const DIM_DRIVE: f32 = crate::led_palette::DIM_DRIVE;
 
 /// The colour a level-only LED shows: the brightness bank names no hue, and the glass is
 /// white-backlit.

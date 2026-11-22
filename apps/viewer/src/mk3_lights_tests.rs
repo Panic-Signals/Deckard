@@ -62,14 +62,18 @@ fn first_lit(leds: &Leds, id: &str) -> Instant {
 #[test]
 fn a_bright_colour_led_is_its_palette_colour() {
     let leds = leds_with_pad(1 * 4 + 2);
-    assert_eq!(mk3_lights::color(&leds, "pad1", Instant::now()), Some([0xff, 0x13, 0x0f]), "colour 1, bright: the palette's red, full");
+    assert_eq!(
+        mk3_lights::color(&leds, "pad1", Instant::now()),
+        Some(crate::led_palette::PALETTE[0]),
+        "colour 1, bright: the palette's first colour, full"
+    );
 }
 
 #[test]
 fn a_flash_led_resolves_to_on_and_off() {
     let leds = leds_with(PULSING.1, 1 * 4 + 3);
     let on = first_lit(&leds, PULSING.0);
-    assert_eq!(mk3_lights::color(&leds, PULSING.0, on), Some([0xff, 0x13, 0x0f]), "lit: the same red as the steady byte");
+    assert_eq!(mk3_lights::color(&leds, PULSING.0, on), Some(crate::led_palette::PALETTE[0]), "lit: the same colour as the steady byte");
     assert_eq!(mk3_lights::color(&leds, PULSING.0, on + mk3_lights::FLASH_PERIOD / 2), None, "half a period later: dark");
 }
 
@@ -134,7 +138,7 @@ fn the_flash_period_is_500ms() {
     assert_eq!(mk3_lights::color(&leds, PULSING.0, on + Duration::from_millis(250)), None, "half a 500 ms period later: dark");
     assert_eq!(
         mk3_lights::color(&leds, PULSING.0, on + Duration::from_millis(500)),
-        Some([0xff, 0x13, 0x0f]),
+        Some(crate::led_palette::PALETTE[0]),
         "a full 500 ms period later: lit again"
     );
 }
