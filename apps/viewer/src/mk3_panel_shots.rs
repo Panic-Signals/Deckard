@@ -191,6 +191,22 @@ fn mk3_panel_turn() {
     shot("turn.png", host, Some(knobs_crop()));
 }
 
+/// The same knob nudged slowly: 2 px every 25 ms for 300 ms, the gesture a trail must render as a
+/// stub. Paired with `turn.png` (one 80 px move), the two pictures are the whole claim that the
+/// trail's length follows the hand.
+#[test]
+#[ignore = "writes pictures"]
+fn mk3_panel_turn_nudge() {
+    let mut host = host();
+    let at = mk3_layout::control("knob4").expect("knob 4").rect.center();
+    host.panel.pointer_down(0, at, None);
+    for i in 1..=12 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        host.panel.pointer_move(0, at + egui::vec2(0.0, -2.0 * i as f32));
+    }
+    shot("turn-nudge.png", host, Some(knobs_crop()));
+}
+
 /// The same drag 220 ms in: a second frame of the chase, so two pictures say whether the light
 /// travels. One picture cannot.
 #[test]

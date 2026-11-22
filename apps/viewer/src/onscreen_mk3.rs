@@ -90,6 +90,10 @@ const JOG_TURN: usize = 8;
 /// click of a slow micro-drag still moves the light where it can be seen, and a flick whirls it.
 pub(crate) const TURN_DEG_PER_PIXEL: f32 = 20.0 / PIXELS_PER_STEP;
 
+/// Frames a second a move is credited with when it arrives with no measurable interval: one display
+/// frame, so its distance stands in for a rate.
+const TURN_FRAME_RATE: f32 = 60.0;
+
 /// The fastest the light turns. Past this a frame at 60 Hz jumps further than the trail is long, so
 /// a flick would read as random sparkle instead of as a whirl.
 pub(crate) const TURN_MAX_SPEED: f32 = 1440.0;
@@ -182,9 +186,12 @@ pub(crate) fn moved(prev: Option<Turn>, drag: f32, turned: bool, now: std::time:
     let positional = drag * TURN_DEG_PER_PIXEL;
     let dt = now.saturating_duration_since(turn.at).as_secs_f32();
     if dt <= 0.0 {
-        // Two moves inside one clock tick (a synthetic gesture, or a very fast flick): there is no
-        // rate to measure, so the light takes this move's distance at face value.
+        // Two moves inside one clock tick: there is no interval to measure a rate over, so the
+        // light reads this move's **distance** instead — its travel at face value, and a rate as if
+        // the move took one frame, so the first frame of a flick already shows its streak rather
+        // than a stub. (Magnitude standing in for rate, which is the same thing one frame apart.)
         turn.phase += positional;
+        turn.speed = (positional * TURN_FRAME_RATE).clamp(-TURN_MAX_SPEED, TURN_MAX_SPEED);
         return Some(turn);
     }
     // The rate this move implies, smoothed because pointer events land unevenly, and capped so a

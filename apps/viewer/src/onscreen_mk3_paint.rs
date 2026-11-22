@@ -314,11 +314,26 @@ fn paint_knob(painter: &egui::Painter, r: egui::Rect, scale: f32) {
     painter.circle_filled(c, face * 0.58, KNOB_METAL_LIGHT);
 }
 
-/// The trail behind the light, in degrees, and how many dots draw it. Dense on purpose: at a
-/// docked knob's 4 px radius the dots overlap into one streak, which is what makes it read as a
-/// smooth chase rather than as beads.
-const TURN_TRAIL: f32 = 88.0;
-const TURN_DOTS: usize = 16;
+/// How long the light's glow persists behind it, in seconds. The trail is speed × this, so the
+/// streak's *length* is the speed made visible: a nudge leaves a stub, a flick a long arc. A fixed
+/// length was the earlier mistake — it made every turn look equally fast, which is the one thing
+/// the streak is there to say.
+const TURN_PERSISTENCE: f32 = 0.085;
+/// The shortest and longest trail, in degrees: below the first a slow light looks like a plain dot,
+/// above the second a fast one wraps round so far that the trail's head and tail meet.
+pub(crate) const TURN_TRAIL_MIN: f32 = 16.0;
+pub(crate) const TURN_TRAIL_MAX: f32 = 130.0;
+/// Dots per degree of trail, so the streak stays continuous at every length instead of being
+/// beads when short and a solid bar when long.
+const TURN_DOTS_PER_DEGREE: f32 = 0.18;
+const TURN_DOTS_MIN: usize = 8;
+const TURN_DOTS_MAX: usize = 26;
+
+/// The trail's length in degrees for a light moving at `speed` deg/s: the glow's persistence. This
+/// is what makes a flick and a nudge tell themselves apart at a glance.
+pub(crate) fn turn_trail(speed: f32) -> f32 {
+    (speed.abs() * TURN_PERSISTENCE).clamp(TURN_TRAIL_MIN, TURN_TRAIL_MAX)
+}
 
 /// A knob being turned: a light travelling round its rim, in the direction the knob turns.
 ///
@@ -335,7 +350,7 @@ const TURN_DOTS: usize = 16;
 ///
 /// Clockwise takes the right rim *down* and the left rim *up*, as a wheel does: in this
 /// convention (0° at twelve, growing clockwise) that is an increasing angle.
-fn paint_turn(painter: &egui::Painter, r: egui::Rect, dir: i8, age: std::time::Duration, phase: f32, rim: f32, scale: f32) {
+fn paint_turn(painter: &egui::Painter, r: egui::Rect, dir: i8, speed: f32, age: std::time::Duration, phase: f32, rim: f32, scale: f32) {
     if age > crate::onscreen_mk3::TURN_SHOW {
         return;
     }
@@ -357,11 +372,14 @@ fn paint_turn(painter: &egui::Painter, r: egui::Rect, dir: i8, age: std::time::D
     // a little dimmer, so the streak has a direction you can read without watching it move.
     painter.circle_filled(at(head), dot * 2.4, ink.gamma_multiply(0.18 * fade));
     painter.circle_filled(at(head), dot, ink.gamma_multiply(fade));
-    for k in 1..=TURN_DOTS {
-        let behind = k as f32 / TURN_DOTS as f32;
+    // The trail's length is the speed made visible, and it keeps as many dots as it needs.
+    let trail = turn_trail(speed);
+    let dots = ((trail * TURN_DOTS_PER_DEGREE).round() as usize).clamp(TURN_DOTS_MIN, TURN_DOTS_MAX);
+    for k in 1..=dots {
+        let behind = k as f32 / dots as f32;
         let lit = (1.0 - behind).powf(1.2) * fade;
         if lit > 0.03 {
-            painter.circle_filled(at(head - dir as f32 * TURN_TRAIL * behind), dot * 0.85, ink.gamma_multiply(lit));
+            painter.circle_filled(at(head - dir as f32 * trail * behind), dot * 0.85, ink.gamma_multiply(lit));
         }
     }
 }
@@ -578,7 +596,7 @@ impl Host {
                     paint_knob(&painter, r, scale);
                     if let Some(turn) = self.panel.turning_of(control.id) {
                         let rim = if control.kind == Kind::Jog { 0.76 } else { 0.90 };
-                        paint_turn(&painter, r, turn.dir, now.saturating_duration_since(turn.at), turn.phase, rim, scale);
+                        paint_turn(&painter, r, turn.dir, turn.speed, now.saturating_duration_since(turn.at), turn.phase, rim, scale);
                     }
                 }
                 Kind::Strip => {

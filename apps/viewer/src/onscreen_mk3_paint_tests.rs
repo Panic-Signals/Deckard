@@ -150,3 +150,16 @@ fn a_click_is_a_press_and_a_release_without_travel() {
     assert_eq!(contact_step(false, true), Contact::Release, "the release frame ends it");
     assert_eq!(contact_step(false, false), Contact::None, "an idle pointer says nothing");
 }
+
+/// The trail's length is the speed made visible. A fixed length made every turn look equally
+/// fast, which is the one thing the streak exists to say.
+#[test]
+fn a_faster_turn_leaves_a_longer_trail() {
+    use crate::onscreen_mk3_paint::{TURN_TRAIL_MAX, TURN_TRAIL_MIN, turn_trail};
+    let nudge = turn_trail(260.0);
+    let flick = turn_trail(1440.0);
+    assert!(nudge > TURN_TRAIL_MIN && flick > nudge * 3.0, "a flick's trail is far longer: {flick} against {nudge}");
+    assert_eq!(turn_trail(0.0), TURN_TRAIL_MIN, "a light that has stopped keeps the shortest trail while it fades");
+    assert_eq!(turn_trail(-1440.0), flick, "direction does not shorten it");
+    assert_eq!(turn_trail(1e6), TURN_TRAIL_MAX, "and the longest is bounded");
+}
