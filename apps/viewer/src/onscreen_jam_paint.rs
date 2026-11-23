@@ -205,38 +205,42 @@ pub(crate) fn table_point(rect: egui::Rect, scale: f32, p: egui::Pos2) -> egui::
     egui::pos2((p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale)
 }
 
-/// The corner grip's mark: three stepped ribs at 45 degrees, in the moulding's own light ink.
+/// The corner grip's mark: three ribs nested in an invisible right triangle, tucked into the
+/// bottom-right corner — the size grip a textarea carries, borrowed rather than invented.
 ///
-/// It is the only place a drag resizes the panel, so it has to be seen without becoming a control:
-/// the same ink as the housing's hairline, one step brighter, and brighter again while the pointer is
-/// in the patch — which is also when the cursor becomes the resize arrow.
+/// Each rib runs from the triangle's bottom leg to its right leg, so the rib ends land on the
+/// legs and the triangle reads without being drawn: shortest rib at the corner, longest out.
+/// It is the only place a drag resizes the panel, so it has to be seen without becoming a
+/// control: brighter than the housing's hairline, brighter again while the pointer is in the
+/// patch — which is also when the cursor becomes the resize arrow.
 pub(crate) fn paint_grip(painter: &egui::Painter, surface: egui::Rect, scale: f32, hovered: bool, moulding: egui::Rect) {
     let ink = match hovered {
-        true => egui::Color32::from_rgb(0xc9, 0xc3, 0xb9),
-        false => egui::Color32::from_rgb(0x93, 0x8e, 0x86),
+        true => egui::Color32::from_rgb(0xd6, 0xd1, 0xc5),
+        false => egui::Color32::from_rgb(0xb5, 0xb0, 0xa6),
     };
-    // The size grip everyone already knows: three short parallel diagonals in the bottom-right corner,
-    // the ribbed corner a textarea carries. It reads without being taught, which is the whole job of an
-    // affordance — so the shape is borrowed rather than invented, and only the ink is the panel's.
+    // The size grip everyone already knows: three short ribs nested in an invisible right triangle
+    // in the bottom-right corner, the ribbed corner a textarea carries. Each rib runs from the
+    // triangle's bottom leg to its right leg, so the ends land on the legs and the triangle reads
+    // without being drawn — shortest rib at the corner, longest out. Only the ink is the panel's.
     //
     // The mark never draws on a control, whatever size the panel is: on a small window the housing
     // between the last button and the edge is thinner than the mark is tall, and a mark over a button
     // reads as part of the button. Clipped, it simply draws less of itself.
     let painter = painter.with_clip_rect(moulding);
-    let size = crate::jam_window::grip_size(scale).min(moulding.height() - 3.0).max(5.0);
-    let stem = size * 0.62;
-    let step = size * 0.26;
-    // The inset shrinks with the housing it protects: a fixed 10 points of clearance is most of a
-    // 16-point band, and would push the mark out of the band it is meant to sit in.
+    let leg = crate::jam_window::grip_size(scale).min(moulding.height() - 3.0).max(5.0);
+    // Tucked into the corner the way the reference is: the window's rounding eats only the extreme
+    // two or three points of the corner tip, so five points of clearance keeps every rib visible.
     let inset = egui::vec2(
         crate::jam_window::GRIP_INSET_RIGHT.min(moulding.width() * 0.35),
         crate::jam_window::GRIP_INSET_BOTTOM.min(moulding.height() * 0.30),
     );
     let corner = egui::pos2(moulding.right() - inset.x, moulding.bottom() - inset.y);
+    // Thin ribs with clear air between them: the perpendicular gap is the leg spacing over root
+    // two minus the stroke, so a 2-point stroke on a 3.6-point spacing leaves half a point and
+    // the three ribs read as one smear. Spread the ribs and thin the stroke instead.
     let stroke = egui::Stroke::new((1.3 * scale).clamp(1.0, 1.8), ink);
-    for at in [0.0f32, 1.0, 2.0] {
-        let back = egui::vec2(at * step, at * step);
-        painter.line_segment([corner - back - egui::vec2(stem, 0.0), corner - back - egui::vec2(0.0, stem)], stroke);
+    for f in [0.30f32, 0.60, 0.90] {
+        painter.line_segment([egui::pos2(corner.x - f * leg, corner.y), egui::pos2(corner.x, corner.y - f * leg)], stroke);
     }
 }
 

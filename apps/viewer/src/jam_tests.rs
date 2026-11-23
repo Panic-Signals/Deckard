@@ -765,10 +765,11 @@ fn a_drag_in_the_corner_resizes_the_panel_at_its_shape() {
     for (scale, expect) in [(0.3, GRIP_MIN), (1.0, crate::jam_window::GRIP), (3.0, GRIP_MAX)] {
         let glyph = grip_glyph(rect, scale);
         assert!((glyph.width() - expect).abs() < 0.01, "at scale {scale} the glyph is {expect}: {:?}", glyph.width());
-        // Held off the window's rounded corner: its nearest point is inside the surface by enough that
-        // the curve macOS draws — which reaches further in on a small window — cannot cut it away.
+        // Tucked into the corner the way the reference sits: the triangle's corner is five points
+        // off each edge (7.07 on the diagonal), and the window's rounding eats only the extreme two
+        // or three points of the tip — so every rib stays visible, as the mid and large renders show.
         let clearance = glyph.right_bottom().distance(rect.right_bottom());
-        assert!(clearance > 14.0, "at scale {scale} the glyph clears the corner: {clearance}");
+        assert!(clearance > 6.0, "at scale {scale} the glyph clears the corner: {clearance}");
         // And at the designed sizes it does not land on the button beside it: BUTTON_SELECT ends 29.8
         // table points above the bottom edge, which scales while the mark's own size does not. Below a
         // scale of one the moulding is thinner than the mark is tall and the two share the corner — the

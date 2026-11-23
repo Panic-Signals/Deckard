@@ -264,24 +264,24 @@ pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, scale: f32, ratio:
 /// the window, the corner is the only place the gesture is obvious, and a band around the edge is a
 /// permanent invitation to press the outermost ring of housing instead of the control beside it.
 ///
-/// Squared steps rather than diagonal ribs, which read as stray strokes at this size and as one
-/// smeared line when the spacing is wrong. An L is the housing's own language — every edge in the
+/// Three ribs nested in an invisible right triangle, leg to leg, tucked into the corner — the
+/// size grip a textarea carries. An L is the housing's own language — every edge in the
 /// moulding is an L — so the mark belongs to the panel instead of sitting on it.
-///
 /// The size is bounded, not simply scaled: below 18 points the steps stop being legible, above 30 they
 /// become furniture. And the whole glyph is held off the window's corner, because current macOS rounds
 /// a window corner hard enough to eat the last dozen points — a mark drawn there is a mark nobody sees.
 pub(crate) const GRIP: f32 = 15.0;
 pub(crate) const GRIP_MIN: f32 = 11.0;
 pub(crate) const GRIP_MAX: f32 = 20.0;
-/// How far in from the surface's right edge the mark sits — clear of the window's rounded corner, which
-/// reaches further in on a small window than on a large one. The button beside it ends 16.4 points from
-/// that edge, so anything closer is drawn on the button; the window's rounded corner wants room too.
-pub(crate) const GRIP_INSET_RIGHT: f32 = 12.0;
+/// How far in from the surface's right edge the triangle's corner sits: five points clears the
+/// window's rounded tip, which eats only the extreme two or three points, and tucks the mark
+/// into the corner the way the reference sits. The button beside it ends 16.4 points from that
+/// edge, but the mark lives in the moulding band below the buttons, so it never meets the button.
+pub(crate) const GRIP_INSET_RIGHT: f32 = 5.0;
 /// How far up from the bottom edge. The bottom moulding is the panel's widest band — 30 points of bare
-/// housing across the whole width — and the window's corner curve reaches up far less than that, so the
-/// mark sits low but not *in* the corner, where the curve would cut it away.
-pub(crate) const GRIP_INSET_BOTTOM: f32 = 10.0;
+/// housing across the whole width — so five points up is still deep in the band, with the triangle's
+/// corner clear of the window's rounded tip.
+pub(crate) const GRIP_INSET_BOTTOM: f32 = 5.0;
 /// How far outside the glyph a press still counts as a grip: the corner it sits in, by hand.
 pub(crate) const GRIP_MARGIN: f32 = 8.0;
 
