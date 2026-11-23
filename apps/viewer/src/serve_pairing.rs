@@ -14,13 +14,22 @@ pub struct Session {
     pub token: String,
     code: [u8; 6],
     burned: bool,
-    /// Wrong guesses per peer (socket address text): three strikes slows it.
+    /// Pairing off (the loopback path) accepts every upgrade: no token, no code.
+    paired: bool,
     slow: HashMap<String, u8>,
 }
 
 impl Session {
-    /// A fresh view: a new token and a new code, neither burnable except by [`Session::burn`].
+    /// A fresh view: a new token and a new code, neither checkable except by [`Session::accepts`].
     pub fn start() -> Session {
+        let mut session = Session::open();
+        session.paired = true;
+        session
+    }
+
+    /// Pairing off: the loopback path. Every upgrade is admitted, and there is
+    /// no token or code to show.
+    pub fn open() -> Session {
         let (token, stream) = fresh_secrets();
         // Six decimal digits dealt off the code hash, least significant first.
         let mut n = u64::from_ne_bytes(stream);
@@ -29,25 +38,28 @@ impl Session {
             *d = (n % 10) as u8;
             n /= 10;
         }
-        Session {
-            token,
-            code,
-            burned: false,
-            slow: HashMap::new(),
-        }
+        Session { token, code, burned: false, paired: false, slow: HashMap::new() }
+    }
+
+    /// A session for a caller-supplied token (the explicit `start_on` path):
+    /// fresh code, the given token.
+    pub fn with_token(token: String) -> Session {
+        let mut session = Session::start();
+        session.token = token;
+        session
     }
 
     /// The code as the laptop shows it: two groups of three, `"482 916"`.
     pub fn code_string(&self) -> String {
-        format!(
-            "{}{}{} {}{}{}",
-            self.code[0], self.code[1], self.code[2], self.code[3], self.code[4], self.code[5]
-        )
+        format!("{}{}{} {}{}{}", self.code[0], self.code[1], self.code[2], self.code[3], self.code[4], self.code[5])
     }
 
     /// Either the long token or the six-digit code, while unburned.
     /// Spaces in the guess are ignored, so a typed `"482 916"` matches.
     pub fn accepts(&self, got: &str) -> bool {
+        if !self.paired {
+            return true;
+        }
         if self.burned {
             return false;
         }
@@ -60,7 +72,25 @@ impl Session {
 
     /// Record a wrong guess from a peer (socket address text).
     pub fn note_wrong(&mut self, peer: &str) {
-        *self.slow.entry(peer.to_string()).or_insert(0) += 1;
+        // Saturating: a whole evening of wrong guesses must slow the peer, never panic the thread.
+        let n = self.slow.get(peer).copied().unwrap_or(0).saturating_add(1);
+        self.slow.insert(peer.to_string(), n);
+    }
+
+    /// The token, when pairing is on: what the QR encodes and the servers report.
+    pub fn paired_token(&self) -> Option<&str> {
+        self.paired.then(|| self.token.as_str())
+    }
+
+    /// The code, when pairing is on: what the laptop shows and the servers report.
+    pub fn paired_code(&self) -> Option<String> {
+        self.paired.then(|| self.code_string())
+    }
+
+    /// Whether this view pairs at all: an unpaired (loopback) session admits an upgrade
+    /// with no query; a paired one refuses it.
+    pub fn is_paired(&self) -> bool {
+        self.paired
     }
 
     /// Three strikes slows this peer; every other peer is unaffected,
@@ -87,10 +117,7 @@ fn fresh_secrets() -> (String, [u8; 8]) {
     let salt = (
         std::process::id(),
         CTR.fetch_add(1, Ordering::Relaxed),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .map(|d| (d.as_secs(), d.subsec_nanos())),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| (d.as_secs(), d.subsec_nanos())),
     );
     let mut first = DefaultHasher::new();
     salt.hash(&mut first);
@@ -98,10 +125,7 @@ fn fresh_secrets() -> (String, [u8; 8]) {
     ("tablet-view-session", &salt).hash(&mut second);
     let mut third = DefaultHasher::new();
     ("tablet-view-code", &salt).hash(&mut third);
-    (
-        format!("{:016x}{:016x}", first.finish(), second.finish()),
-        third.finish().to_ne_bytes(),
-    )
+    (format!("{:016x}{:016x}", first.finish(), second.finish()), third.finish().to_ne_bytes())
 }
 
 /// The six code digits as ASCII bytes, for comparison against a typed guess.

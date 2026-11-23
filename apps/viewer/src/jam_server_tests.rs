@@ -306,7 +306,7 @@ fn a_token_is_required_beyond_loopback() {
     assert!(on.token().is_some(), "and carries the token it was bound for");
     // With a token, an upgrade that does not carry it is closed, not served.
     let (server, port) = Server::start_on("127.0.0.1", None, Some("secret".to_string())).expect("a paired bind");
-    assert_eq!(server.token(), Some("secret"));
+    assert_eq!(server.token(), Some("secret".to_string()));
     assert!(tungstenite::connect(format!("ws://127.0.0.1:{port}/")).is_err(), "an unpaired upgrade fails");
     assert!(tungstenite::connect(format!("ws://127.0.0.1:{port}/?t=secret")).is_ok(), "the paired one is admitted");
     drop(server);
@@ -444,4 +444,44 @@ fn a_page_press_changes_the_project_with_no_reader_and_no_panel() {
         let up = serde_json::json!({"type":"up","finger":finger}).to_string();
         ws.send(Message::from(up)).expect("the up sends");
     }
+}
+
+/// A test client carrying the pairing secret in the upgrade.
+fn paired_connect(port: u16, secret: &str) -> Ws {
+    let (mut ws, _) = tungstenite::connect(format!("ws://127.0.0.1:{port}/?t={secret}")).expect("the paired client connects");
+    if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws.get_mut() {
+        s.set_read_timeout(Some(Duration::from_millis(250))).expect("a read timeout");
+    }
+    ws
+}
+
+#[test]
+fn the_short_code_upgrades_like_the_token() {
+    // A paired bind carries a token and a code; either one upgrades a socket,
+    // and a press over either socket is the hardware's press.
+    let (mut server, port) = Server::start_paired(None).expect("the paired bind");
+    let token = server.token().expect("a paired server has a token").to_string();
+    // A typed code carries no space: the laptop's grouping is display only.
+    let code: String = server.code().expect("a paired server has a code").replace(' ', "");
+    let mut by_token = paired_connect(port, &token);
+    down(&mut by_token, 0, "BUTTON_PLAY");
+    let events = drain_until(&mut server, |ev| ev.iter().any(|e| matches!(e, Event::Button(_, true))));
+    assert_eq!(events, vec![Event::Button("PLAY", true)], "the token's socket presses like the hardware");
+    let mut by_code = paired_connect(port, &code);
+    down(&mut by_code, 0, "BUTTON_PLAY");
+    let events = drain_until(&mut server, |ev| ev.iter().any(|e| matches!(e, Event::Button(_, true))));
+    assert_eq!(events, vec![Event::Button("PLAY", true)], "the code's socket presses like the hardware");
+    drop(server);
+}
+
+#[test]
+fn a_burned_view_refuses_its_old_token() {
+    // Stopping the view kills the URL: the token and the code both get a refusal, not a socket.
+    let (server, port) = Server::start_paired(None).expect("the paired bind");
+    let token = server.token().expect("a paired server has a token").to_string();
+    let code: String = server.code().expect("a paired server has a code").replace(' ', "");
+    server.burn();
+    assert!(tungstenite::connect(format!("ws://127.0.0.1:{port}/?t={token}")).is_err(), "a burned token is refused");
+    assert!(tungstenite::connect(format!("ws://127.0.0.1:{port}/?t={code}")).is_err(), "a burned code is refused");
+    drop(server);
 }

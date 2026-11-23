@@ -31,6 +31,7 @@
 use crate::Mk3Out;
 use crate::mk3_sink::Mk3Sink;
 use crate::onscreen_mk3::Panel;
+use crate::serve_pairing::Session;
 use deckard_mk3::Event;
 use deckard_mk3::leds::Leds;
 use std::collections::HashMap;
@@ -55,6 +56,9 @@ const KIND_LIGHTS: u8 = 2;
 const OUTBOX_CAP: usize = 4;
 /// How long a connect may take to finish its handshake before it is dropped.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a peer that guessed wrong three times waits before its next try is checked:
+/// the slow is a delay, never a lock — the right code still verifies afterwards.
+const SLOW_RETRY: Duration = Duration::from_secs(1);
 /// Handshakes in flight past which a new connect is dropped instead of spawning:
 /// each holds a short-lived thread, so a scan of the LAN port must not grow them
 /// without bound.
@@ -92,8 +96,9 @@ pub struct Server {
     inbox: Arc<Mutex<Vec<Event>>>,
     last_leds: Option<Leds>,
     last_screen: Option<u64>,
-    /// The pairing token upgrades must carry, if pairing is on.
-    token: Option<String>,
+    /// The view's secrets: the token and code upgrades check, burned on stop. Shared with
+    /// the handshake threads, so a burn lands on every live socket.
+    session: Arc<Mutex<Session>>,
     /// What the listener bound: loopback without a token, all interfaces with one.
     addr: SocketAddr,
 }
@@ -108,16 +113,27 @@ impl Server {
     /// Bind all interfaces with a fresh pairing token: the tablet-on-the-LAN
     /// path. Upgrades carry `?t=<token>`; anything else gets a 403 and a close.
     pub fn start_paired(port: Option<u16>) -> io::Result<(Server, u16)> {
-        Self::start_on("0.0.0.0", port, Some(generate_token()))
+        Self::start_session("0.0.0.0", port, Session::start())
     }
 
     /// Bind `addr`, requiring `token` for every non-loopback listen: a tokenless
     /// LAN bind is an error, never "LAN and open". There is no other shape to
     /// ask for, so switching the token off forces loopback structurally.
     pub fn start_on(addr: &str, port: Option<u16>, token: Option<String>) -> io::Result<(Server, u16)> {
+        let session = match token {
+            Some(token) => Session::with_token(token),
+            None => Session::open(),
+        };
+        Self::start_session(addr, port, session)
+    }
+
+    /// Bind `addr` for one session: a tokenless (unpaired) session is a loopback-only listen,
+    /// never "LAN and open" — there is no other shape to ask for, so switching pairing off
+    /// forces loopback structurally.
+    fn start_session(addr: &str, port: Option<u16>, session: Session) -> io::Result<(Server, u16)> {
         let ip: IpAddr =
             addr.parse().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("a bad bind address {addr}: {e}")))?;
-        if token.is_none() && !ip.is_loopback() {
+        if session.paired_token().is_none() && !ip.is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a pairing token is required to serve beyond loopback"));
         }
         let listener = TcpListener::bind((addr, port.unwrap_or(0)))?;
@@ -127,41 +143,36 @@ impl Server {
         let (tx, rx) = sync_channel::<ToServer>(OUTBOX_CAP);
         let inbox: Arc<Mutex<Vec<Event>>> = Arc::default();
         let serving = Arc::clone(&inbox);
-        let thread_token = token.clone();
-        std::thread::Builder::new().name("mk3-server".into()).spawn(move || run(listener, rx, serving, thread_token))?;
-        Ok((Server { tx, inbox, last_leds: None, last_screen: None, token, addr: local }, bound))
+        let session = Arc::new(Mutex::new(session));
+        let thread_session = Arc::clone(&session);
+        std::thread::Builder::new().name("mk3-server".into()).spawn(move || run(listener, rx, serving, thread_session))?;
+        Ok((Server { tx, inbox, last_leds: None, last_screen: None, session, addr: local }, bound))
     }
 
-    /// The pairing token upgrades must carry, if pairing is on.
-    pub fn token(&self) -> Option<&str> {
-        self.token.as_deref()
+    /// The pairing token upgrades must carry, if pairing is on. Owned: the live session
+    /// sits behind the handshake threads' lock, so the server hands out a copy.
+    pub fn token(&self) -> Option<String> {
+        self.session.lock().ok().and_then(|s| s.paired_token().map(str::to_string))
+    }
+
+    /// The six-digit code a codeless tablet types, if pairing is on. Display form
+    /// (`"482 916"`): the wire ignores the space, so a typed code carries none.
+    pub fn code(&self) -> Option<String> {
+        self.session.lock().ok().and_then(|s| s.paired_code())
+    }
+
+    /// Stop the view: the token and the code die, and every later upgrade is refused.
+    /// Sockets already open keep theirs — the view is over when the page goes away.
+    pub fn burn(&self) {
+        if let Ok(mut session) = self.session.lock() {
+            session.burn();
+        }
     }
 
     /// What the listener bound.
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
     }
-}
-
-/// One server's pairing secret: 128 bits from two independently keyed hashes
-/// over the process, a counter and the clock. No new dependency for it: the
-/// hasher's random per-process keys are what make consecutive starts differ.
-/// A plain equality check against a secret this long is enough for a LAN token.
-fn generate_token() -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static CTR: AtomicU64 = AtomicU64::new(0);
-    let salt = (
-        std::process::id(),
-        CTR.fetch_add(1, Ordering::Relaxed),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| (d.as_secs(), d.subsec_nanos())),
-    );
-    let mut first = DefaultHasher::new();
-    salt.hash(&mut first);
-    let mut second = DefaultHasher::new();
-    ("mk3-pairing", &salt).hash(&mut second);
-    format!("{:016x}{:016x}", first.finish(), second.finish())
 }
 
 impl Mk3Sink for Server {
@@ -220,7 +231,7 @@ struct Client {
 /// over accepts, the outbox and every socket. Nothing here touches the app
 /// state: frames arrive through `rx`, input leaves through `inbox`. The token
 /// is the pairing secret every upgrade must carry, if pairing is on.
-fn run(listener: TcpListener, rx: Receiver<ToServer>, inbox: Arc<Mutex<Vec<Event>>>, token: Option<String>) {
+fn run(listener: TcpListener, rx: Receiver<ToServer>, inbox: Arc<Mutex<Vec<Event>>>, session: Arc<Mutex<Session>>) {
     let mut panels: HashMap<usize, Panel> = HashMap::new();
     let mut next_id: usize = 0;
     let mut clients: Vec<Client> = Vec::new();
@@ -234,7 +245,7 @@ fn run(listener: TcpListener, rx: Receiver<ToServer>, inbox: Arc<Mutex<Vec<Event
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Option<tungstenite::WebSocket<TcpStream>>>();
     let mut pending: usize = 0;
     loop {
-        accept_all(&listener, &ready_tx, &mut pending, &token);
+        accept_all(&listener, &ready_tx, &mut pending, &session);
         while let Ok(done) = ready_rx.try_recv() {
             pending = pending.saturating_sub(1);
             if let Some(ws) = done {
@@ -272,7 +283,7 @@ fn accept_all(
     listener: &TcpListener,
     ready: &std::sync::mpsc::Sender<Option<tungstenite::WebSocket<TcpStream>>>,
     pending: &mut usize,
-    token: &Option<String>,
+    session: &Arc<Mutex<Session>>,
 ) {
     loop {
         let stream = match listener.accept() {
@@ -284,11 +295,11 @@ fn accept_all(
             continue;
         }
         *pending += 1;
-        let (tx, tok) = (ready.clone(), token.clone());
+        let (tx, ses) = (ready.clone(), Arc::clone(session));
         if std::thread::Builder::new()
             .name("mk3-handshake".into())
             .spawn(move || {
-                let _ = tx.send(handshake(stream, &tok));
+                let _ = tx.send(handshake(stream, &ses));
             })
             .is_err()
         {
@@ -301,7 +312,7 @@ fn accept_all(
 /// an upgrade), serve or refuse HTTP directly, or complete the WebSocket upgrade.
 /// `None` is a served page, a refused token, a timeout or a failed upgrade — in
 /// every case the loop never waited for it.
-fn handshake(stream: TcpStream, token: &Option<String>) -> Option<tungstenite::WebSocket<TcpStream>> {
+fn handshake(stream: TcpStream, session: &Arc<Mutex<Session>>) -> Option<tungstenite::WebSocket<TcpStream>> {
     // Peek before touching: a browser page fetch is plain HTTP, a client
     // is a WebSocket upgrade, and the peek consumes nothing, so the
     // upgrade path hands the stream to tungstenite exactly as before.
@@ -313,9 +324,29 @@ fn handshake(stream: TcpStream, token: &Option<String>) -> Option<tungstenite::W
     }
     // Pairing: the token rides the upgrade's `?t=` query. A refused client
     // gets a closed connection, not a hanging one.
-    if !token_ok(token, request_target(&head)) {
-        refuse_http(stream);
-        return None;
+    // Pairing: the token or the session code rides the upgrade's `?t=` query. A refused
+    // client gets a closed connection, not a hanging one; a wrong guess slows its peer,
+    // never the code.
+    let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+    let got = request_target(&head).and_then(query_token);
+    let slowed = session.lock().map(|s| !s.may_try(&peer)).unwrap_or(true);
+    if slowed {
+        std::thread::sleep(SLOW_RETRY);
+    }
+    let mut secrets = match session.lock() {
+        Ok(secrets) => secrets,
+        // Poisoned: fail closed, like a refused token.
+        Err(_) => return None,
+    };
+    match got {
+        Some(got) if secrets.accepts(got) => {}
+        // No query at all: only an unpaired (loopback) session admits without one.
+        None if !secrets.is_paired() => {}
+        _ => {
+            secrets.note_wrong(&peer);
+            refuse_http(stream);
+            return None;
+        }
     }
     // The handshake runs blocking (with a timeout); the polls stay non-blocking.
     stream.set_nonblocking(false).ok();
@@ -416,15 +447,6 @@ fn request_target(head: &[u8]) -> Option<&str> {
         return None;
     }
     parts.next()
-}
-
-/// Whether the upgrade may proceed: no token configured accepts everything
-/// (pairing is off); otherwise the `t` query must equal it exactly. A plain
-/// equality check is enough for a LAN token of this length.
-fn token_ok(expected: &Option<String>, target: Option<&str>) -> bool {
-    let Some(want) = expected else { return true };
-    let Some(target) = target else { return false };
-    query_token(target).is_some_and(|got| got == *want)
 }
 
 /// The `t` query of a request target (`/ws?t=abc` reads `abc`): `None` when

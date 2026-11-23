@@ -302,7 +302,7 @@ impl App {
                     };
                     match started {
                         Ok((server, bound)) => {
-                            self.jam_serve = Some((bound, server.token().map(str::to_string)));
+                            self.jam_serve = Some((bound, server.token()));
                             self.jam_server = Some(server);
                         }
                         Err(e) => self.status = format!("can't serve the Jam page: port {port}: {e}"),

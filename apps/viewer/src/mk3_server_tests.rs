@@ -487,3 +487,28 @@ fn a_script_error_does_not_break_the_panel_or_the_page() {
     assert!(json.is_object(), "lights are one object: {json}");
     assert!(sinks.panel_open(), "the panel stays open");
 }
+
+#[test]
+fn the_short_code_upgrades_like_the_token() {
+    // A paired bind carries a token and a code; either one upgrades a socket,
+    // and the frame arrives over either.
+    let (mut server, port) = Server::start_paired(Some(0)).expect("the paired server binds");
+    // A typed code carries no space: the laptop's grouping is display only.
+    let code: String = server.code().expect("a paired server has a code").replace(' ', "");
+    server.show(&test_frame(21, [1, 2, 3, 255]));
+    let mut ws = connect_with(port, &format!("ws?t={code}"));
+    let (count, _) = read_kind(&mut ws, 1, Duration::from_secs(3)).expect("the code's client reads");
+    assert_eq!(count, 21, "the frame carries the screen counter");
+}
+
+#[test]
+fn a_burned_view_refuses_its_old_token() {
+    // Stopping the view kills the URL: the token is refused, and strangers still get a 403.
+    let (server, port) = Server::start_paired(Some(0)).expect("the paired server binds");
+    let token = server.token().expect("a paired server has a token").to_string();
+    server.burn();
+    assert!(tungstenite::connect(format!("ws://127.0.0.1:{port}/ws?t={token}")).is_err(), "a burned token is refused");
+    let refused = raw_upgrade(port, "/ws?t=wrong");
+    assert!(refused.starts_with("HTTP/1.1 403"), "a burned view still refuses strangers: {refused}");
+    drop(server);
+}
