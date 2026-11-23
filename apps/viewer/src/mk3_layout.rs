@@ -381,9 +381,10 @@ fn style() -> serde_json::Value {
             // Cap::Bare (the wheel's press and its four directions): no cap painted at all.
             "bare": null
         },
-        // Silkscreen: dim print, bright print, and the turn light's own ink.
+        // Silkscreen: dim print, bright print, the turn light's own ink, the pads'
+        // dark print, and the white a backlit legend mixes toward.
         "ink": {"silk_dim": [125, 123, 120], "bright": [230, 226, 221],
-            "turn": [217, 217, 211]},
+            "turn": [217, 217, 211], "print": [26, 26, 26], "white": [255, 255, 255]},
         // paint_knob: concentric black discs, unmarked — an endless encoder shows no tick.
         // paint_knob: concentric black discs, unmarked — an endless encoder shows no tick.
         // Face, inner and centre as shares of the radius; the turn light orbits at `rim`.
@@ -402,8 +403,10 @@ fn style() -> serde_json::Value {
             "dots_per_degree": 0.18, "dots_min": 8, "dots_max": 26,
             "dot_of_radius": 0.15, "head_glow": 2.4, "head_alpha": 0.18,
             "decay": 1.2, "cutoff": 0.03},
-        // led_dot/strip: 25 segments; unlit dots sit in the moulding, lit ones glow.
-        "strip": {"segments": 25, "dot_off": [58, 58, 56],
+        // led_dot/strip: 25 segments in the row above the slot (strip_dots' centre,
+        // 63.3515% down the stage), each a pitch-wide dot; unlit dots sit in the
+        // moulding, lit ones glow.
+        "strip": {"segments": 25, "dots_y": 63.3515 * HEIGHT / 100.0, "dot_off": [58, 58, 56],
             "glow": {"expand": 1.2, "alpha": 0.28}}
     })
 }

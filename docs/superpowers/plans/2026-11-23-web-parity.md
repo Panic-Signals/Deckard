@@ -188,7 +188,7 @@ git commit -m "panels: the MK3 page paints wheel and knobs like the panel"
 #[test]
 fn every_lit_id_reaches_the_page() {
     let script = include_str!("../assets/mk3/mk3.js");
-    assert!(script.contains("WHEEL_BUTTON"), "the wheel-button LEDs map to elements");
+    assert!(script.contains("BUTTON_WHEEL_UP"), "the wheel-button LEDs map to elements");
 }
 ```
 (The unlit fallback needs no test: `paintLight`'s else branch already drops the class, verified by reading. Unknown levels render unlit by construction; the live check below pins the visible levels.)

@@ -73,13 +73,30 @@ function buildSurface(table) {
       el.appendChild(canvas);
       screens.push({ canvas: canvas, ctx: canvas.getContext("2d") });
     } else if (c.kind === "strip") {
-      // The strip is 25 LEDs of its own, not one control: the server sends them as
-      // "strip:01".."strip:25" and each gets a span inside the bar.
+      // A machined slot, as the hardware has one: the bar, a recess set into it,
+      // and the two end caps that close it (see the Strip arm). The 25 LED dots
+      // live in the row above it, centred per pitch like the painter's — not inside
+      // the bar, and never the fork's 21-dot decoration.
+      const recess = document.createElement("div");
+      recess.className = "mk3-recess";
+      el.appendChild(recess);
+      for (const side of ["left", "right"]) {
+        const cap = document.createElement("div");
+        cap.className = "mk3-endcap " + side;
+        el.appendChild(cap);
+      }
+      // A pitch-wide dot: the painter's radius is a fifth of the pitch, so the
+      // diameter is two fifths of one segment's share of the strip.
+      const dotW = c.rect.w / segments * 0.4;
       for (let i = 0; i < segments; i++) {
         const seg = document.createElement("span");
         seg.className = "mk3-seg";
-        seg.style.left = i * (100 / segments) + (100 / segments) * 0.12 + "%";
-        el.appendChild(seg);
+        const cx = c.rect.x + c.rect.w * (i + 0.5) / segments;
+        seg.style.left = ((cx - dotW / 2) / table.width * 100) + "%";
+        seg.style.width = (dotW / table.width * 100) + "%";
+        seg.style.top = ((style.strip.dots_y - dotW / 2) / table.height * 100) + "%";
+        seg.style.height = (dotW / table.height * 100) + "%";
+        surface.appendChild(seg);
         stripSegs.push({ el: seg, id: "strip:" + String(i + 1).padStart(2, "0") });
       }
     } else {
@@ -171,16 +188,91 @@ function paintLights(colours) {
   for (const s of stripSegs) {
     paintLight(s.el, colours[s.id]);
   }
+  // The wheel's four directions are the ring's own detent dots, lit by the wheel's
+  // LEDs like the strip's row (see paintWheelDots).
+  for (const d of wheelDots) {
+    paintLight(d.el, colours[d.id]);
+  }
 }
 
+// One LED as paint, mirroring paint_cap: two materials, two ways of taking the
+// light. Unlit the base is the cap's dark end; lit the LED owns it — a pad or
+// group cap IS the colour, a silicon cap mixes it at a fifth of the level — with
+// the glow and the inset top lip, and the legend inked by the same state.
+function luminance(rgb) {
+  return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+}
+function mix3(a, b, t) {
+  return [Math.round(a[0] + (b[0] - a[0]) * t), Math.round(a[1] + (b[1] - a[1]) * t), Math.round(a[2] + (b[2] - a[2]) * t)];
+}
+function css(rgb, alpha) {
+  return alpha === undefined
+    ? "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")"
+    : "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + alpha.toFixed(3) + ")";
+}
 function paintLight(el, rgb) {
-  if (Array.isArray(rgb)) {
-    el.style.setProperty("--led-color", "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")");
-    el.style.setProperty("--led-brightness", "1");
-    el.classList.add("lit");
-  } else {
+  const style = layout.style;
+  const scale = surface.clientWidth / layout.width;
+  // No cap to paint: the wheel's press and directions are touch targets (their
+  // LEDs live on the detent dots), and screens paint through their canvases.
+  // No cap to paint: the wheel's press and directions are touch targets (their
+  // LEDs live on the detent dots), screens paint through their canvases, and
+  // knobs, the jog and the slot own their own paint (faces, trail, recess).
+  if (el.classList.contains("cap-bare") || el.classList.contains("kind-screen")
+      || el.classList.contains("kind-knob") || el.classList.contains("kind-jog")
+      || el.classList.contains("kind-strip")) {
     el.classList.remove("lit");
+    return;
   }
+  if (el.classList.contains("mk3-jdot") || el.classList.contains("mk3-seg")) {
+    paintDot(el, rgb, style, scale);
+    return;
+  }
+  const silicon = !el.classList.contains("cap-rgb");
+  const finish = silicon ? style.finishes.silicon : style.finishes.rgb;
+  const rounding = (finish.rounding * scale).toFixed(1) + "px";
+  if (!Array.isArray(rgb)) {
+    el.style.background = css(finish.base);
+    el.style.color = silicon ? css(style.ink.silk_dim) : (luminance(finish.base) > 0.55 ? css(style.ink.print) : css(style.ink.bright));
+    el.style.boxShadow = "inset 0 1px 0 rgba(255,255,255," + (finish.hi.unlit / 255).toFixed(3) + "), 0 2px 0 rgba(0,0,0,0.43)";
+    el.style.borderRadius = rounding;
+    el.classList.remove("lit");
+    return;
+  }
+  const level = luminance(rgb);
+  let base, ink;
+  if (silicon) {
+    // A backlit legend: dim grey with nothing behind it, brighter as the LED
+    // rises. The level is the colour here — a silicon LED is the single white
+    // channel, so luminance is its level, read from the colour, not the byte.
+    base = mix3(finish.base, rgb, 0.20 * level);
+    ink = mix3(style.ink.silk_dim, style.ink.white, Math.sqrt(Math.min(1, level)));
+  } else {
+    base = rgb;
+    ink = luminance(base) > 0.55 ? style.ink.print : style.ink.bright;
+  }
+  el.style.background = css(base);
+  el.style.color = css(ink);
+  el.style.boxShadow =
+    "inset 0 1px 0 rgba(255,255,255," + (finish.hi.lit / 255).toFixed(3) + "), " +
+    "0 2px 0 rgba(0,0,0,0.43), " +
+    "0 0 " + Math.max(3, finish.glow.expand * scale * 2).toFixed(1) + "px " + css(rgb, finish.glow.alpha);
+  el.style.borderRadius = rounding;
+  el.classList.add("lit");
+}
+// One LED in a row, mirroring led_dot: a lit dot carries its glow, unlit it sits
+// in the moulding rather than as a hole.
+function paintDot(el, rgb, style, scale) {
+  if (!Array.isArray(rgb)) {
+    el.style.background = css(style.strip.dot_off);
+    el.style.boxShadow = "none";
+    el.classList.remove("lit");
+    return;
+  }
+  el.style.background = css(rgb);
+  const glow = style.strip.glow;
+  el.style.boxShadow = "0 0 " + Math.max(2, glow.expand * scale * 2).toFixed(1) + "px " + css(rgb, glow.alpha);
+  el.classList.add("lit");
 }
 
 
@@ -202,12 +294,13 @@ function paintKnobFace(el, knob) {
 // The wheel's four detent dots, positioned from the table: on the ring at its
 // compass points, at the strip's own dot size — one family, like led_dot paints.
 // They light with the wheel-button LEDs (see paintLight); unlit they sit in the
-// moulding, never as holes.
+// moulding, never as holes. The app's order: top, left, right, bottom are UP,
+// LEFT, RIGHT, DOWN (see the jog_dots zip), so the dots register under those ids.
+const wheelDots = []; // { el, id } for the wheel's four direction LEDs
 function paintWheelDots(table) {
   const jog = table.controls.find((c) => c.id === "jog");
   if (!jog) return;
   const wheel = table.style.wheel;
-  const off = "rgb(" + table.style.strip.dot_off.join(",") + ")";
   const cx = (jog.rect.x + jog.rect.w / 2) / table.width * 100;
   const cy = (jog.rect.y + jog.rect.h / 2) / table.height * 100;
   const rx = jog.rect.w / 2 * wheel.ring / table.width * 100;
@@ -220,7 +313,8 @@ function paintWheelDots(table) {
     dot.style.top = (cy + at[i][1] * ry) + "%";
     dot.style.width = wheel.dot_w_pct + "%";
     dot.style.height = wheel.dot_h_pct + "%";
-    dot.style.background = off;
+    paintLight(dot, undefined);
+    wheelDots.push({ el: dot, id: ["BUTTON_WHEEL_UP", "BUTTON_WHEEL_LEFT", "BUTTON_WHEEL_RIGHT", "BUTTON_WHEEL_DOWN"][i] });
   });
 }
 

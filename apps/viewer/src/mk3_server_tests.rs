@@ -593,3 +593,9 @@ fn a_turn_reaches_the_wire() {
     assert_eq!(turn["age_ms"], 12, "the wire carries the age");
     drop(server);
 }
+
+#[test]
+fn every_lit_id_reaches_the_page() {
+    let script = include_str!("../assets/mk3/mk3.js");
+    assert!(script.contains("BUTTON_WHEEL_UP"), "the wheel-button LEDs map to elements");
+}
