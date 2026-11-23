@@ -701,33 +701,36 @@ fn a_panel_window_is_the_panel_and_nothing_else() {
     assert_eq!((portrait.x, portrait.y), (landscape.y, landscape.x), "and the flip is the same panel on its side");
 }
 
-/// A panel window can be dragged bigger or smaller, but never off the panel's ratio: a window whose
-/// ratio is not the surface's is empty moulding the hardware does not have. egui cannot lock an aspect
-/// ratio, so the ratio is restored — the width the user chose is kept and the height follows from it,
-/// which makes a vertical drag a no-op rather than a letterbox.
+/// The picture keeps the surface's shape and is centred in whatever space it is given, so a window
+/// whose shape is not the panel's gets equal bezel on both sides rather than a dead strip on the
+/// right and the bottom — and, whatever the window's shape, the transform from the window to the
+/// control table is the one the painter drew with.
 #[test]
-fn a_panel_window_keeps_the_panel_s_ratio() {
-    use crate::jam_window::{snap_ratio, surface_ratio};
-    use egui::vec2;
-    let jam = surface_ratio(crate::onscreen_jam::surface_size());
-    // Already on the ratio, to the pixel: nothing to do, so nothing is asked for.
-    let on_ratio = vec2(800.0, (800.0 / jam).round());
-    assert_eq!(snap_ratio(on_ratio, jam), None, "a window on the ratio is left alone");
-    // Dragged taller than the panel: the width stands and the height comes back.
-    let taller = vec2(800.0, 900.0);
-    let fixed = snap_ratio(taller, jam).expect("a taller window is corrected");
-    assert_eq!(fixed[0], 800.0, "the width the user chose is kept");
-    assert!((fixed[1] - 800.0 / jam).abs() <= 1.0, "and the height is the panel's: {fixed:?}");
-    // Dragged wider: likewise, the height is the one the ratio asks for — never the other way round,
-    // which would let the window become wider than the panel.
-    let wider = vec2(1200.0, 300.0);
-    let fixed = snap_ratio(wider, jam).expect("a wider window is corrected");
-    assert_eq!(fixed[0], 1200.0);
-    assert!((fixed[1] - 1200.0 / jam).abs() <= 1.0, "the height follows the width: {fixed:?}");
-    // A point of rounding is not a resize.
-    assert_eq!(snap_ratio(vec2(800.0, 800.0 / jam + 0.4), jam), None, "rounding is not a drag");
-    // And the MK3's ratio is its own, in both orientations.
-    let mk3 = surface_ratio(crate::onscreen_mk3::surface_size(false));
-    let portrait = surface_ratio(crate::onscreen_mk3::surface_size(true));
-    assert!((mk3 - 1.0 / portrait).abs() < 1e-3, "the flip inverts the ratio: {mk3} against {portrait}");
+fn a_panel_s_picture_keeps_its_shape_and_is_centred() {
+    use crate::onscreen_jam::surface_size;
+    use crate::onscreen_jam_paint::{centred, docked_scale, table_point};
+
+    let surface = surface_size();
+    // A window wider than the panel's shape: height binds, and the leftover is split between the
+    // left and the right edges.
+    let window = egui::Rect::from_min_size(egui::pos2(40.0, 70.0), egui::vec2(1400.0, 900.0));
+    let scale = docked_scale(window.size(), surface);
+    let rect = centred(window, scale, surface);
+    assert!((rect.height() - window.height()).abs() <= 0.5, "the height binds: {rect:?} in {window:?}");
+    assert!((rect.center().x - window.center().x).abs() <= 0.5, "the picture is centred across the window");
+    assert!((rect.center().y - window.center().y).abs() <= 0.5, "and down it");
+    // A corner of the picture is a corner of the table, at any window shape: the transform that put
+    // the shapes there is the one that takes the pointer back.
+    let corner = egui::pos2(0.0, 0.0);
+    let back = table_point(rect, scale, rect.min + egui::vec2(corner.x * scale, corner.y * scale));
+    assert!((back - corner).length() < 0.01, "the round trip is the identity: {back:?}");
+    let far = egui::pos2(surface.x, surface.y);
+    let back = table_point(rect, scale, rect.min + egui::vec2(far.x * scale, far.y * scale));
+    assert!((back - far).length() < 0.01, "at the far corner too: {back:?}");
+    // And a window taller than the panel's shape binds by width, bezel above and below.
+    let tall = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 1200.0));
+    let scale = docked_scale(tall.size(), surface);
+    let rect = centred(tall, scale, surface);
+    assert!((rect.width() - tall.width()).abs() <= 0.5, "the width binds: {rect:?}");
+    assert!((rect.center().y - tall.center().y).abs() <= 0.5, "and the leftover is split above and below");
 }

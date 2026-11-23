@@ -523,13 +523,12 @@ impl Host {
         // command every frame, which is the flicker these windows had while they were being dragged.
         let surface = surface_size(portrait);
         let (at, moved_to) = crate::jam_window::place_window(ctx, id, pos);
-        let asked = crate::jam_window::snap_to_ratio(ctx, id, surface.x / surface.y);
         let mut builder = egui::ViewportBuilder::default().with_title("DECKARD MK3");
         // The panel's own size, on the frame the window does not exist yet — and never again: a size
         // asked for on every frame is a resize every frame, which is the loop that made these windows
         // impossible to resize and impossible to sit still.
         let fresh = ctx.input_for(id, |i| i.viewport().inner_rect.is_none());
-        if let Some(size) = asked.or(fresh.then_some([surface.x, surface.y])) {
+        if let Some(size) = fresh.then_some([surface.x, surface.y]) {
             builder = builder.with_inner_size(size);
         }
         if let Some([x, y]) = at {

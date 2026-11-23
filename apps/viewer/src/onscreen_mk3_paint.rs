@@ -448,14 +448,17 @@ impl Host {
         let surface = crate::onscreen_mk3::surface_size(portrait);
         // Both dimensions bind the scale (see `docked_scale`): a short window fits
         // by height and letterboxes below, instead of losing the lower controls.
-        let scale = docked_scale(ui.available_size(), surface);
-        let size = egui::vec2(surface.x * scale, surface.y * scale);
-        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        // The picture keeps the surface's shape and is centred in what it is given: a window whose shape
+        // is not the panel's cannot be filled by a picture that is not distorted, so the leftover is
+        // bezel — the panel's own moulding — on both sides, not a dead strip on the right.
+        let offered = ui.available_rect_before_wrap();
+        let scale = docked_scale(offered.size(), surface);
+        let rect = crate::onscreen_jam_paint::centred(offered, scale, surface);
+        // The widget is the picture, so what egui latches a press to is what the user sees.
+        let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         self.drawn = Some((rect, scale));
-        let trace = crate::jam_window::tracing();
-        if trace {
-            crate::jam_window::trace_geometry("mk3", ui.ctx(), ui.available_size(), rect, scale);
-        }
+        crate::jam_window::trace_geometry("mk3", ui.ctx(), offered, rect, scale);
+        let trace = true;
         // Touch contacts, each with its own identity: egui reports a `Touch` event per
         // finger *in addition to* the pointer the first touch drives, so while any
         // touch is live the pointer path below would double-report it — it stays out
@@ -490,7 +493,7 @@ impl Host {
                         let table = crate::onscreen_mk3::to_landscape(table_point(rect, scale, p), portrait);
                         if trace {
                             let found = crate::mk3_layout::at(table).map(|c| c.id).unwrap_or("nothing");
-                            eprintln!("mk3 panel: press at {p:?} (portrait {portrait}) -> table {table:?} = {found}");
+                            crate::jam_window::trace_press("mk3", p, table, found);
                         }
                         self.panel.pointer_down(0, table, None);
                     }
@@ -524,6 +527,9 @@ impl Host {
         }
         // Paint, back-to-front like the table: the surface, the bezel, the dots,
         // the logo, the controls (screens take their texture halves, pads last).
+        // The bezel first, across the whole space on offer: the leftover either side of a non-ratio
+        // window is the panel's own moulding continuing, not a hole in the drawing.
+        ui.painter_at(offered).rect_filled(offered, 0.0, SURFACE);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, SURFACE);
         let place = |t: egui::Rect| {

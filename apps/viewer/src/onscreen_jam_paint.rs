@@ -205,6 +205,13 @@ pub(crate) fn table_point(rect: egui::Rect, scale: f32, p: egui::Pos2) -> egui::
     egui::pos2((p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale)
 }
 
+/// Where the surface sits in the space on offer: the same shape, the same scale on both axes, and
+/// centred — so a window that is wider or taller than the panel gets equal bezel rather than a dead
+/// strip on one side. The painter and the hit test both use this rectangle; nothing re-derives it.
+pub(crate) fn centred(offered: egui::Rect, scale: f32, surface: egui::Vec2) -> egui::Rect {
+    egui::Rect::from_center_size(offered.center(), egui::vec2(surface.x * scale, surface.y * scale))
+}
+
 /// The docked surface's scale for the space on offer: width and height both bind it, so a
 /// window shorter than the panel's aspect shrinks the whole panel instead of pushing its
 /// bottom row off-screen. The painter draws top-aligned inside its column; what is left over
@@ -486,14 +493,19 @@ impl Host {
             return;
         }
         let surface = surface_size();
-        let scale = docked_scale(ui.available_size(), surface);
-        let size = egui::vec2(surface.x * scale, surface.y * scale);
-        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        // The space on offer, and the picture fitted into it. The picture keeps the surface's shape
+        // and is **centred** in what it is given: a window whose shape is not the panel's cannot be
+        // filled by a picture that is not distorted, so the leftover is bezel on both sides rather
+        // than a dead strip on the right and the bottom — and the bezel is the panel's own moulding,
+        // so it reads as the housing's edge instead of as a window the app failed to draw in.
+        let offered = ui.available_rect_before_wrap();
+        let scale = docked_scale(offered.size(), surface);
+        let rect = centred(offered, scale, surface);
+        // The widget is the picture, to the point: what egui latches a press to is what the user sees.
+        let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         self.drawn = Some((rect, scale));
-        let trace = crate::jam_window::tracing();
-        if trace {
-            crate::jam_window::trace_geometry("jam", ui.ctx(), ui.available_size(), rect, scale);
-        }
+        crate::jam_window::trace_geometry("jam", ui.ctx(), offered, rect, scale);
+        let trace = true;
         // Touch contacts, each with its own identity: egui reports a `Touch` per finger *in
         // addition to* the pointer the first touch drives, so while any touch is live the
         // pointer path below would double-report it — it stays out of the way until every
@@ -539,7 +551,7 @@ impl Host {
                         let table = table_point(rect, scale, p);
                         if trace {
                             let found = crate::jam_layout::at(table).map(|c| c.id).unwrap_or("nothing");
-                            eprintln!("jam panel: press at {p:?} -> table {table:?} = {found}");
+                            crate::jam_window::trace_press("jam", p, table, found);
                         }
                         self.panel.pointer_down(0, table);
                     }
@@ -564,6 +576,9 @@ impl Host {
                 self.panel.wheel(ticks.signum() as i32);
             }
         }
+        // The bezel: the panel's own moulding across the whole space on offer, so the leftover either
+        // side of a non-ratio window is the housing continuing rather than a hole in the drawing.
+        ui.painter_at(offered).rect_filled(offered, 0.0, HOUSING);
         let painter = ui.painter_at(rect);
         let place = |t: egui::Rect| {
             egui::Rect::from_min_size(

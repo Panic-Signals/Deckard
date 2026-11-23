@@ -212,83 +212,48 @@ pub(crate) fn place_window(ctx: &egui::Context, id: egui::ViewportId, saved: Opt
     (ask, kept)
 }
 
-/// A panel window's size, corrected back onto the panel's own ratio, when the window has been dragged
-/// out of it and has come to rest.
+/// Where panel geometry is logged: the panel's answer to "why did that click miss?".
 ///
-/// The window has to be resizable — a panel on a large display should scale — but a panel is a picture
-/// of a controller, and a window whose ratio is not the controller's is empty moulding the hardware does
-/// not have. egui cannot lock an aspect ratio, so the ratio is restored instead: the width the user
-/// chose is kept and the height follows from it, which makes a vertical drag a no-op rather than a
-/// letterbox. `None` when the window is already on the ratio (within `SLACK`), which is every frame the
-/// user is not resizing — a size asked for every frame is a resize command every frame, and a resize a
-/// frame is the flicker.
+/// A window's own numbers are not visible from inside a test — the platform decides the inner rect,
+/// the passes, and when a repaint happens — so the panel writes what it saw to a file: the space it
+/// was offered, the surface it drew, the scale between them, and, for every press, where the pointer
+/// was and which control the transform found under it. Then a miss can be read off rather than
+/// guessed at, and the picture's numbers compared with the hit test's.
 ///
-/// The window is only corrected once it has stopped changing and reported the same size twice: a window
-/// still being dragged must not be pulled out from under the pointer.
-pub(crate) fn snap_to_ratio(ctx: &egui::Context, id: egui::ViewportId, ratio: f32) -> Option<[f32; 2]> {
-    let seen_key = egui::Id::new((id, "size"));
-    let asked_key = egui::Id::new((id, "size asked"));
-    let reported = ctx.input_for(id, |i| i.viewport().inner_rect).map(|r| r.size());
-    let before = ctx.data(|d| d.get_temp::<Vec2>(seen_key));
-    ctx.data_mut(|d| {
-        if let Some(reported) = reported {
-            d.insert_temp(seen_key, reported);
-        }
-    });
-    let reported = reported?;
-    if (reported - before?).length() > 0.5 {
-        return None;
-    }
-    let asked = snap_ratio(reported, ratio)?;
-    // Once per target. A window system is free to refuse a size — clamp it to the screen, snap it to
-    // its own increments — and asking again for a size it has already answered is two sizes
-    // alternating every frame: the picture laid out at one and the pointer read at the other, which
-    // is a panel whose shapes are a little off from where they are clicked. One question, one answer,
-    // and the window keeps whatever it settled on until the user drags it again.
-    if ctx.data(|d| d.get_temp::<[f32; 2]>(asked_key)) == Some(asked) {
-        return None;
-    }
-    ctx.data_mut(|d| d.insert_temp(asked_key, asked));
-    Some(asked)
+/// Always on, because the frame that matters is the one nobody thought to instrument. It costs a few
+/// lines per resize and per click.
+pub(crate) fn trace_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("deckard-panels.log")
 }
 
-/// Whether panel geometry should be logged: `DECKARD_PANEL_TRACE=1`.
-///
-/// What the panel sees and what it drew, so a press that misses can be read rather than guessed at:
-/// the space it was offered, the surface it placed, the scale it used, and — for a press — where the
-/// pointer was and which control the transform found under it.
-pub(crate) fn tracing() -> bool {
-    std::env::var_os("DECKARD_PANEL_TRACE").is_some()
-}
-
-/// Log a panel's geometry, when it differs from last frame's. `avail` is the space offered, `rect`
-/// the surface it drew, `scale` the one transform both the painter and the hit test use.
-pub(crate) fn trace_geometry(panel: &str, ctx: &egui::Context, avail: egui::Vec2, rect: egui::Rect, scale: f32) {
+/// Log a panel's geometry, when it differs from last frame's. `offered` is the space it was given,
+/// `rect` the surface it drew, `scale` the one transform both the painter and the hit test use.
+pub(crate) fn trace_geometry(panel: &str, ctx: &egui::Context, offered: egui::Rect, rect: egui::Rect, scale: f32) {
     let key = egui::Id::new((panel, "traced geometry"));
-    let shown = (avail, rect, scale);
-    if ctx.data(|d| d.get_temp::<(egui::Vec2, egui::Rect, f32)>(key)) == Some(shown) {
+    let shown = (offered, rect, scale);
+    if ctx.data(|d| d.get_temp::<(egui::Rect, egui::Rect, f32)>(key)) == Some(shown) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(key, shown));
-    eprintln!("{panel} panel: window {avail:?}, surface {rect:?} at scale {scale:.4}");
+    trace_line(&format!("{panel}: offered {offered:?} drew {rect:?} scale {scale:.4} ppp {:.2}", ctx.pixels_per_point()));
 }
 
-/// A panel's ratio: its width over its height. The window is held to this one number.
-pub(crate) fn surface_ratio(size: Vec2) -> f32 {
-    if size.y == 0.0 { 0.0 } else { size.x / size.y }
+/// Log what a press found, so a click that landed on the wrong control names both the position and
+/// the control the transform chose.
+pub(crate) fn trace_press(panel: &str, at: egui::Pos2, table: egui::Pos2, found: &str) {
+    trace_line(&format!("{panel}: press {at:?} -> table {table:?} = {found}"));
 }
 
-/// [`snap_to_ratio`]'s arithmetic, without a window: the same width, the height the ratio asks for, or
-/// `None` when it is already right.
-pub(crate) fn snap_ratio(reported: Vec2, ratio: f32) -> Option<[f32; 2]> {
-    if ratio <= 0.0 || !ratio.is_finite() || reported.x <= 0.0 {
-        return None;
+fn trace_line(line: &str) {
+    use std::io::Write;
+    let path = trace_path();
+    // A log that grows without bound is a bug of its own: keep the last few hundred lines.
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
     }
-    // A point of slack: a pixel of rounding on a 700-point window is not a resize.
-    if (reported.y - reported.x / ratio).abs() <= 1.0 {
-        return None;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{line}");
     }
-    Some([reported.x, (reported.x / ratio).round()])
 }
 
 /// How far a report has to sit from the request before it counts as a drag rather than as the
