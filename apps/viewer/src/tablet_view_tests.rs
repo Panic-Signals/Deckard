@@ -76,3 +76,35 @@ fn withdrawn(browse: &mdns_sd::Receiver<mdns_sd::ServiceEvent>, want: &str, wait
         }
     }
 }
+
+#[test]
+fn the_qr_maps_modules_row_major_with_a_quiet_zone() {
+    // The panel trusts this grid with the join URL: a transposed or unpadded QR does not
+    // scan, and no tablet is needed to pin the mapping — the finder squares are fixed.
+    let image = crate::tablet_view::qr_image("http://deckard.local:18331/?t=abc").expect("a QR encodes");
+    let side = image.size[0];
+    assert_eq!(image.size, [side, side], "the grid is square");
+    assert_eq!(image.pixels.len(), side * side, "one pixel per module");
+    let at = |x: usize, y: usize| image.pixels[y * side + x];
+    // The quiet zone's corners are white.
+    for (x, y) in [(0, 0), (side - 1, 0), (0, side - 1), (side - 1, side - 1)] {
+        assert_eq!(at(x, y), eframe::egui::Color32::WHITE, "quiet corner ({x}, {y}) stays white");
+    }
+    // The top-left finder, four modules in from each edge: dark rim, white moat, dark heart.
+    let q = 4;
+    for (mx, my, dark) in [(0, 0, true), (6, 0, true), (0, 6, true), (6, 6, true), (1, 1, false), (2, 2, true)] {
+        let want = if dark { eframe::egui::Color32::BLACK } else { eframe::egui::Color32::WHITE };
+        assert_eq!(at(q + mx, q + my), want, "finder module ({mx}, {my})");
+    }
+    // The top-right finder mirrors it across the grid: row-major, not transposed.
+    let w = side - 2 * q;
+    assert_eq!(at(q + w - 1, q), eframe::egui::Color32::BLACK, "top-right finder rim");
+    assert_eq!(at(q + w - 7, q + 6), eframe::egui::Color32::BLACK, "top-right finder far corner");
+    // Data modules pin the orientation beyond any symmetry: values recorded from the
+    // crate-grounded row-major mapping. A transposed index swaps these pairs.
+    let bits: String = [(10, 5), (5, 10), (15, 20), (20, 8), (12, 25)]
+        .iter()
+        .map(|(mx, my)| if at(q + mx, q + my) == eframe::egui::Color32::BLACK { '1' } else { '0' })
+        .collect();
+    assert_eq!(bits, "10010", "data modules hold the crate's row-major values");
+}

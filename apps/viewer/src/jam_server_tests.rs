@@ -487,6 +487,38 @@ fn a_burned_view_refuses_its_old_token() {
 }
 
 #[test]
+fn stopping_the_view_drops_its_open_sockets() {
+    // The view ends completely: a press works while live, then the burn drops the socket —
+    // releases and all, not just the URL.
+    let (mut server, port) = Server::start_paired(None).expect("the paired bind");
+    let token = server.token().expect("a paired server has a token");
+    let mut ws = paired_connect(port, &token);
+    down(&mut ws, 0, "BUTTON_PLAY");
+    let events = drain_until(&mut server, |ev| ev.iter().any(|e| matches!(e, Event::Button(_, true))));
+    assert_eq!(events, vec![Event::Button("PLAY", true)], "the live socket presses");
+    server.burn();
+    // The run loop notices within a poll: a Close, or the EOF behind it. A read timeout
+    // just means not yet — the deadline means never.
+    let end = std::time::Instant::now() + WAIT;
+    loop {
+        match ws.read() {
+            Ok(tungstenite::Message::Close(_)) => break,
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(std::time::Instant::now() < end, "the burned view drops its open socket");
+            }
+            Err(e) => {
+                break;
+            }
+            Ok(m) => {
+                assert!(std::time::Instant::now() < end, "the burned view drops its open socket");
+                let _ = m;
+            }
+        }
+    }
+    drop(server);
+}
+
+#[test]
 fn the_served_pages_offer_a_join_screen() {
     // A tablet with no camera types the laptop's code: both pages offer a join screen
     // before their first token, and the code never persists past the tab.

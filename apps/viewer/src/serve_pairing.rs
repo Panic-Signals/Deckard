@@ -103,6 +103,11 @@ impl Session {
     pub fn burn(&mut self) {
         self.burned = true;
     }
+
+    /// Whether the view stopped: the run loop drops the sockets still open, releases and all.
+    pub fn is_burned(&self) -> bool {
+        self.burned
+    }
 }
 
 /// The existing token algorithm, moved here unchanged apart from the domain

@@ -240,7 +240,8 @@ pub fn window(ctx: &egui::Context, open: &mut bool, jam: &mut View<crate::jam_se
 }
 /// The QR for a URL, black on white with the required quiet zone: one image pixel
 /// per module, so the panel scales it without touching the pattern.
-fn qr_image(url: &str) -> Option<egui::ColorImage> {
+/// Exposed for the mapping test: the panel trusts this grid, so the grid is pinned.
+pub(crate) fn qr_image(url: &str) -> Option<egui::ColorImage> {
     use qrcode::Color;
     let code = qrcode::QrCode::new(url.as_bytes()).ok()?;
     let width = code.width();

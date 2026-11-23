@@ -512,3 +512,28 @@ fn a_burned_view_refuses_its_old_token() {
     assert!(refused.starts_with("HTTP/1.1 403"), "a burned view still refuses strangers: {refused}");
     drop(server);
 }
+
+#[test]
+fn stopping_the_view_drops_its_open_sockets() {
+    // The view ends completely: the upgrade opens while live, then the burn drops it.
+    let (server, port) = Server::start_paired(Some(0)).expect("the paired server binds");
+    let token = server.token().expect("a paired server has a token");
+    let mut ws = connect_with(port, &format!("ws?t={token}"));
+    server.burn();
+    // The run loop notices within a poll: a Close, or the EOF behind it. A read timeout
+    // just means not yet — the deadline means never.
+    let end = Instant::now() + Duration::from_secs(3);
+    loop {
+        match ws.read() {
+            Ok(tungstenite::Message::Close(_)) => break,
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < end, "the burned view drops its open socket");
+            }
+            Err(_) => break,
+            Ok(_) => {
+                assert!(Instant::now() < end, "the burned view drops its open socket");
+            }
+        }
+    }
+    drop(server);
+}

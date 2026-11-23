@@ -159,7 +159,7 @@ impl Server {
     }
 
     /// Stop the view: the token and the code die, and every later upgrade is refused.
-    /// Sockets already open keep theirs — the view is over when the page goes away.
+    /// The run loop drops the sockets still open within a poll, releases and all.
     pub fn burn(&self) {
         if let Ok(mut session) = self.session.lock() {
             session.burn();
@@ -249,6 +249,14 @@ fn run(
             lights = Some((msg.seq, framed));
         }
         poll_clients(&mut clients, &mut panels, &inbox);
+        // A burned session ends the view completely: later upgrades are refused by the
+        // handshake, and the sockets still open drop here — through the same removal
+        // as a dead client, so nothing stays held. A poisoned lock keeps serving.
+        if session.lock().map(|s| s.is_burned()).unwrap_or(false) {
+            for i in (0..clients.len()).rev() {
+                remove_client(&mut clients, &mut panels, &inbox, i);
+            }
+        }
         // What the app's surface times the scripts' lifetime by: a browser on the page is a
         // client, a listener nobody joined is not.
         watching.store(clients.len(), Ordering::Relaxed);
