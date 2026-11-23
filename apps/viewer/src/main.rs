@@ -122,6 +122,8 @@ mod mk3_lights;
 mod mk3_lights_tests;
 #[cfg(test)]
 mod mk3_panel_shots;
+#[cfg(test)]
+mod mk3_parity_shots;
 mod mk3_server;
 #[cfg(test)]
 mod mk3_server_tests;

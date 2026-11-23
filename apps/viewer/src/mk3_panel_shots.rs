@@ -72,7 +72,7 @@ fn lit(c: &mut Leds) {
     c.set("LED_TRANSPORT_PLAY", 0x7f);
 }
 
-fn frame() -> crate::Mk3Out {
+pub(crate) fn frame() -> crate::Mk3Out {
     let mut leds = Leds::default();
     lit(&mut leds);
     crate::Mk3Out {
@@ -92,7 +92,7 @@ fn frame() -> crate::Mk3Out {
     }
 }
 
-fn host() -> Host {
+pub(crate) fn host() -> Host {
     let mut host = Host::default();
     host.open = true;
     crate::mk3_sink::Mk3Sink::show(&mut host, &frame());
@@ -116,7 +116,7 @@ fn live(presses: &[&'static str]) -> Host {
 }
 
 /// The panel at a size a docked window gives it, then `crop` of it.
-fn shot(name: &str, host: Host, crop: Option<(u32, u32, u32, u32)>) {
+pub(crate) fn shot(name: &str, host: Host, crop: Option<(u32, u32, u32, u32)>) {
     let mut h = Harness::builder().with_size(SIZE).with_step_dt(1.0 / 60.0).build_ui_state(|ui, host: &mut Host| host.ui(ui), host);
     h.run_steps(6);
     let img = h.render().unwrap();
