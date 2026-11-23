@@ -27,7 +27,11 @@ Read them side by side before anything else. The catalog below is what that pair
 1. **Wheel.** App: small, tick ring around it, centre dot, speed trail on turn. Web: large,
    bare, no ticks, no dot, no trail. The single biggest tell.
 2. **Logo.** App renders DECKARD's own mark. Web carries static MASCHINE HTML from the
-   fork. The page should say what the panel says.
+   fork. The page says what the panel says, exactly: the fallback wordmark is letterspaced
+   capitals (`DECKARD`, 2.5 units tracking at 18 units) split by a horizontal cut a third
+   down the capitals — upper half dimmer, lower half brighter, the cut overhanging past
+   both ends. No reinterpretation, no redrawn letterforms (see `deckard_logo_scaled`).
+   The custom `logo.ttf` path stays app-only: the page always renders the fallback mark.
 3. **Knobs.** App: small, dark, thin ring. Web: larger, lighter ring, heavier gradient.
 4. **Cap finishes.** App caps are matte with visible moulding gaps and per-kind finishes
    (silicon/plastic/inverted/recessed); lit PLAY reads as one level down from full white.
