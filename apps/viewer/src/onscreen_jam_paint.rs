@@ -212,35 +212,35 @@ pub(crate) fn table_point(rect: egui::Rect, scale: f32, p: egui::Pos2) -> egui::
 /// in the patch — which is also when the cursor becomes the resize arrow.
 pub(crate) fn paint_grip(painter: &egui::Painter, surface: egui::Rect, scale: f32, hovered: bool, moulding: egui::Rect) {
     let ink = match hovered {
-        true => egui::Color32::from_rgb(0xc4, 0xbe, 0xb4),
-        false => egui::Color32::from_rgb(0x8d, 0x88, 0x80),
+        true => egui::Color32::from_rgb(0xc9, 0xc3, 0xb9),
+        false => egui::Color32::from_rgb(0x93, 0x8e, 0x86),
     };
+    // The size grip everyone already knows: three short parallel diagonals in the bottom-right corner,
+    // the ribbed corner a textarea carries. It reads without being taught, which is the whole job of an
+    // affordance — so the shape is borrowed rather than invented, and only the ink is the panel's.
+    //
     // The mark never draws on a control, whatever size the panel is: on a small window the housing
     // between the last button and the edge is thinner than the mark is tall, and a mark over a button
     // reads as part of the button. Clipped, it simply draws less of itself.
     let painter = painter.with_clip_rect(moulding);
-    // The mark is as large as the housing it lives in, and no larger: on a small window the band between
-    // the last button and the edge is only a few points tall, and a fixed 22-point mark there would be
-    // either drawn on the button or clipped away entirely.
-    let size = crate::jam_window::grip_size(scale).min(moulding.height() - 3.0).max(6.0);
-    let box_ = egui::Rect::from_min_max(
-        egui::pos2(moulding.right() - crate::jam_window::GRIP_INSET_RIGHT - size, moulding.center().y - size * 0.5),
-        egui::pos2(moulding.right() - crate::jam_window::GRIP_INSET_RIGHT, moulding.center().y + size * 0.5),
+    let size = crate::jam_window::grip_size(scale).min(moulding.height() - 3.0).max(5.0);
+    let stem = size * 0.62;
+    let step = size * 0.26;
+    // The inset shrinks with the housing it protects: a fixed 10 points of clearance is most of a
+    // 16-point band, and would push the mark out of the band it is meant to sit in.
+    let inset = egui::vec2(
+        crate::jam_window::GRIP_INSET_RIGHT.min(moulding.width() * 0.35),
+        crate::jam_window::GRIP_INSET_BOTTOM.min(moulding.height() * 0.30),
     );
-    let stroke = egui::Stroke::new((1.4 * scale).clamp(1.0, 2.0), ink);
-    // Three L's climbing *out* of the corner: each step sits further in and is shorter, so the mark is a
-    // staircase. Two L's sharing one corner draw one L — the shorter arms hide under the longer.
-    // Nothing diagonal: the housing has no diagonals anywhere but the pad noses.
-    let step = box_.width() * 0.30;
-    for (at, arm) in [(0.0f32, 0.545), (1.0, 0.35), (2.0, 0.20)] {
-        let corner = box_.max - egui::vec2(at * step, at * step);
-        let reach = box_.width() * arm;
-        painter.line_segment([egui::pos2(corner.x - reach, corner.y), corner], stroke);
-        painter.line_segment([corner, egui::pos2(corner.x, corner.y - reach)], stroke);
+    let corner = egui::pos2(moulding.right() - inset.x, moulding.bottom() - inset.y);
+    let stroke = egui::Stroke::new((1.3 * scale).clamp(1.0, 1.8), ink);
+    for at in [0.0f32, 1.0, 2.0] {
+        let back = egui::vec2(at * step, at * step);
+        painter.line_segment([corner - back - egui::vec2(stem, 0.0), corner - back - egui::vec2(0.0, stem)], stroke);
     }
 }
 
-/// The bare housing across the bottom of a surface: from the lowest control's bottom edge down to the
+/// The bare housing across the bottom of a surface/// The bare housing across the bottom of a surface: from the lowest control's bottom edge down to the
 /// panel's own edge. The band runs the full width — the corner's *column* is narrower than the band is
 /// tall, and clipping to it would leave one arm of the mark visible.
 pub(crate) fn bottom_moulding(surface: egui::Rect, scale: f32, below: f32) -> egui::Rect {

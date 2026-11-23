@@ -271,16 +271,17 @@ pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, scale: f32, ratio:
 /// The size is bounded, not simply scaled: below 18 points the steps stop being legible, above 30 they
 /// become furniture. And the whole glyph is held off the window's corner, because current macOS rounds
 /// a window corner hard enough to eat the last dozen points — a mark drawn there is a mark nobody sees.
-pub(crate) const GRIP: f32 = 22.0;
-pub(crate) const GRIP_MIN: f32 = 18.0;
-pub(crate) const GRIP_MAX: f32 = 28.0;
-/// How far in from the surface's right edge the glyph sits. The button beside it ends 16.4 points from
+pub(crate) const GRIP: f32 = 15.0;
+pub(crate) const GRIP_MIN: f32 = 11.0;
+pub(crate) const GRIP_MAX: f32 = 20.0;
+/// How far in from the surface's right edge the mark sits — clear of the window's rounded corner, which
+/// reaches further in on a small window than on a large one. The button beside it ends 16.4 points from
 /// that edge, so anything closer is drawn on the button; the window's rounded corner wants room too.
-pub(crate) const GRIP_INSET_RIGHT: f32 = 18.0;
+pub(crate) const GRIP_INSET_RIGHT: f32 = 12.0;
 /// How far up from the bottom edge. The bottom moulding is the panel's widest band — 30 points of bare
 /// housing across the whole width — and the window's corner curve reaches up far less than that, so the
 /// mark sits low but not *in* the corner, where the curve would cut it away.
-pub(crate) const GRIP_INSET_BOTTOM: f32 = 6.0;
+pub(crate) const GRIP_INSET_BOTTOM: f32 = 10.0;
 /// How far outside the glyph a press still counts as a grip: the corner it sits in, by hand.
 pub(crate) const GRIP_MARGIN: f32 = 8.0;
 
