@@ -1,9 +1,9 @@
 "use strict";
 
-// The page carries no geometry: every rectangle, id and kind comes from
-// /layout.json, and every colour comes from a light message. The only numbers
-// this file owns are the wire protocol's (see mk3_server.rs): screens arrive
-// as [u32 LE count][u8 kind][PNG], lights as [u32 LE count][u8 kind][JSON].
+// The page carries no geometry and no style: every rectangle, id, kind and
+// finish comes from /layout.json, and every colour comes from a light message. The
+// only numbers this file owns are the wire protocol's (see mk3_server.rs): screens
+// arrive as [u32 LE count][u8 kind][PNG], lights as [u32 LE count][u8 kind][JSON].
 const KIND_SCREEN = 1;
 const KIND_LIGHTS = 2;
 
@@ -53,12 +53,18 @@ function fitSurface() {
 
 function buildSurface(table) {
   layout = table;
+  // The painter's style travels with the table: finishes resolve here with the
+  // matte rgb cap as fallback, so an unknown kind never regains a glossy gradient.
+  const style = table.style;
+  const segments = style.strip.segments;
   for (const c of table.controls) {
     const el = document.createElement("div");
-    // The material comes from the kind and the cap: silicon buttons and dark
-    // rgb caps (pads, display and group buttons) paint like the fork's
+    // The material comes from the table's finish for this cap: silicon buttons and
+    // dark rgb caps (pads, display and group buttons) paint like the fork's
     // `.jam-btn` / `.btn-rgb`, and `.lit` mixes in the LED colour (see mk3.css).
-    el.className = "control kind-" + c.kind + " cap-" + c.cap;
+    // A bare control (the wheel's press and directions) paints no cap at all.
+    const finish = c.cap === "bare" ? "bare" : (style.finishes[c.cap] ? c.cap : "rgb");
+    el.className = "control kind-" + c.kind + " cap-" + finish;
     if (c.kind === "screen") {
       const canvas = document.createElement("canvas");
       el.appendChild(canvas);
@@ -66,10 +72,10 @@ function buildSurface(table) {
     } else if (c.kind === "strip") {
       // The strip is 25 LEDs of its own, not one control: the server sends them as
       // "strip:01".."strip:25" and each gets a span inside the bar.
-      for (let i = 0; i < 25; i++) {
+      for (let i = 0; i < segments; i++) {
         const seg = document.createElement("span");
         seg.className = "mk3-seg";
-        seg.style.left = i * (100 / 25) + (100 / 25) * 0.12 + "%";
+        seg.style.left = i * (100 / segments) + (100 / segments) * 0.12 + "%";
         el.appendChild(seg);
         stripSegs.push({ el: seg, id: "strip:" + String(i + 1).padStart(2, "0") });
       }

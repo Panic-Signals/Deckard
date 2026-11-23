@@ -333,8 +333,16 @@ pub fn at(p: egui::Pos2) -> Option<&'static Control> {
     TABLE.iter().rev().find(|c| c.rect.contains(p))
 }
 
+/// The painter's style for the browser page, transcribed from the numbers in
+/// `crate::onscreen_mk3_paint`: every value the panel paints with, so the page reads
+/// them instead of owning its own. Colours are `[r, g, b]`; lengths are table units
+/// unless named `*_px` or `*_pct`. Tasks 2-4 of the parity plan consume these keys;
+/// nothing renames them without all three.
+///
+/// Unknown kinds fall back to the `rgb` finish: a flat matte cap, never a gradient.
+///
 /// The same table for the browser page: `{width, height, controls:
-/// [{id, kind, cap, label, rect: {x, y, w, h}}]}`. Built from [`controls`],
+/// [{id, kind, cap, label, rect: {x, y, w, h}}], style}`. Built from [`controls`],
 /// never a second list.
 pub fn as_json() -> serde_json::Value {
     serde_json::json!({
@@ -350,5 +358,47 @@ pub fn as_json() -> serde_json::Value {
                 "rect": {"x": c.rect.min.x, "y": c.rect.min.y, "w": c.rect.width(), "h": c.rect.height()},
             }))
             .collect::<Vec<_>>(),
+        "style": style(),
+    })
+}
+
+/// The [`as_json`] style block: `{finishes, ink, knob, wheel, trail, strip}`.
+fn style() -> serde_json::Value {
+    serde_json::json!({
+        "finishes": {
+            // paint_cap: drop shadow 2 px down, half black; rounding 1.6; glow expands 2 at
+            // 0.30; top highlight 1.6 px pinched to 2% of height, capped at 2.5, white at
+            // 76 lit / 24 unlit. Silicon mixes the LED into its base at 0.20 x level.
+            "silicon": {"base": [43, 42, 40], "lit_mix": 0.20, "rounding": 1.6,
+                "shadow": {"dy": 2.0, "alpha": 110}, "glow": {"expand": 2.0, "alpha": 0.30},
+                "lip": {"px": 1.6, "of_height": 0.02, "max_px": 2.5},
+                "hi": {"lit": 76, "unlit": 24}},
+            // paint_cap with silicon false: the cap IS the light, no mix; unlit the flat base.
+            "rgb": {"base": [110, 110, 110], "lit_mix": 0.0, "rounding": 1.6,
+                "shadow": {"dy": 2.0, "alpha": 110}, "glow": {"expand": 2.0, "alpha": 0.30},
+                "lip": {"px": 1.6, "of_height": 0.02, "max_px": 2.5},
+                "hi": {"lit": 76, "unlit": 24}},
+            // Cap::Bare (the wheel's press and its four directions): no cap painted at all.
+            "bare": null
+        },
+        // Silkscreen: dim print, bright print, and the turn light's own ink.
+        "ink": {"silk_dim": [125, 123, 120], "bright": [230, 226, 221],
+            "turn": [217, 217, 211]},
+        // paint_knob: concentric black discs, unmarked — an endless encoder shows no tick.
+        // Face, inner and centre as shares of the radius.
+        "knob": {"face": 0.86, "inner": 0.86, "centre": 0.58},
+        // jog_dots: four detent dots on the ring at 0.92 of the half-size, compass points,
+        // at the strip's own dot size (percentages of the stage).
+        "wheel": {"dots": 4, "ring": 0.92, "dot_w_pct": 0.5448, "dot_h_pct": 0.5984},
+        // paint_turn/turn_trail: speed x 0.085 s of persistence, 16-130 degrees, 0.18
+        // dots per degree kept to 8-26, dot 0.15 of radius, head glow 2.4 x at 0.18,
+        // trail dots 0.85 x decaying with power 1.2, cut below 0.03.
+        "trail": {"persistence": 0.085, "min_deg": 16.0, "max_deg": 130.0,
+            "dots_per_degree": 0.18, "dots_min": 8, "dots_max": 26,
+            "dot_of_radius": 0.15, "head_glow": 2.4, "head_alpha": 0.18,
+            "decay": 1.2, "cutoff": 0.03},
+        // led_dot/strip: 25 segments; unlit dots sit in the moulding, lit ones glow.
+        "strip": {"segments": 25, "dot_off": [58, 58, 56],
+            "glow": {"expand": 1.2, "alpha": 0.28}}
     })
 }

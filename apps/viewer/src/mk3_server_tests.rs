@@ -537,3 +537,20 @@ fn stopping_the_view_drops_its_open_sockets() {
     }
     drop(server);
 }
+
+#[test]
+fn the_table_serves_the_painters_style() {
+    let table = crate::mk3_layout::as_json();
+    let style = table.get("style").expect("the table serves a style block");
+    for finish in ["silicon", "rgb", "bare"] {
+        assert!(style["finishes"].get(finish).is_some(), "the table names the {finish} finish");
+    }
+    assert!(style.get("ink").is_some(), "the table names the silkscreen inks");
+    assert!(style.get("trail").is_some(), "the table names the turn-trail geometry");
+}
+
+#[test]
+fn the_served_page_reads_style_from_the_table() {
+    let script = include_str!("../assets/mk3/mk3.js");
+    assert!(script.contains("table.style"), "the page styles each control from the table");
+}
