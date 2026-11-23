@@ -173,6 +173,9 @@ mod sampler_ui;
 mod sampling_hw;
 #[cfg(test)]
 mod scene_tempo_tests;
+mod serve_pairing;
+#[cfg(test)]
+mod serve_pairing_tests;
 mod session_backup;
 mod settings;
 mod splash;

@@ -1,0 +1,110 @@
+//! Session secrets for the tablet view, shared by both panels.
+//!
+//! One fresh [`Session`] per view: a long pairing token (the QR's `?t=`)
+//! and a six-digit code (the typed join). Either upgrades a socket.
+//! Stopping the view burns both. Wrong guesses slow the guessing peer,
+//! never the code itself.
+
+use std::collections::HashMap;
+
+/// One tablet view's secrets: the long token and the six-digit code,
+/// both dead once burned.
+pub struct Session {
+    /// The long pairing token the QR encodes.
+    pub token: String,
+    code: [u8; 6],
+    burned: bool,
+    /// Wrong guesses per peer (socket address text): three strikes slows it.
+    slow: HashMap<String, u8>,
+}
+
+impl Session {
+    /// A fresh view: a new token and a new code, neither burnable except by [`Session::burn`].
+    pub fn start() -> Session {
+        let (token, stream) = fresh_secrets();
+        // Six decimal digits dealt off the code hash, least significant first.
+        let mut n = u64::from_ne_bytes(stream);
+        let mut code = [0u8; 6];
+        for d in code.iter_mut() {
+            *d = (n % 10) as u8;
+            n /= 10;
+        }
+        Session {
+            token,
+            code,
+            burned: false,
+            slow: HashMap::new(),
+        }
+    }
+
+    /// The code as the laptop shows it: two groups of three, `"482 916"`.
+    pub fn code_string(&self) -> String {
+        format!(
+            "{}{}{} {}{}{}",
+            self.code[0], self.code[1], self.code[2], self.code[3], self.code[4], self.code[5]
+        )
+    }
+
+    /// Either the long token or the six-digit code, while unburned.
+    /// Spaces in the guess are ignored, so a typed `"482 916"` matches.
+    pub fn accepts(&self, got: &str) -> bool {
+        if self.burned {
+            return false;
+        }
+        if got == self.token {
+            return true;
+        }
+        let digits: String = got.chars().filter(|c| c.is_ascii_digit()).collect();
+        digits.len() == 6 && digits.as_bytes() == code_digits(&self.code)
+    }
+
+    /// Record a wrong guess from a peer (socket address text).
+    pub fn note_wrong(&mut self, peer: &str) {
+        *self.slow.entry(peer.to_string()).or_insert(0) += 1;
+    }
+
+    /// Three strikes slows this peer; every other peer is unaffected,
+    /// and the right code still verifies (the slow is a delay, not a lock).
+    pub fn may_try(&self, peer: &str) -> bool {
+        self.slow.get(peer).copied().unwrap_or(0) < 3
+    }
+
+    /// Stop the view: both secrets die. The URL is dead afterwards.
+    pub fn burn(&mut self) {
+        self.burned = true;
+    }
+}
+
+/// The existing token algorithm, moved here unchanged apart from the domain
+/// tag (shared now, so no longer `"jam-pairing"`): 128 bits from two
+/// independently keyed hashes over the process, a counter and the clock.
+/// Plus a third hash over the same salt, the six-digit code's stream.
+fn fresh_secrets() -> (String, [u8; 8]) {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CTR: AtomicU64 = AtomicU64::new(0);
+    let salt = (
+        std::process::id(),
+        CTR.fetch_add(1, Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| (d.as_secs(), d.subsec_nanos())),
+    );
+    let mut first = DefaultHasher::new();
+    salt.hash(&mut first);
+    let mut second = DefaultHasher::new();
+    ("tablet-view-session", &salt).hash(&mut second);
+    let mut third = DefaultHasher::new();
+    ("tablet-view-code", &salt).hash(&mut third);
+    (
+        format!("{:016x}{:016x}", first.finish(), second.finish()),
+        third.finish().to_ne_bytes(),
+    )
+}
+
+/// The six code digits as ASCII bytes, for comparison against a typed guess.
+fn code_digits(code: &[u8; 6]) -> Vec<u8> {
+    code.iter().map(|d| b'0' + d).collect()
+}
