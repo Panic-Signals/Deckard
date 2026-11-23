@@ -376,6 +376,9 @@ pub struct Host {
     /// The last report from the panel's own window, written by the viewport closure and taken by
     /// the app on the next frame: closing and geometry both persist.
     pub(crate) outcome: Option<ViewportOutcome>,
+    /// Whether the panel is drawn in its own window (rather than docked in the app's): the one case
+    /// where it sizes that window itself, from a drag in its edge band.
+    pub(crate) own_window: bool,
     /// Where the surface was drawn last frame, and at what scale. The painter's own numbers, so a
     /// test can aim at the picture it would see rather than at arithmetic done twice — and so a
     /// mismatch between the drawing and the hit boxes can be measured instead of argued about.
@@ -429,14 +432,17 @@ impl Host {
         // the flicker while these windows were being dragged.
         let surface = surface_size();
         let (at, moved_to) = crate::jam_window::place_window(ctx, id, pos);
-        let mut builder = egui::ViewportBuilder::default().with_title("DECKARD Jam");
-        // The panel's own size when the window does not exist yet, then the panel's *shape*: a window
-        // wider or taller than the surface is gaps either side of it, and the surface is a picture of
-        // a controller. The correction is paced — once the window has come to rest, three times at
-        // most a fifth of a second apart — because a resize asked for every frame is the loop that
-        // made these windows refuse to be resized, and a single ask is swallowed by a live drag.
+        // `resizable(false)` is the point, not a restriction: the window manager must not be the thing
+        // that decides this window's size. The panel resizes itself from its edge band, at its own
+        // ratio, which is the only arrangement that works the same on macOS, Windows and Linux — and
+        // the only one that can be right on Wayland, where a client cannot constrain its window at all.
+        let mut builder = egui::ViewportBuilder::default().with_title("DECKARD Jam").with_resizable(false);
+        // The window's own size is the panel's when it is created…
+        // ...and it is not the window manager's to shape: the panel sizes its own window from a drag in
+        // its edge band, and only ever names the panel's shape. No snap, no correction, no race — and
+        // the same code on every platform, because no platform is asked to enforce anything.
         let fresh = ctx.input_for(id, |i| i.viewport().inner_rect.is_none());
-        if let Some(size) = crate::jam_window::snap_to_ratio(ctx, id, surface.x / surface.y).or(fresh.then_some([surface.x, surface.y])) {
+        if let Some(size) = fresh.then_some([surface.x, surface.y]) {
             builder = builder.with_inner_size(size);
         }
         if let Some([x, y]) = at {
@@ -446,6 +452,7 @@ impl Host {
             // A poisoned lock recovers onto the data it holds: the window must keep painting and
             // reporting instead of going dark silently.
             let mut host = shared.lock().unwrap_or_else(|e| e.into_inner());
+            host.own_window = true;
             host.ui(ui);
             let close_requested = ui.ctx().input_for(id, |i| i.viewport().close_requested());
             host.outcome = Some(ViewportOutcome { close_requested, moved_to });

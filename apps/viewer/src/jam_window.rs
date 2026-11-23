@@ -212,123 +212,83 @@ pub(crate) fn place_window(ctx: &egui::Context, id: egui::ViewportId, saved: Opt
     (ask, kept)
 }
 
-/// The size a panel's window should be, to be the panel's shape: the reported size nudged onto the
-/// ratio along whichever axis moves less, or `None` when it is already there.
+/// A panel's own window, resized by a drag in the surface's edge band.
 ///
-/// A panel is a picture of a controller, so a window *wider or taller than the panel's own shape* is
-/// empty moulding the hardware does not have — gaps either side of the surface, or under it. The
-/// window may be any size, at that shape.
+/// `surface` is the picture's rect in window points and `ratio` its shape. Returns the size asked for
+/// this frame, if any — the caller owns what that means (this module only knows window arithmetic).
 ///
-/// Both candidates are considered because the window system may refuse to grow: keeping the width and
-/// deriving the height can push a window past the bottom of the screen, and keeping the height and
-/// deriving the width can push it past the edge. The nearer of the two is the one asked for.
-pub(crate) fn snap_target(reported: egui::Vec2, ratio: f32) -> Option<[f32; 2]> {
-    if ratio <= 0.0 || !ratio.is_finite() || reported.x <= 0.0 || reported.y <= 0.0 {
-        return None;
+/// The step is remembered for the length of the drag, so a nudge that wanders is measured from where
+/// the drag began rather than accumulating rounding. The size asked for is always the panel's shape.
+pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, ratio: f32) -> Option<[f32; 2]> {
+    // Keyed by viewport: both panels can hold their own window at once, and a grip drag in one must not
+    // be read by the other as one of its own (egui's temp data is shared across viewports).
+    let key = egui::Id::new((ui.ctx().viewport_id(), "panel window grip"));
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let down = ui.input(|i| i.pointer.primary_down());
+    let inside = pointer.is_some_and(|p| in_grip(surface, p));
+    if inside {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
     }
-    let by_width = [reported.x, (reported.x / ratio).round()];
-    let by_height = [(reported.y * ratio).round(), reported.y];
-    let moved = |size: [f32; 2]| (size[0] - reported.x).abs() + (size[1] - reported.y).abs();
-    // A point of slack: a pixel of rounding on a 700-point window is not a resize.
-    let nearest = match moved(by_width) <= moved(by_height) {
-        true => by_width,
-        false => by_height,
-    };
-    if moved(nearest) <= 1.0 { None } else { Some(nearest) }
-}
-
-/// One size the window was asked for, and how that went: the target, how many times it has been
-/// asked, and when it was last asked.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Asked {
-    target: [f32; 2],
-    attempts: u8,
-    at: f64,
-}
-
-/// How often the same size may be asked for, and how far apart: a window system swallows a
-/// programmatic resize **during a live drag**, so a single question is not enough — and asking every
-/// frame is a resize per frame, which is the loop that made these windows refuse to be resized and
-/// refuse to sit still. Three questions a fifth of a second apart converge once the drag ends, and
-/// then stop, whether the window obeyed or not.
-const RETRY: u8 = 3;
-const RETRY_GAP: f64 = 0.2;
-
-/// What to do about a window that is not the panel's shape.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Due {
-    /// Ask now, and remember this.
-    Ask(Asked),
-    /// Too soon after the last ask: ask again shortly.
-    Soon,
-    /// Asked [`RETRY`] times and the window has still not the panel's shape. It is not going to be
-    /// argued with: keep its shape and draw the surface centred in it.
-    Never,
-}
-
-/// What to do about the size a panel's window wants, given what was asked before.
-///
-/// Bounded by *time and count*, never by "already asked once": a live drag swallows a programmatic
-/// resize, so one ask is not enough, and an absolute guard outlives the race it was meant to
-/// debounce — which is how a mismatch the user could fix by dragging became permanent.
-pub(crate) fn ask_due(prev: Option<Asked>, target: [f32; 2], now: f64) -> Due {
-    let asked = Asked { target, attempts: 1, at: now };
-    let Some(prev) = prev else { return Due::Ask(asked) };
-    if prev.target != target {
-        return Due::Ask(asked);
-    }
-    match prev.attempts >= RETRY {
-        true => Due::Never,
-        false if now - prev.at < RETRY_GAP => Due::Soon,
-        false => Due::Ask(Asked { target, attempts: prev.attempts + 1, at: now }),
-    }
-}
-
-/// The size to ask a panel's window for this frame, when it is not the panel's shape.
-///
-/// Read through [`snap_target`] and paced by [`ask_due`]: one size per fifth of a second, three
-/// times at most. The size is only asked for once the window has **come to rest** — the same report
-/// two frames running — so a drag is never pulled out from under the pointer, and the correction
-/// lands just after the drag ends.
-pub(crate) fn snap_to_ratio(ctx: &egui::Context, id: egui::ViewportId, ratio: f32) -> Option<[f32; 2]> {
-    let seen_key = egui::Id::new((id, "size seen"));
-    let asked_key = egui::Id::new((id, "size asked"));
-    let reported = ctx.input_for(id, |i| i.viewport().inner_rect).map(|r| r.size());
-    let before = ctx.data(|d| d.get_temp::<egui::Vec2>(seen_key));
-    ctx.data_mut(|d| {
-        if let Some(reported) = reported {
-            d.insert_temp(seen_key, reported);
-        }
-    });
-    let reported = reported?;
-    // A window still on its way is not asked anything: a drag must not be pulled out from under the
-    // pointer. It is asked to *keep painting* instead, because the frames that matter are the ones
-    // after the drag — a window that stops repainting when the pointer stops leaves the correction
-    // with nowhere to happen, which is a window that stays the wrong shape forever.
-    if (reported - before?).length() > 0.5 {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY_GAP));
-        return None;
-    }
-    let Some(target) = snap_target(reported, ratio) else { return None };
-    let now = ctx.input(|i| i.time);
-    match ask_due(ctx.data(|d| d.get_temp::<Asked>(asked_key)), target, now) {
-        Due::Ask(asked) => {
-            ctx.data_mut(|d| d.insert_temp(asked_key, asked));
-            ctx.request_repaint_of(id);
-            trace_line(&format!("window {id:?}: asked {:?} for reported {reported:?}", asked.target));
-            Some(asked.target)
-        }
-        // Inside the gap between two questions: come back and ask. This request is what makes the
-        // ask happen at all — a window stops repainting when the pointer stops, and the correction
-        // has to land afterwards.
-        Due::Soon => {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY_GAP));
+    // The window's own size, not the picture's: a window that is somehow not the panel's shape still
+    // resizes from the size it has.
+    let size = ui.input(|i| i.viewport().inner_rect.map(|r| r.size())).unwrap_or(surface.size());
+    let start = ui.data(|d| d.get_temp::<(egui::Pos2, [f32; 2])>(key));
+    match (down, start) {
+        // A press that begins in the band is a resize, not a control's click.
+        (true, None) if inside => {
+            ui.data_mut(|d| d.insert_temp(key, (pointer.unwrap_or_default(), [size.x, size.y])));
             None
         }
-        // Out of attempts. No repaint is requested: a window that will not take the panel's shape is
-        // the user's to keep, and a timer that keeps waking the app forever is its own bug.
-        Due::Never => None,
+        (true, Some((from, began))) => {
+            let delta = pointer.unwrap_or(from) - from;
+            let widest = ui.input(|i| i.viewport().monitor_size.map(|m| m.x)).unwrap_or(f32::INFINITY);
+            let asked = dragged_size(began, delta, ratio, widest);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(asked[0], asked[1])));
+            ui.ctx().request_repaint();
+            Some(asked)
+        }
+        (false, Some(_)) => {
+            ui.data_mut(|d| d.remove_temp::<(egui::Pos2, [f32; 2])>(key));
+            None
+        }
+        _ => None,
     }
+}
+
+/// The band, just inside the surface's own edge, where a drag resizes the panel.
+///
+/// Six points, because that is the moulding: every control in both tables sits at least ten points
+/// from the edge, so the band is the housing and nothing else — a grip that ate a control's click
+/// would be a worse bug than the one it fixes.
+pub(crate) const GRIP: f32 = 6.0;
+
+/// The narrowest a panel's window may be dragged: below this the picture is a legend, not a control.
+pub(crate) const MIN_WIDTH: f32 = 240.0;
+
+/// Whether `p` is in the edge band of `surface` — the part of the picture that is moulding.
+pub(crate) fn in_grip(surface: egui::Rect, p: egui::Pos2) -> bool {
+    surface.contains(p) && !surface.shrink(GRIP).contains(p)
+}
+
+/// The size a panel's window becomes after a grip drag of `delta`, at the panel's ratio.
+///
+/// The window manager is never asked to keep the shape — it cannot be trusted to on any platform,
+/// and on Wayland a client cannot constrain its own window at all — so the app sizes its own window
+/// from the drag, and only ever names sizes that *are* the panel's shape. There is nothing to snap,
+/// nothing to correct and nothing to race: a gap cannot arise because an on-shape size cannot leave
+/// one.
+pub(crate) fn dragged_size(start: [f32; 2], delta: egui::Vec2, ratio: f32, widest: f32) -> [f32; 2] {
+    if !(ratio.is_finite() && ratio > 0.0) {
+        return start;
+    }
+    // Right and down grow, left and up shrink: the two axes agree on the sign, so a diagonal drag is
+    // felt on the axis that moved most rather than cancelling itself out.
+    let travel = match delta.x.abs() >= delta.y.abs() {
+        true => delta.x,
+        false => delta.y,
+    };
+    let width = (start[0] + travel).clamp(MIN_WIDTH, widest.max(MIN_WIDTH));
+    [width.round(), (width / ratio).round()]
 }
 
 /// Where panel geometry is logged: the panel's answer to "why did that click miss?".

@@ -480,6 +480,9 @@ pub struct Host {
     /// The last report from the panel's own window, written by the viewport closure
     /// and taken by the app on the next frame: closing and geometry both persist.
     outcome: Option<ViewportOutcome>,
+    /// Whether the panel is drawn in its own window: the one case where it sizes that window itself,
+    /// from a drag in its edge band.
+    pub(crate) own_window: bool,
     /// Where the surface was drawn last frame, and at what scale: the painter's own numbers,
     /// so a test can aim at the picture rather than at arithmetic done a second time.
     pub(crate) drawn: Option<(egui::Rect, f32)>,
@@ -523,12 +526,14 @@ impl Host {
         // command every frame, which is the flicker these windows had while they were being dragged.
         let surface = surface_size(portrait);
         let (at, moved_to) = crate::jam_window::place_window(ctx, id, pos);
-        let mut builder = egui::ViewportBuilder::default().with_title("DECKARD MK3");
-        // The panel's own size when the window does not exist yet, then the panel's *shape*: a window
-        // wider or taller than the surface is gaps either side of it. Paced as the Jam's is — after the
-        // window comes to rest, three times at most a fifth of a second apart.
+        // `resizable(false)`: the panel sizes itself, at its own ratio, on every platform — see the Jam's
+        // builder for why the window manager must not be the one deciding.
+        let mut builder = egui::ViewportBuilder::default().with_title("DECKARD MK3").with_resizable(false);
+        // The window's own size is the panel's when it is created…
+        // ...and it is not the window manager's to shape: the panel sizes its own window from a drag in
+        // its edge band, and only ever names the panel's shape — including after a portrait flip.
         let fresh = ctx.input_for(id, |i| i.viewport().inner_rect.is_none());
-        if let Some(size) = crate::jam_window::snap_to_ratio(ctx, id, surface.x / surface.y).or(fresh.then_some([surface.x, surface.y])) {
+        if let Some(size) = fresh.then_some([surface.x, surface.y]) {
             builder = builder.with_inner_size(size);
         }
         if let Some([x, y]) = at {
@@ -538,6 +543,7 @@ impl Host {
             // A poisoned lock recovers onto the data it holds: the window must keep painting and
             // reporting instead of going dark silently.
             let mut host = shared.lock().unwrap_or_else(|e| e.into_inner());
+            host.own_window = true;
             host.ui(ui);
             let close_requested = ui.ctx().input_for(id, |i| i.viewport().close_requested());
             host.outcome = Some(ViewportOutcome { close_requested, moved_to });

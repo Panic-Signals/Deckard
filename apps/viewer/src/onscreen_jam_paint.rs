@@ -504,6 +504,14 @@ impl Host {
         // The widget is the picture, to the point: what egui latches a press to is what the user sees.
         let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         self.drawn = Some((rect, scale));
+        // In its own window the panel sizes itself, from a drag in the moulding band: the window
+        // manager is told nothing and asked nothing, so the shape cannot be broken and no drag races
+        // a correction. Docked, there is no window of its own to resize — the dock column decides.
+        if self.own_window {
+            // The size is asked for by the grip itself; this frame only has to keep painting at the
+            // size the window has now.
+            let _ = crate::jam_window::grip_resize(ui, rect, surface.x / surface.y);
+        }
         crate::jam_window::trace_geometry("jam", ui.ctx(), offered, rect, scale);
         let trace = true;
         // Touch contacts, each with its own identity: egui reports a `Touch` per finger *in

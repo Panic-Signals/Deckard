@@ -735,59 +735,51 @@ fn a_panel_s_picture_keeps_its_shape_and_is_centred() {
     assert!((rect.center().y - tall.center().y).abs() <= 0.5, "and the leftover is split above and below");
 }
 
-/// A panel's window may be any size, but only at the panel's shape: wider or taller than the surface
-/// leaves gaps either side of it or below it, which is empty moulding the hardware does not have.
+/// A panel's window is sized by the panel, at the panel's ratio, from a drag in its edge band.
+///
+/// The window manager is not asked to hold the shape — it cannot be trusted to anywhere, and on
+/// Wayland a client cannot constrain its own window at all — so every size the app names is already
+/// the panel's shape, and a gap cannot arise from a size that never leaves it.
 #[test]
-fn a_panel_window_is_held_to_the_panel_s_shape() {
-    use crate::jam_window::snap_target;
+fn a_drag_in_the_moulding_resizes_the_panel_at_its_shape() {
+    use crate::jam_window::{GRIP, dragged_size, in_grip};
     use crate::onscreen_jam::surface_size;
-    use egui::vec2;
+    use eframe::egui;
 
-    let surface = surface_size();
+    let surface = crate::onscreen_jam::surface_size();
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), surface);
+    // The band is the moulding: inside the surface, outside its shrink, and it is only moulding —
+    // every control is at least ten points in, so a press in the band is never a control's press.
+    for (name, at) in [
+        ("the left edge", egui::pos2(2.0, surface.y / 2.0)),
+        ("the right edge", egui::pos2(surface.x - 2.0, surface.y / 2.0)),
+        ("the top edge", egui::pos2(surface.x / 2.0, 2.0)),
+        ("the bottom edge", egui::pos2(surface.x / 2.0, surface.y - 2.0)),
+        ("a corner", egui::pos2(1.0, 1.0)),
+    ] {
+        assert!(in_grip(rect, at), "{name} is the band");
+        assert!(crate::jam_layout::at(at).is_none(), "{name} holds no control");
+    }
+    assert!(!in_grip(rect, rect.center()), "the middle is the picture, not the band");
+    assert!(!in_grip(rect, egui::pos2(surface.x * 0.5, GRIP + 1.0)), "and the band is only {} points", GRIP);
+    assert!(!in_grip(rect, egui::pos2(-1.0, 1.0)), "outside the surface is nobody's band");
+
+    // A drag on the band names sizes that are already the panel's shape, so it can never leave a gap.
     let ratio = surface.x / surface.y;
-    // Already the shape, to the pixel: nothing to ask for.
-    assert_eq!(snap_target(vec2(800.0, (800.0 / ratio).round()), ratio), None, "a window on the shape is left alone");
-    assert_eq!(snap_target(vec2(800.0, 800.0 / ratio + 0.4), ratio), None, "a pixel of rounding is not a resize");
-    // Dragged wide and short: the nearest correction is a taller window of the same width.
-    let fixed = snap_target(vec2(1200.0, 800.0), ratio).expect("a short window is corrected");
-    assert_eq!(fixed[0], 1200.0, "the width the user chose stands");
-    assert!((fixed[1] - 1200.0 / ratio).abs() <= 1.0, "and the height is the panel's: {fixed:?}");
-    // Dragged narrow and tall: the nearest correction is a shorter window of the same width too,
-    // because growing the width would move further before the shape was reached.
-    let fixed = snap_target(vec2(800.0, 1400.0), ratio).expect("a tall window is corrected");
-    assert!(fixed[0] / fixed[1] - ratio < 0.01, "the result is the panel's shape: {fixed:?}");
-    // And the MK3's shape is its own, in both orientations, so a portrait flip is a flip.
-    let landscape = crate::onscreen_mk3::surface_size(false);
-    let portrait = crate::onscreen_mk3::surface_size(true);
-    assert_eq!(snap_target(landscape, landscape.x / landscape.y), None, "the landscape surface is its own shape");
-    let flipped = snap_target(landscape, portrait.x / portrait.y).expect("a landscape window is not a portrait panel");
-    assert!(
-        (flipped[0] / flipped[1] - portrait.x / portrait.y).abs() < 0.01,
-        "the flip lands on the portrait surface's shape: {flipped:?}"
-    );
-}
-
-/// The window is asked for a size a bounded number of times, and never faster than a fifth of a
-/// second: a window system swallows a resize during a live drag, so one ask is not enough — and an ask
-/// per frame is the resize loop these windows had. An absolute "already asked" guard is what turned a
-/// swallowed request into a permanent letterbox, so the bound is time *and* count.
-#[test]
-fn a_size_is_asked_for_a_few_times_and_then_left_alone() {
-    use crate::jam_window::{Due, ask_due};
-
-    let target = [810.0, 1106.0];
-    // The first ask is immediate.
-    let Due::Ask(first) = ask_due(None, target, 10.0) else { panic!("the first ask is due") };
-    // A frame later is too soon — but still worth waiting for, so the caller wakes up again.
-    assert_eq!(ask_due(Some(first), target, 10.001), Due::Soon, "not twice in a frame");
-    assert_eq!(ask_due(Some(first), target, 10.1), Due::Soon, "not twice in a fifth of a second");
-    // A fifth of a second later, once more.
-    let Due::Ask(second) = ask_due(Some(first), target, 10.21) else { panic!("a retry is due") };
-    let Due::Ask(third) = ask_due(Some(second), target, 10.42) else { panic!("and a third") };
-    // Three times is the end of it: a window system that has not obeyed by now is not going to be
-    // argued with, and the app must not keep waking itself to try.
-    assert_eq!(ask_due(Some(third), target, 60.0), Due::Never, "three asks, then the window keeps its shape");
-    // A *new* size — the user dragged again — is asked for at once, however recently the last was.
-    let Due::Ask(next) = ask_due(Some(third), [900.0, 800.0], 10.43) else { panic!("a new size is a new question") };
-    assert_ne!(next, third, "and it starts its own budget");
+    let start = [690.0, 613.0];
+    for delta in [egui::vec2(60.0, 0.0), egui::vec2(-60.0, 0.0), egui::vec2(0.0, 40.0), egui::vec2(30.0, 30.0), egui::vec2(-200.0, 0.0)] {
+        let asked = dragged_size(start, delta, ratio, 1920.0);
+        assert!((asked[0] / asked[1] - ratio).abs() < 0.01, "the shape holds at {delta:?}: {asked:?}");
+        assert!(asked[0] >= crate::jam_window::MIN_WIDTH, "never narrower than a legend: {asked:?}");
+        // The axis that moved most decides the size: a diagonal drag does not cancel itself out.
+        let travel = match delta.x.abs() >= delta.y.abs() {
+            true => delta.x,
+            false => delta.y,
+        };
+        assert!((asked[0] - (start[0] + travel).max(crate::jam_window::MIN_WIDTH)).abs() <= 1.0, "{delta:?} -> {asked:?}");
+    }
+    assert_eq!(dragged_size(start, egui::vec2(0.0, 0.0), ratio, 1920.0), [690.0, 613.0], "no drag, no resize");
+    // Clamped to the monitor, not to the sky.
+    let huge = dragged_size(start, egui::vec2(5000.0, 0.0), ratio, 1920.0);
+    assert_eq!(huge[0], 1920.0, "no wider than the monitor: {huge:?}");
 }
