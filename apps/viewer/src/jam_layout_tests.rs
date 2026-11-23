@@ -6,6 +6,13 @@
 use crate::jam_layout::{self, Kind};
 use eframe::egui;
 
+/// Both enclosures are 320mm wide, so both tables share one density: a Jam point is an MK3
+/// point, and every affordance in shared scale-space — the corner grip above all — draws the
+/// same size on both panels at the same window scale.
+#[test]
+fn the_jam_shares_the_mk3_s_density() {
+    assert_eq!(crate::jam_layout::WIDTH, crate::mk3_layout::WIDTH, "one point is one point");
+}
 #[test]
 fn every_control_has_a_unique_id_and_lies_on_the_surface() {
     let controls = jam_layout::controls();

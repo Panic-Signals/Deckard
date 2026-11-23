@@ -802,9 +802,9 @@ fn a_drag_in_the_corner_resizes_the_panel_at_its_shape() {
     assert_eq!(huge[0], 1920.0, "no wider than the monitor: {huge:?}");
 }
 
-/// A panel opens in its own window at a size that fits the screen it opens on. The Jam's 690 x 613 is
-/// a laptop's friend already; the MK3's 1518 x 1382 is taller than any laptop panel, and a window that
-/// opens with its bottom row off the screen is one the user resizes before they can use it.
+/// A panel opens in its own window at a size that fits the screen it opens on. Both panels are
+/// ~1518 wide now — one density for both boxes — so neither opens at its natural size on a laptop:
+/// a window that opens with its bottom row off the screen is one the user resizes before they can use it.
 #[test]
 fn a_panel_opens_at_a_size_that_fits_a_laptop() {
     use crate::jam_window::default_window_size;
@@ -813,7 +813,8 @@ fn a_panel_opens_at_a_size_that_fits_a_laptop() {
     let laptop = Some(egui::vec2(1470.0, 956.0));
     let jam = crate::onscreen_jam::surface_size();
     let opened = default_window_size(jam, laptop);
-    assert_eq!(opened, [jam.x, jam.y], "the Jam opens at its own size, which fits");
+    assert!(opened[1] <= 956.0 * 0.7, "the Jam opens with room to spare: {opened:?}");
+    assert!((opened[0] / opened[1] - jam.x / jam.y).abs() < 0.01, "and at its own shape: {opened:?}");
     let mk3 = crate::onscreen_mk3::surface_size(false);
     let opened = default_window_size(mk3, laptop);
     assert!(opened[1] <= 956.0 * 0.7, "the MK3 opens with room to spare: {opened:?}");
@@ -821,6 +822,6 @@ fn a_panel_opens_at_a_size_that_fits_a_laptop() {
     // A small screen shrinks it further; a bigger one never enlarges past natural size.
     let small = default_window_size(mk3, Some(egui::vec2(1280.0, 800.0)));
     assert!(small[1] < opened[1], "a smaller screen opens a smaller panel: {small:?}");
-    assert_eq!(default_window_size(jam, Some(egui::vec2(3000.0, 2000.0))), [jam.x, jam.y], "never larger than natural");
+    assert_eq!(default_window_size(jam, Some(egui::vec2(3200.0, 2200.0))), [jam.x, jam.y], "never larger than natural");
     assert_eq!(default_window_size(jam, None), [jam.x, jam.y], "with no monitor report, the natural size");
 }

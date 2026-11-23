@@ -6,20 +6,20 @@
 //!
 //! The numbers are transcribed from the design, `Jamini.figcraft` (`designs/` in the Jamini
 //! repository): its frame `Jam` → `Group 1` → `Controller` is the panel, 559 x 497 units, with
-//! every control a child frame or instance of it. The stage here is that frame at 690 wide
-//! ([`WIDTH`]), so one design unit is 1.234 surface units and the percentages below are the
+//! control is a child frame or instance of it. The stage here is that frame at 1518 wide
+//! ([`WIDTH`]), so one design unit is 2.716 surface units and the percentages below are the
 //! designer's own measurements at this scale. Nothing was re-derived: a control whose number
 //! looks odd is transcribed, not computed.
+//! looks odd is transcribed, not computed.
 //!
-//! The stage is 690 x 613.4 — the panel's own box, border and padding included, so a control's
+//! The stage is 1518 x 1349.5 — the panel's own box, border and padding included, so a control's
 //! percentage is a percentage of the whole panel and no painter has to know the padding. Every
 //! control is placed by an explicit `pct(left, top, width, height)`. What the design says about
 //! the arrangement, and this table with it:
 //!
 //! - **Every column is one width.** The left column (SONG…DUPLICATE, the four-way pad, MACRO…AUTO,
 //!   SHIFT), the eight grid columns and the right column (MST/GRP, the encoder, BROWSE,
-//!   PERFORM…SWING, SELECT) are 7.514% of the width — 42 design units, 51.85 surface units — and
-//!   the eight strips are the same width again. The gaps differ (the grid's is 1.541%, the side
+//!   PERFORM…SWING, SELECT) are 7.514% of the width — 42 design units, 114.05 surface units — and
 //!   columns stand 4.47% off it); the columns do not.
 //! - **The eight grid columns share one pitch** with the scene row, the matrix, the group bank,
 //!   the strips and the transport row: 9.055%, from column A at 15.063% to column H at 78.447%.
@@ -69,13 +69,22 @@
 use eframe::egui;
 
 /// The panel's width in surface units, border and padding included: the design's 559-unit frame
-/// at 690 wide, so every percentage below is the designer's own number.
-pub const WIDTH: f32 = 690.0;
-/// The panel's height in surface units, border and padding included: the design frame's 497
-/// units at the same scale, so the stage is nearly square as the design draws it. A flatter stage
-/// stretches every control across the same height and is what the panel looked wrong in: the
-/// proportions are the design's, not a guess at the enclosure.
-pub const HEIGHT: f32 = 613.4;
+/// at 1518 wide, so every percentage below is the designer's own number.
+///
+/// 1518 is the MK3 table's width on purpose: both enclosures are 320mm wide, so both tables
+/// share one density and a Jam point is an MK3 point. The design's proportions are kept — the
+/// stage is still the 559-unit frame, only denser — so controls keep their shapes and every
+/// affordance in shared scale-space draws the same size on both panels.
+pub const WIDTH: f32 = 1518.0;
+/// The panel's height in surface units, border and padding included: the design frame's 613.4
+/// units at the same 2.2x density, so the stage keeps the design's own proportions.
+pub const HEIGHT: f32 = 613.4 * DENSITY;
+/// The stage the percentages below were transcribed at: the design's 559-unit frame at 690
+/// wide. Kept so the painter's absolute constants can name their transcribed numbers literally
+/// and scale them, instead of carrying pre-multiplied mysteries.
+const DESIGN_WIDTH: f32 = 690.0;
+/// Surface units per transcribed unit: the Jam renders at the MK3 table's density.
+pub const DENSITY: f32 = WIDTH / DESIGN_WIDTH;
 
 /// A rect from percentages of the stage, so the table keeps the design's
 /// measured numbers literally and paints nothing.

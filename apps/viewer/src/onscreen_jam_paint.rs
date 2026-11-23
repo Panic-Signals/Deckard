@@ -61,9 +61,10 @@ const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 /// The touch surface: a black well with a hairline border and faint rules across it.
 const STRIP_WELL: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 const STRIP_RULE: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x2a, 0x2a);
-/// How far apart the rules across a strip are, and how tall one is, in surface units.
-const STRIP_RULE_PITCH: f32 = 7.4;
-const STRIP_RULE_HEIGHT: f32 = 1.2;
+/// How far apart the rules across a strip are, and how tall one is, in surface units: the design's
+/// numbers at [`DENSITY`](crate::jam_layout::DENSITY).
+const STRIP_RULE_PITCH: f32 = 7.4 * crate::jam_layout::DENSITY;
+const STRIP_RULE_HEIGHT: f32 = 1.2 * crate::jam_layout::DENSITY;
 
 /// The four-way pad: one body shade, and the wedge and neck that run into it in a second — the
 /// drawing darkens the two keys the light comes from behind, so up and left are the near shade and
@@ -79,23 +80,23 @@ const DPAD_BAR_OFF: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
 /// A meter or segment that is off; a lit one takes the colour the frame asked for.
 const SEGMENT_OFF: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 
-/// The segment geometry, in surface units, measured off the design at this stage's scale: one
-/// segment is 3.35 wide with 3.09 between neighbours, the meters stand 111.2 tall and 28.9 apart,
-/// and each strip's row is 11 segments.
-const SEGMENT_W: f32 = 3.35;
-const SEGMENT_GAP: f32 = 3.09;
-const METER_HEIGHT: f32 = 111.2;
-const METER_GAP: f32 = 28.9;
+/// The segment geometry, in surface units: the design's numbers (one segment 3.35 wide with 3.09
+/// between neighbours, the meters 111.2 tall and 28.9 apart, each strip's row 11 segments) at
+/// [`DENSITY`](crate::jam_layout::DENSITY) — the stage changed scale, the measurements did not.
+const SEGMENT_W: f32 = 3.35 * crate::jam_layout::DENSITY;
+const SEGMENT_GAP: f32 = 3.09 * crate::jam_layout::DENSITY;
+const METER_HEIGHT: f32 = 111.2 * crate::jam_layout::DENSITY;
+const METER_GAP: f32 = 28.9 * crate::jam_layout::DENSITY;
 /// The gap the right column leaves between the meters and the Mst/Grp pair under them.
-const METER_FOOT: f32 = 10.7;
+const METER_FOOT: f32 = 10.7 * crate::jam_layout::DENSITY;
 /// The gap between a strip's well and the segment row inside its own column.
-const STRIP_BAR_GAP: f32 = 3.0;
+const STRIP_BAR_GAP: f32 = 3.0 * crate::jam_layout::DENSITY;
 
 /// A cap's corner, in surface units, and its drop shadow's offset.
-const CAP_RADIUS: f32 = 1.23;
-const CAP_SHADOW: f32 = 1.23;
-/// A label's face, in surface units: small caps on a 14-unit cap.
-pub(crate) const LABEL_SIZE: f32 = 7.4;
+const CAP_RADIUS: f32 = 1.23 * crate::jam_layout::DENSITY;
+const CAP_SHADOW: f32 = 1.23 * crate::jam_layout::DENSITY;
+/// A label's face, in surface units: small caps on a 31-unit cap.
+pub(crate) const LABEL_SIZE: f32 = 7.4 * crate::jam_layout::DENSITY;
 /// The most a label may shrink to fit its cap, as a fraction of [`LABEL_SIZE`]: below this a
 /// label is a smudge, and a cap too small for its silkscreen is the table's problem, not type's.
 const LABEL_FLOOR: f32 = 0.55;
@@ -192,7 +193,7 @@ fn ink(face: Face, light: Option<Light>) -> egui::Color32 {
 }
 
 /// Channel-wise linear mix of two colours: lighting a cap mixes the LED into the moulding, and
-/// a straight lerp reads the same on a 14-unit cap.
+/// a straight lerp reads the same on a 31-unit cap.
 fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t).round().clamp(0.0, 255.0) as u8;
@@ -700,7 +701,7 @@ impl Host {
                     let ink = ink(face(control.id), lit);
                     let sub = jam_layout::sub(control.id);
                     if !sub.is_empty() {
-                        let small = egui::FontId::new((15.5 * scale * 0.52).max(5.0), label_family.clone());
+                        let small = egui::FontId::new((15.5 * crate::jam_layout::DENSITY * scale * 0.52).max(5.0), label_family.clone());
                         painter.text(egui::pos2(r.center().x, r.min.y - 1.0 * scale), egui::Align2::CENTER_BOTTOM, sub, small, SILK_DIM);
                     }
                     if !control.label.is_empty() {

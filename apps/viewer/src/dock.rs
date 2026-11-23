@@ -33,7 +33,7 @@ pub(crate) fn column(width: f32) -> egui::Panel {
 /// size, capped to [`MAX_FRACTION`] of the width on offer so the body keeps its share.
 ///
 /// `aspects` is each stacked panel's height over its width, top to bottom. The MK3's 1518 x 1382
-/// and the Jam's 690 x 613.4 are both close to square, so between them they want about 1.8
+/// and the Jam's 1518 x 1349.5 are both close to square, so between them they want about 1.8
 /// window-heights of column — which is why the column opens much narrower than the window is tall,
 /// and why the seed is smaller with both panels docked than with one. Neither panel needs a width
 /// of its own.

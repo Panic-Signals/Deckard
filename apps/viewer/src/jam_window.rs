@@ -338,9 +338,9 @@ pub(crate) fn dragged_size(start: [f32; 2], delta: egui::Vec2, ratio: f32, wides
 /// The size a panel's window opens at when it is put in a window of its own: the surface at its own
 /// size, shrunk to sit comfortably on the monitor it opens on.
 ///
-/// The Jam's 690 x 613 is a laptop's friend already; the MK3's 1518 x 1382 is taller than any laptop
-/// panel, and opening at its natural size would put its bottom row off the screen. Two thirds of the
-/// monitor's height and seven eighths of its width is the room a window wants, and the smaller of the
+/// Both panels are ~1518 wide — one density for two 320mm boxes — so neither opens at its natural
+/// size on a laptop panel, and opening at natural size would put the bottom row off the screen.
+/// Two thirds of the monitor's height and seven eighths of its width is the room a window wants,
 /// two binds — so the picture opens whole, on any screen, and can be dragged larger from there.
 pub(crate) fn default_window_size(surface: egui::Vec2, monitor: Option<egui::Vec2>) -> [f32; 2] {
     let fit = match monitor {
