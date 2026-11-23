@@ -485,3 +485,14 @@ fn a_burned_view_refuses_its_old_token() {
     assert!(tungstenite::connect(format!("ws://127.0.0.1:{port}/?t={code}")).is_err(), "a burned code is refused");
     drop(server);
 }
+
+#[test]
+fn the_served_pages_offer_a_join_screen() {
+    // A tablet with no camera types the laptop's code: both pages offer a join screen
+    // before their first token, and the code never persists past the tab.
+    for (name, script) in [("jam", include_str!("../assets/jam/jam.js")), ("mk3", include_str!("../assets/mk3/mk3.js"))] {
+        assert!(script.contains("join"), "the {name} page offers a join screen before its first token");
+        assert!(script.contains("sessionStorage"), "the {name} page keeps the code for the tab session");
+        assert!(!script.contains("localStorage"), "the {name} code never persists past the tab");
+    }
+}

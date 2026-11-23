@@ -28,6 +28,10 @@ const fingers = new Map(); // pointerId -> finger
 let nextFinger = 0;
 let socket = null;
 let fails = 0; // consecutive closes without an open: the pairing hint's trigger
+const JOIN_KEY = "deckard-jam-t"; // the tab's token: sessionStorage, never a cookie
+let joining = false; // a join attempt is in flight: its close is an answer, not a drop
+let rememberedDead = false; // the tab's token failed thrice: stop offering it
+let pendingCode = null; // the field's code, consumed by one join attempt
 
 function setStatus(text) {
   document.getElementById("status").textContent = text;
@@ -244,35 +248,128 @@ function onWire(ev) {
 
 function openSocket() {
   const proto = location.protocol === "https:" ? "wss://" : "ws://";
-  // Pairing rides the socket's own URL: the `t` the status bar's URL carried.
-  // Nothing else sends it back — the table fetch below stays bare.
-  const token = new URLSearchParams(location.search).get("t");
-  const wsPath = token === null ? "/ws" : "/ws?t=" + encodeURIComponent(token);
+  // Pairing rides the socket's own URL: the `t` the address bar carried, the tab's
+  // memory, or the join screen's field. `null` means the join screen is showing.
+  const url = urlToken();
+  const token = joinToken();
+  if (token === null) {
+    showJoin("");
+    return;
+  }
+  const wsPath = "/ws?t=" + encodeURIComponent(token);
   socket = new WebSocket(proto + location.host + wsPath);
   socket.binaryType = "arraybuffer";
   socket.onmessage = onWire;
   socket.onopen = () => {
     fails = 0;
+    pendingCode = null;
+
+    joining = false;
     setStatus("");
+    hideJoin();
+    keepToken(token);
   };
   socket.onclose = () => {
+    // A refused join is an answer: say so and wait for the next tap, never hammer.
+    if (joining) {
+      joining = false;
+      pendingCode = null;
+      showJoin("That code didn't work \u2014 check the laptop and try again.");
+      return;
+    }
     fails += 1;
     // A refused token and a restart look the same here (both just close the
-    // socket), so after repeated failures the hint names the pairing token.
+    // socket). With a URL token the hint names it; without one the remembered
+    // token died or the view stopped, so the join screen replaces the hint.
     if (fails >= 3) {
-      setStatus("Can't reach the Jam: check the pairing token in the URL (?t=...).");
+      if (url !== null) {
+        setStatus("Can't reach the Jam: check the pairing token in the URL (?t=...).");
+      } else {
+        forgetToken();
+        showJoin("That session ended \u2014 enter the laptop's current code.");
+      }
     }
     window.setTimeout(openSocket, 1000);
   };
 }
 
+// The tab's memory: sessionStorage keeps the code for the session, and a tab whose
+// storage throws (blocked cookies) simply joins by URL or by typing, every time.
+function recallToken() {
+  if (rememberedDead) return null;
+  try {
+    const remembered = sessionStorage.getItem(JOIN_KEY);
+    return remembered === null || remembered === "" ? null : remembered;
+  } catch {
+    return null;
+  }
+}
+function keepToken(token) {
+  try {
+    sessionStorage.setItem(JOIN_KEY, token);
+  } catch {
+    // guard: a tab that forgets still plays — the URL carries the token instead.
+  }
+}
+function forgetToken() {
+  rememberedDead = true;
+  try {
+    sessionStorage.removeItem(JOIN_KEY);
+  } catch {
+    // guard: nothing to forget is already forgotten.
+  }
+}
+
+// The secret this attempt carries: the address bar first, then the tab's memory.
+// `null` means the join screen is showing and no socket should open.
+function urlToken() {
+  const t = new URLSearchParams(location.search).get("t");
+  return t === null || t === "" ? null : t;
+}
+function joinToken() {
+  const url = urlToken();
+  if (url !== null) return url;
+  if (pendingCode !== null) return pendingCode;
+  return recallToken();
+}
+
+// The join screen: the address the tablet reached, a field for the laptop's code,
+// one button. Shown instead of the fail-loop hint whenever no usable token exists.
+function typedCode() {
+  const field = document.getElementById("join-code");
+  if (field === null) return null;
+  const typed = field.value.replace(/\s+/g, "");
+  return typed === "" ? null : typed;
+}
+function showJoin(message) {
+  document.getElementById("join-host").textContent = location.host;
+  document.getElementById("join-error").textContent = message;
+  document.getElementById("join").hidden = false;
+}
+function hideJoin() {
+  document.getElementById("join").hidden = true;
+}
+document.getElementById("join-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const typed = typedCode();
+  if (typed === null) return;
+  pendingCode = typed;
+  joining = true;
+  showJoin("Joining\u2026");
+  openSocket();
+});
 // Fetch the table, build the panel and its dressing, open the socket, then paint:
 // a frame that beats the table waits in pendingLights above.
 fetch("/layout.json")
   .then((r) => r.json())
   .then((table) => {
     buildSurface(table);
-    openSocket();
+    // No usable token anywhere: the join screen, not a socket that only fails.
+    if (joinToken() === null) {
+      showJoin("");
+    } else {
+      openSocket();
+    }
     if (pendingLights !== null) {
       try {
         paintLights(JSON.parse(pendingLights));

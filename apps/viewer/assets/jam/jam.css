@@ -172,3 +172,68 @@ body {
     padding: 0 24px;
   }
 }
+
+/* The join screen: a tablet with no usable token types the laptop's code here.
+   A full overlay, finger-sized controls, dark chrome like the status line. */
+#join {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  z-index: 10;
+}
+#join[hidden] {
+  display: none;
+}
+#join-card {
+  background: #101014;
+  border: 1px solid #2a2a30;
+  border-radius: 12px;
+  padding: 28px 32px;
+  max-width: 340px;
+  text-align: center;
+  font: 15px system-ui, sans-serif;
+  color: #cfcfd4;
+}
+#join-card h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  color: #ffffff;
+}
+#join-card p {
+  margin: 8px 0;
+}
+#join-host {
+  font-family: monospace;
+}
+#join-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+#join-code {
+  flex: 1;
+  min-width: 0;
+  font: 24px monospace;
+  text-align: center;
+  letter-spacing: 2px;
+  padding: 10px 8px;
+  border-radius: 8px;
+  border: 1px solid #3a3a42;
+  background: #1a1a20;
+  color: #ffffff;
+}
+#join-go {
+  font: 17px system-ui, sans-serif;
+  padding: 10px 20px;
+  border-radius: 8px;
+  border: none;
+  background: #2f7cf6;
+  color: #ffffff;
+}
+#join-error {
+  min-height: 20px;
+  color: #ff8060;
+}

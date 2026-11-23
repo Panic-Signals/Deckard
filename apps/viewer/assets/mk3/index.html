@@ -16,6 +16,19 @@
 </div>
 <div id="rotate">Turn your phone sideways to play.</div>
 <div id="status"></div>
+<!-- The join screen: a tablet with no usable token types the laptop's code here
+     instead of watching the socket fail. Shown by mk3.js, never by default. -->
+<div id="join" hidden>
+  <div id="join-card">
+    <h1>Play the MK3</h1>
+    <p>On <span id="join-host"></span>, enter this tablet's code from the laptop's Tablet View window.</p>
+    <form id="join-form">
+      <input id="join-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="482 916" aria-label="Tablet code">
+      <button id="join-go" type="submit">Join</button>
+    </form>
+    <p id="join-error"></p>
+  </div>
+</div>
 <script src="/mk3.js"></script>
 </body>
 </html>
