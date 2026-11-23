@@ -21,6 +21,8 @@ pub trait ViewServer: Sized {
     fn burn(&self);
     /// Browsers on the page right now: what the live count reads.
     fn connected_count(&self) -> usize;
+    /// The mDNS instance name: one service per panel, so each view starts and stops alone.
+    fn service_label() -> &'static str;
 }
 
 impl ViewServer for crate::jam_server::Server {
@@ -38,6 +40,9 @@ impl ViewServer for crate::jam_server::Server {
     }
     fn connected_count(&self) -> usize {
         crate::jam_server::Server::connected_count(self)
+    }
+    fn service_label() -> &'static str {
+        "Jam"
     }
 }
 
@@ -57,6 +62,9 @@ impl ViewServer for crate::mk3_server::Server {
     fn connected_count(&self) -> usize {
         crate::mk3_server::Server::connected_count(self)
     }
+    fn service_label() -> &'static str {
+        "MK3"
+    }
 }
 
 /// One panel's view: closed, or serving with a live session and a cached QR.
@@ -64,6 +72,11 @@ pub struct View<S: ViewServer> {
     server: Option<(S, u16)>,
     qr: Option<egui::TextureHandle>,
     error: Option<String>,
+    mdns: Option<MdnsAd>,
+    /// The LAN IP shown when the mDNS name was refused: degradation, never silence.
+    degraded_ip: Option<String>,
+    /// Why the live view degrades (mDNS down), if it does. A failed start uses `error`.
+    notice: Option<String>,
 }
 
 /// A closed view is the default: the menu opens the window, not the airwaves.
@@ -76,7 +89,7 @@ impl<S: ViewServer> Default for View<S> {
 impl<S: ViewServer> View<S> {
     /// A view that serves nothing yet.
     pub fn closed() -> Self {
-        View { server: None, qr: None, error: None }
+        View { server: None, qr: None, error: None, mdns: None, degraded_ip: None, notice: None }
     }
 
     /// Serve: bind an ephemeral LAN port with a fresh session. Starting a live view
@@ -84,9 +97,11 @@ impl<S: ViewServer> View<S> {
     pub fn start(&mut self) -> io::Result<u16> {
         self.stop();
         self.error = None;
+        self.notice = None;
         match S::start_paired(None) {
             Ok((server, port)) => {
                 self.server = Some((server, port));
+                self.advertise(port);
                 Ok(port)
             }
             Err(e) => {
@@ -102,6 +117,12 @@ impl<S: ViewServer> View<S> {
             server.burn();
         }
         self.qr = None;
+        if let Some(ad) = self.mdns.take() {
+            let _ = ad.daemon.unregister(&ad.fullname);
+            let _ = ad.daemon.shutdown();
+        }
+        self.degraded_ip = None;
+        self.notice = None;
     }
 
     /// Whether anything is serving right now.
@@ -133,11 +154,38 @@ impl<S: ViewServer> View<S> {
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
+    /// What the panel states when the view degrades but serves, if it does.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
 
+    /// What the panel shows and the QR encodes: the mDNS name while registered,
+    /// the LAN IP when the name was refused. `None` only when neither exists.
+    fn advertised_host(&self) -> Option<String> {
+        if self.mdns.is_some() { Some("deckard.local".to_string()) } else { self.degraded_ip.clone() }
+    }
+
+    /// Announce the bound port over mDNS: one `_deckard` service per live panel. A refused
+    /// registration degrades to the LAN IP, never to silence.
+    fn advertise(&mut self, port: u16) {
+        match register_service(S::service_label(), port) {
+            Ok(ad) => {
+                self.mdns = Some(ad);
+            }
+            Err(_) => {
+                self.degraded_ip = lan_ip();
+                self.notice = Some(if self.degraded_ip.is_some() {
+                    "mDNS unavailable — join by the IP below.".to_string()
+                } else {
+                    "mDNS unavailable and no LAN address found.".to_string()
+                });
+            }
+        }
+    }
     /// The URL the tablet opens: the mDNS name, the bound port, the session token.
     pub fn url(&self) -> Option<String> {
         let (server, port) = self.server.as_ref()?;
-        Some(format!("http://deckard.local:{port}/?t={}", server.token()?))
+        Some(format!("http://{}:{port}/?t={}", self.advertised_host()?, server.token()?))
     }
 
     /// The panel's section: start/stop, the QR, the large-type address and code,
@@ -154,6 +202,9 @@ impl<S: ViewServer> View<S> {
         if let Some(error) = self.error() {
             ui.colored_label(egui::Color32::RED, error.to_string());
         }
+        if let Some(notice) = self.notice() {
+            ui.label(notice.to_string());
+        }
         let Some(url) = self.url() else { return };
         let port = self.port().unwrap_or(0);
         if self.qr.is_none() {
@@ -164,7 +215,9 @@ impl<S: ViewServer> View<S> {
         if let Some(qr) = &self.qr {
             ui.image((qr.id(), egui::Vec2::splat(196.0)));
         }
-        ui.label(egui::RichText::new(format!("deckard.local:{port}")).size(28.0).monospace());
+        if let Some(host) = self.advertised_host() {
+            ui.label(egui::RichText::new(format!("{host}:{port}")).size(28.0).monospace());
+        }
         if let Some(code) = self.code() {
             ui.label(egui::RichText::new(format!("code {code}")).size(28.0).monospace());
         }
@@ -206,4 +259,35 @@ fn qr_image(url: &str) -> Option<egui::ColorImage> {
         }
     }
     Some(egui::ColorImage { size: [side, side], source_size: egui::Vec2::splat(side as f32), pixels })
+}
+
+/// The service type both panels advertise under: one type, one instance per panel
+/// (`Jam`, `MK3`), so each view registers and withdraws alone.
+const SERVICE_TYPE: &str = "_deckard._tcp.local.";
+
+/// A live advertisement: the daemon that answers for it and the name to withdraw.
+struct MdnsAd {
+    daemon: mdns_sd::ServiceDaemon,
+    fullname: String,
+}
+
+/// Register this panel's instance under the `deckard` hostname with interface addresses
+/// filled in by the library. One service per panel — the brief leaves the shape to the
+/// builder, and independent start/stop wants independent records.
+fn register_service(label: &str, port: u16) -> mdns_sd::Result<MdnsAd> {
+    let daemon = mdns_sd::ServiceDaemon::new()?;
+    let info =
+        mdns_sd::ServiceInfo::new(SERVICE_TYPE, label, "deckard.local.", (), port, None::<std::collections::HashMap<String, String>>)?
+            .enable_addr_auto();
+    let fullname = info.get_fullname().to_string();
+    daemon.register(info)?;
+    Ok(MdnsAd { daemon, fullname })
+}
+
+/// The machine's LAN address, without sending a packet: connecting a UDP socket only binds
+/// the route, and TEST-NET-1 is unroutable on purpose. `None` off-LAN or unrouted.
+fn lan_ip() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    socket.local_addr().ok().map(|a| a.ip().to_string()).filter(|ip| !ip.starts_with("127."))
 }
