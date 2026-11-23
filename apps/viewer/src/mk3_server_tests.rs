@@ -554,3 +554,10 @@ fn the_served_page_reads_style_from_the_table() {
     let script = include_str!("../assets/mk3/mk3.js");
     assert!(script.contains("table.style"), "the page styles each control from the table");
 }
+
+#[test]
+fn the_served_page_signs_deckards_name() {
+    let html = include_str!("../assets/mk3/index.html");
+    assert!(html.contains("deckard-logo"), "the page carries the DECKARD block");
+    assert!(!html.contains("MASCHINE"), "the fork's mark is gone");
+}

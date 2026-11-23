@@ -164,24 +164,46 @@ body {
 .mk3-jdot.jd2 { left: 5.599%; top: 50.036%; }
 .mk3-jdot.jd3 { left: 17.522%; top: 50.036%; }
 .mk3-jdot.jd4 { left: 11.595%; top: 56.694%; }
-.mk3-logo {
+/* The DECKARD wordmark: the panel's fallback mark (deckard_logo_scaled without
+   logo.ttf) — letterspaced capitals, tracking 2.5 at 18 units (0.14em), cut a
+   third down the capitals (cap top 0.24 + 0.25 = 0.49 of the line box, regular
+   weight like the panel's proportional), dimmer
+   cut line in #c8c8c8 overhanging both ends. em units throughout so fitSurface
+   scaling never clips it. */
+#deckard-logo {
   position: absolute;
   left: 3.096%; top: 35.746%;
-  color: #f2f2f2;
+  font-family: system-ui, sans-serif;
   font-size: 2.5cqw;
-  font-weight: 800;
-  letter-spacing: 1px;
-  display: flex;
-  align-items: center;
-  gap: .6cqw;
+  font-weight: 400;
+  letter-spacing: .14em;
+  line-height: 1;
   white-space: nowrap;
+  user-select: none;
 }
-.mk3-logo span {
-  display: inline-block;
-  width: 1.9cqw;
-  height: 1.9cqw;
-  border: .26cqw solid #f2f2f2;
-  border-radius: 50%;
+#deckard-logo .dl-top {
+  display: block;
+  height: .49em;
+  overflow: hidden;
+  color: #969696;
+}
+#deckard-logo .dl-rule {
+  display: block;
+  height: .035em;
+  min-height: 1px;
+  background: #c8c8c8;
+  width: calc(100% + .5em);
+  margin-left: -.25em;
+}
+#deckard-logo .dl-bottom {
+  display: block;
+  height: .51em;
+  overflow: hidden;
+  color: #f0f0f0;
+}
+#deckard-logo .dl-bottom > span {
+  display: block;
+  transform: translateY(calc(-.49em - .035em));
 }
 #rotate {
   display: none;
