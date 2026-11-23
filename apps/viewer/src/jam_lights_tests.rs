@@ -259,7 +259,38 @@ fn a_meter_byte_is_a_level_and_never_a_colour() {
         let offset = 1 + deckard_jam::map::METER_LEDS;
         leds.buttons[offset] = byte;
         let light = jam_lights::meter(&leds, 0).expect("column 0")[7].expect("the bottom LED is lit");
-        assert_eq!(light.rgb, crate::jam_lights::SINGLE, "byte {byte} is the white single, not a palette slot");
+        assert_eq!(light.rgb, crate::jam_lights::SINGLE, "byte {byte} is the white single on a low segment, not a palette slot");
         assert_eq!(light.drive, 1.0, "a meter segment is on, not a fraction of a ramp: {byte}");
     }
+}
+
+/// The top two segments of each bar are red when they light, however the byte arrived: the scripts send
+/// the same `1` for every lit segment, so the peak is the panel's knowledge of the hardware, not the
+/// script's. A bar that fills white to the top says loudness; the red is what says "into the red".
+#[test]
+fn a_meter_s_peak_pips_are_red() {
+    let mut leds = Leds::default();
+    // Every segment of column 0 lit, the way a clipped channel drives it.
+    let base = 1 + deckard_jam::map::METER_LEDS;
+    for led in 1..=deckard_jam::map::METER_HEIGHT {
+        leds.buttons[base + (led - 1)] = 1;
+    }
+    let bar = jam_lights::meter(&leds, 0).expect("column 0");
+    let red = crate::led_palette::PALETTE[0];
+    for (at, light) in bar.iter().enumerate() {
+        let light = light.unwrap_or_else(|| panic!("segment {at} is lit by the frame"));
+        let expected = match at < jam_lights::METER_RED_FROM_TOP {
+            true => red,
+            false => jam_lights::SINGLE,
+        };
+        assert_eq!(light.rgb, expected, "segment {at} from the top");
+        assert_eq!(light.drive, 1.0, "a meter segment is on, not a fraction");
+    }
+    // And a dark segment stays dark: the colour is not painted onto an unlit pip.
+    let mut quiet = Leds::default();
+    // The payload's first LED is the bar's lowest, so this lights the bottom pip alone.
+    quiet.buttons[base] = 1;
+    let bar = jam_lights::meter(&quiet, 0).expect("column 0");
+    assert!(bar[0].is_none(), "the top pip is dark when the frame says nothing");
+    assert_eq!(bar[7].expect("the bottom pip is lit").rgb, jam_lights::SINGLE);
 }

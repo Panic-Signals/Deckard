@@ -180,3 +180,47 @@ fn jam_panel_cap_levels() {
         shot(name, host_with(&leds), Some(crop));
     }
 }
+
+/// A meter's peak pips are red in the pixels, not only in the decode: the top two segments of each bar
+/// light `#FF423E` and the six under them white, with every byte the scripts send being the same `1`.
+///
+/// The colour is the hardware's, so a picture is the evidence that the panel knows it — the decode test
+/// in [`crate::jam_lights_tests`] guards the arithmetic and this one guards the paint.
+#[test]
+#[ignore = "renders: a picture is the evidence, run with --ignored"]
+fn the_meter_s_peak_pips_are_red_in_the_picture() {
+    use deckard_jam::deckard::leds::{BRIGHT, Leds};
+
+    let mut leds = Leds::default();
+    let base = 1 + deckard_jam::map::METER_LEDS;
+    for led in 0..deckard_jam::map::METER_HEIGHT {
+        leds.buttons[base + led] = BRIGHT;
+    }
+    let mut host = Host::default();
+    host.open = true;
+    host.show(&leds);
+    let mut h = Harness::builder()
+        .with_size(crate::onscreen_jam::surface_size())
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, host: &mut Host| host.ui(ui), host);
+    h.run_steps(6);
+    let img = h.render().expect("render");
+    let (rect, scale) = h.state().drawn.expect("the panel drew");
+    let mst = jam_layout::control("BUTTON_MST").expect("mst").rect;
+    let grp = jam_layout::control("BUTTON_GRP").expect("grp").rect;
+    let bar = crate::onscreen_jam_paint::meter_bars(mst, grp)[0];
+    let pixel = |t: egui::Pos2| {
+        let p = rect.min + egui::vec2(t.x * scale, t.y * scale);
+        let [r, g, b, _] = img.get_pixel(p.x as u32, p.y as u32).0;
+        (r, g, b)
+    };
+    let segments = crate::onscreen_jam_paint::meter_segments(bar);
+    for (at, segment) in segments.iter().enumerate() {
+        let (r, g, b) = pixel(segment.center());
+        let peak = at < crate::jam_lights::METER_RED_FROM_TOP;
+        match peak {
+            true => assert!(r > 200 && g < 120 && b < 120, "segment {at} is a red peak: {r},{g},{b}"),
+            false => assert!(r > 190 && g > 190 && b > 190, "segment {at} is a white face: {r},{g},{b}"),
+        }
+    }
+}

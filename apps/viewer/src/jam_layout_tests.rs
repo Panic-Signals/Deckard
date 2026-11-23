@@ -428,3 +428,67 @@ fn the_four_way_ends_where_the_matrix_ends() {
     assert!((rim - last_row.max.y).abs() < 1.0, "the pad's rim meets the matrix's last row: {rim} against {}", last_row.max.y);
     assert!(rim > down.max.y, "and the rim hangs below the down key, which is what makes it the lowest point");
 }
+
+/// Every control is hit where it is drawn, at every scale the window can be dragged to — including a
+/// window whose ratio is not the panel's, where the surface letterboxes.
+///
+/// The panel is a picture scaled to its window, so a shape and its hit box are the same rectangle put
+/// through the same transform. A press that lands on the left or the bottom of a shape and finds
+/// nothing is that transform disagreeing with itself, and the four corners are where it shows first.
+#[test]
+fn a_press_lands_on_its_control_at_any_scale() {
+    use crate::onscreen_jam::Host;
+    use eframe::egui;
+    use egui_kittest::Harness;
+
+    let surface = crate::onscreen_jam::surface_size();
+    let mut leds = deckard_jam::deckard::leds::Leds::default();
+    leds.set("play", deckard_jam::deckard::leds::BRIGHT);
+    for window in [surface * 0.6, surface, surface * 1.37, surface * 1.9, egui::vec2(1600.0, 700.0), egui::vec2(900.0, 1400.0)] {
+        let mut host = Host::default();
+        host.open = true;
+        host.show(&leds);
+        let mut h = Harness::builder().with_size(window).build_ui_state(|ui, host: &mut Host| host.ui(ui), host);
+        h.run_steps(3);
+        let (rect, scale) = h.state().drawn.expect("the panel drew");
+        assert!(scale > 0.0);
+        // The surface fits inside the window: the drawing never runs off the edge it was given.
+        assert!(rect.width() <= window.x + 0.5 && rect.height() <= window.y + 0.5, "the surface fits at {window:?}: {rect:?}");
+        for control in crate::jam_layout::controls() {
+            // The centre, the four corners and four edge midpoints, a point and a half inside.
+            let r = control.rect;
+            let inset = 1.5;
+            let probes = [
+                r.center(),
+                r.left_top() + egui::vec2(inset, inset),
+                r.right_top() + egui::vec2(-inset, inset),
+                r.left_bottom() + egui::vec2(inset, -inset),
+                r.right_bottom() + egui::vec2(-inset, -inset),
+                r.center_top() + egui::vec2(0.0, inset),
+                r.center_bottom() - egui::vec2(0.0, inset),
+                r.left_center() + egui::vec2(inset, 0.0),
+                r.right_center() - egui::vec2(inset, 0.0),
+            ];
+            for t in probes {
+                let p = rect.min + egui::vec2(t.x * scale, t.y * scale);
+                h.hover_at(p);
+                h.run_steps(2);
+                h.drag_at(p);
+                h.run_steps(2);
+                h.drop_at(p);
+                h.run_steps(2);
+                h.state_mut().events();
+                // The panel records what the press found; ask the table the same question the
+                // panel asked, in the same coordinates, and demand the same answer.
+                let found = crate::jam_layout::at(crate::onscreen_jam_paint::table_point(rect, scale, p));
+                assert_eq!(
+                    found.map(|c| c.id),
+                    Some(control.id),
+                    "at window {window:?} (scale {scale}, surface at {rect:?}) the point {t:?} inside {} is {}",
+                    control.id,
+                    found.map(|c| c.id).unwrap_or("nothing")
+                );
+            }
+        }
+    }
+}

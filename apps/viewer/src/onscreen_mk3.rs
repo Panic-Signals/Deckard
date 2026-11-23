@@ -480,6 +480,9 @@ pub struct Host {
     /// The last report from the panel's own window, written by the viewport closure
     /// and taken by the app on the next frame: closing and geometry both persist.
     outcome: Option<ViewportOutcome>,
+    /// Where the surface was drawn last frame, and at what scale: the painter's own numbers,
+    /// so a test can aim at the picture rather than at arithmetic done a second time.
+    pub(crate) drawn: Option<(egui::Rect, f32)>,
 }
 
 /// What the panel's own window reports back each frame: whether the user closed it,

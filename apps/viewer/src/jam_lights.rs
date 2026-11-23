@@ -109,18 +109,31 @@ fn from_level(byte: u8, id: &str) -> Option<Light> {
     Some(Light { rgb: single(id), drive: (f32::from(byte) / f32::from(leds::BRIGHT)).clamp(0.0, 1.0) })
 }
 
-/// The light one meter segment is: on or off, never a ramp.
+/// The two LEDs at the top of each meter bar are red on the glass; the six below them are white.
 ///
-/// The meter is a count of segments, not a brightness — the scripts put a level on the dB scale, turn it
-/// into `count` LEDs and send `1` for each lit one (`maschine_jam`'s `light_meters`: `led <= count and 1
-/// or 0`). Reading that `1` as a level of one in 127 is why the meters looked dead while the app was
-/// driving them: every lit segment came out at 0.8% of the white. Any non-zero byte is therefore a lit
-/// segment at full; the byte's *presence* is the light.
-fn from_meter(byte: u8) -> Option<Light> {
+/// The scripts cannot say this. `light_meters` sends the same `1` for every lit segment (`led <= count
+/// and 1 or 0`), so the byte carries no colour at all — the colour is a property of the *hardware*,
+/// like PLAY's green or REC's red, and the panel is what knows it. Painting every segment white is why
+/// the meters never showed their peak: a bar that fills white to the top reads as loudness, not as
+/// clipping, and the top two pips are exactly where a meter says "into the red".
+pub const METER_RED_FROM_TOP: usize = 2;
+
+/// The light one meter segment is: on or off, never a ramp — and red at the top of the bar.
+///
+/// The meter is a count of segments, not a brightness: `light_meters` puts a level on the dB scale,
+/// turns it into `count` LEDs and sends `1` for each lit one. Reading that `1` as a level of one in 127
+/// is why the meters looked dead while the app was driving them — every lit segment came out at 0.8% of
+/// the white. Any non-zero byte is therefore a lit segment at full; the byte's *presence* is the light,
+/// and `at` — the segment's place from the top of the bar — is the colour.
+fn from_meter(byte: u8, at: usize) -> Option<Light> {
     if byte == 0 {
         return None;
     }
-    Some(Light { rgb: SINGLE, drive: 1.0 })
+    let rgb = match at < METER_RED_FROM_TOP {
+        true => crate::led_palette::PALETTE[0],
+        false => SINGLE,
+    };
+    Some(Light { rgb, drive: 1.0 })
 }
 
 /// Whether a decoded name is on the palette bank: the tops, the matrix and the groups. A name on
@@ -169,7 +182,9 @@ pub fn meter(leds: &Leds, column: usize) -> Option<[Option<Light>; METER_HEIGHT]
     }
     Some(std::array::from_fn(|at| {
         let offset = 1 + METER_LEDS + column * METER_HEIGHT + (METER_HEIGHT - 1 - at);
-        from_meter(leds.buttons[offset])
+        // `at` counts from the top of the bar, which is where the red starts: the payload counts
+        // from the bottom, so the offset reverses it.
+        from_meter(leds.buttons[offset], at)
     }))
 }
 

@@ -355,7 +355,7 @@ fn paint_dpad_key(painter: &egui::Painter, r: egui::Rect, pad: egui::Pos2, away:
 /// The two level meters: segment bars standing over the Mst/Grp pair in the same column. Their
 /// segments are the frame's own — [`crate::jam_lights::meter`] — so the bar fills with whatever the
 /// scripts metered, which is what MST, GRP, IN 1, IN 2 and CUE choose between.
-fn meter_bars(mst: egui::Rect, grp: egui::Rect) -> [egui::Rect; 2] {
+pub(crate) fn meter_bars(mst: egui::Rect, grp: egui::Rect) -> [egui::Rect; 2] {
     let centre = (mst.min.x + grp.max.x) / 2.0;
     let half = (SEGMENT_W * 2.0 + METER_GAP) / 2.0;
     let top = mst.min.y - METER_FOOT - METER_HEIGHT;
@@ -365,7 +365,7 @@ fn meter_bars(mst: egui::Rect, grp: egui::Rect) -> [egui::Rect; 2] {
 
 /// One meter bar's segments, top to bottom: the hardware's eight, one per LED — a strip's row has
 /// eleven, which is a different bar.
-fn meter_segments(bar: egui::Rect) -> [egui::Rect; deckard_jam::map::METER_HEIGHT] {
+pub(crate) fn meter_segments(bar: egui::Rect) -> [egui::Rect; deckard_jam::map::METER_HEIGHT] {
     let count = deckard_jam::map::METER_HEIGHT as f32;
     let height = (bar.height() - SEGMENT_GAP * (count - 1.0)) / count;
     std::array::from_fn(|i| {
@@ -489,6 +489,11 @@ impl Host {
         let scale = docked_scale(ui.available_size(), surface);
         let size = egui::vec2(surface.x * scale, surface.y * scale);
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        self.drawn = Some((rect, scale));
+        let trace = crate::jam_window::tracing();
+        if trace {
+            crate::jam_window::trace_geometry("jam", ui.ctx(), ui.available_size(), rect, scale);
+        }
         // Touch contacts, each with its own identity: egui reports a `Touch` per finger *in
         // addition to* the pointer the first touch drives, so while any touch is live the
         // pointer path below would double-report it — it stays out of the way until every
@@ -518,12 +523,25 @@ impl Host {
             // `drag_started` never fired for it and every click was swallowed — the same bug the
             // MK3's panel had. `interact_pointer_pos` is the press/drag position;
             // `hover_pos` keeps a release that lands where the pointer already was.
-            let held = resp.is_pointer_button_down_on();
-            let at = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
+            // egui's own widget state decides the press, with the pointer's own position as the
+            // fallback: a press on the surface is the panel's whatever the widget latching did with
+            // it. A shape's edge is its hit box's edge, and a click on the left or the bottom of a
+            // control is a click on that control — the widget's `hovered`/`is_pointer_button_down_on`
+            // can be empty for a press the pointer plainly made (a window that resized under the
+            // pointer, a viewport's second pass, a clip rect that has not caught up), and that is a
+            // click nobody hears.
+            let over = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p));
+            let held = resp.is_pointer_button_down_on() || (over.is_some() && ui.input(|i| i.pointer.primary_down()));
+            let at = resp.interact_pointer_pos().or_else(|| resp.hover_pos()).or(over);
             match contact_step(held, self.pointer_down) {
                 Contact::Down => {
                     if let Some(p) = at {
-                        self.panel.pointer_down(0, table_point(rect, scale, p));
+                        let table = table_point(rect, scale, p);
+                        if trace {
+                            let found = crate::jam_layout::at(table).map(|c| c.id).unwrap_or("nothing");
+                            eprintln!("jam panel: press at {p:?} -> table {table:?} = {found}");
+                        }
+                        self.panel.pointer_down(0, table);
                     }
                     self.pointer_down = true;
                 }
@@ -540,7 +558,7 @@ impl Host {
             }
         }
         // A wheel tick over the surface is the encoder's own turn.
-        if resp.hovered() {
+        if resp.hovered() || ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| rect.contains(p)) {
             let ticks = ui.input(|i| i.smooth_scroll_delta.y);
             if ticks != 0.0 {
                 self.panel.wheel(ticks.signum() as i32);

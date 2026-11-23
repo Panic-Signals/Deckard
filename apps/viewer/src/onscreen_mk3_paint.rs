@@ -451,6 +451,11 @@ impl Host {
         let scale = docked_scale(ui.available_size(), surface);
         let size = egui::vec2(surface.x * scale, surface.y * scale);
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        self.drawn = Some((rect, scale));
+        let trace = crate::jam_window::tracing();
+        if trace {
+            crate::jam_window::trace_geometry("mk3", ui.ctx(), ui.available_size(), rect, scale);
+        }
         // Touch contacts, each with its own identity: egui reports a `Touch` event per
         // finger *in addition to* the pointer the first touch drives, so while any
         // touch is live the pointer path below would double-report it — it stays out
@@ -471,12 +476,23 @@ impl Host {
         } else {
             // The button's held-state, not egui's drag gesture: a tap does not move, so
             // `drag_started` never fired for it and every click was swallowed.
-            let held = resp.is_pointer_button_down_on();
-            let at = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
+            // egui's widget state decides the press, with the pointer's own position as the fallback:
+            // a press on the surface is the panel's whatever the widget latching did with it. A
+            // shape's edge is its hit box's edge — a click on the left or the bottom of a control is a
+            // click on that control, even when `hovered`/`is_pointer_button_down_on` are empty for a
+            // press the pointer plainly made.
+            let over = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p));
+            let held = resp.is_pointer_button_down_on() || (over.is_some() && ui.input(|i| i.pointer.primary_down()));
+            let at = resp.interact_pointer_pos().or_else(|| resp.hover_pos()).or(over);
             match contact_step(held, self.pointer_down) {
                 Contact::Down => {
                     if let Some(p) = at {
-                        self.panel.pointer_down(0, crate::onscreen_mk3::to_landscape(table_point(rect, scale, p), portrait), None);
+                        let table = crate::onscreen_mk3::to_landscape(table_point(rect, scale, p), portrait);
+                        if trace {
+                            let found = crate::mk3_layout::at(table).map(|c| c.id).unwrap_or("nothing");
+                            eprintln!("mk3 panel: press at {p:?} (portrait {portrait}) -> table {table:?} = {found}");
+                        }
+                        self.panel.pointer_down(0, table, None);
                     }
                     self.pointer_down = true;
                 }

@@ -227,6 +227,7 @@ pub(crate) fn place_window(ctx: &egui::Context, id: egui::ViewportId, saved: Opt
 /// still being dragged must not be pulled out from under the pointer.
 pub(crate) fn snap_to_ratio(ctx: &egui::Context, id: egui::ViewportId, ratio: f32) -> Option<[f32; 2]> {
     let seen_key = egui::Id::new((id, "size"));
+    let asked_key = egui::Id::new((id, "size asked"));
     let reported = ctx.input_for(id, |i| i.viewport().inner_rect).map(|r| r.size());
     let before = ctx.data(|d| d.get_temp::<Vec2>(seen_key));
     ctx.data_mut(|d| {
@@ -238,7 +239,38 @@ pub(crate) fn snap_to_ratio(ctx: &egui::Context, id: egui::ViewportId, ratio: f3
     if (reported - before?).length() > 0.5 {
         return None;
     }
-    snap_ratio(reported, ratio)
+    let asked = snap_ratio(reported, ratio)?;
+    // Once per target. A window system is free to refuse a size — clamp it to the screen, snap it to
+    // its own increments — and asking again for a size it has already answered is two sizes
+    // alternating every frame: the picture laid out at one and the pointer read at the other, which
+    // is a panel whose shapes are a little off from where they are clicked. One question, one answer,
+    // and the window keeps whatever it settled on until the user drags it again.
+    if ctx.data(|d| d.get_temp::<[f32; 2]>(asked_key)) == Some(asked) {
+        return None;
+    }
+    ctx.data_mut(|d| d.insert_temp(asked_key, asked));
+    Some(asked)
+}
+
+/// Whether panel geometry should be logged: `DECKARD_PANEL_TRACE=1`.
+///
+/// What the panel sees and what it drew, so a press that misses can be read rather than guessed at:
+/// the space it was offered, the surface it placed, the scale it used, and — for a press — where the
+/// pointer was and which control the transform found under it.
+pub(crate) fn tracing() -> bool {
+    std::env::var_os("DECKARD_PANEL_TRACE").is_some()
+}
+
+/// Log a panel's geometry, when it differs from last frame's. `avail` is the space offered, `rect`
+/// the surface it drew, `scale` the one transform both the painter and the hit test use.
+pub(crate) fn trace_geometry(panel: &str, ctx: &egui::Context, avail: egui::Vec2, rect: egui::Rect, scale: f32) {
+    let key = egui::Id::new((panel, "traced geometry"));
+    let shown = (avail, rect, scale);
+    if ctx.data(|d| d.get_temp::<(egui::Vec2, egui::Rect, f32)>(key)) == Some(shown) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, shown));
+    eprintln!("{panel} panel: window {avail:?}, surface {rect:?} at scale {scale:.4}");
 }
 
 /// A panel's ratio: its width over its height. The window is held to this one number.
