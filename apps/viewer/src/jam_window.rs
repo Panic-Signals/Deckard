@@ -219,7 +219,7 @@ pub(crate) fn place_window(ctx: &egui::Context, id: egui::ViewportId, saved: Opt
 ///
 /// The step is remembered for the length of the drag, so a nudge that wanders is measured from where
 /// the drag began rather than accumulating rounding. The size asked for is always the panel's shape.
-pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, ratio: f32, over_control: bool) -> Option<[f32; 2]> {
+pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, scale: f32, ratio: f32, over_control: bool) -> Option<[f32; 2]> {
     // Keyed by viewport: both panels can hold their own window at once, and a grip drag in one must not
     // be read by the other as one of its own (egui's temp data is shared across viewports).
     let key = egui::Id::new((ui.ctx().viewport_id(), "panel window grip"));
@@ -227,7 +227,7 @@ pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, ratio: f32, over_c
     let down = ui.input(|i| i.pointer.primary_down());
     // The patch overlaps the outermost sliver of the control beside it on the Jam, so a press that
     // lands on a control stays that control's press: the moulding is where nothing else claims.
-    let inside = !over_control && pointer.is_some_and(|p| grip_patch(surface).contains(p));
+    let inside = !over_control && pointer.is_some_and(|p| grip_patch(surface, scale).contains(p));
     if inside {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
     }
@@ -257,35 +257,60 @@ pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, ratio: f32, over_c
     }
 }
 
-/// The corner patch that resizes a panel's window: 30 points square, anchored in the surface's
-/// bottom-right moulding.
+/// The corner grip: three nested L's stepping out of the bottom-right corner.
 ///
 /// The bottom-right only. A band all the way round works, in the sense that it does something
 /// everywhere, and that is exactly the problem: the hand cannot tell which part of a moulding drags
 /// the window, the corner is the only place the gesture is obvious, and a band around the edge is a
 /// permanent invitation to press the outermost ring of housing instead of the control beside it.
-pub(crate) const GRIP: f32 = 30.0;
-
-/// How far the patch is held in from the surface's own corner, so the glyph inside it clears the
-/// window's rounded corner. Current macOS rounds a window corner hard enough to eat the last dozen
-/// points or so, and a mark drawn there is a mark nobody can see.
-pub(crate) const GRIP_INSET: f32 = 8.0;
+///
+/// Squared steps rather than diagonal ribs, which read as stray strokes at this size and as one
+/// smeared line when the spacing is wrong. An L is the housing's own language — every edge in the
+/// moulding is an L — so the mark belongs to the panel instead of sitting on it.
+///
+/// The size is bounded, not simply scaled: below 18 points the steps stop being legible, above 30 they
+/// become furniture. And the whole glyph is held off the window's corner, because current macOS rounds
+/// a window corner hard enough to eat the last dozen points — a mark drawn there is a mark nobody sees.
+pub(crate) const GRIP: f32 = 22.0;
+pub(crate) const GRIP_MIN: f32 = 18.0;
+pub(crate) const GRIP_MAX: f32 = 28.0;
+/// How far in from the surface's right edge the glyph sits. The button beside it ends 16.4 points from
+/// that edge, so anything closer is drawn on the button; the window's rounded corner wants room too.
+pub(crate) const GRIP_INSET_RIGHT: f32 = 18.0;
+/// How far up from the bottom edge. The bottom moulding is the panel's widest band — 30 points of bare
+/// housing across the whole width — and the window's corner curve reaches up far less than that, so the
+/// mark sits low but not *in* the corner, where the curve would cut it away.
+pub(crate) const GRIP_INSET_BOTTOM: f32 = 6.0;
+/// How far outside the glyph a press still counts as a grip: the corner it sits in, by hand.
+pub(crate) const GRIP_MARGIN: f32 = 8.0;
 
 /// The narrowest a panel's window may be dragged: below this the picture is a legend, not a control.
 pub(crate) const MIN_WIDTH: f32 = 240.0;
 
-/// The corner patch, in window points.
-pub(crate) fn grip_patch(surface: egui::Rect) -> egui::Rect {
+/// The glyph's box: `GRIP` points across at scale 1, bounded so it stays legible on a small window and
+/// stops being furniture on a large one, and held `GRIP_INSET` in from the window's rounded corner.
+pub(crate) fn grip_size(scale: f32) -> f32 {
+    (GRIP * scale).clamp(GRIP_MIN, GRIP_MAX)
+}
+
+/// The glyph's box: `grip_size` across, right-aligned in the bottom moulding. Purely presentational —
+/// the thing a press is tested against is [`grip_patch`], which is the whole corner.
+pub(crate) fn grip_glyph(surface: egui::Rect, scale: f32) -> egui::Rect {
+    let size = grip_size(scale);
     egui::Rect::from_min_max(
-        surface.max - egui::vec2(GRIP + GRIP_INSET, GRIP + GRIP_INSET),
-        surface.max - egui::vec2(GRIP_INSET, GRIP_INSET),
+        surface.max - egui::vec2(GRIP_INSET_RIGHT + size, GRIP_INSET_BOTTOM + size),
+        surface.max - egui::vec2(GRIP_INSET_RIGHT, GRIP_INSET_BOTTOM),
     )
 }
 
-/// The glyph's box inside the patch: 18 points square, centred, and inset far enough that the window's
-/// rounded corner cuts none of it away.
-pub(crate) fn grip_glyph(surface: egui::Rect) -> egui::Rect {
-    egui::Rect::from_center_size(grip_patch(surface).center(), egui::vec2(18.0, 18.0))
+/// Where a press is a grip: the glyph, plus a margin of the corner it sits in.
+pub(crate) fn grip_patch(surface: egui::Rect, scale: f32) -> egui::Rect {
+    // Both places a hand aims: the mark itself, and the corner behind it. A patch covering only the
+    // corner would miss a drag that starts on the mark (which sits inboard, clear of the window's
+    // curve), and one covering only the mark would miss the corner everyone reaches for first.
+    let size = grip_size(scale) + 2.0 * GRIP_MARGIN;
+    let corner = egui::Rect::from_min_max(surface.max - egui::vec2(size, size), surface.max);
+    grip_glyph(surface, scale).expand(GRIP_MARGIN).union(corner).intersect(surface)
 }
 
 /// The size a panel's window becomes after a grip drag of `delta`, at the panel's ratio.

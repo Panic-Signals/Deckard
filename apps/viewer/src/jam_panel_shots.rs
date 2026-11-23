@@ -240,7 +240,7 @@ fn the_corner_grip_is_visible_in_the_moulding() {
     h.run_steps(6);
     let img = h.render().expect("render");
     let (rect, scale) = h.state().drawn.expect("the panel drew");
-    let glyph = crate::jam_window::grip_glyph(rect);
+    let glyph = crate::jam_window::grip_glyph(rect, scale);
     let at = |t: egui::Pos2| {
         let p = rect.min + egui::vec2(t.x * scale, t.y * scale);
         img.get_pixel(p.x as u32, p.y as u32).0

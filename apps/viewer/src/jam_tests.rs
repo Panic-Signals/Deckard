@@ -742,17 +742,15 @@ fn a_panel_s_picture_keeps_its_shape_and_is_centred() {
 /// the panel's shape, and a gap cannot arise from a size that never leaves it.
 #[test]
 fn a_drag_in_the_corner_resizes_the_panel_at_its_shape() {
-    use crate::jam_window::{GRIP, dragged_size, grip_glyph, grip_patch};
+    use crate::jam_window::{GRIP_MAX, GRIP_MIN, dragged_size, grip_glyph, grip_patch};
     use crate::onscreen_jam::surface_size;
     use eframe::egui;
 
     let surface_size = surface_size();
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), surface_size);
-    let patch = grip_patch(rect);
+    let patch = grip_patch(rect, 1.0);
     // The patch is the bottom-right corner and nothing else: the other three corners are not targets.
-    assert!(patch.right_bottom().x <= rect.right() && patch.right_bottom().y <= rect.bottom());
-    assert!((patch.width() - GRIP).abs() < 0.01, "the patch is {GRIP} across");
-    assert!(patch.contains(egui::pos2(rect.right() - 20.0, rect.bottom() - 20.0)), "inside the corner");
+    assert!(patch.right_bottom().x <= rect.right() + 0.01 && patch.right_bottom().y <= rect.bottom() + 0.01);
     for other in [
         egui::pos2(rect.left() + 2.0, rect.top() + 2.0),
         egui::pos2(rect.right() - 2.0, rect.top() + 2.0),
@@ -763,12 +761,26 @@ fn a_drag_in_the_corner_resizes_the_panel_at_its_shape() {
     ] {
         assert!(!patch.contains(other), "{other:?} is not a resize target");
     }
-    // The glyph is inset far enough to survive a rounded window corner: its nearest point to the
-    // surface's own corner is well inside the curve macOS draws.
-    let glyph = grip_glyph(rect);
-    let clearance = glyph.right_bottom().distance(rect.right_bottom());
-    assert!(clearance > 12.0, "the glyph clears the rounded corner: {clearance} points");
-    assert!(glyph.width() < patch.width(), "the glyph is inside its patch");
+    // Legible at every scale, and never larger than furniture.
+    for (scale, expect) in [(0.3, GRIP_MIN), (1.0, crate::jam_window::GRIP), (3.0, GRIP_MAX)] {
+        let glyph = grip_glyph(rect, scale);
+        assert!((glyph.width() - expect).abs() < 0.01, "at scale {scale} the glyph is {expect}: {:?}", glyph.width());
+        // Held off the window's rounded corner: its nearest point is inside the surface by enough that
+        // the curve macOS draws — which reaches further in on a small window — cannot cut it away.
+        let clearance = glyph.right_bottom().distance(rect.right_bottom());
+        assert!(clearance > 14.0, "at scale {scale} the glyph clears the corner: {clearance}");
+        // And at the designed sizes it does not land on the button beside it: BUTTON_SELECT ends 29.8
+        // table points above the bottom edge, which scales while the mark's own size does not. Below a
+        // scale of one the moulding is thinner than the mark is tall and the two share the corner — the
+        // press there is still the button's, so the only cost is a mark that is partly over it.
+        if scale >= 1.0 {
+            let select = crate::jam_layout::control("BUTTON_SELECT").expect("select").rect;
+            let in_window = egui::Rect::from_min_size(rect.min + select.min.to_vec2() * scale, select.size() * scale);
+            assert!(!glyph.intersects(in_window), "at scale {scale} the mark is not drawn on the button: {glyph:?} against {in_window:?}");
+        }
+        // And the patch always contains the glyph, so the mark is grabbable where it is drawn.
+        assert!(grip_patch(rect, scale).contains_rect(glyph), "at scale {scale} the patch covers the glyph");
+    }
 
     // A drag names sizes that are already the panel's shape, so it can never leave a gap.
     let ratio = surface_size.x / surface_size.y;

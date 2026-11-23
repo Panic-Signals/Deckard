@@ -468,7 +468,7 @@ impl Host {
                 .filter(|p| rect.contains(*p))
                 .and_then(|p| crate::mk3_layout::at(crate::onscreen_mk3::to_landscape(table_point(rect, scale, p), portrait)))
                 .is_some();
-            let _ = crate::jam_window::grip_resize(ui, rect, surface.x / surface.y, under);
+            let _ = crate::jam_window::grip_resize(ui, rect, scale, surface.x / surface.y, under);
         }
         crate::jam_window::trace_geometry("mk3", ui.ctx(), offered, rect, scale);
         let trace = true;
@@ -725,11 +725,15 @@ impl Host {
             led_dot(&painter, dot.center(), dot.height().max(1.5 * scale) * 0.5, mk3_lights::color(leds, id, now), scale);
         }
         // Last, so nothing paints over it: the corner mark sits on the finished housing.
+        let lowest =
+            crate::mk3_layout::controls().iter().fold(egui::Vec2::ZERO, |at, c| egui::vec2(at.x.max(c.rect.max.x), at.y.max(c.rect.max.y)));
+        let moulding = crate::onscreen_jam_paint::bottom_moulding(rect, scale, surface.y - lowest.y);
         crate::onscreen_jam_paint::paint_grip(
             &ui.painter_at(rect),
             rect,
             scale,
-            ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| crate::jam_window::grip_patch(rect).contains(p)),
+            ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| crate::jam_window::grip_patch(rect, scale).contains(p)),
+            moulding,
         );
     }
 }

@@ -210,26 +210,44 @@ pub(crate) fn table_point(rect: egui::Rect, scale: f32, p: egui::Pos2) -> egui::
 /// It is the only place a drag resizes the panel, so it has to be seen without becoming a control:
 /// the same ink as the housing's hairline, one step brighter, and brighter again while the pointer is
 /// in the patch — which is also when the cursor becomes the resize arrow.
-pub(crate) fn paint_grip(painter: &egui::Painter, surface: egui::Rect, scale: f32, hovered: bool) {
+pub(crate) fn paint_grip(painter: &egui::Painter, surface: egui::Rect, scale: f32, hovered: bool, moulding: egui::Rect) {
     let ink = match hovered {
-        true => egui::Color32::from_rgb(0xb6, 0xb0, 0xa6),
-        false => egui::Color32::from_rgb(0x86, 0x81, 0x77),
+        true => egui::Color32::from_rgb(0xc4, 0xbe, 0xb4),
+        false => egui::Color32::from_rgb(0x8d, 0x88, 0x80),
     };
-    let box_ = crate::jam_window::grip_glyph(surface);
-    let stroke = egui::Stroke::new(1.4 * scale, ink);
-    // Three parallel 45-degree ribs marching up out of the corner. They are spaced *along the diagonal
-    // they are perpendicular to* — a plain offset along the stroke direction stacks them on one line,
-    // which reads as a single blurred smear at this size.
-    let half = box_.width() * 0.14;
-    for at in [0.0f32, 1.0, 2.0] {
-        let inset = egui::vec2(1.0 + at * box_.width() * 0.23, 1.0 + at * box_.width() * 0.23);
-        let centre = box_.right_bottom() - inset;
-        let along = egui::vec2(half, -half);
-        painter.line_segment([centre - along, centre + along], stroke);
+    // The mark never draws on a control, whatever size the panel is: on a small window the housing
+    // between the last button and the edge is thinner than the mark is tall, and a mark over a button
+    // reads as part of the button. Clipped, it simply draws less of itself.
+    let painter = painter.with_clip_rect(moulding);
+    // The mark is as large as the housing it lives in, and no larger: on a small window the band between
+    // the last button and the edge is only a few points tall, and a fixed 22-point mark there would be
+    // either drawn on the button or clipped away entirely.
+    let size = crate::jam_window::grip_size(scale).min(moulding.height() - 3.0).max(6.0);
+    let box_ = egui::Rect::from_min_max(
+        egui::pos2(moulding.right() - crate::jam_window::GRIP_INSET_RIGHT - size, moulding.center().y - size * 0.5),
+        egui::pos2(moulding.right() - crate::jam_window::GRIP_INSET_RIGHT, moulding.center().y + size * 0.5),
+    );
+    let stroke = egui::Stroke::new((1.4 * scale).clamp(1.0, 2.0), ink);
+    // Three L's climbing *out* of the corner: each step sits further in and is shorter, so the mark is a
+    // staircase. Two L's sharing one corner draw one L — the shorter arms hide under the longer.
+    // Nothing diagonal: the housing has no diagonals anywhere but the pad noses.
+    let step = box_.width() * 0.30;
+    for (at, arm) in [(0.0f32, 0.545), (1.0, 0.35), (2.0, 0.20)] {
+        let corner = box_.max - egui::vec2(at * step, at * step);
+        let reach = box_.width() * arm;
+        painter.line_segment([egui::pos2(corner.x - reach, corner.y), corner], stroke);
+        painter.line_segment([corner, egui::pos2(corner.x, corner.y - reach)], stroke);
     }
 }
 
-/// Where the surface sits in the space on offer: the same shape, the same scale on both axes, and
+/// The bare housing across the bottom of a surface: from the lowest control's bottom edge down to the
+/// panel's own edge. The band runs the full width — the corner's *column* is narrower than the band is
+/// tall, and clipping to it would leave one arm of the mark visible.
+pub(crate) fn bottom_moulding(surface: egui::Rect, scale: f32, below: f32) -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(surface.left(), surface.max.y - below * scale), surface.max)
+}
+
+/// Where the surface sits in the space on offer/// Where the surface sits in the space on offer/// Where the surface sits in the space on offer: the same shape, the same scale on both axes, and
 /// centred — so a window that is wider or taller than the panel gets equal bezel rather than a dead
 /// strip on one side. The painter and the hit test both use this rectangle; nothing re-derives it.
 pub(crate) fn centred(offered: egui::Rect, scale: f32, surface: egui::Vec2) -> egui::Rect {
@@ -539,7 +557,7 @@ impl Host {
                 .filter(|p| rect.contains(*p))
                 .and_then(|p| crate::jam_layout::at(table_point(rect, scale, p)))
                 .is_some();
-            let _ = crate::jam_window::grip_resize(ui, rect, surface.x / surface.y, under);
+            let _ = crate::jam_window::grip_resize(ui, rect, scale, surface.x / surface.y, under);
         }
         crate::jam_window::trace_geometry("jam", ui.ctx(), offered, rect, scale);
         let trace = true;
@@ -725,11 +743,15 @@ impl Host {
         // reached their corners would close them.
         paint_dpad_seams(&painter, pad_seams, pad_unit);
         // Last, so nothing paints over it: the corner mark sits on the finished housing.
+        let lowest =
+            crate::jam_layout::controls().iter().fold(egui::Vec2::ZERO, |at, c| egui::vec2(at.x.max(c.rect.max.x), at.y.max(c.rect.max.y)));
+        let moulding = bottom_moulding(rect, scale, surface.y - lowest.y);
         paint_grip(
             &ui.painter_at(rect),
             rect,
             scale,
-            ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| crate::jam_window::grip_patch(rect).contains(p)),
+            ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| crate::jam_window::grip_patch(rect, scale).contains(p)),
+            moulding,
         );
     }
 }
