@@ -25,6 +25,7 @@ fn test_frame(screens: Option<(u64, ScreenFrame)>) -> Mk3Out {
         },
         leds: Leds { buttons: [0x11; 63], pads: [0x22; 42] },
         screens,
+        turns: Vec::new(),
     }
 }
 

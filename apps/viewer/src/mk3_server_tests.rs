@@ -36,6 +36,7 @@ fn frame_with_leds(count: u64, px: [u8; 4], leds: Leds) -> Mk3Out {
         },
         leds,
         screens: Some((count, crate::mk3_io::ScreenFrame::Pixels(std::sync::Arc::new(vec![px; W * H])))),
+        turns: Vec::new(),
     }
 }
 
@@ -560,4 +561,35 @@ fn the_served_page_signs_deckards_name() {
     let html = include_str!("../assets/mk3/index.html");
     assert!(html.contains("deckard-logo"), "the page carries the DECKARD block");
     assert!(!html.contains("MASCHINE"), "the fork's mark is gone");
+}
+
+#[test]
+fn the_served_page_paints_the_wheel_like_the_panel() {
+    let script = include_str!("../assets/mk3/mk3.js");
+    for owned in ["paintWheelDots", "paintKnobFace", "paintTrail", "turnTrail", "style.trail"] {
+        assert!(script.contains(owned), "the page mirrors the wheel paint by name");
+    }
+}
+
+#[test]
+fn a_turn_reaches_the_wire() {
+    let (mut server, port) = Server::start_paired(Some(0)).expect("the paired server binds");
+    let token = server.token().expect("a paired server has a token").to_string();
+    let mut ws = connect_with(port, &format!("ws?t={token}"));
+    // Settle the LEDs first: the second frame moves nothing but the turn, so only
+    // the turn can explain a frame arriving at all.
+    let leds = Leds { buttons: [0; 63], pads: [0; 42] };
+    server.show(&frame_without_screens(leds.clone()));
+    let _ = read_kind(&mut ws, 2, Duration::from_secs(3)).expect("the settled lights arrive");
+    let mut frame = frame_without_screens(leds);
+    frame.turns = vec![crate::TurnWire { id: "knob3", dir: 1, phase: 90.0, speed: 400.0, age_ms: 12 }];
+    server.show(&frame);
+    let (_, payload) = read_kind(&mut ws, 2, Duration::from_secs(3)).expect("the turn frame arrives");
+    let json: serde_json::Value = serde_json::from_slice(&payload).expect("the lights are JSON");
+    let turn = &json["turns"]["knob3"];
+    assert_eq!(turn["dir"], 1, "the wire carries the direction");
+    assert_eq!(turn["phase"], 90.0, "the wire carries the angle");
+    assert_eq!(turn["speed"], 400.0, "the wire carries the speed");
+    assert_eq!(turn["age_ms"], 12, "the wire carries the age");
+    drop(server);
 }

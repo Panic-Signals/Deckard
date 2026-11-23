@@ -385,15 +385,20 @@ fn style() -> serde_json::Value {
         "ink": {"silk_dim": [125, 123, 120], "bright": [230, 226, 221],
             "turn": [217, 217, 211]},
         // paint_knob: concentric black discs, unmarked — an endless encoder shows no tick.
-        // Face, inner and centre as shares of the radius.
-        "knob": {"face": 0.86, "inner": 0.86, "centre": 0.58},
+        // paint_knob: concentric black discs, unmarked — an endless encoder shows no tick.
+        // Face, inner and centre as shares of the radius; the turn light orbits at `rim`.
+        // The disc's own colors: wall, edge, face metal, centre light.
+        "knob": {"face": 0.86, "inner": 0.86, "centre": 0.58, "rim": 0.90,
+            "disc": {"wall": [11, 11, 10], "edge": [44, 44, 42],
+                "metal": [29, 29, 28], "light": [37, 37, 35]}},
         // jog_dots: four detent dots on the ring at 0.92 of the half-size, compass points,
-        // at the strip's own dot size (percentages of the stage).
-        "wheel": {"dots": 4, "ring": 0.92, "dot_w_pct": 0.5448, "dot_h_pct": 0.5984},
+        // at the strip's own dot size (percentages of the stage); the wheel's turn light
+        // orbits at `rim`, inside the dots' ring.
+        "wheel": {"dots": 4, "ring": 0.92, "rim": 0.76, "dot_w_pct": 0.5448, "dot_h_pct": 0.5984},
         // paint_turn/turn_trail: speed x 0.085 s of persistence, 16-130 degrees, 0.18
         // dots per degree kept to 8-26, dot 0.15 of radius, head glow 2.4 x at 0.18,
-        // trail dots 0.85 x decaying with power 1.2, cut below 0.03.
-        "trail": {"persistence": 0.085, "min_deg": 16.0, "max_deg": 130.0,
+        // trail dots 0.85 x decaying with power 1.2, cut below 0.03, all gone by 320 ms.
+        "trail": {"show_ms": 320, "persistence": 0.085, "min_deg": 16.0, "max_deg": 130.0,
             "dots_per_degree": 0.18, "dots_min": 8, "dots_max": 26,
             "dot_of_radius": 0.15, "head_glow": 2.4, "head_alpha": 0.18,
             "decay": 1.2, "cutoff": 0.03},

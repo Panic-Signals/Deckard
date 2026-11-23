@@ -65,6 +65,9 @@ function buildSurface(table) {
     // A bare control (the wheel's press and directions) paints no cap at all.
     const finish = c.cap === "bare" ? "bare" : (style.finishes[c.cap] ? c.cap : "rgb");
     el.className = "control kind-" + c.kind + " cap-" + finish;
+    if (c.kind === "knob" || c.kind === "jog") {
+      paintKnobFace(el, style.knob);
+    }
     if (c.kind === "screen") {
       const canvas = document.createElement("canvas");
       el.appendChild(canvas);
@@ -93,6 +96,7 @@ function buildSurface(table) {
     surface.appendChild(el);
     built.push({ el: el, rect: c.rect, id: c.id });
   }
+  paintWheelDots(table);
   fitSurface();
   window.addEventListener("resize", fitSurface);
 }
@@ -179,6 +183,149 @@ function paintLight(el, rgb) {
   }
 }
 
+
+// A knob's face, from the table's shares: concentric black discs, unmarked — an
+// endless encoder has no twelve o'clock to show, so the fork's tick stays off.
+// The gradient stops are shares of the radius, like paint_knob's circles.
+function paintKnobFace(el, knob) {
+  const rgb = (c) => "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+  const edge = knob.face * 100;
+  const metal = knob.face * knob.inner * 100;
+  const light = knob.face * knob.centre * 100;
+  el.style.background = "radial-gradient(circle, " +
+    rgb(knob.disc.light) + " 0 " + light + "%, " +
+    rgb(knob.disc.metal) + " " + light + "% " + metal + "%, " +
+    rgb(knob.disc.edge) + " " + metal + "% " + edge + "%, " +
+    rgb(knob.disc.wall) + " " + edge + "% 100%)";
+}
+
+// The wheel's four detent dots, positioned from the table: on the ring at its
+// compass points, at the strip's own dot size — one family, like led_dot paints.
+// They light with the wheel-button LEDs (see paintLight); unlit they sit in the
+// moulding, never as holes.
+function paintWheelDots(table) {
+  const jog = table.controls.find((c) => c.id === "jog");
+  if (!jog) return;
+  const wheel = table.style.wheel;
+  const off = "rgb(" + table.style.strip.dot_off.join(",") + ")";
+  const cx = (jog.rect.x + jog.rect.w / 2) / table.width * 100;
+  const cy = (jog.rect.y + jog.rect.h / 2) / table.height * 100;
+  const rx = jog.rect.w / 2 * wheel.ring / table.width * 100;
+  const ry = jog.rect.h / 2 * wheel.ring / table.height * 100;
+  const dots = document.querySelectorAll(".mk3-jdot");
+  const at = [[0, -1], [-1, 0], [1, 0], [0, 1]];
+  dots.forEach((dot, i) => {
+    if (i >= at.length) return;
+    dot.style.left = (cx + at[i][0] * rx) + "%";
+    dot.style.top = (cy + at[i][1] * ry) + "%";
+    dot.style.width = wheel.dot_w_pct + "%";
+    dot.style.height = wheel.dot_h_pct + "%";
+    dot.style.background = off;
+  });
+}
+
+// The trail's length in degrees for a light moving at `speed` deg/s: the glow's
+// persistence, mirroring turn_trail — a flick and a nudge tell themselves apart.
+function turnTrail(speed, trail) {
+  return Math.min(Math.max(Math.abs(speed) * trail.persistence, trail.min_deg), trail.max_deg);
+}
+
+// The turn lights still showing, painted onto the rims: id to {dir, phase, speed,
+// age_ms}, fading by age like paint_turn. One rAF while anything shows; dots are
+// pooled spans per control, positioned in pixels every frame so a resize never
+// strands them.
+let turnAnim = null; // { receivedAt } while the loop runs
+let activeTurns = {}; // id -> { dir, phase, speed, age_ms, receivedAt }
+function paintTurns(turns) {
+  const now = performance.now();
+  for (const id in turns) {
+    activeTurns[id] = { dir: turns[id].dir, phase: turns[id].phase, speed: turns[id].speed, age_ms: turns[id].age_ms, receivedAt: now };
+  }
+  if (turnAnim === null) {
+    turnAnim = { receivedAt: now };
+    requestAnimationFrame(paintTrail);
+  }
+}
+function paintTrail(now) {
+  const trail = layout.style.trail;
+  const ink = "rgb(" + layout.style.ink.turn.join(",") + ")";
+  let showing = false;
+  for (const b of built) {
+    const t = activeTurns[b.id];
+    if (!t) continue;
+    const age = t.age_ms + (now - t.receivedAt);
+    const fade = 1 - age / trail.show_ms;
+    if (fade <= 0) {
+      delete activeTurns[b.id];
+      hideTurnDots(b);
+      continue;
+    }
+    showing = true;
+    paintTurnDots(b, t, fade, trail, ink);
+  }
+  turnAnim = showing ? { receivedAt: now } : null;
+  if (showing) requestAnimationFrame(paintTrail);
+}
+function turnLayer(b) {
+  if (!b.turnLayer) {
+    const layer = document.createElement("div");
+    layer.className = "turn-layer";
+    b.el.appendChild(layer);
+    b.turnLayer = layer;
+    b.turnDots = [];
+    for (let i = 0; i < 26; i++) {
+      const dot = document.createElement("span");
+      dot.className = "turn-dot";
+      layer.appendChild(dot);
+      b.turnDots.push(dot);
+    }
+  }
+  return b.turnDots;
+}
+function hideTurnDots(b) {
+  if (!b.turnDots) return;
+  for (const dot of b.turnDots) dot.style.display = "none";
+}
+function paintTurnDots(b, t, fade, trail, ink) {
+  const dots = turnLayer(b);
+  const w = b.el.clientWidth;
+  const h = b.el.clientHeight;
+  if (w === 0 || h === 0) return;
+  // On the control's own rim, inside its silhouette — the rim the wheel's four
+  // direction LEDs own stays clear on the jog, like paint_turn's rim.
+  const rim = (b.id === "jog" ? layout.style.wheel.rim : layout.style.knob.rim) * Math.min(w, h) / 2;
+  const cx = w / 2;
+  const cy = h / 2;
+  const dot = Math.max(rim * trail.dot_of_radius, 1);
+  const at = (angle) => {
+    const a = angle * Math.PI / 180;
+    return [cx + Math.sin(a) * rim, cy - Math.cos(a) * rim];
+  };
+  const len = turnTrail(t.speed, trail);
+  const count = Math.min(Math.max(Math.round(len * trail.dots_per_degree), trail.dots_min), trail.dots_max);
+  // The head first, with its glow, then the trail behind it, each dot dimmer.
+  const [hx, hy] = at(t.phase);
+  showDot(dots[0], hx, hy, dot * trail.head_glow, ink, trail.head_alpha * fade);
+  showDot(dots[1], hx, hy, dot, ink, fade);
+  let n = 2;
+  for (let k = 1; k <= count && n < dots.length; k++) {
+    const behind = k / count;
+    const lit = Math.pow(1 - behind, trail.decay) * fade;
+    if (lit <= trail.cutoff) continue;
+    const [x, y] = at(t.phase - t.dir * len * behind);
+    showDot(dots[n++], x, y, dot * 0.85, ink, lit);
+  }
+  for (let i = n; i < dots.length; i++) dots[i].style.display = "none";
+}
+function showDot(dot, x, y, r, ink, alpha) {
+  dot.style.display = "block";
+  dot.style.left = (x - r) + "px";
+  dot.style.top = (y - r) + "px";
+  dot.style.width = r * 2 + "px";
+  dot.style.height = r * 2 + "px";
+  dot.style.background = ink;
+  dot.style.opacity = alpha.toFixed(3);
+}
 function onWire(ev) {
   const view = new DataView(ev.data);
   const count = view.getUint32(0, true);
@@ -200,7 +347,10 @@ function onWire(ev) {
       return;
     }
     try {
-      paintLights(JSON.parse(text));
+      const msg = JSON.parse(text);
+      // Turns ride the lights frame: the rims paint from the same gesture.
+      if (msg.turns !== undefined) paintTurns(msg.turns);
+      paintLights(msg);
     } catch {
     }
   }

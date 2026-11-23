@@ -399,6 +399,11 @@ impl Panel {
         }
     }
 
+    /// What the wire may show: every slot's turn while it is showing, oldest first is
+    /// arrival order — the panel records them, the snapshot only reads.
+    pub(crate) fn fresh_turns(&self, now: std::time::Instant) -> Vec<crate::TurnWire> {
+        fresh_turns(&self.turning, now)
+    }
     /// Let go of everything held, in a deterministic order: pads by number, then buttons in press
     /// order, then strip fingers by slot. Knobs, the jog and screens hold nothing downstream, so
     /// they clear silently. A client that disconnects must never leave a note or a light stuck.
@@ -439,6 +444,34 @@ impl Panel {
     fn strip_slot(&self) -> Option<usize> {
         (0..2).find(|slot| !self.drags.iter().any(|d| matches!(d.state, DragState::Strip { slot: s, .. } if s == *slot)))
     }
+}
+/// The control whose turn light `slot` is: the eight encoders take 0..8, the wheel the
+/// next one — the same vocabulary [`Panel::turning_of`] reads, so the snapshot and the
+/// painter never disagree about which light belongs where.
+fn turn_id(slot: usize) -> Option<&'static str> {
+    const KNOBS: [&str; 8] = ["knob1", "knob2", "knob3", "knob4", "knob5", "knob6", "knob7", "knob8"];
+    if slot == JOG_TURN {
+        return Some("jog");
+    }
+    KNOBS.get(slot).copied()
+}
+
+/// Every turn still showing at `now`: fresh slots a control owns, with the age the page
+/// fades by. Stale slots and slots no control owns never reach the wire.
+pub(crate) fn fresh_turns(turning: &[Option<Turn>; 16], now: std::time::Instant) -> Vec<crate::TurnWire> {
+    turning
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, turn)| {
+            let turn = (*turn)?;
+            let id = turn_id(slot)?;
+            let age = now.saturating_duration_since(turn.at);
+            if age >= TURN_SHOW {
+                return None;
+            }
+            Some(crate::TurnWire { id, dir: turn.dir, phase: turn.phase, speed: turn.speed, age_ms: age.as_millis() as u64 })
+        })
+        .collect()
 }
 
 /// The on-screen MK3: the window-free [`Panel`] as a sink, so frames fan out to

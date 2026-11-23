@@ -24,6 +24,7 @@ fn paint_frame(count: u64) -> crate::Mk3Out {
         },
         leds: Leds::default(),
         screens: Some((count, crate::mk3_io::ScreenFrame::Pixels(std::sync::Arc::new(vec![[9, 9, 9, 255]; 960 * 272])))),
+        turns: Vec::new(),
     }
 }
 

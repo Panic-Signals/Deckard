@@ -79,11 +79,12 @@ const MK3_CSS: &str = include_str!("../assets/mk3/mk3.css");
 const MK3_JS: &str = include_str!("../assets/mk3/mk3.js");
 
 /// One frame's worth of work for the server thread: the LEDs when they
-/// changed, the screens when the counter moved, and the screen counter the
-/// light message carries even when the screens did not move.
+/// changed, the screens when the counter moved, the turns still showing, and
+/// the screen counter the light message carries even when the screens did not move.
 struct ToServer {
     leds: Option<Leds>,
     screens: Option<(u64, Vec<[u8; 4]>)>,
+    turns: Vec<crate::TurnWire>,
     count: u64,
 }
 
@@ -187,12 +188,13 @@ impl Server {
 
 impl Mk3Sink for Server {
     /// Queue what changed for the server thread — the screens only when the
-    /// counter moved — and return at once in every case, including a full
-    /// channel: `try_send` drops instead of waiting.
+    /// counter moved, the LEDs only when they moved, the turns whenever any are
+    /// showing — and return at once in every case, including a full channel:
+    /// `try_send` drops instead of waiting.
     fn show(&mut self, out: &Mk3Out) {
         let screen_moved = out.screens.as_ref().is_some_and(|(n, _)| Some(*n) != self.last_screen);
         let leds_moved = Some(&out.leds) != self.last_leds.as_ref();
-        if !screen_moved && !leds_moved {
+        if !screen_moved && !leds_moved && out.turns.is_empty() {
             return;
         }
         if let Some((n, _)) = &out.screens {
@@ -204,6 +206,7 @@ impl Mk3Sink for Server {
         let msg = ToServer {
             leds: leds_moved.then(|| out.leds.clone()),
             screens: screen_moved.then(|| out.screens.as_ref().map(|(n, f)| (*n, f.clone().into_pixels()))).flatten(),
+            turns: out.turns.clone(),
             count: self.last_screen.unwrap_or(0),
         };
         let _ = self.tx.try_send(msg);
@@ -277,8 +280,11 @@ fn run(
                 broadcast(&mut clients, &mut panels, &inbox, &framed);
                 screen = Some((n, framed));
             }
-            if let Some(leds) = msg.leds {
-                let json = lights_json(&leds, Instant::now());
+            // Either half may travel alone: a turn-only frame still paints the rims, and a
+            // lights-only frame still paints the caps. The retained frame is the whole
+            // message, so a client that joins mid-turn sees the trail too.
+            if msg.leds.is_some() || !msg.turns.is_empty() {
+                let json = lights_json(msg.leds.as_ref(), &msg.turns, Instant::now());
                 let framed = frame(msg.count, KIND_LIGHTS, &json);
                 broadcast(&mut clients, &mut panels, &inbox, &framed);
                 lights = Some((msg.count, framed));
@@ -654,20 +660,38 @@ fn decode_input(text: &str, panel: &mut Panel) {
 
 /// The lights the page paints, from [`crate::mk3_lights::color`] — never the
 /// raw bytes, so the page agrees with every other painter: one object mapping
-/// each lit control's id to its `[r, g, b]`, off controls absent.
-fn lights_json(leds: &Leds, now: Instant) -> Vec<u8> {
+/// each lit control's id to its `[r, g, b]`, off controls absent; plus `"turns"`,
+/// the turns still showing (id to `{dir, phase, speed, age_ms}`), so the page
+/// paints the rims from the same gesture. Either half may travel alone.
+fn lights_json(leds: Option<&Leds>, turns: &[crate::TurnWire], now: Instant) -> Vec<u8> {
     let mut map = serde_json::Map::new();
-    for c in crate::mk3_layout::controls() {
-        if let Some([r, g, b]) = crate::mk3_lights::color(leds, c.id, now) {
-            map.insert(c.id.to_string(), serde_json::json!([r, g, b]));
+    if let Some(leds) = leds {
+        for c in crate::mk3_layout::controls() {
+            if let Some([r, g, b]) = crate::mk3_lights::color(leds, c.id, now) {
+                map.insert(c.id.to_string(), serde_json::json!([r, g, b]));
+            }
         }
     }
-    // The touch strip is 26 LEDs of its own rather than one control, so the page gets
-    // them under `strip:01`..`strip:26`: same function, same colours as the panel.
-    for i in 0..crate::mk3_lights::STRIP_SEGMENTS {
-        if let Some([r, g, b]) = crate::mk3_lights::strip_segment(leds, i, now) {
-            map.insert(format!("strip:{:02}", i + 1), serde_json::json!([r, g, b]));
+    // The touch strip is 25 LEDs of its own rather than one control, so the page gets
+    // them under `strip:01`..`strip:25`: same function, same colours as the panel.
+    if let Some(leds) = leds {
+        for i in 0..crate::mk3_lights::STRIP_SEGMENTS {
+            if let Some([r, g, b]) = crate::mk3_lights::strip_segment(leds, i, now) {
+                map.insert(format!("strip:{:02}", i + 1), serde_json::json!([r, g, b]));
+            }
         }
+    }
+    if !turns.is_empty() {
+        let mut wire = serde_json::Map::new();
+        for t in turns {
+            wire.insert(
+                t.id.to_string(),
+                serde_json::json!({
+                    "dir": t.dir, "phase": t.phase, "speed": t.speed, "age_ms": t.age_ms,
+                }),
+            );
+        }
+        map.insert("turns".to_string(), serde_json::Value::Object(wire));
     }
     serde_json::Value::Object(map).to_string().into_bytes()
 }

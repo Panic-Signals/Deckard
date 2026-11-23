@@ -1520,6 +1520,20 @@ pub(crate) struct Mk3Out {
     pub leds: deckard_mk3::leds::Leds,
     /// New screens, if they changed: their count and frame to rasterize on the display thread.
     pub screens: Option<(u64, mk3_io::ScreenFrame)>,
+    /// Turns still showing: what the page paints on the rims, fresh only — the panel's
+    /// clock ([`crate::onscreen_mk3::TURN_SHOW`]) decides, so a stale light never animates.
+    pub turns: Vec<TurnWire>,
+}
+
+/// One turn for the wire: which control's rim, which way, the light's angle and speed,
+/// and how old it was at the snapshot — the page fades by age, never by another message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TurnWire {
+    pub id: &'static str,
+    pub dir: i8,
+    pub phase: f32,
+    pub speed: f32,
+    pub age_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -5671,6 +5685,14 @@ impl App {
     /// The MK3's events since the last frame, to the layer that runs it (Maschine's
     /// scripts, or DECKARD's own): what the pads play, the lights and new screens.
     /// Hardware-free, so tests drive it with made-up events.
+    ///
+    /// The panel's turns travel with the frame: the wire shows what is showing, so the
+    /// page paints the rims from the same gesture, not from a second recording of it.
+    fn snapshot_turns(&mut self) -> Vec<TurnWire> {
+        let now = std::time::Instant::now();
+        self.mk3_sinks.panel_mut().map(|host| host.panel.fresh_turns(now)).unwrap_or_default()
+    }
+
     pub(crate) fn mk3_events(&mut self, events: Vec<deckard_mk3::Event>, requests: &mut Vec<controller::Request>) -> Mk3Out {
         use deckard_mk3::Event;
         let events = coalesce_mk3_events(events);
@@ -5689,7 +5711,7 @@ impl App {
             t
         };
         let mut mixer_on = None;
-        let out = if let Some(Ok(c)) = &mut self.controller {
+        let mut out = if let Some(Ok(c)) = &mut self.controller {
             for e in events {
                 match e {
                     Event::Button(name, down) => {
@@ -5739,7 +5761,7 @@ impl App {
                 self.settings.save();
             }
             self.control_bridge();
-            Mk3Out { route, leds, screens }
+            Mk3Out { route, leds, screens, turns: Vec::new() }
         } else {
             // DECKARD's own layer: the user's edited scripts load as they're saved.
             let now = std::time::Instant::now();
@@ -5800,8 +5822,9 @@ impl App {
                 fixed: fixed.clamp(0, 127),
                 touches: touches(self, self.group),
             };
-            Mk3Out { route, leds, screens: screens.map(|(n, p)| (n, mk3_io::ScreenFrame::Picture(p))) }
+            Mk3Out { route, leds, screens: screens.map(|(n, p)| (n, mk3_io::ScreenFrame::Picture(p))), turns: Vec::new() }
         };
+        out.turns = self.snapshot_turns();
         if let Some(on) = mixer_on {
             self.set_mixer(on);
         }

@@ -327,6 +327,7 @@ fn host_frame(leds: deckard_mk3::leds::Leds, screens: Option<(u64, crate::mk3_io
         },
         leds,
         screens,
+        turns: Vec::new(),
     }
 }
 
@@ -514,4 +515,24 @@ fn the_panels_shift_is_its_own_button() {
     assert_eq!(panel.take(), vec![Event::Button("BUTTON_SHIFT", true)]);
     panel.set_shift(false);
     assert_eq!(panel.take(), vec![Event::Button("BUTTON_SHIFT", false)]);
+}
+
+/// The wire carries what is showing: a fresh knob's turn with its age, never a
+/// stale one and never a slot no control owns.
+#[test]
+fn fresh_turns_keep_what_is_showing() {
+    use crate::onscreen_mk3::{Turn, fresh_turns};
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut turning: [Option<Turn>; 16] = [None; 16];
+    turning[0] = Some(Turn { dir: 1, at: now - Duration::from_millis(10), phase: 90.0, speed: 400.0 });
+    turning[1] = Some(Turn { dir: -1, at: now - Duration::from_millis(1000), phase: 45.0, speed: 100.0 });
+    turning[15] = Some(Turn { dir: 1, at: now, phase: 0.0, speed: 0.0 });
+    let fresh = fresh_turns(&turning, now);
+    assert_eq!(fresh.len(), 1, "only the fresh knob survives");
+    assert_eq!(fresh[0].id, "knob1", "slot 0 is the first knob");
+    assert_eq!(fresh[0].dir, 1, "the snapshot keeps the direction");
+    assert_eq!(fresh[0].phase, 90.0, "the snapshot keeps the angle");
+    assert_eq!(fresh[0].speed, 400.0, "the snapshot keeps the speed");
+    assert_eq!(fresh[0].age_ms, 10, "the snapshot keeps the age");
 }

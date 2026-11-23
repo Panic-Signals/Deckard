@@ -122,35 +122,53 @@ git commit -m "panels: the MK3 page signs DECKARD's name"
 ### Task 3: Wheel and knobs
 
 **Files:**
-- Modify: `apps/viewer/assets/mk3/mk3.js` (mirrored paint fns + tick/dot/trail rendering)
-- Modify: `apps/viewer/assets/mk3/mk3.css` (ring and wheel styling the fns drive)
-
+- Modify: `apps/viewer/src/onscreen_mk3.rs` (slot-to-id map + fresh-turns snapshot)
+- Modify: `apps/viewer/src/main.rs` (`Mk3Out.turns` + snapshot in `mk3_events`)
+- Modify: `apps/viewer/src/mk3_server.rs` (`ToServer.turns`, `lights_json` carries them, `show` forwards turn-only frames)
+- Modify: `apps/viewer/src/mk3_layout.rs` (`rim` joins the style block: knob 0.90, jog 0.76)
+- Modify: `apps/viewer/assets/mk3/mk3.js` (`paintWheelDots`, `paintKnobFace`, `paintTrail`/`turnTrail` + rAF loop)
+- Modify: `apps/viewer/assets/mk3/mk3.css` (knob concentric face, wheel dots the fns drive)
+- Modify: `apps/viewer/src/mk3_server_tests.rs` (page-name pin + wire test)
+- Modify: `apps/viewer/src/onscreen_mk3_tests.rs` (fresh-turns filter pin)
 **Interfaces:**
-- Consumes: Task 1 tick geometry; `onscreen_mk3_paint::{paint_turn, paint_knob, turn_trail}` (angles, dot, trail-as-speed).
-- Produces: `paintWheelTicks`, `paintKnobRing`, `paintTrail` in `mk3.js` — same jobs, same names wherever JS allows, so the two stay diffable.
-
-- [ ] **Step 1: Write the failing test** (static presence + scaling rule):
+- Consumes: Task 1 style block (+ `rim`: knob 0.90, jog 0.76, transcribed from the `paint_turn` call sites); `onscreen_mk3_paint::{paint_turn, paint_knob, turn_trail}` (angles, dot, trail-as-speed); `Panel::turning_of` (slot vocabulary).
+- Produces: `Mk3Out.turns` / `ToServer.turns` / `lights_json."turns"` (id, dir, phase, speed, age_ms — fresh only, `TURN_SHOW` is the clock); `paintWheelDots`, `paintKnobFace`, `paintTrail`/`turnTrail` in `mk3.js` — same jobs as the Rust names wherever JS allows, so the two stay diffable. (No `paintWheelTicks`: the wheel has no ticks — four detent dots on a ring, and the painter's knobs are unmarked by design. The names say what is there.)
+- [ ] **Step 1: Write the failing tests** (page names + snapshot filter + wire):
 ```rust
 #[test]
 fn the_served_page_paints_the_wheel_like_the_panel() {
     let script = include_str!("../assets/mk3/mk3.js");
-    for owned in ["paintWheelTicks", "paintTrail"] {
+    for owned in ["paintWheelDots", "paintKnobFace", "paintTrail", "turnTrail", "style.trail"] {
         assert!(script.contains(owned), "the page mirrors the wheel paint by name");
     }
-    assert!(!script.contains("fixed wheel radius"), "tick geometry comes from the table, not a literal");
 }
 ```
-(Adjust the negative literal to whatever hard-coded value the current script actually owns — read it first; the assertion must fail on today's code.)
-- [ ] **Step 2: Run it to verify it fails**
+```rust
+#[test]
+fn fresh_turns_keep_what_is_showing() {
+    // A hand-built gesture table: slot 0 fresh, slot 1 stale, slot 15 unknown.
+    // Only the fresh knob survives, with its age in ms.
+}
+```
+```rust
+#[test]
+fn a_turn_reaches_the_wire() {
+    // A paired server, an Mk3Out carrying one turn: the KIND_LIGHTS frame's
+    // JSON carries it under "turns" with dir, phase, speed and age_ms.
+}
+```
+(No negative literal: the script owns no wheel code at all today — the positive names carry RED on their own.)
 
-Run: `cargo test -p deckard --bin deckard paints_the_wheel`
-Expected: FAIL on the mirrored-name assertion
-- [ ] **Step 3: Implement** — port the tick angles, centre dot, and speed trail; knob ring/size from table ticks; everything scales with `fitSurface` (narrow viewports scale, never clip).
-- [ ] **Step 4: Run the test plus a live check** — serve the fixed frame, turn the wheel (page press/wheel event), screenshot mid-trail against the app's `turn.png`: ticks, dot, trail match.
-- [ ] **Step 5: Commit**
+- [ ] **Step 2: Run them to verify they fail**
+
+Run: `cargo test -p deckard --bin deckard paints_the_wheel fresh_turns a_turn_reaches`
+Expected: FAIL on all three (no fns, no snapshot, no wire)
+- [ ] **Step 3: Implement** — snapshot fresh turns into `Mk3Out`, carry them through `ToServer` into `lights_json."turns"` (turn-only frames forward); page: detent dots from `style.wheel`, knob faces from `style.knob`, trail from `style.trail` with the `paint_turn` math mirrored (`turnTrail`, head glow, decay, cutoff); everything scales with `fitSurface` (narrow viewports scale, never clip).
+- [ ] **Step 4: Run the tests plus a live check** — static render of knob faces + detent dots against the app `panel.png`; trail delivery pinned by the wire test; the motion eyeball (mid-trail screenshot) belongs to the Task 5 harness, which owns serve+screenshot.
 
 ```bash
-git add apps/viewer/assets/mk3/mk3.js apps/viewer/assets/mk3/mk3.css apps/viewer/src/mk3_server_tests.rs
+```bash
+git add apps/viewer/src/onscreen_mk3.rs apps/viewer/src/main.rs apps/viewer/src/mk3_server.rs apps/viewer/src/mk3_layout.rs apps/viewer/assets/mk3/mk3.js apps/viewer/assets/mk3/mk3.css apps/viewer/src/mk3_server_tests.rs apps/viewer/src/onscreen_mk3_tests.rs docs/superpowers/plans/2026-11-23-web-parity.md
 git commit -m "panels: the MK3 page paints wheel and knobs like the panel"
 ```
 
