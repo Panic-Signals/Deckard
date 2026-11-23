@@ -254,22 +254,34 @@ pub(crate) struct Asked {
 const RETRY: u8 = 3;
 const RETRY_GAP: f64 = 0.2;
 
-/// Whether an ask is due, and the state to remember if it is.
+/// What to do about a window that is not the panel's shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Due {
+    /// Ask now, and remember this.
+    Ask(Asked),
+    /// Too soon after the last ask: ask again shortly.
+    Soon,
+    /// Asked [`RETRY`] times and the window has still not the panel's shape. It is not going to be
+    /// argued with: keep its shape and draw the surface centred in it.
+    Never,
+}
+
+/// What to do about the size a panel's window wants, given what was asked before.
 ///
-/// `None` means do not ask: either the same size was asked a moment ago (a frame or two later, which
-/// is not enough time for the window to have obeyed) or it has been asked [`RETRY`] times already and
-/// the window system is not going to. Bounded by *time and count*, never by "already asked once" —
-/// an absolute guard outlives the race it was meant to debounce.
-pub(crate) fn ask_due(prev: Option<Asked>, target: [f32; 2], now: f64) -> Option<Asked> {
+/// Bounded by *time and count*, never by "already asked once": a live drag swallows a programmatic
+/// resize, so one ask is not enough, and an absolute guard outlives the race it was meant to
+/// debounce — which is how a mismatch the user could fix by dragging became permanent.
+pub(crate) fn ask_due(prev: Option<Asked>, target: [f32; 2], now: f64) -> Due {
     let asked = Asked { target, attempts: 1, at: now };
-    let Some(prev) = prev else { return Some(asked) };
+    let Some(prev) = prev else { return Due::Ask(asked) };
     if prev.target != target {
-        return Some(asked);
+        return Due::Ask(asked);
     }
-    if prev.attempts >= RETRY || now - prev.at < RETRY_GAP {
-        return None;
+    match prev.attempts >= RETRY {
+        true => Due::Never,
+        false if now - prev.at < RETRY_GAP => Due::Soon,
+        false => Due::Ask(Asked { target, attempts: prev.attempts + 1, at: now }),
     }
-    Some(Asked { target, attempts: prev.attempts + 1, at: now })
 }
 
 /// The size to ask a panel's window for this frame, when it is not the panel's shape.
@@ -289,13 +301,34 @@ pub(crate) fn snap_to_ratio(ctx: &egui::Context, id: egui::ViewportId, ratio: f3
         }
     });
     let reported = reported?;
+    // A window still on its way is not asked anything: a drag must not be pulled out from under the
+    // pointer. It is asked to *keep painting* instead, because the frames that matter are the ones
+    // after the drag — a window that stops repainting when the pointer stops leaves the correction
+    // with nowhere to happen, which is a window that stays the wrong shape forever.
     if (reported - before?).length() > 0.5 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY_GAP));
         return None;
     }
-    let target = snap_target(reported, ratio)?;
-    let asked = ask_due(ctx.data(|d| d.get_temp::<Asked>(asked_key)), target, ctx.input(|i| i.time))?;
-    ctx.data_mut(|d| d.insert_temp(asked_key, asked));
-    Some(asked.target)
+    let Some(target) = snap_target(reported, ratio) else { return None };
+    let now = ctx.input(|i| i.time);
+    match ask_due(ctx.data(|d| d.get_temp::<Asked>(asked_key)), target, now) {
+        Due::Ask(asked) => {
+            ctx.data_mut(|d| d.insert_temp(asked_key, asked));
+            ctx.request_repaint_of(id);
+            trace_line(&format!("window {id:?}: asked {:?} for reported {reported:?}", asked.target));
+            Some(asked.target)
+        }
+        // Inside the gap between two questions: come back and ask. This request is what makes the
+        // ask happen at all — a window stops repainting when the pointer stops, and the correction
+        // has to land afterwards.
+        Due::Soon => {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY_GAP));
+            None
+        }
+        // Out of attempts. No repaint is requested: a window that will not take the panel's shape is
+        // the user's to keep, and a timer that keeps waking the app forever is its own bug.
+        Due::Never => None,
+    }
 }
 
 /// Where panel geometry is logged: the panel's answer to "why did that click miss?".

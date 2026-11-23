@@ -770,24 +770,24 @@ fn a_panel_window_is_held_to_the_panel_s_shape() {
 /// The window is asked for a size a bounded number of times, and never faster than a fifth of a
 /// second: a window system swallows a resize during a live drag, so one ask is not enough — and an ask
 /// per frame is the resize loop these windows had. An absolute "already asked" guard is what turned a
-/// swallowed request into a permanent letterbox.
+/// swallowed request into a permanent letterbox, so the bound is time *and* count.
 #[test]
 fn a_size_is_asked_for_a_few_times_and_then_left_alone() {
-    use crate::jam_window::ask_due;
+    use crate::jam_window::{Due, ask_due};
 
-    let target = [1200.0, 1067.0];
+    let target = [810.0, 1106.0];
     // The first ask is immediate.
-    let first = ask_due(None, target, 10.0).expect("the first ask is due");
-    // A frame later is too soon: the window has not had time to obey.
-    assert_eq!(ask_due(Some(first), target, 10.001), None, "not twice in a frame");
-    assert_eq!(ask_due(Some(first), target, 10.1), None, "not twice in a fifth of a second");
+    let Due::Ask(first) = ask_due(None, target, 10.0) else { panic!("the first ask is due") };
+    // A frame later is too soon — but still worth waiting for, so the caller wakes up again.
+    assert_eq!(ask_due(Some(first), target, 10.001), Due::Soon, "not twice in a frame");
+    assert_eq!(ask_due(Some(first), target, 10.1), Due::Soon, "not twice in a fifth of a second");
     // A fifth of a second later, once more.
-    let second = ask_due(Some(first), target, 10.21).expect("a retry is due");
-    let third = ask_due(Some(second), target, 10.42).expect("and a third");
+    let Due::Ask(second) = ask_due(Some(first), target, 10.21) else { panic!("a retry is due") };
+    let Due::Ask(third) = ask_due(Some(second), target, 10.42) else { panic!("and a third") };
     // Three times is the end of it: a window system that has not obeyed by now is not going to be
-    // argued with, which is why this is bounded by count and by time rather than by occurrence.
-    assert_eq!(ask_due(Some(third), target, 60.0), None, "three asks, then the window keeps its shape");
-    // A *new* size — the user dragged again — is asked for at once, however recently the last one was.
-    let next = ask_due(Some(third), [900.0, 800.0], 10.43).expect("a new size is a new question");
+    // argued with, and the app must not keep waking itself to try.
+    assert_eq!(ask_due(Some(third), target, 60.0), Due::Never, "three asks, then the window keeps its shape");
+    // A *new* size — the user dragged again — is asked for at once, however recently the last was.
+    let Due::Ask(next) = ask_due(Some(third), [900.0, 800.0], 10.43) else { panic!("a new size is a new question") };
     assert_ne!(next, third, "and it starts its own budget");
 }
