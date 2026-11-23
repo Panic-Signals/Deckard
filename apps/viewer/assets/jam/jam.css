@@ -35,7 +35,7 @@ body {
   align-items: center;
   justify-content: center;
   text-align: center;
-  /* Small caps silkscreen on a 14-unit cap. */
+  /* Small caps silkscreen on a 31-unit cap. */
   font: 600 calc(6 * var(--u)) / 1.1 system-ui, sans-serif;
   text-transform: uppercase;
   letter-spacing: .02em;
@@ -118,7 +118,7 @@ body {
 /* The touch surface: a black well with a hairline border and faint rules. */
 .kind-strip {
   background:
-    repeating-linear-gradient(to bottom, transparent 0, transparent calc(5 * var(--u)), #2a2a2a calc(5 * var(--u)), #2a2a2a calc(6 * var(--u))),
+    repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--rule-pitch) * var(--u)), #2a2a2a calc(var(--rule-pitch) * var(--u)), #2a2a2a calc((var(--rule-pitch) + var(--rule-height)) * var(--u))),
     #111;
   border: 1px solid #2a2a2a;
   border-radius: calc(3 * var(--u));

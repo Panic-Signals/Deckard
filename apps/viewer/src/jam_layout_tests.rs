@@ -499,3 +499,28 @@ fn a_press_lands_on_its_control_at_any_scale() {
         }
     }
 }
+
+/// The served page's dressing is the painter's dressing: meter bars and strip rows read the
+/// same sizes on the panel and in the browser because both read this table, never a copy.
+#[test]
+fn the_table_serves_the_dressing_the_painters_share() {
+    let dressing = &jam_layout::as_json()["dressing"];
+    for (key, want) in [
+        ("segW", jam_layout::SEGMENT_W),
+        ("segGap", jam_layout::SEGMENT_GAP),
+        ("meterH", jam_layout::METER_HEIGHT),
+        ("meterGap", jam_layout::METER_GAP),
+        ("meterFoot", jam_layout::METER_FOOT),
+        ("stripBarGap", jam_layout::STRIP_BAR_GAP),
+        ("rulePitch", jam_layout::STRIP_RULE_PITCH),
+        ("ruleHeight", jam_layout::STRIP_RULE_HEIGHT),
+    ] {
+        assert_eq!(dressing[key].as_f64().unwrap(), want as f64, "the page and the painter share {key}");
+    }
+    assert_eq!(dressing["meterSegments"].as_u64().unwrap(), deckard_jam::map::METER_HEIGHT as u64, "meters count what the hardware lights");
+    assert_eq!(
+        dressing["stripSegments"].as_u64().unwrap(),
+        deckard_jam::deckard::leds::SEGMENTS as u64,
+        "strips count what the wire carries"
+    );
+}

@@ -135,6 +135,26 @@ fn the_page_itself_and_its_assets_are_served() {
     drop(server);
 }
 
+/// The served script owns no geometry: every dressing number it draws with arrives in
+/// `layout.json`, so the page and the panel cannot drift apart again the way the 2.2-wide
+/// bars once drifted from the 3.35-wide ones at the same table scale.
+#[test]
+fn the_served_script_owns_no_geometry() {
+    let script = include_str!("../assets/jam/jam.js");
+    for owned in [
+        "const SEG_W",
+        "const METER_HEIGHT",
+        "const METER_GAP",
+        "const METER_FOOT",
+        "const STRIP_BAR_GAP",
+        "const METER_SEGMENTS",
+        "const STRIP_SEGMENTS",
+    ] {
+        assert!(!script.contains(owned), "the page reads {owned} from the table, not its own copy");
+    }
+    assert!(script.contains("layout.dressing"), "the page reads the table's dressing block");
+}
+
 #[test]
 fn a_page_press_is_the_press_the_hardware_sends() {
     let (mut server, port) = Server::start(None).expect("the server binds");

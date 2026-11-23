@@ -85,6 +85,18 @@ pub const HEIGHT: f32 = 613.4 * DENSITY;
 const DESIGN_WIDTH: f32 = 690.0;
 /// Surface units per transcribed unit: the Jam renders at the MK3 table's density.
 pub const DENSITY: f32 = WIDTH / DESIGN_WIDTH;
+/// The dressing sizes the painters share, in surface units: meter bars and strip rows are built
+/// from the table's own rectangles plus these sizes, on the on-screen panel and on the served
+/// page alike. The numbers are the design's, transcribed once at [`DESIGN_WIDTH`] and scaled by
+/// [`DENSITY`] — the page reads them from `layout.json`, never from a copy of its own.
+pub const SEGMENT_W: f32 = 3.35 * DENSITY;
+pub const SEGMENT_GAP: f32 = 3.09 * DENSITY;
+pub const METER_HEIGHT: f32 = 111.2 * DENSITY;
+pub const METER_GAP: f32 = 28.9 * DENSITY;
+pub const METER_FOOT: f32 = 10.7 * DENSITY;
+pub const STRIP_BAR_GAP: f32 = 3.0 * DENSITY;
+pub const STRIP_RULE_PITCH: f32 = 7.4 * DENSITY;
+pub const STRIP_RULE_HEIGHT: f32 = 1.2 * DENSITY;
 
 /// A rect from percentages of the stage, so the table keeps the design's
 /// measured numbers literally and paints nothing.
@@ -445,13 +457,25 @@ pub fn pressed(press: Input) -> Option<&'static Control> {
     TABLE.iter().find(|c| input(c) == Some(press))
 }
 
-/// The same table for the browser page: `{width, height, controls:
-/// [{id, kind, cap, label, rect: {x, y, w, h}}]}`. Built from [`controls`],
-/// never a second list.
+/// The same table for the browser page: `{width, height, dressing, controls:
+/// [{id, kind, cap, label, rect: {x, y, w, h}}]}`. Built from [`controls`] and the shared
+/// dressing sizes, never a second list — the page owns no geometry of its own.
 pub fn as_json() -> serde_json::Value {
     serde_json::json!({
         "width": WIDTH,
         "height": HEIGHT,
+        "dressing": {
+            "segW": SEGMENT_W,
+            "segGap": SEGMENT_GAP,
+            "meterH": METER_HEIGHT,
+            "meterGap": METER_GAP,
+            "meterFoot": METER_FOOT,
+            "stripBarGap": STRIP_BAR_GAP,
+            "rulePitch": STRIP_RULE_PITCH,
+            "ruleHeight": STRIP_RULE_HEIGHT,
+            "meterSegments": deckard_jam::map::METER_HEIGHT,
+            "stripSegments": deckard_jam::deckard::leds::SEGMENTS,
+        },
         "controls": controls()
             .iter()
             .map(|c| serde_json::json!({

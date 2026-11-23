@@ -2,24 +2,14 @@
 
 // The page carries no geometry: every rectangle, id and kind comes from
 // /layout.json, and every colour comes from a light message already resolved
-// server-side (see jam_server.rs). The only numbers this file owns are the wire
-// protocol's and the panel's own dressing measurements.
-//
-// Wire, app -> page: [u32 LE seq][u8 kind][JSON lights]. The Jam has one frame
-// kind (lights); a cap is [r, g, b, drive] and a strip is eleven of those or
-// null. Wire, page -> app: JSON down/move/up/wheel in table coordinates.
+// server-side (see jam_server.rs). The dressing sizes come from the table's
+// own `dressing` block too — the same numbers the on-screen painter uses —
+// so the only numbers this file owns are the wire protocol's.
 const KIND_LIGHTS = 2;
 
-// The panel's dressing, in table units — the same measurements the on-screen
-// painter uses, and no control rects: the meter bars and the strip rows are
-// built from the table's own rectangles below.
-const METER_SEGMENTS = 11;
-const STRIP_SEGMENTS = 11;
-const SEG_W = 2.2;
-const METER_HEIGHT = 73;
-const METER_GAP = 19;
-const METER_FOOT = 9;
-const STRIP_BAR_GAP = 2;
+// The panel's dressing, in table units: meter bars and strip rows are built from the
+// table's own rectangles plus its `dressing` sizes — identical to the on-screen
+// painter's, because they are the same numbers, read from the same table.
 // Caps whose face is a cut-out, and the four-way pad's recessed ones. A finish is
 // not a rectangle and never becomes one.
 const INVERTED = new Set([
@@ -67,6 +57,7 @@ function fitSurface() {
   }
   for (const bar of bars) {
     place(bar.el, bar.rect, scale);
+    bar.el.style.gap = layout.dressing.segGap * scale + "px";
   }
 }
 
@@ -90,19 +81,20 @@ function barAt(rect, count, light) {
   bars.push({ el: el, rect: rect, segments: segments, light: light });
 }
 
-// The dressing the table does not name, derived from its own rectangles: the two
-// level meters over the Mst/Grp pair, and each strip's row of segments to its
-// right. The Jam reports no level for the meters (no LED name carries one), so
-// they stay dark; a strip's row is lit from its own light message.
+// The dressing the table's own rectangles place: the two level meters over the Mst/Grp
+// pair, and each strip's row of segments to its right — sized by the table's `dressing`
+// block, the same numbers the on-screen painter uses. The Jam reports no level for the
+// meters (no LED name carries one), so they stay dark; a strip's row is lit from its own message.
 function buildDressing() {
+  const D = layout.dressing;
   const mst = controlById("BUTTON_MST");
   const grp = controlById("BUTTON_GRP");
   if (mst && grp) {
     const centre = (mst.rect.x + grp.rect.x + grp.rect.w) / 2;
-    const half = (SEG_W * 2 + METER_GAP) / 2;
-    const top = mst.rect.y - METER_FOOT - METER_HEIGHT;
-    for (const x of [centre - half, centre - half + SEG_W + METER_GAP]) {
-      barAt({ x: x, y: top, w: SEG_W, h: METER_HEIGHT }, METER_SEGMENTS, null);
+    const half = (D.segW * 2 + D.meterGap) / 2;
+    const top = mst.rect.y - D.meterFoot - D.meterH;
+    for (const x of [centre - half, centre - half + D.segW + D.meterGap]) {
+      barAt({ x: x, y: top, w: D.segW, h: D.meterH }, D.meterSegments, null);
     }
   }
   for (const c of layout.controls) {
@@ -110,8 +102,8 @@ function buildDressing() {
       continue;
     }
     barAt(
-      { x: c.rect.x + c.rect.w + STRIP_BAR_GAP, y: c.rect.y, w: SEG_W, h: c.rect.h },
-      STRIP_SEGMENTS,
+      { x: c.rect.x + c.rect.w + D.stripBarGap, y: c.rect.y, w: D.segW, h: c.rect.h },
+      D.stripSegments,
       c.id,
     );
   }
@@ -122,6 +114,8 @@ function buildSurface(table) {
   // One table unit, as a fraction of the surface's own width: the sheet's
   // borders, radii and type scale with the panel and never hard-code its size.
   surface.style.setProperty("--u", "calc(100cqw / " + table.width + ")");
+  surface.style.setProperty("--rule-pitch", table.dressing.rulePitch);
+  surface.style.setProperty("--rule-height", table.dressing.ruleHeight);
   for (const c of table.controls) {
     const el = document.createElement("div");
     el.className = "control kind-" + c.kind + " cap-" + c.cap;

@@ -23,7 +23,9 @@
 //! and its type is the closest proportional face: both deliberate approximations, said so here
 //! and nowhere else. No asset image is used.
 
-use crate::jam_layout::{self, Cap, Kind};
+use crate::jam_layout::{
+    self, Cap, Kind, METER_FOOT, METER_GAP, METER_HEIGHT, SEGMENT_GAP, SEGMENT_W, STRIP_BAR_GAP, STRIP_RULE_HEIGHT, STRIP_RULE_PITCH,
+};
 use crate::jam_lights::Light;
 use crate::onscreen_jam::{Host, surface_size};
 use deckard_jam::deckard::leds::{self, Leds};
@@ -61,10 +63,8 @@ const INK_LIT: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 /// The touch surface: a black well with a hairline border and faint rules across it.
 const STRIP_WELL: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x11);
 const STRIP_RULE: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x2a, 0x2a);
-/// How far apart the rules across a strip are, and how tall one is, in surface units: the design's
-/// numbers at [`DENSITY`](crate::jam_layout::DENSITY).
-const STRIP_RULE_PITCH: f32 = 7.4 * crate::jam_layout::DENSITY;
-const STRIP_RULE_HEIGHT: f32 = 1.2 * crate::jam_layout::DENSITY;
+/// Strip rules, meter bars and strip rows are sized by the table's shared dressing sizes —
+/// [`jam_layout::SEGMENT_W`] et al, one home for both painters, on the panel and the page.
 
 /// The four-way pad: one body shade, and the wedge and neck that run into it in a second — the
 /// drawing darkens the two keys the light comes from behind, so up and left are the near shade and
@@ -79,18 +79,6 @@ const DPAD_BAR_OFF: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
 
 /// A meter or segment that is off; a lit one takes the colour the frame asked for.
 const SEGMENT_OFF: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
-
-/// The segment geometry, in surface units: the design's numbers (one segment 3.35 wide with 3.09
-/// between neighbours, the meters 111.2 tall and 28.9 apart, each strip's row 11 segments) at
-/// [`DENSITY`](crate::jam_layout::DENSITY) — the stage changed scale, the measurements did not.
-const SEGMENT_W: f32 = 3.35 * crate::jam_layout::DENSITY;
-const SEGMENT_GAP: f32 = 3.09 * crate::jam_layout::DENSITY;
-const METER_HEIGHT: f32 = 111.2 * crate::jam_layout::DENSITY;
-const METER_GAP: f32 = 28.9 * crate::jam_layout::DENSITY;
-/// The gap the right column leaves between the meters and the Mst/Grp pair under them.
-const METER_FOOT: f32 = 10.7 * crate::jam_layout::DENSITY;
-/// The gap between a strip's well and the segment row inside its own column.
-const STRIP_BAR_GAP: f32 = 3.0 * crate::jam_layout::DENSITY;
 
 /// A cap's corner, in surface units, and its drop shadow's offset.
 const CAP_RADIUS: f32 = 1.23 * crate::jam_layout::DENSITY;
