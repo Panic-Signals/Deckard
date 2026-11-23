@@ -205,6 +205,30 @@ pub(crate) fn table_point(rect: egui::Rect, scale: f32, p: egui::Pos2) -> egui::
     egui::pos2((p.x - rect.min.x) / scale, (p.y - rect.min.y) / scale)
 }
 
+/// The corner grip's mark: three stepped ribs at 45 degrees, in the moulding's own light ink.
+///
+/// It is the only place a drag resizes the panel, so it has to be seen without becoming a control:
+/// the same ink as the housing's hairline, one step brighter, and brighter again while the pointer is
+/// in the patch — which is also when the cursor becomes the resize arrow.
+pub(crate) fn paint_grip(painter: &egui::Painter, surface: egui::Rect, scale: f32, hovered: bool) {
+    let ink = match hovered {
+        true => egui::Color32::from_rgb(0xb6, 0xb0, 0xa6),
+        false => egui::Color32::from_rgb(0x86, 0x81, 0x77),
+    };
+    let box_ = crate::jam_window::grip_glyph(surface);
+    let stroke = egui::Stroke::new(1.4 * scale, ink);
+    // Three parallel 45-degree ribs marching up out of the corner. They are spaced *along the diagonal
+    // they are perpendicular to* — a plain offset along the stroke direction stacks them on one line,
+    // which reads as a single blurred smear at this size.
+    let half = box_.width() * 0.14;
+    for at in [0.0f32, 1.0, 2.0] {
+        let inset = egui::vec2(1.0 + at * box_.width() * 0.23, 1.0 + at * box_.width() * 0.23);
+        let centre = box_.right_bottom() - inset;
+        let along = egui::vec2(half, -half);
+        painter.line_segment([centre - along, centre + along], stroke);
+    }
+}
+
 /// Where the surface sits in the space on offer: the same shape, the same scale on both axes, and
 /// centred — so a window that is wider or taller than the panel gets equal bezel rather than a dead
 /// strip on one side. The painter and the hit test both use this rectangle; nothing re-derives it.
@@ -508,9 +532,14 @@ impl Host {
         // manager is told nothing and asked nothing, so the shape cannot be broken and no drag races
         // a correction. Docked, there is no window of its own to resize — the dock column decides.
         if self.own_window {
-            // The size is asked for by the grip itself; this frame only has to keep painting at the
-            // size the window has now.
-            let _ = crate::jam_window::grip_resize(ui, rect, surface.x / surface.y);
+            // The corner patch is the one place a drag resizes the window. A control under it keeps its
+            // own press, so the sliver the patch overlaps stays the control's.
+            let under = ui
+                .input(|i| i.pointer.latest_pos())
+                .filter(|p| rect.contains(*p))
+                .and_then(|p| crate::jam_layout::at(table_point(rect, scale, p)))
+                .is_some();
+            let _ = crate::jam_window::grip_resize(ui, rect, surface.x / surface.y, under);
         }
         crate::jam_window::trace_geometry("jam", ui.ctx(), offered, rect, scale);
         let trace = true;
@@ -695,5 +724,12 @@ impl Host {
         // Over the noses, not under them: the seams are what parts the four keys, and a key that
         // reached their corners would close them.
         paint_dpad_seams(&painter, pad_seams, pad_unit);
+        // Last, so nothing paints over it: the corner mark sits on the finished housing.
+        paint_grip(
+            &ui.painter_at(rect),
+            rect,
+            scale,
+            ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| crate::jam_window::grip_patch(rect).contains(p)),
+        );
     }
 }

@@ -441,8 +441,13 @@ impl Host {
         // ...and it is not the window manager's to shape: the panel sizes its own window from a drag in
         // its edge band, and only ever names the panel's shape. No snap, no correction, no race — and
         // the same code on every platform, because no platform is asked to enforce anything.
+        // Opens whole and small enough for a laptop: the MK3's natural 1518 x 1382 is taller than any
+        // laptop panel, and a window that opens with its bottom row off the screen is a window the user
+        // resizes before they can use it.
         let fresh = ctx.input_for(id, |i| i.viewport().inner_rect.is_none());
-        if let Some(size) = fresh.then_some([surface.x, surface.y]) {
+        if fresh {
+            let monitor = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().monitor_size);
+            let size = crate::jam_window::default_window_size(surface, monitor);
             builder = builder.with_inner_size(size);
         }
         if let Some([x, y]) = at {
@@ -452,12 +457,20 @@ impl Host {
             // A poisoned lock recovers onto the data it holds: the window must keep painting and
             // reporting instead of going dark silently.
             let mut host = shared.lock().unwrap_or_else(|e| e.into_inner());
-            host.own_window = true;
-            host.ui(ui);
+            host.window_ui(ui);
             let close_requested = ui.ctx().input_for(id, |i| i.viewport().close_requested());
             host.outcome = Some(ViewportOutcome { close_requested, moved_to });
         });
         host.lock().unwrap_or_else(|e| e.into_inner()).outcome.take()
+    }
+
+    /// Draw one frame in the panel's own window: the one presentation where it sizes its own window,
+    /// from a drag in its corner patch. Docked it does not, and the flag does not outlive the frame —
+    /// a panel that was in a window and is later docked must not try to resize the app's.
+    pub fn window_ui(&mut self, ui: &mut egui::Ui) {
+        self.own_window = true;
+        self.ui(ui);
+        self.own_window = false;
     }
 
     /// Retain this frame's lights: the panel draws them until the next frame replaces them.

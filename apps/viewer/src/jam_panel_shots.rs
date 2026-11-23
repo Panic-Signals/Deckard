@@ -224,3 +224,41 @@ fn the_meter_s_peak_pips_are_red_in_the_picture() {
         }
     }
 }
+
+/// The corner grip in context: three ribs in the moulding, brightened while hovered.
+#[test]
+#[ignore = "renders: a picture is the evidence, run with --ignored"]
+fn the_corner_grip_is_visible_in_the_moulding() {
+    use deckard_jam::deckard::leds::Leds;
+
+    let mut host = Host::default();
+    host.open = true;
+    host.own_window = true;
+    host.show(&Leds::default());
+    let surface = crate::onscreen_jam::surface_size();
+    let mut h = Harness::builder().with_size(surface).with_step_dt(1.0 / 60.0).build_ui_state(|ui, host: &mut Host| host.ui(ui), host);
+    h.run_steps(6);
+    let img = h.render().expect("render");
+    let (rect, scale) = h.state().drawn.expect("the panel drew");
+    let glyph = crate::jam_window::grip_glyph(rect);
+    let at = |t: egui::Pos2| {
+        let p = rect.min + egui::vec2(t.x * scale, t.y * scale);
+        img.get_pixel(p.x as u32, p.y as u32).0
+    };
+    // The glyph's ink against the moulding it sits in: the ribs must be lighter, or there is nothing
+    // to see.
+    let mut lightest = 0u8;
+    for x in 0..(glyph.width() * scale) as u32 {
+        for y in 0..(glyph.height() * scale) as u32 {
+            let p = rect.min + (glyph.min.to_vec2() * scale) + egui::vec2(x as f32, y as f32);
+            let [r, _, _, _] = img.get_pixel(p.x as u32, p.y as u32).0;
+            lightest = lightest.max(r);
+        }
+    }
+    // The moulding below the glyph, between it and the window's edge.
+    let moulding = at(egui::pos2(glyph.min.x + 2.0, glyph.max.y + 4.0))[0];
+    assert!(lightest > moulding + 40, "the ribs read against the moulding: {lightest} vs {moulding}");
+    // And nothing is drawn outside the patch: the rest of the moulding stays flat.
+    let far = at(egui::pos2(glyph.min.x - 40.0, glyph.min.y));
+    assert!(far[0] <= moulding + 12, "the corner mark is only in the corner: {far:?}");
+}

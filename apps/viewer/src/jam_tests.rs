@@ -735,37 +735,43 @@ fn a_panel_s_picture_keeps_its_shape_and_is_centred() {
     assert!((rect.center().y - tall.center().y).abs() <= 0.5, "and the leftover is split above and below");
 }
 
-/// A panel's window is sized by the panel, at the panel's ratio, from a drag in its edge band.
+/// A panel's window is sized by the panel, at the panel's ratio, from a drag in one corner.
 ///
 /// The window manager is not asked to hold the shape — it cannot be trusted to anywhere, and on
 /// Wayland a client cannot constrain its own window at all — so every size the app names is already
 /// the panel's shape, and a gap cannot arise from a size that never leaves it.
 #[test]
-fn a_drag_in_the_moulding_resizes_the_panel_at_its_shape() {
-    use crate::jam_window::{GRIP, dragged_size, in_grip};
+fn a_drag_in_the_corner_resizes_the_panel_at_its_shape() {
+    use crate::jam_window::{GRIP, dragged_size, grip_glyph, grip_patch};
     use crate::onscreen_jam::surface_size;
     use eframe::egui;
 
-    let surface = crate::onscreen_jam::surface_size();
-    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), surface);
-    // The band is the moulding: inside the surface, outside its shrink, and it is only moulding —
-    // every control is at least ten points in, so a press in the band is never a control's press.
-    for (name, at) in [
-        ("the left edge", egui::pos2(2.0, surface.y / 2.0)),
-        ("the right edge", egui::pos2(surface.x - 2.0, surface.y / 2.0)),
-        ("the top edge", egui::pos2(surface.x / 2.0, 2.0)),
-        ("the bottom edge", egui::pos2(surface.x / 2.0, surface.y - 2.0)),
-        ("a corner", egui::pos2(1.0, 1.0)),
+    let surface_size = surface_size();
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), surface_size);
+    let patch = grip_patch(rect);
+    // The patch is the bottom-right corner and nothing else: the other three corners are not targets.
+    assert!(patch.right_bottom().x <= rect.right() && patch.right_bottom().y <= rect.bottom());
+    assert!((patch.width() - GRIP).abs() < 0.01, "the patch is {GRIP} across");
+    assert!(patch.contains(egui::pos2(rect.right() - 20.0, rect.bottom() - 20.0)), "inside the corner");
+    for other in [
+        egui::pos2(rect.left() + 2.0, rect.top() + 2.0),
+        egui::pos2(rect.right() - 2.0, rect.top() + 2.0),
+        egui::pos2(rect.left() + 2.0, rect.bottom() - 2.0),
+        egui::pos2(rect.center().x, rect.bottom() - 2.0),
+        egui::pos2(rect.right() - 2.0, rect.center().y),
+        rect.center(),
     ] {
-        assert!(in_grip(rect, at), "{name} is the band");
-        assert!(crate::jam_layout::at(at).is_none(), "{name} holds no control");
+        assert!(!patch.contains(other), "{other:?} is not a resize target");
     }
-    assert!(!in_grip(rect, rect.center()), "the middle is the picture, not the band");
-    assert!(!in_grip(rect, egui::pos2(surface.x * 0.5, GRIP + 1.0)), "and the band is only {} points", GRIP);
-    assert!(!in_grip(rect, egui::pos2(-1.0, 1.0)), "outside the surface is nobody's band");
+    // The glyph is inset far enough to survive a rounded window corner: its nearest point to the
+    // surface's own corner is well inside the curve macOS draws.
+    let glyph = grip_glyph(rect);
+    let clearance = glyph.right_bottom().distance(rect.right_bottom());
+    assert!(clearance > 12.0, "the glyph clears the rounded corner: {clearance} points");
+    assert!(glyph.width() < patch.width(), "the glyph is inside its patch");
 
-    // A drag on the band names sizes that are already the panel's shape, so it can never leave a gap.
-    let ratio = surface.x / surface.y;
+    // A drag names sizes that are already the panel's shape, so it can never leave a gap.
+    let ratio = surface_size.x / surface_size.y;
     let start = [690.0, 613.0];
     for delta in [egui::vec2(60.0, 0.0), egui::vec2(-60.0, 0.0), egui::vec2(0.0, 40.0), egui::vec2(30.0, 30.0), egui::vec2(-200.0, 0.0)] {
         let asked = dragged_size(start, delta, ratio, 1920.0);
@@ -779,7 +785,29 @@ fn a_drag_in_the_moulding_resizes_the_panel_at_its_shape() {
         assert!((asked[0] - (start[0] + travel).max(crate::jam_window::MIN_WIDTH)).abs() <= 1.0, "{delta:?} -> {asked:?}");
     }
     assert_eq!(dragged_size(start, egui::vec2(0.0, 0.0), ratio, 1920.0), [690.0, 613.0], "no drag, no resize");
-    // Clamped to the monitor, not to the sky.
     let huge = dragged_size(start, egui::vec2(5000.0, 0.0), ratio, 1920.0);
     assert_eq!(huge[0], 1920.0, "no wider than the monitor: {huge:?}");
+}
+
+/// A panel opens in its own window at a size that fits the screen it opens on. The Jam's 690 x 613 is
+/// a laptop's friend already; the MK3's 1518 x 1382 is taller than any laptop panel, and a window that
+/// opens with its bottom row off the screen is one the user resizes before they can use it.
+#[test]
+fn a_panel_opens_at_a_size_that_fits_a_laptop() {
+    use crate::jam_window::default_window_size;
+
+    // A 13-inch laptop's usable screen, in points: 1470 x 956.
+    let laptop = Some(egui::vec2(1470.0, 956.0));
+    let jam = crate::onscreen_jam::surface_size();
+    let opened = default_window_size(jam, laptop);
+    assert_eq!(opened, [jam.x, jam.y], "the Jam opens at its own size, which fits");
+    let mk3 = crate::onscreen_mk3::surface_size(false);
+    let opened = default_window_size(mk3, laptop);
+    assert!(opened[1] <= 956.0 * 0.7, "the MK3 opens with room to spare: {opened:?}");
+    assert!((opened[0] / opened[1] - mk3.x / mk3.y).abs() < 0.01, "and at its own shape: {opened:?}");
+    // A small screen shrinks it further; a bigger one never enlarges past natural size.
+    let small = default_window_size(mk3, Some(egui::vec2(1280.0, 800.0)));
+    assert!(small[1] < opened[1], "a smaller screen opens a smaller panel: {small:?}");
+    assert_eq!(default_window_size(jam, Some(egui::vec2(3000.0, 2000.0))), [jam.x, jam.y], "never larger than natural");
+    assert_eq!(default_window_size(jam, None), [jam.x, jam.y], "with no monitor report, the natural size");
 }

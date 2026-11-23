@@ -219,13 +219,15 @@ pub(crate) fn place_window(ctx: &egui::Context, id: egui::ViewportId, saved: Opt
 ///
 /// The step is remembered for the length of the drag, so a nudge that wanders is measured from where
 /// the drag began rather than accumulating rounding. The size asked for is always the panel's shape.
-pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, ratio: f32) -> Option<[f32; 2]> {
+pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, ratio: f32, over_control: bool) -> Option<[f32; 2]> {
     // Keyed by viewport: both panels can hold their own window at once, and a grip drag in one must not
     // be read by the other as one of its own (egui's temp data is shared across viewports).
     let key = egui::Id::new((ui.ctx().viewport_id(), "panel window grip"));
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let down = ui.input(|i| i.pointer.primary_down());
-    let inside = pointer.is_some_and(|p| in_grip(surface, p));
+    // The patch overlaps the outermost sliver of the control beside it on the Jam, so a press that
+    // lands on a control stays that control's press: the moulding is where nothing else claims.
+    let inside = !over_control && pointer.is_some_and(|p| grip_patch(surface).contains(p));
     if inside {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
     }
@@ -234,7 +236,7 @@ pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, ratio: f32) -> Opt
     let size = ui.input(|i| i.viewport().inner_rect.map(|r| r.size())).unwrap_or(surface.size());
     let start = ui.data(|d| d.get_temp::<(egui::Pos2, [f32; 2])>(key));
     match (down, start) {
-        // A press that begins in the band is a resize, not a control's click.
+        // A press that begins in the corner is a resize, not a click on the housing.
         (true, None) if inside => {
             ui.data_mut(|d| d.insert_temp(key, (pointer.unwrap_or_default(), [size.x, size.y])));
             None
@@ -255,19 +257,35 @@ pub(crate) fn grip_resize(ui: &egui::Ui, surface: egui::Rect, ratio: f32) -> Opt
     }
 }
 
-/// The band, just inside the surface's own edge, where a drag resizes the panel.
+/// The corner patch that resizes a panel's window: 30 points square, anchored in the surface's
+/// bottom-right moulding.
 ///
-/// Six points, because that is the moulding: every control in both tables sits at least ten points
-/// from the edge, so the band is the housing and nothing else — a grip that ate a control's click
-/// would be a worse bug than the one it fixes.
-pub(crate) const GRIP: f32 = 6.0;
+/// The bottom-right only. A band all the way round works, in the sense that it does something
+/// everywhere, and that is exactly the problem: the hand cannot tell which part of a moulding drags
+/// the window, the corner is the only place the gesture is obvious, and a band around the edge is a
+/// permanent invitation to press the outermost ring of housing instead of the control beside it.
+pub(crate) const GRIP: f32 = 30.0;
+
+/// How far the patch is held in from the surface's own corner, so the glyph inside it clears the
+/// window's rounded corner. Current macOS rounds a window corner hard enough to eat the last dozen
+/// points or so, and a mark drawn there is a mark nobody can see.
+pub(crate) const GRIP_INSET: f32 = 8.0;
 
 /// The narrowest a panel's window may be dragged: below this the picture is a legend, not a control.
 pub(crate) const MIN_WIDTH: f32 = 240.0;
 
-/// Whether `p` is in the edge band of `surface` — the part of the picture that is moulding.
-pub(crate) fn in_grip(surface: egui::Rect, p: egui::Pos2) -> bool {
-    surface.contains(p) && !surface.shrink(GRIP).contains(p)
+/// The corner patch, in window points.
+pub(crate) fn grip_patch(surface: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        surface.max - egui::vec2(GRIP + GRIP_INSET, GRIP + GRIP_INSET),
+        surface.max - egui::vec2(GRIP_INSET, GRIP_INSET),
+    )
+}
+
+/// The glyph's box inside the patch: 18 points square, centred, and inset far enough that the window's
+/// rounded corner cuts none of it away.
+pub(crate) fn grip_glyph(surface: egui::Rect) -> egui::Rect {
+    egui::Rect::from_center_size(grip_patch(surface).center(), egui::vec2(18.0, 18.0))
 }
 
 /// The size a panel's window becomes after a grip drag of `delta`, at the panel's ratio.
@@ -291,7 +309,25 @@ pub(crate) fn dragged_size(start: [f32; 2], delta: egui::Vec2, ratio: f32, wides
     [width.round(), (width / ratio).round()]
 }
 
-/// Where panel geometry is logged: the panel's answer to "why did that click miss?".
+/// The size a panel's window opens at when it is put in a window of its own: the surface at its own
+/// size, shrunk to sit comfortably on the monitor it opens on.
+///
+/// The Jam's 690 x 613 is a laptop's friend already; the MK3's 1518 x 1382 is taller than any laptop
+/// panel, and opening at its natural size would put its bottom row off the screen. Two thirds of the
+/// monitor's height and seven eighths of its width is the room a window wants, and the smaller of the
+/// two binds — so the picture opens whole, on any screen, and can be dragged larger from there.
+pub(crate) fn default_window_size(surface: egui::Vec2, monitor: Option<egui::Vec2>) -> [f32; 2] {
+    let fit = match monitor {
+        Some(monitor) if monitor.x > 0.0 && monitor.y > 0.0 => (monitor.x * 0.875 / surface.x).min(monitor.y * 0.66 / surface.y).min(1.0),
+        // No monitor report yet: the surface's own size, which is what every panel opens at first.
+        _ => 1.0,
+    };
+    // Unrounded: at natural size the window is exactly the surface, and a whole-point rounding would
+    // leave a fraction of a point of bezel on two sides of every panel.
+    [surface.x * fit, surface.y * fit]
+}
+
+/// Where panel geometry is logged/// Where panel geometry is logged: the panel's answer to "why did that click miss?".
 ///
 /// A window's own numbers are not visible from inside a test — the platform decides the inner rect,
 /// the passes, and when a repaint happens — so the panel writes what it saw to a file: the space it

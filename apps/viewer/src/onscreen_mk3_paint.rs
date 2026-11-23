@@ -461,9 +461,14 @@ impl Host {
         // manager is told nothing and asked nothing, so the shape cannot be broken and no drag races
         // a correction. Docked, there is no window of its own to resize — the dock column decides.
         if self.own_window {
-            // The size is asked for by the grip itself; this frame only has to keep painting at the
-            // size the window has now.
-            let _ = crate::jam_window::grip_resize(ui, rect, surface.x / surface.y);
+            // The corner patch is the one place a drag resizes the window; a control under it keeps its
+            // own press.
+            let under = ui
+                .input(|i| i.pointer.latest_pos())
+                .filter(|p| rect.contains(*p))
+                .and_then(|p| crate::mk3_layout::at(crate::onscreen_mk3::to_landscape(table_point(rect, scale, p), portrait)))
+                .is_some();
+            let _ = crate::jam_window::grip_resize(ui, rect, surface.x / surface.y, under);
         }
         crate::jam_window::trace_geometry("mk3", ui.ctx(), offered, rect, scale);
         let trace = true;
@@ -719,6 +724,13 @@ impl Host {
             let dot = place(dot);
             led_dot(&painter, dot.center(), dot.height().max(1.5 * scale) * 0.5, mk3_lights::color(leds, id, now), scale);
         }
+        // Last, so nothing paints over it: the corner mark sits on the finished housing.
+        crate::onscreen_jam_paint::paint_grip(
+            &ui.painter_at(rect),
+            rect,
+            scale,
+            ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| crate::jam_window::grip_patch(rect).contains(p)),
+        );
     }
 }
 
