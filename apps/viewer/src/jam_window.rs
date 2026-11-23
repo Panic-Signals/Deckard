@@ -212,6 +212,92 @@ pub(crate) fn place_window(ctx: &egui::Context, id: egui::ViewportId, saved: Opt
     (ask, kept)
 }
 
+/// The size a panel's window should be, to be the panel's shape: the reported size nudged onto the
+/// ratio along whichever axis moves less, or `None` when it is already there.
+///
+/// A panel is a picture of a controller, so a window *wider or taller than the panel's own shape* is
+/// empty moulding the hardware does not have — gaps either side of the surface, or under it. The
+/// window may be any size, at that shape.
+///
+/// Both candidates are considered because the window system may refuse to grow: keeping the width and
+/// deriving the height can push a window past the bottom of the screen, and keeping the height and
+/// deriving the width can push it past the edge. The nearer of the two is the one asked for.
+pub(crate) fn snap_target(reported: egui::Vec2, ratio: f32) -> Option<[f32; 2]> {
+    if ratio <= 0.0 || !ratio.is_finite() || reported.x <= 0.0 || reported.y <= 0.0 {
+        return None;
+    }
+    let by_width = [reported.x, (reported.x / ratio).round()];
+    let by_height = [(reported.y * ratio).round(), reported.y];
+    let moved = |size: [f32; 2]| (size[0] - reported.x).abs() + (size[1] - reported.y).abs();
+    // A point of slack: a pixel of rounding on a 700-point window is not a resize.
+    let nearest = match moved(by_width) <= moved(by_height) {
+        true => by_width,
+        false => by_height,
+    };
+    if moved(nearest) <= 1.0 { None } else { Some(nearest) }
+}
+
+/// One size the window was asked for, and how that went: the target, how many times it has been
+/// asked, and when it was last asked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Asked {
+    target: [f32; 2],
+    attempts: u8,
+    at: f64,
+}
+
+/// How often the same size may be asked for, and how far apart: a window system swallows a
+/// programmatic resize **during a live drag**, so a single question is not enough — and asking every
+/// frame is a resize per frame, which is the loop that made these windows refuse to be resized and
+/// refuse to sit still. Three questions a fifth of a second apart converge once the drag ends, and
+/// then stop, whether the window obeyed or not.
+const RETRY: u8 = 3;
+const RETRY_GAP: f64 = 0.2;
+
+/// Whether an ask is due, and the state to remember if it is.
+///
+/// `None` means do not ask: either the same size was asked a moment ago (a frame or two later, which
+/// is not enough time for the window to have obeyed) or it has been asked [`RETRY`] times already and
+/// the window system is not going to. Bounded by *time and count*, never by "already asked once" —
+/// an absolute guard outlives the race it was meant to debounce.
+pub(crate) fn ask_due(prev: Option<Asked>, target: [f32; 2], now: f64) -> Option<Asked> {
+    let asked = Asked { target, attempts: 1, at: now };
+    let Some(prev) = prev else { return Some(asked) };
+    if prev.target != target {
+        return Some(asked);
+    }
+    if prev.attempts >= RETRY || now - prev.at < RETRY_GAP {
+        return None;
+    }
+    Some(Asked { target, attempts: prev.attempts + 1, at: now })
+}
+
+/// The size to ask a panel's window for this frame, when it is not the panel's shape.
+///
+/// Read through [`snap_target`] and paced by [`ask_due`]: one size per fifth of a second, three
+/// times at most. The size is only asked for once the window has **come to rest** — the same report
+/// two frames running — so a drag is never pulled out from under the pointer, and the correction
+/// lands just after the drag ends.
+pub(crate) fn snap_to_ratio(ctx: &egui::Context, id: egui::ViewportId, ratio: f32) -> Option<[f32; 2]> {
+    let seen_key = egui::Id::new((id, "size seen"));
+    let asked_key = egui::Id::new((id, "size asked"));
+    let reported = ctx.input_for(id, |i| i.viewport().inner_rect).map(|r| r.size());
+    let before = ctx.data(|d| d.get_temp::<egui::Vec2>(seen_key));
+    ctx.data_mut(|d| {
+        if let Some(reported) = reported {
+            d.insert_temp(seen_key, reported);
+        }
+    });
+    let reported = reported?;
+    if (reported - before?).length() > 0.5 {
+        return None;
+    }
+    let target = snap_target(reported, ratio)?;
+    let asked = ask_due(ctx.data(|d| d.get_temp::<Asked>(asked_key)), target, ctx.input(|i| i.time))?;
+    ctx.data_mut(|d| d.insert_temp(asked_key, asked));
+    Some(asked.target)
+}
+
 /// Where panel geometry is logged: the panel's answer to "why did that click miss?".
 ///
 /// A window's own numbers are not visible from inside a test — the platform decides the inner rect,

@@ -524,11 +524,11 @@ impl Host {
         let surface = surface_size(portrait);
         let (at, moved_to) = crate::jam_window::place_window(ctx, id, pos);
         let mut builder = egui::ViewportBuilder::default().with_title("DECKARD MK3");
-        // The panel's own size, on the frame the window does not exist yet — and never again: a size
-        // asked for on every frame is a resize every frame, which is the loop that made these windows
-        // impossible to resize and impossible to sit still.
+        // The panel's own size when the window does not exist yet, then the panel's *shape*: a window
+        // wider or taller than the surface is gaps either side of it. Paced as the Jam's is — after the
+        // window comes to rest, three times at most a fifth of a second apart.
         let fresh = ctx.input_for(id, |i| i.viewport().inner_rect.is_none());
-        if let Some(size) = fresh.then_some([surface.x, surface.y]) {
+        if let Some(size) = crate::jam_window::snap_to_ratio(ctx, id, surface.x / surface.y).or(fresh.then_some([surface.x, surface.y])) {
             builder = builder.with_inner_size(size);
         }
         if let Some([x, y]) = at {

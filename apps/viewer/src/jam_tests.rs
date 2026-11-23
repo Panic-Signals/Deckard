@@ -734,3 +734,60 @@ fn a_panel_s_picture_keeps_its_shape_and_is_centred() {
     assert!((rect.width() - tall.width()).abs() <= 0.5, "the width binds: {rect:?}");
     assert!((rect.center().y - tall.center().y).abs() <= 0.5, "and the leftover is split above and below");
 }
+
+/// A panel's window may be any size, but only at the panel's shape: wider or taller than the surface
+/// leaves gaps either side of it or below it, which is empty moulding the hardware does not have.
+#[test]
+fn a_panel_window_is_held_to_the_panel_s_shape() {
+    use crate::jam_window::snap_target;
+    use crate::onscreen_jam::surface_size;
+    use egui::vec2;
+
+    let surface = surface_size();
+    let ratio = surface.x / surface.y;
+    // Already the shape, to the pixel: nothing to ask for.
+    assert_eq!(snap_target(vec2(800.0, (800.0 / ratio).round()), ratio), None, "a window on the shape is left alone");
+    assert_eq!(snap_target(vec2(800.0, 800.0 / ratio + 0.4), ratio), None, "a pixel of rounding is not a resize");
+    // Dragged wide and short: the nearest correction is a taller window of the same width.
+    let fixed = snap_target(vec2(1200.0, 800.0), ratio).expect("a short window is corrected");
+    assert_eq!(fixed[0], 1200.0, "the width the user chose stands");
+    assert!((fixed[1] - 1200.0 / ratio).abs() <= 1.0, "and the height is the panel's: {fixed:?}");
+    // Dragged narrow and tall: the nearest correction is a shorter window of the same width too,
+    // because growing the width would move further before the shape was reached.
+    let fixed = snap_target(vec2(800.0, 1400.0), ratio).expect("a tall window is corrected");
+    assert!(fixed[0] / fixed[1] - ratio < 0.01, "the result is the panel's shape: {fixed:?}");
+    // And the MK3's shape is its own, in both orientations, so a portrait flip is a flip.
+    let landscape = crate::onscreen_mk3::surface_size(false);
+    let portrait = crate::onscreen_mk3::surface_size(true);
+    assert_eq!(snap_target(landscape, landscape.x / landscape.y), None, "the landscape surface is its own shape");
+    let flipped = snap_target(landscape, portrait.x / portrait.y).expect("a landscape window is not a portrait panel");
+    assert!(
+        (flipped[0] / flipped[1] - portrait.x / portrait.y).abs() < 0.01,
+        "the flip lands on the portrait surface's shape: {flipped:?}"
+    );
+}
+
+/// The window is asked for a size a bounded number of times, and never faster than a fifth of a
+/// second: a window system swallows a resize during a live drag, so one ask is not enough — and an ask
+/// per frame is the resize loop these windows had. An absolute "already asked" guard is what turned a
+/// swallowed request into a permanent letterbox.
+#[test]
+fn a_size_is_asked_for_a_few_times_and_then_left_alone() {
+    use crate::jam_window::ask_due;
+
+    let target = [1200.0, 1067.0];
+    // The first ask is immediate.
+    let first = ask_due(None, target, 10.0).expect("the first ask is due");
+    // A frame later is too soon: the window has not had time to obey.
+    assert_eq!(ask_due(Some(first), target, 10.001), None, "not twice in a frame");
+    assert_eq!(ask_due(Some(first), target, 10.1), None, "not twice in a fifth of a second");
+    // A fifth of a second later, once more.
+    let second = ask_due(Some(first), target, 10.21).expect("a retry is due");
+    let third = ask_due(Some(second), target, 10.42).expect("and a third");
+    // Three times is the end of it: a window system that has not obeyed by now is not going to be
+    // argued with, which is why this is bounded by count and by time rather than by occurrence.
+    assert_eq!(ask_due(Some(third), target, 60.0), None, "three asks, then the window keeps its shape");
+    // A *new* size — the user dragged again — is asked for at once, however recently the last one was.
+    let next = ask_due(Some(third), [900.0, 800.0], 10.43).expect("a new size is a new question");
+    assert_ne!(next, third, "and it starts its own budget");
+}
