@@ -209,6 +209,9 @@ mod surface_strip;
 mod surface_strip_tests;
 #[cfg(test)]
 mod sync_tests;
+mod tablet_view;
+#[cfg(test)]
+mod tablet_view_tests;
 mod transport_sync;
 mod update;
 mod user_chords;
@@ -1231,6 +1234,12 @@ pub struct App {
     /// The Jam's page for a browser, and where it is serving.
     jam_server: Option<jam_server::Server>,
     jam_serve: Option<(u16, Option<String>)>,
+    /// The Jam panel's tablet view: closed, or serving its page on the LAN.
+    tablet_jam: tablet_view::View<jam_server::Server>,
+    /// The MK3 panel's tablet view: closed, or serving its page on the LAN.
+    tablet_mk3: tablet_view::View<mk3_server::Server>,
+    /// View ▸ Tablet View…: the window with both views' QR and codes.
+    show_tablet: bool,
     /// `--jam`: run the Jam's script, and press `jam_hil_presses` on it, with no Jam plugged
     /// in — how the on-screen overlay and its window are looked at without hardware
     /// (`docs/superpowers/plans/2026-11-21-jam-overlay.md`, "HIL").
@@ -2481,6 +2490,7 @@ impl App {
             C::LockPanel => self.lock_panel = !self.lock_panel,
             C::MidiChange => self.midi_change = true,
             C::MidiMonitor => self.midi_monitor = !self.midi_monitor,
+            C::TabletView => self.show_tablet = !self.show_tablet,
             C::ExportAudio => self.export.open = true,
             C::ExportMidi => {
                 if let Err(e) = self.export_song_midi(None) {
@@ -12452,6 +12462,9 @@ impl App {
         let monitor = self.midi.monitor();
         if self.midi_monitor {
             midi_monitor::window(ctx, &mut self.midi_monitor, &monitor, &mut self.monitor_view);
+        }
+        if self.show_tablet {
+            crate::tablet_view::window(ctx, &mut self.show_tablet, &mut self.tablet_jam, &mut self.tablet_mk3);
         }
         monitor.set_open(self.midi_monitor && !self.monitor_view.paused);
         self.poll_export();

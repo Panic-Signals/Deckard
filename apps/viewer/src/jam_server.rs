@@ -172,6 +172,11 @@ impl Server {
     pub fn connected(&self) -> bool {
         self.clients.load(Ordering::Relaxed) > 0
     }
+    /// How many browsers are on the page right now: what the tablet view's live count reads.
+    /// The server thread stores it every poll; the app only reads.
+    pub fn connected_count(&self) -> usize {
+        self.clients.load(Ordering::Relaxed)
+    }
 
     /// What the listener bound: the tests read it to pin the bind rule, the same way the MK3's
     /// server is pinned (`switching the token off forces loopback`).

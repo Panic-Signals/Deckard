@@ -40,6 +40,7 @@ use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -99,6 +100,8 @@ pub struct Server {
     /// The view's secrets: the token and code upgrades check, burned on stop. Shared with
     /// the handshake threads, so a burn lands on every live socket.
     session: Arc<Mutex<Session>>,
+    /// How many browsers are on it right now: what the tablet view's live count reads.
+    clients: Arc<AtomicUsize>,
     /// What the listener bound: loopback without a token, all interfaces with one.
     addr: SocketAddr,
 }
@@ -145,8 +148,10 @@ impl Server {
         let serving = Arc::clone(&inbox);
         let session = Arc::new(Mutex::new(session));
         let thread_session = Arc::clone(&session);
-        std::thread::Builder::new().name("mk3-server".into()).spawn(move || run(listener, rx, serving, thread_session))?;
-        Ok((Server { tx, inbox, last_leds: None, last_screen: None, session, addr: local }, bound))
+        let clients: Arc<AtomicUsize> = Arc::default();
+        let watching = Arc::clone(&clients);
+        std::thread::Builder::new().name("mk3-server".into()).spawn(move || run(listener, rx, serving, thread_session, watching))?;
+        Ok((Server { tx, inbox, last_leds: None, last_screen: None, session, addr: local, clients }, bound))
     }
 
     /// The pairing token upgrades must carry, if pairing is on. Owned: the live session
@@ -169,6 +174,11 @@ impl Server {
         }
     }
 
+    /// How many browsers are on the page right now: what the tablet view's live count reads.
+    /// The server thread stores it every poll; the app only reads.
+    pub fn connected_count(&self) -> usize {
+        self.clients.load(Ordering::Relaxed)
+    }
     /// What the listener bound.
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
@@ -231,7 +241,13 @@ struct Client {
 /// over accepts, the outbox and every socket. Nothing here touches the app
 /// state: frames arrive through `rx`, input leaves through `inbox`. The token
 /// is the pairing secret every upgrade must carry, if pairing is on.
-fn run(listener: TcpListener, rx: Receiver<ToServer>, inbox: Arc<Mutex<Vec<Event>>>, session: Arc<Mutex<Session>>) {
+fn run(
+    listener: TcpListener,
+    rx: Receiver<ToServer>,
+    inbox: Arc<Mutex<Vec<Event>>>,
+    session: Arc<Mutex<Session>>,
+    watching: Arc<AtomicUsize>,
+) {
     let mut panels: HashMap<usize, Panel> = HashMap::new();
     let mut next_id: usize = 0;
     let mut clients: Vec<Client> = Vec::new();
@@ -269,6 +285,9 @@ fn run(listener: TcpListener, rx: Receiver<ToServer>, inbox: Arc<Mutex<Vec<Event
             }
         }
         poll_clients(&mut clients, &mut panels, &inbox);
+        // What the tablet view's live count reads: a browser on the page is a client,
+        // a listener nobody joined is not.
+        watching.store(clients.len(), Ordering::Relaxed);
         std::thread::sleep(POLL_PAUSE);
     }
 }

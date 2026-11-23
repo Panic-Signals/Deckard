@@ -72,6 +72,8 @@ pub enum Command {
     MidiChange,
     /// View ▸ MIDI Monitor.
     MidiMonitor,
+    /// View ▸ Tablet View…: the panels' playing surface, on a tablet over the LAN.
+    TabletView,
     /// File ▸ Export Audio….
     ExportAudio,
     /// File ▸ Export MIDI… (the song, or the focused scene).
@@ -266,6 +268,7 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
                 cmd("Hidden", Command::ShowJamPanel(PanelPlace::Hidden)).checked(!app.jam_panel_open()),
             ],
         },
+        cmd("Tablet View…", Command::TabletView).checked(app.show_tablet),
         Item::Submenu {
             label: "Controller Model".into(),
             items: MODELS.iter().map(|(m, name)| cmd(*name, Command::Model(m)).checked(app.model == *m).enabled(scripts)).collect(),
