@@ -456,6 +456,30 @@ fn paired_connect(port: u16, secret: &str) -> Ws {
 }
 
 #[test]
+fn the_page_honours_a_vertical_match_factor() {
+    // A `?vscale=` query stretches the panel vertically (the combined page uses it
+    // to match the MK3's taller frame); without one the panel draws unscaled.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, js) = fetch(port, "/jam.js");
+    assert_eq!(status, 200, "GET /jam.js is 200");
+    assert!(String::from_utf8_lossy(&js).contains("scaleY"), "the page stretches vertically");
+    drop(_server);
+}
+
+#[test]
+fn the_combined_page_matches_the_panels_size() {
+    // The two panels share a width but not a height: the Jam frame carries a
+    // vertical stretch factor so both render the same size, undistorted apart.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, body) = fetch(port, "/both.js");
+    assert_eq!(status, 200, "GET /both.js is 200");
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert!(body.contains("&vscale="), "the Jam frame carries the match factor");
+    assert!(body.contains("1382") && body.contains("1349.48"), "the factor matches the tables");
+    drop(_server);
+}
+
+#[test]
 fn the_table_carries_the_type_sizes_and_subs() {
     // The sheet sets no type of its own: the label base is the painter's, in surface
     // units, and every shift function rides its control — the page only scales.

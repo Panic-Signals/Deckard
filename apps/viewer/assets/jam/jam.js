@@ -74,6 +74,19 @@ function fitSurface() {
     bar.el.style.gap = layout.dressing.segGap * scale + "px";
   }
   fitLabels();
+  // Same-size panels: stretch vertically to the MK3's aspect, but only when the
+  // frame is narrower than the panel (width-bound: it already fills a
+  // height-bound frame, and an unstretched single page must never move).
+  // Pointer mapping needs no change: tablePoint reads the transformed box.
+  const widthBound = window.innerWidth / layout.width <= window.innerHeight / layout.height;
+  const match = parseFloat(new URLSearchParams(location.search).get("vscale") || "1") || 1;
+  if (widthBound && match !== 1) {
+    surface.style.transform = "scaleY(" + match + ")";
+    surface.style.transformOrigin = "center top";
+  } else {
+    surface.style.transform = "";
+    surface.style.transformOrigin = "";
+  }
 }
 
 // Every label the build leaves behind: shrink-to-fit after layout (and on every
