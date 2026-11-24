@@ -125,6 +125,13 @@ function buildDressing() {
 
 function buildSurface(table) {
   layout = table;
+  // The four-way pad's centre: the union of its keys, in table units — every nose
+  // points here (see onscreen_jam_paint::dpad_frame).
+  const dpadRects = table.controls.filter((c) => DPAD_AWAY[c.id] !== undefined).map((c) => c.rect);
+  const pad = {
+    x: (Math.min(...dpadRects.map((r) => r.x)) + Math.max(...dpadRects.map((r) => r.x + r.w))) / 2,
+    y: (Math.min(...dpadRects.map((r) => r.y)) + Math.max(...dpadRects.map((r) => r.y + r.h))) / 2,
+  };
   // One table unit, as a fraction of the surface's own width: the sheet's
   // borders, radii and type scale with the panel and never hard-code its size.
   surface.style.setProperty("--u", "calc(100cqw / " + table.width + ")");
@@ -141,7 +148,14 @@ function buildSurface(table) {
     el.dataset.id = c.id;
     // The encoder and the strips carry no silkscreen; every other label is the
     // table's.
-    if (c.label) {
+    if (c.kind === "knob") {
+      paintKnobFace(el, table.dressing.knob);
+    } else if (DPAD_AWAY[c.id] !== undefined) {
+      el.appendChild(dpadFace(c.rect, DPAD_AWAY[c.id], pad));
+      const pill = dpadPill(c.rect, DPAD_AWAY[c.id]);
+      el.appendChild(pill);
+      dpadPills.set(c.id, pill);
+    } else if (c.label) {
       el.textContent = c.label.toUpperCase();
     }
     surface.appendChild(el);
@@ -228,6 +242,22 @@ surface.addEventListener(
 function paintLights(lights) {
   for (const b of built) {
     const light = lights[b.id];
+    const pill = dpadPills.get(b.id);
+    if (pill !== undefined) {
+      if (Array.isArray(light)) {
+        pill.style.setProperty("--led-color", "rgb(" + light[0] + "," + light[1] + "," + light[2] + ")");
+        pill.style.setProperty("--led-drive", String(light[3]));
+        pill.classList.add("lit");
+      } else {
+        pill.classList.remove("lit");
+      }
+      b.el.classList.remove("lit");
+      continue;
+    }
+    if (b.kind === "knob") {
+      b.el.classList.remove("lit");
+      continue;
+    }
     if (b.kind === "strip" || !Array.isArray(light)) {
       b.el.classList.remove("lit");
       continue;
@@ -406,4 +436,75 @@ fetch("/layout.json")
       pendingLights = null;
     }
   });
+
+// Which way each four-way key points, away from the pad's centre (see
+// onscreen_jam_paint::dpad): the nose of every key aims here.
+const DPAD_AWAY = { BUTTON_DPAD_UP: [0, -1], BUTTON_DPAD_DOWN: [0, 1], BUTTON_DPAD_LEFT: [-1, 0], BUTTON_DPAD_RIGHT: [1, 0] };
+// The lit part of each four-way key: the only part that takes the LED.
+const dpadPills = new Map();
+// A four-way key's nose and neck as one SVG, in key-local percentages so it scales
+// with the key; the nose tip (the pad's centre) may fall outside the key, hence the
+// visible overflow. Fractions mirror onscreen_jam_paint::paint_dpad_key.
+function dpadFace(rect, away, pad) {
+  const NS = "http://www.w3.org/2000/svg";
+  const [ax, ay] = away;
+  const vertical = ay !== 0;
+  const depth = vertical ? rect.h : rect.w;
+  const across = vertical ? rect.w : rect.h;
+  const cx = rect.w / 2;
+  const cy = rect.h / 2;
+  const ix = cx - (ax * depth) / 2;
+  const iy = cy - (ay * depth) / 2;
+  const sx = (-ay * across) / 2;
+  const sy = (ax * across) / 2;
+  const nx = ix + ax * 0.2532 * depth;
+  const ny = iy + ay * 0.2532 * depth;
+  const qx = pad.x - rect.x;
+  const qy = pad.y - rect.y;
+  const pct = (x, y) => (x / rect.w) * 100 + "," + (y / rect.h) * 100;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("class", "dpad-face");
+  svg.setAttribute("viewBox", "0 0 100 100");
+  svg.setAttribute("preserveAspectRatio", "none");
+  const shade = ax < 0 || ay < 0 ? "#131313" : "#393939"; // DPAD_NEAR / DPAD_FAR
+  const poly = (points) => {
+    const p = document.createElementNS(NS, "polygon");
+    p.setAttribute("points", points);
+    p.setAttribute("fill", shade);
+    svg.appendChild(p);
+  };
+  poly(`${pct(ix - sx, iy - sy)} ${pct(ix + sx, iy + sy)} ${pct(nx + sx, ny + sy)} ${pct(nx - sx, ny - sy)}`);
+  poly(`${pct(qx, qy)} ${pct(ix - sx, iy - sy)} ${pct(ix + sx, iy + sy)}`);
+  return svg;
+}
+// The pill: a quarter of the key long, just past its middle (see paint_dpad_key).
+function dpadPill(rect, away) {
+  const [ax, ay] = away;
+  const vertical = ay !== 0;
+  const depth = vertical ? rect.h : rect.w;
+  const atx = rect.w / 2 + ax * depth * -0.05;
+  const aty = rect.h / 2 + ay * depth * -0.05;
+  const len = 0.2912 * depth;
+  const th = 0.0874 * depth;
+  const pill = document.createElement("span");
+  pill.className = "dpad-pill";
+  pill.style.left = (atx / rect.w) * 100 + "%";
+  pill.style.top = (aty / rect.h) * 100 + "%";
+  pill.style.width = ((vertical ? th : len) / rect.w) * 100 + "%";
+  pill.style.height = ((vertical ? len : th) / rect.h) * 100 + "%";
+  return pill;
+}
+// The wheel's machined face: concentric black discs, the same part as the MK3 knob
+// (see mk3.js paintKnobFace) — the shares ride the table's dressing.
+function paintKnobFace(el, knob) {
+  const rgb = (c) => "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+  const edge = knob.face * 100;
+  const metal = knob.face * knob.inner * 100;
+  const light = knob.face * knob.centre * 100;
+  el.style.background = "radial-gradient(circle, " +
+    rgb(knob.disc.light) + " 0 " + light + "%, " +
+    rgb(knob.disc.metal) + " " + light + "% " + metal + "%, " +
+    rgb(knob.disc.edge) + " " + metal + "% " + edge + "%, " +
+    rgb(knob.disc.wall) + " " + edge + "% 100%)";
+}
 })();

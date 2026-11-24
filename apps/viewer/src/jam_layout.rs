@@ -475,6 +475,9 @@ pub fn as_json() -> serde_json::Value {
             "ruleHeight": STRIP_RULE_HEIGHT,
             "meterSegments": deckard_jam::map::METER_HEIGHT,
             "stripSegments": deckard_jam::deckard::leds::SEGMENTS,
+            // The wheel is the MK3's encoder, one part across both panels: the same
+            // shares the MK3 table serves (see `mk3_layout::knob_json`).
+            "knob": crate::mk3_layout::knob_json(),
         },
         "controls": controls()
             .iter()

@@ -362,6 +362,15 @@ pub fn as_json() -> serde_json::Value {
     })
 }
 
+/// The encoder's machined face, shared with the Jam's wheel: one part across both
+/// panels, so both tables read these shares from here. Face, inner and centre are
+/// shares of the radius; the disc carries its own wall, edge, metal and light.
+pub(crate) fn knob_json() -> serde_json::Value {
+    serde_json::json!({"face": 0.86, "inner": 0.86, "centre": 0.58, "rim": 0.90,
+        "disc": {"wall": [11, 11, 10], "edge": [44, 44, 42],
+            "metal": [29, 29, 28], "light": [37, 37, 35]}})
+}
+
 /// The [`as_json`] style block: `{finishes, ink, knob, wheel, trail, strip}`.
 fn style() -> serde_json::Value {
     serde_json::json!({
@@ -385,13 +394,8 @@ fn style() -> serde_json::Value {
         // dark print, and the white a backlit legend mixes toward.
         "ink": {"silk_dim": [125, 123, 120], "bright": [230, 226, 221],
             "turn": [217, 217, 211], "print": [26, 26, 26], "white": [255, 255, 255]},
-        // paint_knob: concentric black discs, unmarked — an endless encoder shows no tick.
-        // paint_knob: concentric black discs, unmarked — an endless encoder shows no tick.
-        // Face, inner and centre as shares of the radius; the turn light orbits at `rim`.
-        // The disc's own colors: wall, edge, face metal, centre light.
-        "knob": {"face": 0.86, "inner": 0.86, "centre": 0.58, "rim": 0.90,
-            "disc": {"wall": [11, 11, 10], "edge": [44, 44, 42],
-                "metal": [29, 29, 28], "light": [37, 37, 35]}},
+        // The machined face lives in `knob_json`: one part across both panels.
+        "knob": knob_json(),
         // jog_dots: four detent dots on the ring at 0.92 of the half-size, compass points,
         // at the strip's own dot size (percentages of the stage); the wheel's turn light
         // orbits at `rim`, inside the dots' ring.

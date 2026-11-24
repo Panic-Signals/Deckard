@@ -456,6 +456,31 @@ fn paired_connect(port: u16, secret: &str) -> Ws {
 }
 
 #[test]
+fn the_panel_faces_match_the_onscreen_materials() {
+    // No moulded-in-colour exceptions: Play, Rec and In1 are silicon steel like
+    // every other cap, so the unlit sheet carries the moulding's own grey and the
+    // LED owns the colour only while lit.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, css) = fetch(port, "/jam.css");
+    assert_eq!(status, 200, "GET /jam.css is 200");
+    let css = String::from_utf8_lossy(&css).into_owned();
+    for id in ["BUTTON_PLAY", "BUTTON_RECORD", "BUTTON_IN1"] {
+        assert!(!css.contains(id), "no moulded-in colour for {id}");
+    }
+    assert!(css.contains("#7c7772"), "the sheet carries the silicon moulding grey");
+    assert!(!css.contains("kind-knob::after"), "no tick on the endless encoder");
+    let (status, js) = fetch(port, "/jam.js");
+    assert_eq!(status, 200, "GET /jam.js is 200");
+    let js = String::from_utf8_lossy(&js).into_owned();
+    assert!(js.contains("dpad-pill"), "the four-way keys get their pill");
+    assert!(js.contains("paintKnobFace"), "the encoder gets its machined face");
+    let (status, table) = fetch(port, "/layout.json");
+    assert_eq!(status, 200, "GET /layout.json is 200");
+    assert!(String::from_utf8_lossy(&table).contains("\"knob\""), "the table carries the knob shares");
+    drop(_server);
+}
+
+#[test]
 fn the_page_has_no_rotate_gate() {
     // Portrait is a layout, not an error: no overlay div, no portrait-only rules —
     // the panel sizes to whatever width it gets, upright or turned.

@@ -45,7 +45,7 @@ body {
 }
 /* A silicon cap: the warm grey moulding, dark end, lit lip. */
 .cap-silicon {
-  background: radial-gradient(circle at 50% 40%, #a29b95, #7c7772);
+  background: #7c7772;
   box-shadow:
     inset 0 1px 0 rgba(255,255,255,0.1),
     0 1px 2px rgba(0,0,0,0.55);
@@ -92,28 +92,35 @@ body {
   color: #555;
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 1px 3px rgba(0,0,0,0.6);
 }
-/* The three caps moulded in their own colour: Play, Rec, In1. */
-.control[data-id="BUTTON_PLAY"] { background: linear-gradient(to bottom, #6a917a, #4e7a5e); }
-.control[data-id="BUTTON_RECORD"] { background: linear-gradient(to bottom, #917070, #7a5454); }
-.control[data-id="BUTTON_IN1"] { background: linear-gradient(to bottom, #6a7a91, #546a7a); }
-/* The encoder: dark ring, stepped face, tick at twelve. */
-.kind-knob {
-  background: radial-gradient(circle, #3e3e3e 50%, #4a4a4a 56%, #3c3c3c 70%, #333);
-  border: calc(2 * var(--u)) solid #505050;
-  border-radius: 50%;
-  box-shadow: inset 0 1px 3px rgba(0,0,0,0.5), 0 1px 0 rgba(255,255,255,0.05), 0 1px 4px rgba(0,0,0,0.4);
-  padding: 0;
-}
-.kind-knob::after {
-  content: "";
+/* The four-way pad's direction pills: the grey bar the painter draws on each key,
+   lit with the key's LED like a strip dot. The nose and neck ride in an SVG under
+   it (see jam.js dpadFace); the pill alone takes the light. */
+.dpad-face {
   position: absolute;
-  left: 50%;
-  top: 8%;
-  width: calc(2 * var(--u));
-  height: calc(7 * var(--u));
-  transform: translateX(-50%);
-  background: #888;
-  border-radius: calc(2 * var(--u));
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.dpad-pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: #4a4a4a;
+  border-radius: 9999px;
+}
+.dpad-pill.lit {
+  background: color-mix(in srgb, #4a4a4a calc((1 - var(--led-drive, 1)) * 100%), color-mix(in srgb, var(--led-color) 50%, white));
+  box-shadow: 0 0 calc(2 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-drive, 1) * 40%), transparent);
+}
+/* The encoder: the MK3 knob's concentric discs, painted by jam.js — no ring, no tick:
+   an endless encoder has no twelve o'clock. */
+.kind-knob {
+  background: #141414;
+  border: none;
+  border-radius: 50%;
+  box-shadow: 0 1px 0 rgba(0,0,0,0.35);
+  padding: 0;
 }
 /* The touch surface: a black well with a hairline border and faint rules. */
 .kind-strip {
