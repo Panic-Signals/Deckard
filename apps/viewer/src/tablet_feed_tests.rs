@@ -114,3 +114,72 @@ fn the_view_servers_input_reaches_the_app() {
     assert!(!hits.is_empty(), "the tablet's press drains into the app");
     app.tablet_jam.stop();
 }
+
+#[test]
+fn the_pages_point_hits_the_mk3_panels_pad() {
+    // The page sends table-space points; the panel must resolve pad1's centre to an
+    // event. A point that decodes to nothing is a dead pad on the tablet.
+    let pad1 = crate::mk3_layout::controls().iter().find(|c| c.id == "pad1").expect("pad1 exists");
+    let mut panel = crate::onscreen_mk3::Panel::default();
+    panel.pointer_down(0, pad1.rect.center(), None);
+    assert!(!panel.take().is_empty(), "pad1's centre presses pad1");
+}
+
+#[test]
+fn the_pages_point_hits_the_jam_panels_pad() {
+    // Same joint on the Jam side: the page's point must resolve to a pad event.
+    let pad = crate::jam_layout::controls().iter().find(|c| c.id == "BUTTON_A1").expect("A1 exists");
+    let mut panel = crate::onscreen_jam::Panel::default();
+    panel.pointer_down(0, pad.rect.center());
+    assert!(!panel.take().is_empty(), "A1's centre presses A1");
+}
+
+#[test]
+fn the_tablet_press_comes_back_as_light() {
+    // The whole loop a user feels: the page's point goes down the view server's socket,
+    // the sync drains and plays it, and the script's LED echo comes back on the same
+    // socket. Any dead link — intake, drain, dispatch, feed — leaves GROUP_B dark.
+    let _hw = crate::mk3_io::Mk3Io::start();
+    let mut app = crate::App::default();
+    app.new_project();
+    app.mk3 = Some(std::sync::Arc::new(crate::mk3_io::Mk3Io::start()));
+    app.tablet_mk3.start().expect("the MK3 view serves");
+    let port = app.tablet_mk3.port().expect("a live view has a port");
+    let token = app.tablet_mk3.token().expect("a live view has a token");
+    let mut ws = connect(port, &token);
+    let group_b = crate::mk3_layout::controls().iter().find(|c| c.id == "BUTTON_GROUP_B").expect("GROUP_B exists");
+    let at = group_b.rect.center();
+    ws.send(tungstenite::Message::Text(format!(r#"{{"type":"down","finger":7,"x":{},"y":{}}}"#, at.x, at.y).into()))
+        .expect("the tablet presses GROUP_B");
+    std::thread::sleep(Duration::from_millis(500));
+    let ctx = eframe::egui::Context::default();
+    for _ in 0..3 {
+        app.mk3_sync(&ctx, &mut Vec::new(), false);
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut lit = false;
+    while Instant::now() < end && !lit {
+        match ws.read() {
+            Ok(tungstenite::Message::Binary(b)) => {
+                if b.len() > 5 && b[4] == 2 {
+                    let text = String::from_utf8_lossy(&b[5..]).into_owned();
+                    lit = text.contains("BUTTON_GROUP_B");
+                }
+            }
+            Ok(_) => continue,
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    assert!(lit, "GROUP_B's press echoes back as light on the tablet");
+    app.tablet_mk3.stop();
+}
+
+#[test]
+fn the_page_tracks_presses_on_encoders_and_strip() {
+    // The server already turns knob, jog and strip drags into events; the page used to
+    // report none of them — no listeners on those elements, so encoder turns died on
+    // the glass. One press idiom, wired into every pressable branch.
+    let script = include_str!("../assets/mk3/mk3.js");
+    assert!(script.contains("function trackPress(el)"), "one press idiom for every pressable");
+    assert!(script.matches("trackPress(el)").count() >= 4, "knobs, jog and strip share it with pads and buttons");
+}

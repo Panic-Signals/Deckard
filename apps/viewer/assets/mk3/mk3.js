@@ -67,6 +67,9 @@ function buildSurface(table) {
     el.className = "control kind-" + c.kind + " cap-" + finish;
     if (c.kind === "knob" || c.kind === "jog") {
       paintKnobFace(el, style.knob);
+      // Endless encoders turn by dragging: the server's Panel accumulates the drag
+      // into steps, so the page only reports the contact like every other press.
+      trackPress(el);
     }
     if (c.kind === "screen") {
       const canvas = document.createElement("canvas");
@@ -85,6 +88,10 @@ function buildSurface(table) {
         cap.className = "mk3-endcap " + side;
         el.appendChild(cap);
       }
+      // The strip is a touch control on the hardware: a finger on the bar reports
+      // like a press, and the server's Panel turns the slide into Touch events.
+      trackPress(el);
+
       // A pitch-wide dot: the painter's radius is a fifth of the pitch, so the
       // diameter is two fifths of one segment's share of the strip.
       const dotW = c.rect.w / segments * 0.4;
@@ -100,15 +107,12 @@ function buildSurface(table) {
         stripSegs.push({ el: seg, id: "strip:" + String(i + 1).padStart(2, "0") });
       }
     } else {
-      // Pads, knobs, the jog and the display buttons carry no text in the
-      // fork: only a non-empty silkscreen label becomes a text node.
+      // Only a non-empty silkscreen label becomes a text node: pads and display
+      // buttons carry none in the fork.
       if (c.label) {
         el.textContent = c.label.toUpperCase();
       }
-      el.addEventListener("pointerdown", onDown);
-      el.addEventListener("pointermove", onMove);
-      el.addEventListener("pointerup", onUp);
-      el.addEventListener("pointercancel", onUp);
+      trackPress(el);
     }
     surface.appendChild(el);
     built.push({ el: el, rect: c.rect, id: c.id });
@@ -116,6 +120,16 @@ function buildSurface(table) {
   paintWheelDots(table);
   fitSurface();
   window.addEventListener("resize", fitSurface);
+}
+
+// One finger per element: down reports the control, moves track it, up releases it.
+// Knobs, the jog and the strip share it with pads and buttons — the server tells
+// a drag from a tap by the control's kind, so the page needs no per-kind math.
+function trackPress(el) {
+  el.addEventListener("pointerdown", onDown);
+  el.addEventListener("pointermove", onMove);
+  el.addEventListener("pointerup", onUp);
+  el.addEventListener("pointercancel", onUp);
 }
 
 // Pointer coordinates are converted into the surface's own space — the same
