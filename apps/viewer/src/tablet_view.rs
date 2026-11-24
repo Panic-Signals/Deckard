@@ -196,54 +196,78 @@ impl<S: ViewServer> View<S> {
         Some(format!("http://{}:{port}/?t={}", self.advertised_host()?, server.token()?))
     }
 
-    /// The panel's section: start/stop, the QR, the large-type address and code,
-    /// the live count. `name` is the panel ("Jam", "MK3").
+    /// The panel's section, one card: start/stop, then the QR beside the address,
+    /// code and live count. Narrow enough for a small window. `name` is the
+    /// panel ("Jam", "MK3").
     pub fn show(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, name: &str) {
-        ui.heading(format!("{name} on a tablet"));
-        if self.is_live() {
-            if ui.button(format!("Stop the {name} view")).clicked() {
-                self.stop();
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.heading(format!("{name} on a tablet"));
+            if self.is_live() {
+                if ui.button(format!("Stop the {name} view")).clicked() {
+                    self.stop();
+                }
+            } else if ui.button(format!("Start the {name} view")).clicked() {
+                let _ = self.start();
             }
-        } else if ui.button(format!("Start the {name} view")).clicked() {
-            let _ = self.start();
-        }
-        if let Some(error) = self.error() {
-            ui.colored_label(egui::Color32::RED, error.to_string());
-        }
-        if let Some(notice) = self.notice() {
-            ui.label(notice.to_string());
-        }
-        let Some(url) = self.url() else { return };
-        let port = self.port().unwrap_or(0);
-        if self.qr.is_none() {
-            if let Some(image) = qr_image(&url) {
-                self.qr = Some(ctx.load_texture(format!("tablet-qr-{name}"), image, egui::TextureOptions::LINEAR));
+            if let Some(error) = self.error() {
+                ui.colored_label(egui::Color32::RED, error.to_string());
             }
-        }
-        if let Some(qr) = &self.qr {
-            ui.image((qr.id(), egui::Vec2::splat(196.0)));
-        }
-        if let Some(host) = self.advertised_host() {
-            ui.label(egui::RichText::new(format!("{host}:{port}")).size(28.0).monospace());
-        }
-        if let Some(code) = self.code() {
-            ui.label(egui::RichText::new(format!("code {code}")).size(28.0).monospace());
-        }
-        let count = self.connected_count();
-        ui.label(if count == 1 { "1 tablet connected".to_string() } else { format!("{count} tablets connected") });
+            if let Some(notice) = self.notice() {
+                ui.label(notice.to_string());
+            }
+            let Some(url) = self.url() else { return };
+            let port = self.port().unwrap_or(0);
+            if self.qr.is_none() {
+                if let Some(image) = qr_image(&url) {
+                    self.qr = Some(ctx.load_texture(format!("tablet-qr-{name}"), image, egui::TextureOptions::LINEAR));
+                }
+            }
+            ui.horizontal_top(|ui| {
+                if let Some(qr) = &self.qr {
+                    ui.image((qr.id(), egui::Vec2::splat(150.0)));
+                }
+                ui.vertical(|ui| {
+                    if let Some(host) = self.advertised_host() {
+                        ui.label(egui::RichText::new(format!("{host}:{port}")).size(14.0).monospace());
+                    }
+                    if let Some(code) = self.code() {
+                        ui.label(egui::RichText::new(format!("code {code}")).size(20.0).monospace());
+                    }
+                    let count = self.connected_count();
+                    ui.label(if count == 1 { "1 tablet connected".to_string() } else { format!("{count} tablets connected") });
+                });
+            });
+        });
     }
 }
 
-/// The Tablet View window: a section per panel. Mirrors `midi_monitor::window`'s shape:
-/// the flag owns the chrome, each view owns its section.
+/// The Tablet View window: a section per panel, side by side or stacked. The
+/// layout toggle lives in the window so both panels share it; the choice lasts
+/// the session, defaulting to stacked so a small window never crops the codes.
+/// Mirrors `midi_monitor::window`'s shape: the flag owns the chrome, each view
+/// owns its section.
 pub fn window(ctx: &egui::Context, open: &mut bool, jam: &mut View<crate::jam_server::Server>, mk3: &mut View<crate::mk3_server::Server>) {
     egui::Window::new("Tablet View").open(open).resizable(true).collapsible(false).show(ctx, |ui| {
         crate::layout::dialog_style(ui);
-        ui.horizontal_top(|ui| {
-            jam.show(ctx, ui, "Jam");
-            ui.separator();
-            mk3.show(ctx, ui, "MK3");
+        let stack_id = egui::Id::new("tablet-view-stacked");
+        let mut stacked = ctx.data_mut(|data| data.get_temp::<bool>(stack_id).unwrap_or(true));
+        ui.horizontal(|ui| {
+            ui.label("Layout:");
+            ui.radio_value(&mut stacked, false, "Side by side");
+            ui.radio_value(&mut stacked, true, "Stacked");
         });
+        ctx.data_mut(|data| data.insert_temp(stack_id, stacked));
+        ui.separator();
+        if stacked {
+            jam.show(ctx, ui, "Jam");
+            mk3.show(ctx, ui, "MK3");
+        } else {
+            ui.horizontal_top(|ui| {
+                jam.show(ctx, ui, "Jam");
+                ui.separator();
+                mk3.show(ctx, ui, "MK3");
+            });
+        }
     });
 }
 /// The QR for a URL, black on white with the required quiet zone: one image pixel
