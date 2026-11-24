@@ -456,6 +456,29 @@ fn paired_connect(port: u16, secret: &str) -> Ws {
 }
 
 #[test]
+fn the_jam_script_scopes_every_lookup_behind_the_host_prefix() {
+    // The combined page loads this script beside the MK3 one: every DOM lookup
+    // goes through the host's prefix, so two panels never share an id — and with
+    // no prefix set the lookups stay bare, so the single page works untouched.
+    // The IIFE keeps the script's own top-level bindings out of the shared global
+    // scope, or the second script to load would throw on redeclaration.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, body) = fetch(port, "/jam.js");
+    assert_eq!(status, 200, "GET /jam.js is 200");
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert!(body.contains("JAM_PREFIX"), "the host hands the script its prefix");
+    for id in ["surface", "status", "join", "join-code", "join-form", "join-host", "join-error"] {
+        let bare = format!("getElementById(\"{id}\")");
+        assert!(!body.contains(&bare), "no bare lookup of {id}");
+    }
+    let (status, page) = fetch(port, "/");
+    assert_eq!(status, 200, "GET / is 200");
+    let page = String::from_utf8_lossy(&page).into_owned();
+    assert!(page.contains("id=\"surface\""), "the single page keeps its bare ids");
+    drop(_server);
+}
+
+#[test]
 fn the_short_code_upgrades_like_the_token() {
     // A paired bind carries a token and a code; either one upgrades a socket,
     // and a press over either socket is the hardware's press.

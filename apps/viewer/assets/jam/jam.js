@@ -1,4 +1,14 @@
 "use strict";
+(function () {
+// The host page names this panel's prefix before loading the script
+// (window.JAM_PREFIX = "jam-"); unset, every lookup stays bare and the single
+// page works untouched. Every DOM lookup goes through byId, so two panels on
+// one page never share an id — and the wrapper keeps this script's own
+// top-level bindings out of the shared global scope.
+const PREFIX = window.JAM_PREFIX || "";
+function byId(id) {
+  return document.getElementById(PREFIX + id);
+}
 
 // The page carries no geometry: every rectangle, id and kind comes from
 // /layout.json, and every colour comes from a light message already resolved
@@ -19,7 +29,7 @@ const INVERTED = new Set([
 ]);
 const RECESSED = /^BUTTON_DPAD_/;
 
-const surface = document.getElementById("surface");
+const surface = byId("surface");
 let layout = null;
 let built = []; // { el, id, rect, kind } in table order, rects straight from the table
 let bars = []; // { el, rect, segments: [el], light: id } — meter bars and strip rows
@@ -34,7 +44,7 @@ let rememberedDead = false; // the tab's token failed thrice: stop offering it
 let pendingCode = null; // the field's code, consumed by one join attempt
 
 function setStatus(text) {
-  document.getElementById("status").textContent = text;
+  byId("status").textContent = text;
 }
 
 function send(msg) {
@@ -352,20 +362,20 @@ function joinToken() {
 // The join screen: the address the tablet reached, a field for the laptop's code,
 // one button. Shown instead of the fail-loop hint whenever no usable token exists.
 function typedCode() {
-  const field = document.getElementById("join-code");
+  const field = byId("join-code");
   if (field === null) return null;
   const typed = field.value.replace(/\s+/g, "");
   return typed === "" ? null : typed;
 }
 function showJoin(message) {
-  document.getElementById("join-host").textContent = location.host;
-  document.getElementById("join-error").textContent = message;
-  document.getElementById("join").hidden = false;
+  byId("join-host").textContent = location.host;
+  byId("join-error").textContent = message;
+  byId("join").hidden = false;
 }
 function hideJoin() {
-  document.getElementById("join").hidden = true;
+  byId("join").hidden = true;
 }
-document.getElementById("join-form").addEventListener("submit", (e) => {
+byId("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const typed = typedCode();
   if (typed === null) return;
@@ -396,3 +406,4 @@ fetch("/layout.json")
       pendingLights = null;
     }
   });
+})();

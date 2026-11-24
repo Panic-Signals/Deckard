@@ -490,6 +490,29 @@ fn a_script_error_does_not_break_the_panel_or_the_page() {
 }
 
 #[test]
+fn the_mk3_script_scopes_every_lookup_behind_the_host_prefix() {
+    // The combined page loads this script beside the Jam one: every DOM lookup
+    // goes through the host's prefix, so two panels never share an id — and with
+    // no prefix set the lookups stay bare, so the single page works untouched.
+    // The IIFE keeps the script's own top-level bindings out of the shared global
+    // scope, or the second script to load would throw on redeclaration.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, body) = http_get(port, "/mk3.js");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /mk3.js is 200: {head}");
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert!(body.contains("MK3_PREFIX"), "the host hands the script its prefix");
+    for id in ["surface", "status", "join", "join-code", "join-form", "join-host", "join-error", "deckard-logo"] {
+        let bare = format!("getElementById(\"{id}\")");
+        assert!(!body.contains(&bare), "no bare lookup of {id}");
+    }
+    let (head, page) = http_get(port, "/");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET / is 200: {head}");
+    let page = String::from_utf8_lossy(&page).into_owned();
+    assert!(page.contains("id=\"surface\""), "the single page keeps its bare ids");
+    drop(_server);
+}
+
+#[test]
 fn the_short_code_upgrades_like_the_token() {
     // A paired bind carries a token and a code; either one upgrades a socket,
     // and the frame arrives over either.
