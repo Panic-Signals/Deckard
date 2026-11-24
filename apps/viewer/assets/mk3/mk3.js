@@ -174,6 +174,22 @@ function onUp(e) {
   fingers.delete(e.pointerId);
 }
 
+// A touch that never lifts must not hold a modifier forever: a held SELECT
+// silences every pad session-wide (the scripts' doing, by design), so a page
+// the OS kills mid-touch — shade pull-down, backgrounded tab, reload — releases
+// everything it still tracks on the way out. A reconnect is a new client with
+// a fresh panel anyway, so nothing real is lost.
+function releaseAllFingers() {
+  for (const finger of fingers.values()) {
+    send({ type: "up", finger: finger });
+  }
+  fingers.clear();
+}
+window.addEventListener("pagehide", releaseAllFingers);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") releaseAllFingers();
+});
+
 // The PNG holds both screens side by side; each canvas takes the half that
 // matches its table order. The count gate keeps repeats off the canvas.
 function paintScreen(payload) {

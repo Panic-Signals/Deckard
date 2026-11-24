@@ -183,3 +183,15 @@ fn the_page_tracks_presses_on_encoders_and_strip() {
     assert!(script.contains("function trackPress(el)"), "one press idiom for every pressable");
     assert!(script.matches("trackPress(el)").count() >= 4, "knobs, jog and strip share it with pads and buttons");
 }
+
+#[test]
+fn a_killed_page_releases_its_fingers() {
+    // A touch that never lifts holds its modifier forever — and a held SELECT
+    // silences every pad session-wide, hardware included. Both pages release
+    // what they still track on the way out.
+    for (name, script) in [("mk3", include_str!("../assets/mk3/mk3.js")), ("jam", include_str!("../assets/jam/jam.js"))] {
+        assert!(script.contains("function releaseAllFingers()"), "{name} releases its fingers");
+        assert!(script.contains("pagehide"), "{name} releases on pagehide");
+        assert!(script.contains("visibilitychange"), "{name} releases when hidden");
+    }
+}
