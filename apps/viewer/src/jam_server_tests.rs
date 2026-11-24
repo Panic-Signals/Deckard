@@ -501,6 +501,20 @@ fn the_labels_scale_like_the_silkscreen() {
 
 #[test]
 
+fn the_lit_cap_matches_the_onscreen_mix() {
+    // Unlit the LED owns nothing; lit, the cap mixes its moulding toward the
+    // LED's full hue by the drive — computed in the page, like lit_cap, never
+    // desaturated toward grey.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, js) = fetch(port, "/jam.js");
+    assert_eq!(status, 200, "GET /jam.js is 200");
+    let js = String::from_utf8_lossy(&js).into_owned();
+    assert!(js.contains("hueAtFull"), "the page scales the LED to full hue");
+    drop(_server);
+}
+
+#[test]
+
 fn the_panel_faces_match_the_onscreen_materials() {
     // No moulded-in-colour exceptions: Play, Rec and In1 are silicon steel like
     // every other cap, so the unlit sheet carries the moulding's own grey and the

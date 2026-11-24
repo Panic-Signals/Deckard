@@ -63,7 +63,7 @@ body {
   font-family: "deckard-mk3", system-ui, sans-serif;
   letter-spacing: .3px;
   line-height: 1.2;
-  color: #1a1a1a;
+  color: inherit;
 }
 .control .corner {
   position: absolute;
@@ -73,7 +73,7 @@ body {
   font-family: "deckard-mk3", system-ui, sans-serif;
   letter-spacing: .3px;
   line-height: 1.2;
-  color: #1a1a1a;
+  color: inherit;
 }
 .control .sub {
   position: absolute;
@@ -83,7 +83,7 @@ body {
   font-family: "deckard-mk3", system-ui, sans-serif;
   letter-spacing: .3px;
   line-height: 1.2;
-  color: #1a1a1a;
+  color: inherit;
   opacity: 0.72;
 }
 /* Caps, unlit defaults: the painter's dark ends — silicon rubber and the rgb

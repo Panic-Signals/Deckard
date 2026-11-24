@@ -306,11 +306,23 @@ function paintLights(lights) {
       continue;
     }
     if (b.kind === "strip" || !Array.isArray(light)) {
+      b.el.style.background = "";
       b.el.classList.remove("lit");
       continue;
     }
-    b.el.style.setProperty("--led-color", "rgb(" + light[0] + "," + light[1] + "," + light[2] + ")");
-    b.el.style.setProperty("--led-brightness", String(light[3]));
+    if (b.el.classList.contains("face-inverted") || b.el.classList.contains("face-recessed")) {
+      b.el.style.setProperty("--led-color", "rgb(" + light[0] + "," + light[1] + "," + light[2] + ")");
+      b.el.style.setProperty("--led-brightness", String(light[3]));
+    } else {
+      // lit_cap, exactly: the moulding mixed toward the LED's full hue by the
+      // drive — never desaturated toward grey (see onscreen_jam_paint::lit_cap).
+      const base = b.el.classList.contains("cap-rgb") ? [56, 55, 54] : [124, 119, 114];
+      const hue = hueAtFull(light);
+      const mixed = mix3(base, hue, light[3]);
+      b.el.style.background = "rgb(" + mixed[0] + "," + mixed[1] + "," + mixed[2] + ")";
+      b.el.style.setProperty("--led-color", "rgb(" + hue[0] + "," + hue[1] + "," + hue[2] + ")");
+      b.el.style.setProperty("--led-brightness", String(light[3]));
+    }
     b.el.classList.add("lit");
   }
   for (const bar of bars) {
@@ -553,5 +565,19 @@ function paintKnobFace(el, knob) {
     rgb(knob.disc.metal) + " " + light + "% " + metal + "%, " +
     rgb(knob.disc.edge) + " " + metal + "% " + edge + "%, " +
     rgb(knob.disc.wall) + " " + edge + "% 100%)";
+}
+
+// The LED's colour with its brightest channel full (see
+// onscreen_jam_paint::hue_at_full): the byte names a hue, the drive carries the
+// brightness, so scaling keeps brightness ordered by drive.
+function hueAtFull(light) {
+  const top = Math.max(light[0], light[1], light[2]);
+  if (top === 0) return [0, 0, 0];
+  const k = 255 / top;
+  return [light[0], light[1], light[2]].map((c) => Math.min(255, Math.round(c * k)));
+}
+// Channel-wise linear mix, like the painter's mix.
+function mix3(a, b, t) {
+  return [0, 1, 2].map((i) => Math.round(a[i] + (b[i] - a[i]) * t));
 }
 })();

@@ -389,6 +389,8 @@ pub fn window(
         jam.show(ctx, ui, "Jam");
         mk3.show(ctx, ui, "MK3");
         show_both(ctx, ui, link, jam, mk3);
+        ui.separator();
+        ui.label(egui::RichText::new(format!("build {}", env!("DECKARD_GIT_HASH"))).small().weak());
     });
 }
 /// The QR for a URL, black on white with the required quiet zone: one image pixel

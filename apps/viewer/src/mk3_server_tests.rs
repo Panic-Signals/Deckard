@@ -510,6 +510,19 @@ fn the_table_carries_the_type_sizes_and_subs() {
 }
 
 #[test]
+fn the_legends_take_the_cap_ink() {
+    // A dark button's legend is backlit: dim grey with nothing behind it, brighter
+    // as the LED rises — so the print must inherit the cap's ink instead of
+    // carrying a fixed dark colour.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, css) = http_get(port, "/mk3.css");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /mk3.css is 200: {head}");
+    assert!(String::from_utf8_lossy(&css).contains("color: inherit"), "legends inherit the cap ink");
+    drop(_server);
+}
+
+#[test]
+
 fn the_labels_scale_like_the_silkscreen() {
     // No fixed type anywhere: every label reads the table's base size and shrinks
     // to its cap, pads print in their corner, and second functions ride under the
