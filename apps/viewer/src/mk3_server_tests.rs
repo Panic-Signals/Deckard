@@ -510,6 +510,19 @@ fn the_table_carries_the_type_sizes_and_subs() {
 }
 
 #[test]
+fn a_turn_only_frame_leaves_the_caps_alone() {
+    // Turns ride the lights frame, but a frame carrying only turns must not touch
+    // the caps: the page reads a missing LED as a dark one, so painting it would
+    // flicker every button out on every turn.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, js) = http_get(port, "/mk3.js");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /mk3.js is 200: {head}");
+    assert!(String::from_utf8_lossy(&js).contains("turn-only"), "turn-only frames skip the caps");
+    drop(_server);
+}
+
+
+#[test]
 fn the_legends_take_the_cap_ink() {
     // A dark button's legend is backlit: dim grey with nothing behind it, brighter
     // as the LED rises — so the print must inherit the cap's ink instead of

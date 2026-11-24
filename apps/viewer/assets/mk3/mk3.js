@@ -539,9 +539,11 @@ function onWire(ev) {
     }
     try {
       const msg = JSON.parse(text);
-      // Turns ride the lights frame: the rims paint from the same gesture.
+      // Turns ride the lights frame: the rims paint from the same gesture — but a
+      // turn-only frame carries no lights, and painting it as one would unlight
+      // every cap (a missing LED reads as a dark one).
       if (msg.turns !== undefined) paintTurns(msg.turns);
-      paintLights(msg);
+      if (Object.keys(msg).some((k) => k !== "turns")) paintLights(msg);
     } catch {
     }
   }
