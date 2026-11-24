@@ -195,3 +195,36 @@ fn a_killed_page_releases_its_fingers() {
         assert!(script.contains("visibilitychange"), "{name} releases when hidden");
     }
 }
+
+#[test]
+fn the_tablet_pad_hit_reaches_the_voice_decision() {
+    // LEDs echo through the scripts; sound needs the virtual hit to survive the
+    // voice gate: a stale route, select-mode pads, or an empty group swallows it
+    // while the lights still dance. Headless there is no engine, so a hit that
+    // reaches the decision waits in `pending` instead of sounding.
+    let _hw = crate::mk3_io::Mk3Io::start();
+    let mut app = crate::App::default();
+    app.new_project();
+    app.mk3 = Some(std::sync::Arc::new(crate::mk3_io::Mk3Io::start()));
+    app.tablet_mk3.start().expect("the MK3 view serves");
+    let port = app.tablet_mk3.port().expect("a live view has a port");
+    let token = app.tablet_mk3.token().expect("a live view has a token");
+    let mut ws = connect(port, &token);
+    let ctx = eframe::egui::Context::default();
+    // Sync once with no press: the hit plays from the last frame's route, and with
+    // no frame yet there is nothing to play from — the press would be swallowed.
+    app.mk3_sync(&ctx, &mut Vec::new(), false);
+    let pad1 = crate::mk3_layout::controls().iter().find(|c| c.id == "pad1").expect("pad1 exists");
+    let at = pad1.rect.center();
+    ws.send(tungstenite::Message::Text(format!(r#"{{"type":"down","finger":7,"x":{},"y":{}}}"#, at.x, at.y).into()))
+        .expect("the tablet hits pad 1");
+    std::thread::sleep(Duration::from_millis(500));
+    app.mk3_sync(&ctx, &mut Vec::new(), false);
+    // The route the hit plays from: select-mode pads never sound, by design.
+    let route = app.mk3_sinks.last_route().expect("a frame was shown");
+    assert!(route.play, "the last frame's route plays pads");
+    let pending = app.mk3_virtual_pads.pending();
+    assert!(!pending.is_empty(), "pad 1's hit reaches the voice decision");
+    assert_eq!((pending[0].0, pending[0].1), (app.group, 0), "pad 1 plays the focused group's first sound");
+    app.tablet_mk3.stop();
+}

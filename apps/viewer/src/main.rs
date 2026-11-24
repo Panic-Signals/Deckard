@@ -5632,6 +5632,7 @@ impl App {
         if let Some(server) = self.tablet_mk3.server_mut() {
             input.virtual_.extend(server.events());
         }
+        self.play_virtual_pads(&input.virtual_);
         let mut events = input.device;
         events.extend(input.virtual_);
         let pending = self.mk3_sinks.take_pending();
