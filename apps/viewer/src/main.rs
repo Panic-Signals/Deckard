@@ -211,8 +211,10 @@ mod surface_strip;
 mod surface_strip_tests;
 #[cfg(test)]
 mod sync_tests;
-mod tablet_view;
 #[cfg(test)]
+#[cfg(test)]
+mod tablet_feed_tests;
+mod tablet_view;
 mod tablet_view_tests;
 mod transport_sync;
 mod update;
@@ -220,6 +222,7 @@ mod user_chords;
 mod wine;
 mod zhora_ui;
 
+use crate::mk3_sink::Mk3Sink;
 use deckard_doc::{Document, Shared};
 use deckard_engine::{Engine, Mode, SampleCache, output::Output};
 use deckard_model::{Note, PPQ};
@@ -5623,8 +5626,12 @@ impl App {
         self.mk3_sinks.set_monitor(self.midi.monitor());
         // Split by origin: a panel's or a client's press is silent until played here; the
         // device's already sounded on its own thread and must never play twice.
-        let input = self.mk3_sinks.take_input();
-        self.play_virtual_pads(&input.virtual_);
+        let mut input = self.mk3_sinks.take_input();
+        // The tablet view's own server, beside the settings one: a press on the
+        // page plays here through the same virtual half, or the view is display-only.
+        if let Some(server) = self.tablet_mk3.server_mut() {
+            input.virtual_.extend(server.events());
+        }
         let mut events = input.device;
         events.extend(input.virtual_);
         let pending = self.mk3_sinks.take_pending();
@@ -5633,6 +5640,11 @@ impl App {
             ctx.request_repaint_after(if covered { undrawn(ctx, after) } else { after });
         }
         self.mk3_sinks.show(&out);
+        // The tablet view's own server, beside the settings one: every frame
+        // reaches it too, or the page renders and stays dark.
+        if let Some(server) = self.tablet_mk3.server_mut() {
+            server.show(&out);
+        }
         if self.mk3_sinks.panel_open() && self.settings.panel_viewport {
             // The panel's own window. Its size is the panel's and its orientation's — the viewport says
             // so itself — so all that comes back is where it was moved to, and whether it was closed.

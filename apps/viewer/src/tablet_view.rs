@@ -130,6 +130,14 @@ impl<S: ViewServer> View<S> {
         self.server.is_some()
     }
 
+    /// The live server, to feed frames and drain input: `None` when closed.
+    /// The app fans every frame out to it beside the settings server, so a
+    /// tablet on the view sees the same state — a view nobody feeds renders
+    /// perfectly and stays dark.
+    pub fn server_mut(&mut self) -> Option<&mut S> {
+        self.server.as_mut().map(|(server, _)| server)
+    }
+
     /// The bound port, while live.
     pub fn port(&self) -> Option<u16> {
         self.server.as_ref().map(|(_, port)| *port)

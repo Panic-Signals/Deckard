@@ -347,6 +347,9 @@ impl App {
     /// it — the hardware reader, the docked panel or its own window, a browser on the served page
     /// (or `--jam`, the strip's HIL, which is a client with no wire).
     ///
+    /// A browser on the tablet view's page counts the same way: a tablet-only
+    /// session with nobody joined asks for nothing, and a joined one ticks.
+    ///
     /// Every term is "a client is on it now", never "one exists": a panel that is built but hidden,
     /// or a server nobody has joined, asks for nothing, so a session that does not use the Jam pays
     /// no Jam tick. It is also why this is not the reader's `connected` alone — a panel with no
@@ -356,7 +359,8 @@ impl App {
             && (self.jam_hil
                 || self.jam_reader_connected()
                 || self.jam_panel_open()
-                || self.jam_server.as_ref().is_some_and(crate::jam_server::Server::connected))
+                || self.jam_server.as_ref().is_some_and(crate::jam_server::Server::connected)
+                || self.tablet_jam.connected_count() > 0)
     }
 
     /// Whether the hardware JAM's reader thread has one open.
@@ -441,12 +445,17 @@ impl App {
     }
 
     /// The docked panel's and the served page's events since the last frame, drained together.
-    fn jam_take_virtual(&mut self) -> Vec<Event> {
+    pub(crate) fn jam_take_virtual(&mut self) -> Vec<Event> {
         let mut events: Vec<Event> = Vec::new();
         if let Some(panel) = self.jam_panel.as_ref() {
             events.extend(panel.lock().unwrap_or_else(|e| e.into_inner()).events());
         }
         if let Some(server) = self.jam_server.as_mut() {
+            events.extend(server.events());
+        }
+        // The tablet view's own server, beside the settings one: a press on the
+        // page reaches the app through the same drain, or the view is display-only.
+        if let Some(server) = self.tablet_jam.server_mut() {
             events.extend(server.events());
         }
         events
@@ -487,8 +496,7 @@ impl App {
 
     /// The one frame, scaled once, fanned out to every client that takes it: the device's own wire
     /// frame, and the panel's and the page's named copy of those same bytes.
-    fn jam_show(&mut self, ctx: &eframe::egui::Context, frame: &Leds, route: &PadMap) {
-        let frame = frame.scaled(self.settings.led_brightness);
+    pub(crate) fn jam_show(&mut self, ctx: &eframe::egui::Context, frame: &Leds, route: &PadMap) {
         if let Some(j) = &self.jam {
             j.set_leds(frame.clone());
             j.set_route(route.clone());
@@ -496,6 +504,11 @@ impl App {
         let named = named(&frame);
         self.jam_panel_show(ctx, &named);
         if let Some(server) = self.jam_server.as_mut() {
+            server.show(&named);
+        }
+        // The tablet view's own server, beside the settings one: every shown frame
+        // reaches it too, or the page renders and stays dark.
+        if let Some(server) = self.tablet_jam.server_mut() {
             server.show(&named);
         }
     }

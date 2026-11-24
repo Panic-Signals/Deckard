@@ -108,3 +108,15 @@ fn the_qr_maps_modules_row_major_with_a_quiet_zone() {
         .collect();
     assert_eq!(bits, "10010", "data modules hold the crate's row-major values");
 }
+
+#[test]
+fn the_live_view_lends_its_server_for_feeding() {
+    // The app fans frames out to the view's server, so the view lends it while live
+    // and nothing after the stop. A view nobody can feed is the dark-tablet bug.
+    let mut view = View::<crate::jam_server::Server>::closed();
+    assert!(view.server_mut().is_none(), "a closed view lends nothing");
+    view.start().expect("the view starts on an ephemeral port");
+    assert!(view.server_mut().is_some(), "a live view lends its server");
+    view.stop();
+    assert!(view.server_mut().is_none(), "a stopped view lends nothing");
+}
