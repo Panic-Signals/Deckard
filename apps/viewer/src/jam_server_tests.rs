@@ -456,6 +456,21 @@ fn paired_connect(port: u16, secret: &str) -> Ws {
 }
 
 #[test]
+fn the_page_has_no_rotate_gate() {
+    // Portrait is a layout, not an error: no overlay div, no portrait-only rules —
+    // the panel sizes to whatever width it gets, upright or turned.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, body) = fetch(port, "/");
+    assert_eq!(status, 200, "GET / is 200");
+    assert!(!String::from_utf8_lossy(&body).contains("id=\"rotate\""), "no rotate overlay in the page");
+    let (status, css) = fetch(port, "/jam.css");
+    assert_eq!(status, 200, "GET /jam.css is 200");
+    assert!(!String::from_utf8_lossy(&css).contains("#rotate"), "no rotate rules in the sheet");
+    assert!(!String::from_utf8_lossy(&css).contains("orientation"), "no portrait-only rules in the sheet");
+    drop(_server);
+}
+
+#[test]
 fn the_combined_page_names_its_panel_and_links_both_frames() {
     // One page, both panels: the shell names the serving panel (the QR's own),
     // pulls its script and sheet, and leaves no placeholder for the tablet.

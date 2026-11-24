@@ -490,6 +490,21 @@ fn a_script_error_does_not_break_the_panel_or_the_page() {
 }
 
 #[test]
+fn the_page_has_no_rotate_gate() {
+    // Portrait is a layout, not an error: no overlay div, no portrait-only rules —
+    // the panel sizes to whatever width it gets, upright or turned.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, body) = http_get(port, "/");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET / is 200: {head}");
+    assert!(!String::from_utf8_lossy(&body).contains("id=\"rotate\""), "no rotate overlay in the page");
+    let (head, css) = http_get(port, "/mk3.css");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /mk3.css is 200: {head}");
+    assert!(!String::from_utf8_lossy(&css).contains("#rotate"), "no rotate rules in the sheet");
+    assert!(!String::from_utf8_lossy(&css).contains("orientation"), "no portrait-only rules in the sheet");
+    drop(_server);
+}
+
+#[test]
 fn the_combined_page_names_its_panel_and_links_both_frames() {
     // One page, both panels: the shell names the serving panel (the QR's own),
     // pulls its script and sheet, and leaves no placeholder for the tablet.

@@ -144,9 +144,6 @@ body {
   background: var(--led-color);
   box-shadow: 0 0 calc(2 * var(--u)) var(--led-color);
 }
-#rotate {
-  display: none;
-}
 #status {
   position: fixed;
   left: 0;
@@ -156,21 +153,6 @@ body {
   font: 12px system-ui, sans-serif;
   color: #ff8060;
   pointer-events: none;
-}
-/* A phone held upright gets a letterboxed panel that says to turn it. */
-@media (orientation: portrait) {
-  #rotate {
-    display: flex;
-    position: fixed;
-    inset: 0;
-    align-items: center;
-    justify-content: center;
-    font: 14px system-ui, sans-serif;
-    color: #cfcfd4;
-    background: #101014;
-    text-align: center;
-    padding: 0 24px;
-  }
 }
 
 /* The join screen: a tablet with no usable token types the laptop's code here.

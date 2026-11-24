@@ -207,9 +207,6 @@ body {
   display: block;
   transform: translateY(calc(-.49em - .035em));
 }
-#rotate {
-  display: none;
-}
 #status {
   position: fixed;
   left: 0;
@@ -219,21 +216,6 @@ body {
   font: 12px system-ui, sans-serif;
   color: #ff8060;
   pointer-events: none;
-}
-/* A phone held upright gets a letterboxed surface that says to turn it. */
-@media (orientation: portrait) {
-  #rotate {
-    display: flex;
-    position: fixed;
-    inset: 0;
-    align-items: center;
-    justify-content: center;
-    font: 14px system-ui, sans-serif;
-    color: #cfcfd4;
-    background: #101014;
-    text-align: center;
-    padding: 0 24px;
-  }
 }
 
 /* The join screen: a tablet with no usable token types the laptop's code here.
