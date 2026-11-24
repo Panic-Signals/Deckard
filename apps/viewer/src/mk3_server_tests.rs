@@ -490,6 +490,47 @@ fn a_script_error_does_not_break_the_panel_or_the_page() {
 }
 
 #[test]
+fn the_table_carries_the_type_sizes_and_subs() {
+    // The sheet sets no type of its own: the label base is the painter's, in surface
+    // units, and every second function rides its control — the page only scales.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, body) = http_get(port, "/layout.json");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /layout.json is 200: {head}");
+    let table: serde_json::Value = serde_json::from_slice(&body).expect("the table parses");
+    let size = table["style"]["labelSize"].as_f64().expect("style names its label size");
+    assert!((size - crate::mk3_layout::LABEL_SIZE as f64).abs() < 1e-6, "the label size is the painter's: {size}");
+    let subs = table["controls"]
+        .as_array()
+        .expect("controls is an array")
+        .iter()
+        .filter(|c| c["sub"].as_str().is_some_and(|s| !s.is_empty()))
+        .count();
+    assert!(subs > 0, "controls carry their second functions");
+    drop(_server);
+}
+
+#[test]
+fn the_labels_scale_like_the_silkscreen() {
+    // No fixed type anywhere: every label reads the table's base size and shrinks
+    // to its cap, pads print in their corner, and second functions ride under the
+    // first — like the on-screen panel.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, css) = http_get(port, "/mk3.css");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /mk3.css is 200: {head}");
+    let css = String::from_utf8_lossy(&css).into_owned();
+    assert!(!css.contains("font-size: .82cqw"), "no fixed label size in the sheet");
+    for class in [".label", ".corner", ".sub"] {
+        assert!(css.contains(class), "the sheet styles {class}");
+    }
+    let (head, js) = http_get(port, "/mk3.js");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /mk3.js is 200: {head}");
+    let js = String::from_utf8_lossy(&js).into_owned();
+    assert!(js.contains("fitLabels"), "labels are fitted after the build");
+    drop(_server);
+}
+
+#[test]
+
 fn the_page_has_no_rotate_gate() {
     // Portrait is a layout, not an error: no overlay div, no portrait-only rules —
     // the panel sizes to whatever width it gets, upright or turned.

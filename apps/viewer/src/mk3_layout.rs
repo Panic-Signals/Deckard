@@ -55,6 +55,9 @@ use eframe::egui;
 pub const WIDTH: f32 = 1518.0;
 /// The panel's height in surface units: the fork's `aspect-ratio: 1518 / 1382`.
 pub const HEIGHT: f32 = 1382.0;
+/// A cap label's size in surface units: the silkscreen's own height. The on-screen
+/// painter and the served page both read this — shrink-to-fit starts here.
+pub const LABEL_SIZE: f32 = 15.5;
 
 /// A rect from the fork's percentages of the stage, so the table keeps the
 /// fork's numbers literally and paints nothing.
@@ -355,6 +358,7 @@ pub fn as_json() -> serde_json::Value {
                 "kind": c.kind.as_str(),
                 "cap": cap(c.id).as_str(),
                 "label": c.label,
+                "sub": c.sub,
                 "rect": {"x": c.rect.min.x, "y": c.rect.min.y, "w": c.rect.width(), "h": c.rect.height()},
             }))
             .collect::<Vec<_>>(),
@@ -396,6 +400,7 @@ fn style() -> serde_json::Value {
             "turn": [217, 217, 211], "print": [26, 26, 26], "white": [255, 255, 255]},
         // The machined face lives in `knob_json`: one part across both panels.
         "knob": knob_json(),
+        "labelSize": LABEL_SIZE,
         // jog_dots: four detent dots on the ring at 0.92 of the half-size, compass points,
         // at the strip's own dot size (percentages of the stage); the wheel's turn light
         // orbits at `rim`, inside the dots' ring.

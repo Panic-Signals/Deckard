@@ -73,7 +73,31 @@ function fitSurface() {
     place(bar.el, bar.rect, scale);
     bar.el.style.gap = layout.dressing.segGap * scale + "px";
   }
+  fitLabels();
 }
+
+// Every label the build leaves behind: shrink-to-fit after layout (and on every
+// resize, via fitSurface), mirroring onscreen_jam_paint::label_font — the table's
+// base size until the silkscreen is wider than the cap, then smaller to 55%.
+// Fixed-size print (corners, shift functions) rides roomU: null.
+const labels = []; // { span, baseU, roomU|null, floorPx|null, place|null }
+function fitLabels() {
+  if (layout === null) return;
+  const u = surface.clientWidth / layout.width;
+  if (!(u > 0)) return;
+  for (const entry of labels) {
+    const basePx = entry.baseU * u;
+    let size = basePx;
+    if (entry.roomU !== null) {
+      size = basePx * Math.min(1, (entry.roomU * u) / entry.span.scrollWidth);
+    }
+    size = entry.floorPx === null ? Math.max(size, basePx * 0.55) : Math.max(entry.floorPx, size);
+    entry.span.style.fontSize = size + "px";
+    entry.sizePx = size;
+    if (entry.place !== null) entry.place(size, u);
+  }
+}
+
 
 function controlById(id) {
   return layout.controls.find((c) => c.id === id);
@@ -155,8 +179,31 @@ function buildSurface(table) {
       const pill = dpadPill(c.rect, DPAD_AWAY[c.id]);
       el.appendChild(pill);
       dpadPills.set(c.id, pill);
-    } else if (c.label) {
-      el.textContent = c.label.toUpperCase();
+    } else if (c.kind === "button" || c.kind === "pad") {
+      // Step cells print their number in the corner, as the step block does; every
+      // other label centres. Shift functions ride above the cap.
+      if (c.kind === "pad" && c.label !== "") {
+        const corner = document.createElement("span");
+        corner.className = "corner";
+        corner.textContent = c.label.toUpperCase();
+        el.appendChild(corner);
+        labels.push({ span: corner, baseU: c.rect.h * 0.34, roomU: null, floorPx: null, place: null });
+      } else if (c.label !== "") {
+        const label = document.createElement("span");
+        label.className = "label";
+        label.textContent = c.label.toUpperCase();
+        el.appendChild(label);
+        labels.push({ span: label, baseU: table.dressing.labelSize, roomU: c.rect.w - 2, floorPx: null, place: null });
+      }
+      if (c.sub !== undefined && c.sub !== "") {
+        el.classList.add("has-sub");
+
+        const sub = document.createElement("span");
+        sub.className = "sub";
+        sub.textContent = c.sub;
+        el.appendChild(sub);
+        labels.push({ span: sub, baseU: table.dressing.subSize, roomU: null, floorPx: null, place: null });
+      }
     }
     surface.appendChild(el);
     built.push({ el: el, id: c.id, rect: c.rect, kind: c.kind });

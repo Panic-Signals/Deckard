@@ -456,6 +456,51 @@ fn paired_connect(port: u16, secret: &str) -> Ws {
 }
 
 #[test]
+fn the_table_carries_the_type_sizes_and_subs() {
+    // The sheet sets no type of its own: the label base is the painter's, in surface
+    // units, and every shift function rides its control — the page only scales.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, body) = fetch(port, "/layout.json");
+    assert_eq!(status, 200, "GET /layout.json is 200");
+    let table: serde_json::Value = serde_json::from_slice(&body).expect("the table parses");
+    let size = table["dressing"]["labelSize"].as_f64().expect("dressing names its label size");
+    assert!((size - crate::jam_layout::LABEL_SIZE as f64).abs() < 1e-6, "the label size is the painter's: {size}");
+    assert!(
+        (table["dressing"]["subSize"].as_f64().expect("dressing names its sub size") - crate::jam_layout::SUB_SIZE as f64).abs() < 1e-6,
+        "the sub size rides the table too"
+    );
+    let subs = table["controls"]
+        .as_array()
+        .expect("controls is an array")
+        .iter()
+        .filter(|c| c["sub"].as_str().is_some_and(|s| !s.is_empty()))
+        .count();
+    assert!(subs > 0, "controls carry their shift functions");
+    drop(_server);
+}
+
+#[test]
+fn the_labels_scale_like_the_silkscreen() {
+    // No fixed type anywhere: every label reads the table's base size and shrinks
+    // to its cap, corner numbers sit in the pad's corner, and shift functions
+    // ride above their caps — like the on-screen panel.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, css) = fetch(port, "/jam.css");
+    assert_eq!(status, 200, "GET /jam.css is 200");
+    let css = String::from_utf8_lossy(&css).into_owned();
+    assert!(!css.contains("calc(6 * var(--u))"), "no fixed label size in the sheet");
+    for class in [".label", ".corner", ".sub"] {
+        assert!(css.contains(class), "the sheet styles {class}");
+    }
+    let (status, js) = fetch(port, "/jam.js");
+    assert_eq!(status, 200, "GET /jam.js is 200");
+    let js = String::from_utf8_lossy(&js).into_owned();
+    assert!(js.contains("fitLabels"), "labels are fitted after the build");
+    drop(_server);
+}
+
+#[test]
+
 fn the_panel_faces_match_the_onscreen_materials() {
     // No moulded-in-colour exceptions: Play, Rec and In1 are silicon steel like
     // every other cap, so the unlit sheet carries the moulding's own grey and the

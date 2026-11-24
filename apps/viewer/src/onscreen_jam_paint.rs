@@ -83,9 +83,9 @@ const SEGMENT_OFF: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
 /// A cap's corner, in surface units, and its drop shadow's offset.
 const CAP_RADIUS: f32 = 1.23 * crate::jam_layout::DENSITY;
 const CAP_SHADOW: f32 = 1.23 * crate::jam_layout::DENSITY;
-/// A label's face, in surface units: small caps on a 31-unit cap.
-pub(crate) const LABEL_SIZE: f32 = 7.4 * crate::jam_layout::DENSITY;
-/// The most a label may shrink to fit its cap, as a fraction of [`LABEL_SIZE`]: below this a
+/// A label's face, in surface units: small caps on a 31-unit cap — see
+/// [`crate::jam_layout::LABEL_SIZE`], the single source both painters read.
+/// The most a label may shrink to fit its cap, as a fraction of [`crate::jam_layout::LABEL_SIZE`]: below this a
 /// label is a smudge, and a cap too small for its silkscreen is the table's problem, not type's.
 const LABEL_FLOOR: f32 = 0.55;
 
@@ -462,13 +462,13 @@ fn paint_cap(painter: &egui::Painter, r: egui::Rect, cap: Cap, face: Face, light
     }
 }
 
-/// A cap's label at the largest size that fits inside it: the table's [`LABEL_SIZE`] until the
+/// A cap's label at the largest size that fits inside it: the table's [`crate::jam_layout::LABEL_SIZE`] until the
 /// silkscreen is wider than the cap, then smaller. "NOTE REPEAT" on a single column is the case
 /// that forced it — the print ran past both edges of its cap, which reads as a printing fault —
 /// and a label that shrinks a little is better than one that spills. The cap is the table's; only
 /// the type shrinks, and only to [`LABEL_FLOOR`] of the print's size.
 pub(crate) fn label_font(painter: &egui::Painter, text: &str, cap_width: f32, scale: f32, family: &egui::FontFamily) -> egui::FontId {
-    let full = LABEL_SIZE * scale;
+    let full = crate::jam_layout::LABEL_SIZE * scale;
     let floor = full * LABEL_FLOOR;
     // A hair of margin either side, so a label that exactly fits does not touch the cap's edge.
     let room = (cap_width - 2.0 * scale).max(full);
@@ -689,7 +689,7 @@ impl Host {
                     let ink = ink(face(control.id), lit);
                     let sub = jam_layout::sub(control.id);
                     if !sub.is_empty() {
-                        let small = egui::FontId::new((15.5 * crate::jam_layout::DENSITY * scale * 0.52).max(5.0), label_family.clone());
+                        let small = egui::FontId::new((crate::jam_layout::SUB_SIZE * scale).max(5.0), label_family.clone());
                         painter.text(egui::pos2(r.center().x, r.min.y - 1.0 * scale), egui::Align2::CENTER_BOTTOM, sub, small, SILK_DIM);
                     }
                     if !control.label.is_empty() {

@@ -85,6 +85,12 @@ pub const HEIGHT: f32 = 613.4 * DENSITY;
 const DESIGN_WIDTH: f32 = 690.0;
 /// Surface units per transcribed unit: the Jam renders at the MK3 table's density.
 pub const DENSITY: f32 = WIDTH / DESIGN_WIDTH;
+/// A cap label's size in surface units: the silkscreen's 7.4 transcribed units. The
+/// on-screen painter and the served page both read this — shrink-to-fit starts here.
+pub const LABEL_SIZE: f32 = 7.4 * DENSITY;
+/// A shift-function label's size in surface units: 15.5 transcribed units at the
+/// panel density, set a step under the main face.
+pub const SUB_SIZE: f32 = 15.5 * DENSITY * 0.52;
 /// The dressing sizes the painters share, in surface units: meter bars and strip rows are built
 /// from the table's own rectangles plus these sizes, on the on-screen panel and on the served
 /// page alike. The numbers are the design's, transcribed once at [`DESIGN_WIDTH`] and scaled by
@@ -478,6 +484,8 @@ pub fn as_json() -> serde_json::Value {
             // The wheel is the MK3's encoder, one part across both panels: the same
             // shares the MK3 table serves (see `mk3_layout::knob_json`).
             "knob": crate::mk3_layout::knob_json(),
+            "subSize": SUB_SIZE,
+            "labelSize": LABEL_SIZE,
         },
         "controls": controls()
             .iter()
@@ -486,6 +494,7 @@ pub fn as_json() -> serde_json::Value {
                 "kind": c.kind.as_str(),
                 "cap": cap(c.id).as_str(),
                 "label": c.label,
+                "sub": sub(c.id),
                 "rect": {"x": c.rect.min.x, "y": c.rect.min.y, "w": c.rect.width(), "h": c.rect.height()},
             }))
             .collect::<Vec<_>>(),

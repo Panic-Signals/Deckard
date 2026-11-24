@@ -47,20 +47,44 @@ body {
   box-sizing: border-box;
   touch-action: none;
   /* The fork's MK3 silkscreen: labels top-left, condensed uppercase micro-type. */
+  /* Labels sit top-left against the cap's edge; their size is set per cap by
+     mk3.js (fitLabels) from the table's base — the sheet positions, never sizes. */
   display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
   text-align: left;
-  font-size: .82cqw;
-  font-weight: 700;
-  font-family: "deckard-mk3", system-ui, sans-serif;
-  text-transform: uppercase;
-  letter-spacing: .3px;
-  line-height: 1.2;
-  padding: .3cqw .45cqw;
-  color: #1a1a1a;
   border-radius: 3px;
   overflow: hidden;
+}
+.control .label {
+  position: absolute;
+  left: 5.5%;
+  top: 10%;
+  text-transform: uppercase;
+  font-weight: 700;
+  font-family: "deckard-mk3", system-ui, sans-serif;
+  letter-spacing: .3px;
+  line-height: 1.2;
+  color: #1a1a1a;
+}
+.control .corner {
+  position: absolute;
+  left: 5%;
+  top: 6%;
+  font-weight: 700;
+  font-family: "deckard-mk3", system-ui, sans-serif;
+  letter-spacing: .3px;
+  line-height: 1.2;
+  color: #1a1a1a;
+}
+.control .sub {
+  position: absolute;
+  left: 5.5%;
+  text-transform: uppercase;
+  font-weight: 700;
+  font-family: "deckard-mk3", system-ui, sans-serif;
+  letter-spacing: .3px;
+  line-height: 1.2;
+  color: #1a1a1a;
+  opacity: 0.72;
 }
 /* Caps, unlit defaults: the painter's dark ends — silicon rubber and the rgb
    flat base. Lit states arrive inline from paintLight (see mk3.js), which mirrors

@@ -35,13 +35,45 @@ body {
   align-items: center;
   justify-content: center;
   text-align: center;
-  /* Small caps silkscreen on a 31-unit cap. */
-  font: 600 calc(6 * var(--u)) / 1.1 system-ui, sans-serif;
-  text-transform: uppercase;
-  letter-spacing: .02em;
-  color: #1a1a1a;
+  /* Small caps silkscreen on a 31-unit cap, sized per cap by jam.js (fitLabels):
+     the sheet positions the three print spots, never their size. */
   border-radius: calc(1 * var(--u));
   overflow: hidden;
+  color: #1a1a1a;
+}
+.control .label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-weight: 600;
+  font-family: system-ui, sans-serif;
+  line-height: 1.1;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+}
+.control .corner {
+  position: absolute;
+  left: 7%;
+  top: 12%;
+  font-weight: 600;
+  font-family: system-ui, sans-serif;
+  text-transform: uppercase;
+}
+.control .sub {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + (1 * var(--u)));
+  white-space: nowrap;
+  font-weight: 600;
+  font-family: system-ui, sans-serif;
+  color: #8e8b88;
+}
+.control.has-sub {
+  overflow: visible;
 }
 /* A silicon cap: the warm grey moulding, dark end, lit lip. */
 .cap-silicon {
@@ -91,6 +123,7 @@ body {
   background: linear-gradient(to bottom, #2e2e2e, #232323);
   color: #555;
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 1px 3px rgba(0,0,0,0.6);
+  overflow: visible;
 }
 /* The four-way pad's direction pills: the grey bar the painter draws on each key,
    lit with the key's LED like a strip dot. The nose and neck ride in an SVG under

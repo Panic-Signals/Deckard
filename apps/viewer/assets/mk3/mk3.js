@@ -59,7 +59,39 @@ function fitSurface() {
     b.el.style.width = b.rect.w * scale + "px";
     b.el.style.height = b.rect.h * scale + "px";
   }
+  fitLabels();
+
 }
+
+// Every label the build leaves behind: shrink-to-fit after layout (and on every
+// resize, via fitSurface), mirroring fitted() — the table's base size until the word
+// is wider than the cap, then smaller to a 5px floor. Second functions ride under
+// the main label at 62%.
+const labels = []; // { span, el, baseU, roomU|null, floorPx|null, of|null, place|null, sizePx }
+function fitLabels() {
+  if (layout === null) return;
+  const u = surface.clientWidth / layout.width;
+  if (!(u > 0)) return;
+  for (const entry of labels) {
+    if (entry.of !== null) continue;
+    const basePx = entry.baseU * u;
+    let size = basePx;
+    if (entry.roomU !== null) {
+      size = basePx * Math.min(1, (entry.roomU * u) / entry.span.scrollWidth);
+    }
+    size = entry.floorPx === null ? Math.max(size, basePx * 0.55) : Math.max(entry.floorPx, size);
+    entry.span.style.fontSize = size + "px";
+    entry.sizePx = size;
+  }
+  for (const entry of labels) {
+    if (entry.of === null) continue;
+    const size = entry.of.sizePx * 0.62;
+    entry.span.style.fontSize = size + "px";
+    entry.sizePx = size;
+    if (entry.place !== null) entry.place(size, u);
+  }
+}
+
 
 function buildSurface(table) {
   layout = table;
@@ -116,11 +148,36 @@ function buildSurface(table) {
         surface.appendChild(seg);
         stripSegs.push({ el: seg, id: "strip:" + String(i + 1).padStart(2, "0") });
       }
-    } else {
-      // Only a non-empty silkscreen label becomes a text node: pads and display
-      // buttons carry none in the fork.
-      if (c.label) {
-        el.textContent = c.label.toUpperCase();
+    } else if (c.kind === "button" || c.kind === "pad") {
+      // Pads print number and function in the top-left corner, as NI sets them;
+      // buttons set the label top-left with the second function under it.
+      if (c.kind === "pad") {
+        if (c.label !== "") {
+          const corner = document.createElement("span");
+          corner.className = "corner";
+          corner.textContent = c.label;
+          el.appendChild(corner);
+          labels.push({ span: corner, el: el, baseU: c.rect.h * 0.095, roomU: c.rect.w * 0.92, floorPx: 5, of: null, place: null });
+        }
+      } else {
+        let main = null;
+        if (c.label !== "") {
+          const label = document.createElement("span");
+          label.className = "label";
+          label.textContent = c.label.toUpperCase();
+          el.appendChild(label);
+          main = { span: label, el: el, baseU: table.style.labelSize, roomU: c.rect.w * 0.92, floorPx: 5, of: null, place: null };
+          labels.push(main);
+        }
+        if (main !== null && c.sub !== undefined && c.sub !== "") {
+          const sub = document.createElement("span");
+          sub.className = "sub";
+          sub.textContent = c.sub.toUpperCase();
+          el.appendChild(sub);
+          labels.push({ span: sub, el: el, baseU: null, roomU: null, floorPx: null, of: main, place: () => {
+            sub.style.top = (0.10 * el.clientHeight + main.sizePx * 0.92) + "px";
+          } });
+        }
       }
       trackPress(el);
     }

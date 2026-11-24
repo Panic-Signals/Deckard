@@ -2,11 +2,9 @@
 //! was drawn over, every control resolves its lit and unlit cap, and a strip keeps its own
 //! `TouchID` through the drawn surface.
 
-use crate::jam_layout::{self, Kind};
+use crate::jam_layout::{self, Kind, LABEL_SIZE};
 use crate::onscreen_jam::Host;
-use crate::onscreen_jam_paint::{
-    Contact, LABEL_SIZE, contact_step, docked_scale, label_font, light, palette_light, strip_row, table_point,
-};
+use crate::onscreen_jam_paint::{Contact, contact_step, docked_scale, label_font, light, palette_light, strip_row, table_point};
 use deckard_jam::deckard::leds::{self, Leds};
 use eframe::egui;
 

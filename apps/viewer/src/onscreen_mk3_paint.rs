@@ -619,7 +619,7 @@ impl Host {
                         // One size for every cap, shrunk per word to fit: the wheel's arrows were
                         // the only single glyphs and they are the ring's now, so a lone letter is
                         // set exactly as the reference sets it — the group caps' A.
-                        let size = fitted(15.5 * scale, &control.label.to_uppercase(), r.width());
+                        let size = fitted(crate::mk3_layout::LABEL_SIZE * scale, &control.label.to_uppercase(), r.width());
                         let font = egui::FontId::new(size, label_family.clone());
                         // A dark button's legend is backlit: dim grey with nothing behind it, and
                         // the LED's own colour when the button is lit — the print carries the state,
