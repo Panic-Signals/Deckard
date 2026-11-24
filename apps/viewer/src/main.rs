@@ -1239,6 +1239,8 @@ pub struct App {
     /// The Jam's page for a browser, and where it is serving.
     jam_server: Option<jam_server::Server>,
     jam_serve: Option<(u16, Option<String>)>,
+    /// The run's combined-tablet link: one code for both views, minted on first use.
+    tablet_link: tablet_view::Link,
     /// The Jam panel's tablet view: closed, or serving its page on the LAN.
     tablet_jam: tablet_view::View<jam_server::Server>,
     /// The MK3 panel's tablet view: closed, or serving its page on the LAN.
@@ -12511,7 +12513,7 @@ impl App {
             midi_monitor::window(ctx, &mut self.midi_monitor, &monitor, &mut self.monitor_view);
         }
         if self.show_tablet {
-            crate::tablet_view::window(ctx, &mut self.show_tablet, &mut self.tablet_jam, &mut self.tablet_mk3);
+            crate::tablet_view::window(ctx, &mut self.show_tablet, &mut self.tablet_link, &mut self.tablet_jam, &mut self.tablet_mk3);
         }
         monitor.set_open(self.midi_monitor && !self.monitor_view.paused);
         self.poll_export();

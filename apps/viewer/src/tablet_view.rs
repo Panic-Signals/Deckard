@@ -92,34 +92,46 @@ impl ViewServer for crate::mk3_server::Server {
     }
 }
 
-/// Link two live views under one code for the combined tablet: mint once, set on
-/// both, and report the display form. Idempotent — re-asking while both stay live
-/// never burn. Anything short of two live views clears both and reports `None`,
-/// so the link dies the moment either view stops; two live views holding divergent
-/// codes (one restarted) re-mint fresh and overwrite the stale one.
-pub fn ensure_linked<A: ViewServer, B: ViewServer>(a: &mut View<A>, b: &mut View<B>) -> Option<String> {
-    if !a.is_live() || !b.is_live() {
+/// One link for the run, app-owned: minted on first use, re-applied to every fresh
+/// session pair, so a tablet that remembers its token rejoins across view restarts
+/// with no retyping. Stopping still burns each session (sockets drop); the code
+/// itself lives as long as the app.
+#[derive(Default)]
+pub struct Link {
+    code: Option<[u8; 6]>,
+}
+
+impl Link {
+    /// An unlinked run: the first link mints the code.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Link two live views under the run's code and report the display form.
+    /// Idempotent — re-asking while both stay live keeps the same code, so the
+    /// laptop's display never churns and tablets' tokens never burn. A restart
+    /// takes the same code onto its fresh session, while each panel's own
+    /// secrets rotate. Anything short of two live views clears both sessions and
+    /// reports `None`, so the link dies the moment either view stops.
+    pub fn ensure<A: ViewServer, B: ViewServer>(&mut self, a: &mut View<A>, b: &mut View<B>) -> Option<String> {
+        if !a.is_live() || !b.is_live() {
+            if let Some(server) = a.server_mut() {
+                server.clear_linked();
+            }
+            if let Some(server) = b.server_mut() {
+                server.clear_linked();
+            }
+            return None;
+        }
+        let code = *self.code.get_or_insert_with(crate::serve_pairing::fresh_code);
         if let Some(server) = a.server_mut() {
-            server.clear_linked();
+            server.set_linked(code);
         }
         if let Some(server) = b.server_mut() {
-            server.clear_linked();
+            server.set_linked(code);
         }
-        return None;
+        a.linked_code()
     }
-    if let (Some(x), Some(y)) = (a.linked_code(), b.linked_code()) {
-        if x == y {
-            return Some(x);
-        }
-    }
-    let code = crate::serve_pairing::fresh_code();
-    if let Some(server) = a.server_mut() {
-        server.set_linked(code);
-    }
-    if let Some(server) = b.server_mut() {
-        server.set_linked(code);
-    }
-    a.linked_code()
 }
 /// One panel's view: closed, or serving with a live session and a cached QR.
 pub struct View<S: ViewServer> {
@@ -308,12 +320,18 @@ pub fn both_url(host: &str, own_port: u16, sib_port: u16, linked: &str) -> Strin
 }
 
 /// The combined entry: while both views are live (and therefore linked — see
-/// `ensure_linked`), the laptop shows the one code and QR that join the tablet
+/// `Link::ensure`), the laptop shows the one code and QR that join the tablet
 /// to both panels at once. The QR texture follows the link: a fresh code mints
 /// a fresh grid, and the entry vanishes with the link.
-fn show_both(ctx: &egui::Context, ui: &mut egui::Ui, jam: &mut View<crate::jam_server::Server>, mk3: &mut View<crate::mk3_server::Server>) {
+fn show_both(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    link: &mut Link,
+    jam: &mut View<crate::jam_server::Server>,
+    mk3: &mut View<crate::mk3_server::Server>,
+) {
     let clear_qr = || ctx.data_mut(|data| data.remove::<(String, egui::TextureHandle)>(egui::Id::new("tablet-both-qr")));
-    let Some(linked) = ensure_linked(jam, mk3) else {
+    let Some(linked) = link.ensure(jam, mk3) else {
         clear_qr();
         return;
     };
@@ -344,6 +362,12 @@ fn show_both(ctx: &egui::Context, ui: &mut egui::Ui, jam: &mut View<crate::jam_s
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new(format!("code {linked}")).size(20.0).monospace());
                 ui.label("one code joins both panels");
+                if ui.button("Copy link").clicked() {
+                    ui.output_mut(|o| o.commands.push(egui::OutputCommand::CopyText(both_url(&host, jam_port, mk3_port, &linked))));
+                }
+                if ui.button("Open in browser").clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(both_url(&host, jam_port, mk3_port, &linked)));
+                }
             });
         });
     });
@@ -352,13 +376,19 @@ fn show_both(ctx: &egui::Context, ui: &mut egui::Ui, jam: &mut View<crate::jam_s
 /// The Tablet View window: one card per panel, stacked so a small window never
 /// crops the codes. Mirrors `midi_monitor::window`'s shape: the flag owns the
 /// chrome, each view owns its section.
-pub fn window(ctx: &egui::Context, open: &mut bool, jam: &mut View<crate::jam_server::Server>, mk3: &mut View<crate::mk3_server::Server>) {
+pub fn window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    link: &mut Link,
+    jam: &mut View<crate::jam_server::Server>,
+    mk3: &mut View<crate::mk3_server::Server>,
+) {
     egui::Window::new("Tablet View").open(open).resizable(true).collapsible(false).show(ctx, |ui| {
         crate::layout::dialog_style(ui);
         ui.separator();
         jam.show(ctx, ui, "Jam");
         mk3.show(ctx, ui, "MK3");
-        show_both(ctx, ui, jam, mk3);
+        show_both(ctx, ui, link, jam, mk3);
     });
 }
 /// The QR for a URL, black on white with the required quiet zone: one image pixel

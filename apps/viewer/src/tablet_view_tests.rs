@@ -53,7 +53,8 @@ fn linking_two_live_views_mints_one_code_both_servers_accept() {
     let mut mk3 = View::<crate::mk3_server::Server>::closed();
     let jam_port = jam.start().expect("the jam view starts");
     let mk3_port = mk3.start().expect("the mk3 view starts");
-    let linked = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link");
+    let mut link = crate::tablet_view::Link::new();
+    let linked = link.ensure(&mut jam, &mut mk3).expect("two live views link");
     assert_eq!(jam.linked_code().as_deref(), Some(linked.as_str()), "jam shows the link");
     assert_eq!(mk3.linked_code().as_deref(), Some(linked.as_str()), "mk3 shows the same link");
     let typed: String = linked.replace(' ', "");
@@ -71,9 +72,10 @@ fn stopping_either_view_clears_the_link_on_both() {
     let mut mk3 = View::<crate::mk3_server::Server>::closed();
     let mk3_port = mk3.start().expect("the mk3 view starts");
     jam.start().expect("the jam view starts");
-    let typed: String = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link").replace(' ', "");
+    let mut link = crate::tablet_view::Link::new();
+    let typed: String = link.ensure(&mut jam, &mut mk3).expect("two live views link").replace(' ', "");
     jam.stop();
-    assert!(crate::tablet_view::ensure_linked(&mut jam, &mut mk3).is_none(), "a stopped view links nothing");
+    assert!(link.ensure(&mut jam, &mut mk3).is_none(), "a stopped view links nothing");
     assert!(mk3.linked_code().is_none(), "the survivor forgets the link");
     assert!(tungstenite::connect(format!("ws://127.0.0.1:{mk3_port}/ws?t={typed}")).is_err(), "the old link is refused on the survivor");
     mk3.stop();
@@ -87,32 +89,42 @@ fn relinking_live_views_keeps_the_code() {
     let mut mk3 = View::<crate::mk3_server::Server>::closed();
     jam.start().expect("the jam view starts");
     mk3.start().expect("the mk3 view starts");
-    let first = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link");
-    let second = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link");
+    let mut link = crate::tablet_view::Link::new();
+    let first = link.ensure(&mut jam, &mut mk3).expect("two live views link");
+    let second = link.ensure(&mut jam, &mut mk3).expect("two live views link");
     assert_eq!(first, second, "no churn while both live");
     jam.stop();
     mk3.stop();
 }
 
 #[test]
-fn restarting_one_view_mints_a_fresh_link() {
-    // Stop, restart, re-ask: the survivor's stale link is overwritten with a
-    // fresh code, and the old code upgrades neither socket.
+fn restarting_one_view_keeps_the_run_link() {
+    // The run's code outlives a restart: the survivor keeps it, the fresh session
+    // takes it, and the tablet's remembered token still upgrades — while each
+    // panel's own code rotates, proving the session is new.
     let mut jam = View::<crate::jam_server::Server>::closed();
     let mut mk3 = View::<crate::mk3_server::Server>::closed();
+    let mut link = crate::tablet_view::Link::new();
+    mk3.start().expect("the mk3 view starts");
     jam.start().expect("the jam view starts");
-    let mk3_port = mk3.start().expect("the mk3 view starts");
-    let old: String = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link").replace(' ', "");
+    let linked = link.ensure(&mut jam, &mut mk3).expect("two live views link");
+    let old_panel_code = jam.code().expect("a live view has its own code");
+    let mk3_port = mk3.port().expect("the survivor keeps its port");
     jam.stop();
     jam.start().expect("the jam view restarts");
+    let again = link.ensure(&mut jam, &mut mk3).expect("two live views link again");
+    assert_eq!(again, linked, "the restart reuses the run's code");
+    assert_ne!(jam.code().as_deref(), Some(old_panel_code.as_str()), "the session is fresh");
+    let typed: String = linked.replace(' ', "");
     let jam_port = jam.port().expect("the restarted view has a port");
-    let new = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link again");
-    assert_ne!(new.replace(' ', ""), old, "the restart mints a fresh code");
     assert!(
-        tungstenite::connect(format!("ws://127.0.0.1:{jam_port}/ws?t={old}")).is_err(),
-        "the old code is refused on the restarted view"
+        tungstenite::connect(format!("ws://127.0.0.1:{jam_port}/ws?t={typed}")).is_ok(),
+        "the remembered token still upgrades the restarted view"
     );
-    assert!(tungstenite::connect(format!("ws://127.0.0.1:{mk3_port}/ws?t={old}")).is_err(), "the old code is refused on the survivor");
+    assert!(
+        tungstenite::connect(format!("ws://127.0.0.1:{mk3_port}/ws?t={typed}")).is_ok(),
+        "the remembered token still upgrades the survivor"
+    );
     jam.stop();
     mk3.stop();
 }
@@ -122,9 +134,10 @@ fn closed_views_link_nothing() {
     // Nothing live, nothing linked — and a lone live view links nothing either.
     let mut jam = View::<crate::jam_server::Server>::closed();
     let mut mk3 = View::<crate::mk3_server::Server>::closed();
-    assert!(crate::tablet_view::ensure_linked(&mut jam, &mut mk3).is_none(), "two closed views link nothing");
+    let mut link = crate::tablet_view::Link::new();
+    assert!(link.ensure(&mut jam, &mut mk3).is_none(), "two closed views link nothing");
     jam.start().expect("the jam view starts");
-    assert!(crate::tablet_view::ensure_linked(&mut jam, &mut mk3).is_none(), "a lone view links nothing");
+    assert!(link.ensure(&mut jam, &mut mk3).is_none(), "a lone view links nothing");
     assert!(jam.linked_code().is_none(), "the lone view shows no link");
     jam.stop();
 }
