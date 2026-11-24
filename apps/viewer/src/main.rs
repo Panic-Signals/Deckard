@@ -5677,6 +5677,15 @@ impl App {
             }
             self.play_note(note);
         }
+        // Virtual hits that waited out the same engineless window: a tablet or panel
+        // press before the first note boots the engine replays here, or it stays
+        // silent forever while device hits recover one line up.
+        for note in mk3_io::pending_notes(&self.mk3_virtual_pads.pending()) {
+            if let deckard_engine::Live::NoteOn { sound, .. } = note {
+                self.sound = sound;
+            }
+            self.play_note(note);
+        }
     }
 
     /// Maschine's scripts are showing their Mixer page, when that page id exists.

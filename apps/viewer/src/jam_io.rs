@@ -295,9 +295,17 @@ pub(crate) struct VirtualPads {
     /// hardware thread's is.
     route: Option<PadMap>,
     sounding: Vec<PadNotes>,
+    /// Hits that came while no engine ran: replayed once one starts, or a
+    /// tablet-only session stays silent until the reader plays first.
+    pending: Vec<(usize, usize, i64, i64)>,
 }
 
 impl VirtualPads {
+    /// Hits that waited for an engine: drained by the sync's replay, oldest first.
+    fn take_pending(&mut self) -> Vec<(usize, usize, i64, i64)> {
+        std::mem::take(&mut self.pending)
+    }
+
     /// Keep the route a frame just made.
     pub(crate) fn retain(&mut self, route: PadMap) {
         self.route = Some(route);
@@ -412,6 +420,11 @@ impl App {
         // (The window may be covered, with no frame to do it.)
         self.input_sync();
         ctx.request_repaint_after(if covered { crate::undrawn(ctx, FRAME) } else { FRAME });
+        // Virtual hits that waited out the engineless window: replayed here, or a
+        // tablet-only session stays silent until the reader plays first.
+        for (group, sound, pitch, velocity) in self.jam_virtual.take_pending() {
+            self.play_note(Live::NoteOn { group, sound, pitch, velocity, length: deckard_model::PPQ });
+        }
     }
 
     /// Create and open the Jam's own stack (`maschine_jam` over a [`Device`]): the first live frame
@@ -483,8 +496,13 @@ impl App {
                         }
                         pads.sounding[pad] = notes;
                     }
-                    // (No engine: nothing to play. The press still reaches the scripts.)
-                    None => pads.sounding[pad] = PadNotes::new(),
+                    // (No engine yet: queue the notes for the sync's replay, which boots
+                    // it — dropping them here silences a tablet-only session until the
+                    // reader plays first, exactly the MK3's old gap.)
+                    None => {
+                        pads.pending.extend(notes.iter().map(|&(g, n, p)| (g, n, p, velocity)));
+                        pads.sounding[pad] = PadNotes::new();
+                    }
                 }
             } else if let Some(o) = &out {
                 for (group, sound, pitch) in std::mem::take(&mut pads.sounding[pad]) {

@@ -200,8 +200,9 @@ fn a_killed_page_releases_its_fingers() {
 fn the_tablet_pad_hit_reaches_the_voice_decision() {
     // LEDs echo through the scripts; sound needs the virtual hit to survive the
     // voice gate: a stale route, select-mode pads, or an empty group swallows it
-    // while the lights still dance. Headless there is no engine, so a hit that
-    // reaches the decision waits in `pending` instead of sounding.
+    // while the lights still dance. Headless there is no engine, so the sync replays
+    // the queued hit through `play_note` — which boots the engine exactly like a
+    // device hit does — instead of parking it in `pending` forever.
     let _hw = crate::mk3_io::Mk3Io::start();
     let mut app = crate::App::default();
     app.new_project();
@@ -214,17 +215,104 @@ fn the_tablet_pad_hit_reaches_the_voice_decision() {
     // Sync once with no press: the hit plays from the last frame's route, and with
     // no frame yet there is nothing to play from — the press would be swallowed.
     app.mk3_sync(&ctx, &mut Vec::new(), false);
-    let pad1 = crate::mk3_layout::controls().iter().find(|c| c.id == "pad1").expect("pad1 exists");
-    let at = pad1.rect.center();
+    let pad2 = crate::mk3_layout::controls().iter().find(|c| c.id == "pad2").expect("pad2 exists");
+    let at = pad2.rect.center();
     ws.send(tungstenite::Message::Text(format!(r#"{{"type":"down","finger":7,"x":{},"y":{}}}"#, at.x, at.y).into()))
-        .expect("the tablet hits pad 1");
+        .expect("the tablet hits pad 2");
     std::thread::sleep(Duration::from_millis(500));
     app.mk3_sync(&ctx, &mut Vec::new(), false);
     // The route the hit plays from: select-mode pads never sound, by design.
     let route = app.mk3_sinks.last_route().expect("a frame was shown");
     assert!(route.play, "the last frame's route plays pads");
+    // No engine headless, so the hit waits in `pending` — and the sync replays it
+    // through `play_note`, which boots the engine exactly like a device hit does.
+    // A virtual hit that only queues is a note the tablet loses forever.
     let pending = app.mk3_virtual_pads.pending();
-    assert!(!pending.is_empty(), "pad 1's hit reaches the voice decision");
-    assert_eq!((pending[0].0, pending[0].1), (app.group, 0), "pad 1 plays the focused group's first sound");
+    assert!(pending.is_empty(), "the sync replays virtual hits instead of parking them");
+    assert_eq!(app.sound, 1, "pad 2's note runs the voice path");
     app.tablet_mk3.stop();
+}
+
+#[test]
+fn the_pages_point_moves_the_screen_buttons() {
+    // The eight display buttons select the screens' pages: pressing through all of
+    // them must move at least one light, or taps above the displays die silently.
+    let _hw = crate::mk3_io::Mk3Io::start();
+    let mut app = crate::App::default();
+    app.new_project();
+    app.mk3 = Some(std::sync::Arc::new(crate::mk3_io::Mk3Io::start()));
+    app.tablet_mk3.start().expect("the MK3 view serves");
+    let port = app.tablet_mk3.port().expect("a live view has a port");
+    let token = app.tablet_mk3.token().expect("a live view has a token");
+    let mut ws = connect(port, &token);
+    let ctx = eframe::egui::Context::default();
+    app.mk3_sync(&ctx, &mut Vec::new(), false);
+    // Drain the settle: the first syncs' full dumps, so only post-press lights count.
+    let quiet = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < quiet {
+        match ws.read() {
+            Ok(_) => continue,
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let mut moved = false;
+    for i in 1..=8u32 {
+        let id = format!("BUTTON_SCREEN_{i}");
+        let b = crate::mk3_layout::controls().iter().find(|c| c.id == id).expect("screen button exists");
+        let at = b.rect.center();
+        ws.send(tungstenite::Message::Text(format!(r#"{{"type":"down","finger":{i},"x":{},"y":{}}}"#, at.x, at.y).into()))
+            .expect("the tablet taps a screen button");
+        std::thread::sleep(Duration::from_millis(200));
+        app.mk3_sync(&ctx, &mut Vec::new(), false);
+        ws.send(tungstenite::Message::Text(format!(r#"{{"type":"up","finger":{i}}}"#).into())).ok();
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end && !moved {
+            match ws.read() {
+                Ok(tungstenite::Message::Binary(b)) if b.len() > 5 && b[4] == 2 => {
+                    let text = String::from_utf8_lossy(&b[5..]).into_owned();
+                    if text.contains("BUTTON_SCREEN_") {
+                        moved = true;
+                    }
+                }
+                Ok(_) => continue,
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        if moved {
+            break;
+        }
+    }
+    assert!(moved, "a screen button tap moves its light");
+    app.tablet_mk3.stop();
+}
+
+#[test]
+fn the_jam_virtual_hit_boots_the_output_path() {
+    // Same engineless window as the MK3's: a tablet pad hit before any note must
+    // replay through `play_note` — which opens the output and boots the engine —
+    // not vanish into an undrained queue.
+    let mut app = crate::App::default();
+    app.new_project();
+    app.tablet_jam.start().expect("the Jam view serves");
+    let port = app.tablet_jam.port().expect("a live view has a port");
+    let token = app.tablet_jam.token().expect("a live view has a token");
+    let mut ws = connect(port, &token);
+    let ctx = eframe::egui::Context::default();
+    let end = Instant::now() + Duration::from_secs(5);
+    while app.tablet_jam.connected_count() == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    app.jam_sync(&ctx, false);
+    // The route a real session builds comes from loaded groups; headless there are
+    // none, so retain one note to play — the queue-and-replay mechanism, not the
+    // scripts' sound mapping, is what this pins.
+    app.jam_virtual.retain(deckard_surface::device::PadMap { pads: vec![vec![(0, 0, 60)]], ..Default::default() });
+    let pad = crate::jam_layout::controls().iter().find(|c| c.id == "BUTTON_A1").expect("A1 exists");
+    let at = pad.rect.center();
+    ws.send(tungstenite::Message::Text(format!(r#"{{"type":"down","finger":7,"x":{},"y":{}}}"#, at.x, at.y).into()))
+        .expect("the tablet hits A1");
+    std::thread::sleep(Duration::from_millis(500));
+    app.jam_sync(&ctx, false);
+    assert!(app.output.is_some(), "the virtual hit runs the voice path like a device hit");
+    app.tablet_jam.stop();
 }
