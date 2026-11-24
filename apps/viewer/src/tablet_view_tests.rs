@@ -45,6 +45,90 @@ fn mdns_advertises_the_view_while_it_is_live() {
     daemon.shutdown().ok();
 }
 
+#[test]
+fn linking_two_live_views_mints_one_code_both_servers_accept() {
+    // The combined tablet's one credential: minted once, shown by both views,
+    // and admitted over both servers' sockets.
+    let mut jam = View::<crate::jam_server::Server>::closed();
+    let mut mk3 = View::<crate::mk3_server::Server>::closed();
+    let jam_port = jam.start().expect("the jam view starts");
+    let mk3_port = mk3.start().expect("the mk3 view starts");
+    let linked = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link");
+    assert_eq!(jam.linked_code().as_deref(), Some(linked.as_str()), "jam shows the link");
+    assert_eq!(mk3.linked_code().as_deref(), Some(linked.as_str()), "mk3 shows the same link");
+    let typed: String = linked.replace(' ', "");
+    assert!(tungstenite::connect(format!("ws://127.0.0.1:{jam_port}/ws?t={typed}")).is_ok(), "the link upgrades jam");
+    assert!(tungstenite::connect(format!("ws://127.0.0.1:{mk3_port}/ws?t={typed}")).is_ok(), "the link upgrades mk3");
+    jam.stop();
+    mk3.stop();
+}
+
+#[test]
+fn stopping_either_view_clears_the_link_on_both() {
+    // The link dies with either view: the survivor forgets it, and the old code
+    // is refused on the survivor's socket.
+    let mut jam = View::<crate::jam_server::Server>::closed();
+    let mut mk3 = View::<crate::mk3_server::Server>::closed();
+    let mk3_port = mk3.start().expect("the mk3 view starts");
+    jam.start().expect("the jam view starts");
+    let typed: String = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link").replace(' ', "");
+    jam.stop();
+    assert!(crate::tablet_view::ensure_linked(&mut jam, &mut mk3).is_none(), "a stopped view links nothing");
+    assert!(mk3.linked_code().is_none(), "the survivor forgets the link");
+    assert!(tungstenite::connect(format!("ws://127.0.0.1:{mk3_port}/ws?t={typed}")).is_err(), "the old link is refused on the survivor");
+    mk3.stop();
+}
+
+#[test]
+fn relinking_live_views_keeps_the_code() {
+    // Every frame re-asks; minting fresh each time would churn the laptop's
+    // display and burn tablets' tokens. Same link while both live.
+    let mut jam = View::<crate::jam_server::Server>::closed();
+    let mut mk3 = View::<crate::mk3_server::Server>::closed();
+    jam.start().expect("the jam view starts");
+    mk3.start().expect("the mk3 view starts");
+    let first = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link");
+    let second = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link");
+    assert_eq!(first, second, "no churn while both live");
+    jam.stop();
+    mk3.stop();
+}
+
+#[test]
+fn restarting_one_view_mints_a_fresh_link() {
+    // Stop, restart, re-ask: the survivor's stale link is overwritten with a
+    // fresh code, and the old code upgrades neither socket.
+    let mut jam = View::<crate::jam_server::Server>::closed();
+    let mut mk3 = View::<crate::mk3_server::Server>::closed();
+    jam.start().expect("the jam view starts");
+    let mk3_port = mk3.start().expect("the mk3 view starts");
+    let old: String = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link").replace(' ', "");
+    jam.stop();
+    jam.start().expect("the jam view restarts");
+    let jam_port = jam.port().expect("the restarted view has a port");
+    let new = crate::tablet_view::ensure_linked(&mut jam, &mut mk3).expect("two live views link again");
+    assert_ne!(new.replace(' ', ""), old, "the restart mints a fresh code");
+    assert!(
+        tungstenite::connect(format!("ws://127.0.0.1:{jam_port}/ws?t={old}")).is_err(),
+        "the old code is refused on the restarted view"
+    );
+    assert!(tungstenite::connect(format!("ws://127.0.0.1:{mk3_port}/ws?t={old}")).is_err(), "the old code is refused on the survivor");
+    jam.stop();
+    mk3.stop();
+}
+
+#[test]
+fn closed_views_link_nothing() {
+    // Nothing live, nothing linked — and a lone live view links nothing either.
+    let mut jam = View::<crate::jam_server::Server>::closed();
+    let mut mk3 = View::<crate::mk3_server::Server>::closed();
+    assert!(crate::tablet_view::ensure_linked(&mut jam, &mut mk3).is_none(), "two closed views link nothing");
+    jam.start().expect("the jam view starts");
+    assert!(crate::tablet_view::ensure_linked(&mut jam, &mut mk3).is_none(), "a lone view links nothing");
+    assert!(jam.linked_code().is_none(), "the lone view shows no link");
+    jam.stop();
+}
+
 /// The resolved service with this instance name, or `None` on deadline.
 fn resolve_named(browse: &mdns_sd::Receiver<mdns_sd::ServiceEvent>, want: &str, wait: Duration) -> Option<Box<mdns_sd::ResolvedService>> {
     let end = Instant::now() + wait;

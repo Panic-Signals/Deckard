@@ -158,6 +158,28 @@ impl Server {
         self.session.lock().ok().and_then(|s| s.paired_code())
     }
 
+    /// The linked code the app set for the combined tablet, if pairing is on.
+    /// Display form like `code`: upgrades this server's sockets until cleared
+    /// or burned.
+    pub fn linked_code(&self) -> Option<String> {
+        self.session.lock().ok().and_then(|s| s.linked_code_string())
+    }
+
+    /// Link this panel under the combined code.
+    pub fn set_linked(&self, code: [u8; 6]) {
+        if let Ok(mut session) = self.session.lock() {
+            session.set_linked(code);
+        }
+    }
+
+    /// Clear the linked code: the combined credential dies, the panel's own
+    /// secrets are untouched.
+    pub fn clear_linked(&self) {
+        if let Ok(mut session) = self.session.lock() {
+            session.clear_linked();
+        }
+    }
+
     /// Stop the view: the token and the code die, and every later upgrade is refused.
     /// The run loop drops the sockets still open within a poll, releases and all.
     pub fn burn(&self) {

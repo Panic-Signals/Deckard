@@ -13,6 +13,10 @@ pub struct Session {
     /// The long pairing token the QR encodes.
     pub token: String,
     code: [u8; 6],
+    /// The linked code both panels accept, while set: the combined tablet's one
+    /// credential. Set by the app once both views are live, cleared when either
+    /// stops. Never shown by `code_string`; `linked_code_string` shows it.
+    linked: Option<[u8; 6]>,
     burned: bool,
     /// Pairing off (the loopback path) accepts every upgrade: no token, no code.
     paired: bool,
@@ -32,13 +36,8 @@ impl Session {
     pub fn open() -> Session {
         let (token, stream) = fresh_secrets();
         // Six decimal digits dealt off the code hash, least significant first.
-        let mut n = u64::from_ne_bytes(stream);
-        let mut code = [0u8; 6];
-        for d in code.iter_mut() {
-            *d = (n % 10) as u8;
-            n /= 10;
-        }
-        Session { token, code, burned: false, paired: false, slow: HashMap::new() }
+        let code = deal_code(stream);
+        Session { token, code, linked: None, burned: false, paired: false, slow: HashMap::new() }
     }
 
     /// A session for a caller-supplied token (the explicit `start_on` path):
@@ -51,9 +50,23 @@ impl Session {
 
     /// The code as the laptop shows it: two groups of three, `"482 916"`.
     pub fn code_string(&self) -> String {
-        format!("{}{}{} {}{}{}", self.code[0], self.code[1], self.code[2], self.code[3], self.code[4], self.code[5])
+        show_code(&self.code)
     }
 
+    /// Set the linked code both panels accept: the combined tablet's credential.
+    pub fn set_linked(&mut self, code: [u8; 6]) {
+        self.linked = Some(code);
+    }
+
+    /// Clear the linked code: the session falls back to its own secrets.
+    pub fn clear_linked(&mut self) {
+        self.linked = None;
+    }
+
+    /// The linked code as the laptop shows it, while set.
+    pub fn linked_code_string(&self) -> Option<String> {
+        self.paired.then(|| self.linked.as_ref().map(show_code)).flatten()
+    }
     /// Either the long token or the six-digit code, while unburned.
     /// Spaces in the guess are ignored, so a typed `"482 916"` matches.
     pub fn accepts(&self, got: &str) -> bool {
@@ -67,7 +80,11 @@ impl Session {
             return true;
         }
         let digits: String = got.chars().filter(|c| c.is_ascii_digit()).collect();
-        digits.len() == 6 && digits.as_bytes() == code_digits(&self.code)
+        if digits.len() != 6 {
+            return false;
+        }
+        let bytes = digits.as_bytes();
+        bytes == code_digits(&self.code) || self.linked.is_some_and(|linked| bytes == code_digits(&linked))
     }
 
     /// Record a wrong guess from a peer (socket address text).
@@ -136,4 +153,26 @@ fn fresh_secrets() -> (String, [u8; 8]) {
 /// The six code digits as ASCII bytes, for comparison against a typed guess.
 fn code_digits(code: &[u8; 6]) -> Vec<u8> {
     code.iter().map(|d| b'0' + d).collect()
+}
+
+/// Six digits as the laptop shows them: two groups of three, `"482 916"`.
+fn show_code(code: &[u8; 6]) -> String {
+    format!("{}{}{} {}{}{}", code[0], code[1], code[2], code[3], code[4], code[5])
+}
+
+/// Six fresh digits for the app to link both panels under: dealt from the same
+/// stream as session codes, the token discarded.
+pub fn fresh_code() -> [u8; 6] {
+    deal_code(fresh_secrets().1)
+}
+
+// Six decimal digits dealt off a code hash, least significant first.
+fn deal_code(stream: [u8; 8]) -> [u8; 6] {
+    let mut n = u64::from_ne_bytes(stream);
+    let mut code = [0u8; 6];
+    for d in code.iter_mut() {
+        *d = (n % 10) as u8;
+        n /= 10;
+    }
+    code
 }

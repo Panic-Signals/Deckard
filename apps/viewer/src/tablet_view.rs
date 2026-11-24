@@ -17,6 +17,13 @@ pub trait ViewServer: Sized {
     fn token(&self) -> Option<String>;
     /// The session code, while live: what the laptop shows, large.
     fn code(&self) -> Option<String>;
+    /// The linked code, while the app has linked both panels: the combined tablet's
+    /// credential. `None` when unlinked.
+    fn linked_code(&self) -> Option<String>;
+    /// Link this panel under the combined code.
+    fn set_linked(&self, code: [u8; 6]);
+    /// Clear the linked code: the combined credential dies.
+    fn clear_linked(&self);
     /// Kill the session: every later upgrade is refused.
     fn burn(&self);
     /// Browsers on the page right now: what the live count reads.
@@ -34,6 +41,15 @@ impl ViewServer for crate::jam_server::Server {
     }
     fn code(&self) -> Option<String> {
         crate::jam_server::Server::code(self)
+    }
+    fn linked_code(&self) -> Option<String> {
+        crate::jam_server::Server::linked_code(self)
+    }
+    fn set_linked(&self, code: [u8; 6]) {
+        crate::jam_server::Server::set_linked(self, code);
+    }
+    fn clear_linked(&self) {
+        crate::jam_server::Server::clear_linked(self);
     }
     fn burn(&self) {
         crate::jam_server::Server::burn(self);
@@ -56,6 +72,15 @@ impl ViewServer for crate::mk3_server::Server {
     fn code(&self) -> Option<String> {
         crate::mk3_server::Server::code(self)
     }
+    fn linked_code(&self) -> Option<String> {
+        crate::mk3_server::Server::linked_code(self)
+    }
+    fn set_linked(&self, code: [u8; 6]) {
+        crate::mk3_server::Server::set_linked(self, code);
+    }
+    fn clear_linked(&self) {
+        crate::mk3_server::Server::clear_linked(self);
+    }
     fn burn(&self) {
         crate::mk3_server::Server::burn(self);
     }
@@ -67,6 +92,35 @@ impl ViewServer for crate::mk3_server::Server {
     }
 }
 
+/// Link two live views under one code for the combined tablet: mint once, set on
+/// both, and report the display form. Idempotent — re-asking while both stay live
+/// never burn. Anything short of two live views clears both and reports `None`,
+/// so the link dies the moment either view stops; two live views holding divergent
+/// codes (one restarted) re-mint fresh and overwrite the stale one.
+pub fn ensure_linked<A: ViewServer, B: ViewServer>(a: &mut View<A>, b: &mut View<B>) -> Option<String> {
+    if !a.is_live() || !b.is_live() {
+        if let Some(server) = a.server_mut() {
+            server.clear_linked();
+        }
+        if let Some(server) = b.server_mut() {
+            server.clear_linked();
+        }
+        return None;
+    }
+    if let (Some(x), Some(y)) = (a.linked_code(), b.linked_code()) {
+        if x == y {
+            return Some(x);
+        }
+    }
+    let code = crate::serve_pairing::fresh_code();
+    if let Some(server) = a.server_mut() {
+        server.set_linked(code);
+    }
+    if let Some(server) = b.server_mut() {
+        server.set_linked(code);
+    }
+    a.linked_code()
+}
 /// One panel's view: closed, or serving with a live session and a cached QR.
 pub struct View<S: ViewServer> {
     server: Option<(S, u16)>,
@@ -153,6 +207,11 @@ impl<S: ViewServer> View<S> {
         self.server.as_ref().and_then(|(server, _)| server.code())
     }
 
+    /// The linked code, while the app has linked this view: the combined tablet's
+    /// credential in display form. `None` when unlinked or closed.
+    pub fn linked_code(&self) -> Option<String> {
+        self.server.as_ref().and_then(|(server, _)| server.linked_code())
+    }
     /// Tablets on the page right now: zero when closed.
     pub fn connected_count(&self) -> usize {
         self.server.as_ref().map_or(0, |(server, _)| server.connected_count())
@@ -241,33 +300,15 @@ impl<S: ViewServer> View<S> {
     }
 }
 
-/// The Tablet View window: a section per panel, side by side or stacked. The
-/// layout toggle lives in the window so both panels share it; the choice lasts
-/// the session, defaulting to stacked so a small window never crops the codes.
-/// Mirrors `midi_monitor::window`'s shape: the flag owns the chrome, each view
-/// owns its section.
+/// The Tablet View window: one card per panel, stacked so a small window never
+/// crops the codes. Mirrors `midi_monitor::window`'s shape: the flag owns the
+/// chrome, each view owns its section.
 pub fn window(ctx: &egui::Context, open: &mut bool, jam: &mut View<crate::jam_server::Server>, mk3: &mut View<crate::mk3_server::Server>) {
     egui::Window::new("Tablet View").open(open).resizable(true).collapsible(false).show(ctx, |ui| {
         crate::layout::dialog_style(ui);
-        let stack_id = egui::Id::new("tablet-view-stacked");
-        let mut stacked = ctx.data_mut(|data| data.get_temp::<bool>(stack_id).unwrap_or(true));
-        ui.horizontal(|ui| {
-            ui.label("Layout:");
-            ui.radio_value(&mut stacked, false, "Side by side");
-            ui.radio_value(&mut stacked, true, "Stacked");
-        });
-        ctx.data_mut(|data| data.insert_temp(stack_id, stacked));
         ui.separator();
-        if stacked {
-            jam.show(ctx, ui, "Jam");
-            mk3.show(ctx, ui, "MK3");
-        } else {
-            ui.horizontal_top(|ui| {
-                jam.show(ctx, ui, "Jam");
-                ui.separator();
-                mk3.show(ctx, ui, "MK3");
-            });
-        }
+        jam.show(ctx, ui, "Jam");
+        mk3.show(ctx, ui, "MK3");
     });
 }
 /// The QR for a URL, black on white with the required quiet zone: one image pixel

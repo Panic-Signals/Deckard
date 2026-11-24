@@ -503,6 +503,19 @@ fn the_short_code_upgrades_like_the_token() {
 }
 
 #[test]
+fn a_linked_code_upgrades_and_burns_with_the_view() {
+    // The app links both panels under one code: it upgrades this server's socket
+    // while set, and dies with the view like the token and the code.
+    let (server, port) = Server::start_paired(Some(0)).expect("the paired server binds");
+    server.set_linked([4, 4, 4, 5, 5, 5]);
+    let linked: String = server.linked_code().expect("a linked server shows its linked code").replace(' ', "");
+    drop(connect_with(port, &format!("ws?t={linked}")));
+    server.burn();
+    assert!(tungstenite::connect(format!("ws://127.0.0.1:{port}/ws?t={linked}")).is_err(), "a burned link is refused");
+    drop(server);
+}
+
+#[test]
 fn a_burned_view_refuses_its_old_token() {
     // Stopping the view kills the URL: the token is refused, and strangers still get a 403.
     let (server, port) = Server::start_paired(Some(0)).expect("the paired server binds");
