@@ -23,7 +23,7 @@
 
 - A control kind with no finish entry in the style block falls back to the page's old glossy gradient — pin a fallback (matte cap) in Task 1.
 - A lit level the painter resolves but the page never saw (e.g. a new shade index) renders as unlit rather than wrong — pin unknown-level handling in Task 4.
-- The custom `logo.ttf` path stays app-only by design, so the page always shows the fallback mark even when the panel shows the font — pin the divergence as intended in Task 2.
+- The custom `logo.ttf` path is served as `/logo` (settings override included) with `/panel-font` carrying the painter's Roboto Bold — superseded 2026-11-24, same faces both sides; see the design spec.
 - A tablet viewport narrower than the panel scales the whole surface (existing `fitSurface`); tick and ring geometry must scale, not clip — pin in Task 3.
 - A light frame arriving before the table must still paint once the table lands (existing `pendingLights`); ported paint must not drop it — pin in Task 4.
 
@@ -92,7 +92,7 @@ git commit -m "panels: the MK3 table serves the painter's style"
 
 **Interfaces:**
 - Consumes: Task 1 style block (ink levels); `layout::deckard_logo_scaled` (the construction: letterspaced capitals, 2.5 tracking at 18 units, cut a third down the capitals, dimmer above / brighter below, cut overhanging both ends).
-- Produces: `#deckard-logo` block the harness shows; `logo.ttf` path stays app-only by design.
+- Produces: `#deckard-logo` block the harness shows; the faces arrive as `/logo` + `/panel-font` — superseded 2026-11-24.
 
 - [ ] **Step 1: Write the failing test**:
 ```rust

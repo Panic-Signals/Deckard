@@ -573,11 +573,40 @@ surface.addEventListener(
   { passive: false },
 );
 
+// The panel's faces arrive from the binary: wait for them (or a short timeout,
+// so a missing font never blocks the surface) before building, so first paint
+// already sets the painter's type. The logo face then swaps the wordmark from
+// the fallback cut-mark to the film's own letterforms — lowercase "deckard",
+// exactly the string the painter draws in the logo family.
+function fontsSettled() {
+  let wait = null;
+  try {
+    wait = Promise.all([
+      document.fonts.load('700 16px "deckard-mk3"'),
+      document.fonts.load('20px "deckard-logo"'),
+    ]);
+  } catch {
+    wait = Promise.resolve();
+  }
+  const timeout = new Promise((done) => setTimeout(done, 1500));
+  return Promise.race([wait, timeout]);
+}
+function useLogoFont() {
+  let ok = false;
+  try {
+    ok = document.fonts.check('20px "deckard-logo"');
+  } catch {
+    ok = false;
+  }
+  if (!ok) return;
+  const logo = document.getElementById("deckard-logo");
+  logo.textContent = "deckard";
+  logo.classList.add("logo-font");
+}
 // Fetch the table, build the surface, open the socket, then paint: a frame
 // that beats the table waits in pendingScreen/pendingLights above.
-fetch("/layout.json")
-  .then((r) => r.json())
-  .then((table) => {
+Promise.all([fetch("/layout.json").then((r) => r.json()), fontsSettled()]).then(([table]) => {
+    useLogoFont();
     buildSurface(table);
     // No usable token anywhere: the join screen, not a socket that only fails.
     if (joinToken() === null) {

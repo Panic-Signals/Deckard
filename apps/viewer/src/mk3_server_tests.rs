@@ -599,3 +599,16 @@ fn every_lit_id_reaches_the_page() {
     let script = include_str!("../assets/mk3/mk3.js");
     assert!(script.contains("BUTTON_WHEEL_UP"), "the wheel-button LEDs map to elements");
 }
+
+#[test]
+fn the_panel_faces_are_served() {
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, body) = http_get(port, "/logo");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /logo is 200: {head}");
+    assert!(head.contains("font/ttf"), "the logo is a font: {head}");
+    assert_eq!(body, crate::layout::logo_font(), "the served logo is the app's, override included");
+    let (head, body) = http_get(port, "/panel-font");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /panel-font is 200: {head}");
+    assert!(head.contains("font/ttf"), "the panel face is a font: {head}");
+    assert_eq!(body, include_bytes!("../../../crates/surface/fonts/Roboto-Bold.ttf"), "the served panel face is the painter's Roboto Bold");
+}

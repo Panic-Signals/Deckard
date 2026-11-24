@@ -31,7 +31,7 @@ Read them side by side before anything else. The catalog below is what that pair
    capitals (`DECKARD`, 2.5 units tracking at 18 units) split by a horizontal cut a third
    down the capitals — upper half dimmer, lower half brighter, the cut overhanging past
    both ends. No reinterpretation, no redrawn letterforms (see `deckard_logo_scaled`).
-   The custom `logo.ttf` path stays app-only: the page always renders the fallback mark.
+   Square one is closed: `/logo` serves the app's `logo_font` (settings override else built in) and `/panel-font` serves the painter's Roboto Bold; the page sets both faces, falling back to the cut-mark only when a face fails to load.
 3. **Knobs.** App: small, dark, thin ring. Web: larger, lighter ring, heavier gradient.
 4. **Cap finishes.** App caps are matte with visible moulding gaps and per-kind finishes
    (silicon/plastic/inverted/recessed); lit PLAY reads as one level down from full white.

@@ -77,6 +77,10 @@ const INDEX_HTML: &str = include_str!("../assets/mk3/index.html");
 const MK3_CSS: &str = include_str!("../assets/mk3/mk3.css");
 /// The page's script: every control comes from `/layout.json` (see `mk3.js`).
 const MK3_JS: &str = include_str!("../assets/mk3/mk3.js");
+/// The panel's label face: the same Roboto Bold the painter draws caps in
+/// (`deckard-mk3`), so the page sets type in it instead of the browser default.
+/// Apache 2.0 (see `crates/surface/fonts/LICENSE-Roboto.txt`).
+const PANEL_FONT: &[u8] = include_bytes!("../../../crates/surface/fonts/Roboto-Bold.ttf");
 
 /// One frame's worth of work for the server thread: the LEDs when they
 /// changed, the screens when the counter moved, the turns still showing, and
@@ -514,7 +518,7 @@ fn refuse_http(stream: TcpStream) {
     let _ = stream.write_all(body);
     let _ = stream.flush();
 }
-/// Answer one plain-HTTP fetch and close: the page, its two assets, the
+/// Answer one plain-HTTP fetch and close: the page, its assets and faces, the
 /// geometry table, and 404 for everything else — including `GET /ws` without
 /// upgrade headers, which is a fetch, not a socket.
 fn serve_http(stream: TcpStream) {
@@ -536,6 +540,8 @@ fn serve_http(stream: TcpStream) {
         Some("/") => ("200 OK", "text/html; charset=utf-8", INDEX_HTML.as_bytes().to_vec()),
         Some("/mk3.css") => ("200 OK", "text/css; charset=utf-8", MK3_CSS.as_bytes().to_vec()),
         Some("/mk3.js") => ("200 OK", "application/javascript; charset=utf-8", MK3_JS.as_bytes().to_vec()),
+        Some("/logo") => ("200 OK", "font/ttf", crate::layout::logo_font()),
+        Some("/panel-font") => ("200 OK", "font/ttf", PANEL_FONT.to_vec()),
         Some("/layout.json") => ("200 OK", "application/json; charset=utf-8", crate::mk3_layout::as_json().to_string().into_bytes()),
         _ => ("404 Not Found", "text/plain; charset=utf-8", b"not found".to_vec()),
     };
