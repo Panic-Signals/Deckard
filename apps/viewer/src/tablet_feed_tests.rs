@@ -58,6 +58,54 @@ fn the_mk3_view_server_sees_the_sync_frame() {
 
 /// A tablet on the live Jam view sees the shown frame: `jam_show` fans out to the view's
 /// server beside the settings one.
+/// A tablet turn lights the rims it travels: the sync's frame carries the turn
+/// while it shows, or the tablet's encoders turn in the dark.
+#[test]
+fn the_mk3_view_server_forwards_turns_to_the_tablet() {
+    let _hw = crate::mk3_io::Mk3Io::start();
+    let mut app = crate::App::default();
+    app.new_project();
+    app.mk3 = Some(std::sync::Arc::new(crate::mk3_io::Mk3Io::start()));
+    app.tablet_mk3.start().expect("the MK3 view serves");
+    let port = app.tablet_mk3.port().expect("a live view has a port");
+    let token = app.tablet_mk3.token().expect("a live view has a token");
+    let mut ws = connect(port, &token);
+    // knob1's rect, table units: a finger drags right-up across it, the way a
+    // tablet turn works. Moves keep the turn fresh (TURN_SHOW is 320ms) while
+    // each sync drains the drag while the server loop snapshots whatever is showing.
+    let (cx, cy) = (446.0, 512.0);
+    let down = |f: u8, x: f64, y: f64| format!(r#"{{"type":"down","finger":{f},"x":{x},"y":{y}}}"#);
+    let moved = |f: u8, x: f64, y: f64| format!(r#"{{"type":"move","finger":{f},"x":{x},"y":{y}}}"#);
+    ws.send(tungstenite::Message::Text(down(7, cx, cy).into())).expect("the tablet presses the knob");
+    for i in 1..=6 {
+        std::thread::sleep(Duration::from_millis(120));
+        ws.send(tungstenite::Message::Text(moved(7, cx + i as f64 * 8.0, cy - i as f64 * 8.0).into())).expect("the tablet drags");
+        let ctx = eframe::egui::Context::default();
+        app.mk3_sync(&ctx, &mut Vec::new(), false);
+        if frame_has_turns(&mut ws, Duration::from_millis(250)) {
+            ws.send(tungstenite::Message::Text(r#"{"type":"up","finger":7}"#.into())).ok();
+            app.tablet_mk3.stop();
+            return;
+        }
+    }
+    ws.send(tungstenite::Message::Text(r#"{"type":"up","finger":7}"#.into())).ok();
+    app.tablet_mk3.stop();
+    panic!("no turn reached the tablet");
+}
+
+/// Whether any binary frame within `wait` carries a turn for the page to paint.
+fn frame_has_turns(ws: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>, wait: Duration) -> bool {
+    let end = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < end {
+        match first_binary(ws, Duration::from_millis(250)) {
+            Some(frame) if String::from_utf8_lossy(&frame).contains("turns") => return true,
+            Some(_) => continue,
+            None => continue,
+        }
+    }
+    false
+}
+
 #[test]
 fn the_jam_view_server_sees_the_shown_frame() {
     let mut app = crate::App::default();

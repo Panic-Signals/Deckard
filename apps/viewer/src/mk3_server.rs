@@ -268,6 +268,9 @@ struct Client {
     id: usize,
     ws: tungstenite::WebSocket<TcpStream>,
     active: Instant,
+    /// The turns already on this tablet's rims, by control: a frame goes out only
+    /// when the set changes, so a held turn does not spam the socket.
+    turns: Vec<(&'static str, i8, u32, u32)>,
 }
 
 /// The server thread: accept, upgrade, register the retained frame, then loop
@@ -321,6 +324,30 @@ fn run(
             }
         }
         poll_clients(&mut clients, &mut panels, &inbox);
+        // Each tablet's own drags light its own rims: a frame goes out only when
+        // the showing set changes, so a held turn neither spams the socket nor
+        // freezes mid-gesture. Joins see the shared trail through the retained frame.
+        {
+            let now = Instant::now();
+            let count = lights.as_ref().map(|(n, _)| *n).unwrap_or(0);
+            let mut dead = Vec::new();
+            for (i, client) in clients.iter_mut().enumerate() {
+                let showing: Vec<crate::TurnWire> = panels.get(&client.id).map(|panel| panel.fresh_turns(now)).unwrap_or_default();
+                let key: Vec<(&'static str, i8, u32, u32)> =
+                    showing.iter().map(|t| (t.id, t.dir, t.phase.to_bits(), t.speed.to_bits())).collect();
+                if key != client.turns {
+                    let json = lights_json(None, &showing, now);
+                    if push(&mut client.ws, &frame(count, KIND_LIGHTS, &json)) {
+                        client.turns = key;
+                    } else {
+                        dead.push(i);
+                    }
+                }
+            }
+            for i in dead.into_iter().rev() {
+                remove_client(&mut clients, &mut panels, &inbox, i);
+            }
+        }
         // A burned session ends the view completely: later upgrades are refused by the
         // handshake, and the sockets still open drop here — through the same removal
         // as a dead client, so nothing stays held. A poisoned lock keeps serving.
@@ -428,7 +455,7 @@ fn admit(
     screen: &Option<(u64, Vec<u8>)>,
     lights: &Option<(u64, Vec<u8>)>,
 ) {
-    let mut client = Client { id: *next_id, ws, active: Instant::now() };
+    let mut client = Client { id: *next_id, ws, active: Instant::now(), turns: Vec::new() };
     client.ws.get_mut().set_read_timeout(None).ok();
     if client.ws.get_mut().set_nonblocking(true).is_err() {
         return;
