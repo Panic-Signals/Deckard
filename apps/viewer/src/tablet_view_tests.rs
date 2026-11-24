@@ -194,6 +194,17 @@ fn the_qr_maps_modules_row_major_with_a_quiet_zone() {
 }
 
 #[test]
+fn the_combined_url_carries_the_link_and_the_sibling_port() {
+    // The QR the laptop shows: this server's /both, the linked code spaceless
+    // (a bare query needs no percent-encoding), and the sibling's port so the
+    // page frames the panel it was not served from.
+    assert_eq!(
+        crate::tablet_view::both_url("deckard.local", 56192, 55912, "085 853"),
+        "http://deckard.local:56192/both?t=085853&sib=55912"
+    );
+}
+
+#[test]
 fn the_live_view_lends_its_server_for_feeding() {
     // The app fans frames out to the view's server, so the view lends it while live
     // and nothing after the stop. A view nobody can feed is the dark-tablet bug.

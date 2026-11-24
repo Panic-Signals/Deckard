@@ -300,6 +300,55 @@ impl<S: ViewServer> View<S> {
     }
 }
 
+/// The combined page's address for the QR: this server's `/both` with the linked
+/// code (spaceless — a bare query needs no percent-encoding) and the sibling's
+/// port, so the page frames the panel it was not served from.
+pub fn both_url(host: &str, own_port: u16, sib_port: u16, linked: &str) -> String {
+    format!("http://{host}:{own_port}/both?t={}&sib={sib_port}", linked.replace(' ', ""))
+}
+
+/// The combined entry: while both views are live (and therefore linked — see
+/// `ensure_linked`), the laptop shows the one code and QR that join the tablet
+/// to both panels at once. The QR texture follows the link: a fresh code mints
+/// a fresh grid, and the entry vanishes with the link.
+fn show_both(ctx: &egui::Context, ui: &mut egui::Ui, jam: &mut View<crate::jam_server::Server>, mk3: &mut View<crate::mk3_server::Server>) {
+    let clear_qr = || ctx.data_mut(|data| data.remove::<(String, egui::TextureHandle)>(egui::Id::new("tablet-both-qr")));
+    let Some(linked) = ensure_linked(jam, mk3) else {
+        clear_qr();
+        return;
+    };
+    let (Some(host), Some(jam_port), Some(mk3_port)) = (jam.advertised_host(), jam.port(), mk3.port()) else {
+        clear_qr();
+        return;
+    };
+    let qr_id = egui::Id::new("tablet-both-qr");
+    let key = linked.replace(' ', "");
+    let cached: Option<(String, egui::TextureHandle)> = ctx.data_mut(|data| data.get_temp(qr_id));
+    let qr = match cached {
+        Some((code, handle)) if code == key => Some(handle),
+        _ => {
+            let url = both_url(&host, jam_port, mk3_port, &linked);
+            qr_image(&url).map(|image| {
+                let handle = ctx.load_texture("tablet-both-qr", image, egui::TextureOptions::LINEAR);
+                ctx.data_mut(|data| data.insert_temp(qr_id, (key.clone(), handle.clone())));
+                handle
+            })
+        }
+    };
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.heading("Both panels on a tablet");
+        ui.horizontal_top(|ui| {
+            if let Some(qr) = &qr {
+                ui.image((qr.id(), egui::Vec2::splat(150.0)));
+            }
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(format!("code {linked}")).size(20.0).monospace());
+                ui.label("one code joins both panels");
+            });
+        });
+    });
+}
+
 /// The Tablet View window: one card per panel, stacked so a small window never
 /// crops the codes. Mirrors `midi_monitor::window`'s shape: the flag owns the
 /// chrome, each view owns its section.
@@ -309,6 +358,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool, jam: &mut View<crate::jam_se
         ui.separator();
         jam.show(ctx, ui, "Jam");
         mk3.show(ctx, ui, "MK3");
+        show_both(ctx, ui, jam, mk3);
     });
 }
 /// The QR for a URL, black on white with the required quiet zone: one image pixel

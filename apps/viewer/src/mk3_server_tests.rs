@@ -490,12 +490,35 @@ fn a_script_error_does_not_break_the_panel_or_the_page() {
 }
 
 #[test]
+fn the_combined_page_names_its_panel_and_links_both_frames() {
+    // One page, both panels: the shell names the serving panel (the QR's own),
+    // pulls its script and sheet, and leaves no placeholder for the tablet.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, body) = http_get(port, "/both");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /both is 200: {head}");
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert!(body.contains("both.js"), "the page pulls its script");
+    assert!(body.contains("both.css"), "the page pulls its sheet");
+    assert!(body.contains("window.BOTH_OWN=\"mk3\""), "the mk3 server names its panel");
+    assert!(!body.contains("{{OWN}}"), "no placeholder leaks to the tablet");
+    let (head, css) = http_get(port, "/both.css");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /both.css is 200: {head}");
+    assert!(String::from_utf8_lossy(&css).contains("#both"), "the sheet lays the panels out");
+    let (head, js) = http_get(port, "/both.js");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /both.js is 200: {head}");
+    let js = String::from_utf8_lossy(&js).into_owned();
+    assert!(js.contains("frame-jam") && js.contains("frame-mk3") && js.contains("sib"), "the script aims both frames");
+    drop(_server);
+}
+
+#[test]
 fn the_mk3_script_scopes_every_lookup_behind_the_host_prefix() {
     // The combined page loads this script beside the Jam one: every DOM lookup
-    // goes through the host's prefix, so two panels never share an id — and with
-    // no prefix set the lookups stay bare, so the single page works untouched.
-    // The IIFE keeps the script's own top-level bindings out of the shared global
-    // scope, or the second script to load would throw on redeclaration.
+    // Each panel script scopes its lookups behind the host's prefix —
+    // defense-in-depth now that the combined page frames the single pages in
+    // separate documents. With no prefix set the lookups stay bare, so the single
+    // page works untouched. The IIFE keeps the script's own top-level bindings
+    // out of the shared global scope.
     let (_server, port) = Server::start(Some(0)).expect("the server binds");
     let (head, body) = http_get(port, "/mk3.js");
     assert!(head.starts_with("HTTP/1.1 200"), "GET /mk3.js is 200: {head}");

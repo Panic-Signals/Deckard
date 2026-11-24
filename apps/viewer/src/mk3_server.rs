@@ -77,6 +77,10 @@ const INDEX_HTML: &str = include_str!("../assets/mk3/index.html");
 const MK3_CSS: &str = include_str!("../assets/mk3/mk3.css");
 /// The page's script: every control comes from `/layout.json` (see `mk3.js`).
 const MK3_JS: &str = include_str!("../assets/mk3/mk3.js");
+/// The combined page and its script and sheet: both panels in two frames.
+const BOTH_HTML: &str = include_str!("../assets/both/both.html");
+const BOTH_CSS: &str = include_str!("../assets/both/both.css");
+const BOTH_JS: &str = include_str!("../assets/both/both.js");
 /// The panel's label face: the same Roboto Bold the painter draws caps in
 /// (`deckard-mk3`), so the page sets type in it instead of the browser default.
 /// Apache 2.0 (see `crates/surface/fonts/LICENSE-Roboto.txt`).
@@ -565,6 +569,9 @@ fn serve_http(stream: TcpStream) {
         Some("/logo") => ("200 OK", "font/ttf", crate::layout::logo_font()),
         Some("/panel-font") => ("200 OK", "font/ttf", PANEL_FONT.to_vec()),
         Some("/layout.json") => ("200 OK", "application/json; charset=utf-8", crate::mk3_layout::as_json().to_string().into_bytes()),
+        Some("/both") => ("200 OK", "text/html; charset=utf-8", BOTH_HTML.replace("{{OWN}}", "mk3").into_bytes()),
+        Some("/both.css") => ("200 OK", "text/css; charset=utf-8", BOTH_CSS.as_bytes().to_vec()),
+        Some("/both.js") => ("200 OK", "application/javascript; charset=utf-8", BOTH_JS.as_bytes().to_vec()),
         _ => ("404 Not Found", "text/plain; charset=utf-8", b"not found".to_vec()),
     };
     let head = format!("HTTP/1.1 {status}\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());

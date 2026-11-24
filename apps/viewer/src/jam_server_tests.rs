@@ -456,12 +456,35 @@ fn paired_connect(port: u16, secret: &str) -> Ws {
 }
 
 #[test]
+fn the_combined_page_names_its_panel_and_links_both_frames() {
+    // One page, both panels: the shell names the serving panel (the QR's own),
+    // pulls its script and sheet, and leaves no placeholder for the tablet.
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (status, body) = fetch(port, "/both");
+    assert_eq!(status, 200, "GET /both is 200");
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert!(body.contains("both.js"), "the page pulls its script");
+    assert!(body.contains("both.css"), "the page pulls its sheet");
+    assert!(body.contains("window.BOTH_OWN=\"jam\""), "the jam server names its panel");
+    assert!(!body.contains("{{OWN}}"), "no placeholder leaks to the tablet");
+    let (status, css) = fetch(port, "/both.css");
+    assert_eq!(status, 200, "GET /both.css is 200");
+    assert!(String::from_utf8_lossy(&css).contains("#both"), "the sheet lays the panels out");
+    let (status, js) = fetch(port, "/both.js");
+    assert_eq!(status, 200, "GET /both.js is 200");
+    let js = String::from_utf8_lossy(&js).into_owned();
+
+    assert!(js.contains("frame-jam") && js.contains("frame-mk3") && js.contains("sib"), "the script aims both frames");
+    drop(_server);
+}
+
+#[test]
 fn the_jam_script_scopes_every_lookup_behind_the_host_prefix() {
-    // The combined page loads this script beside the MK3 one: every DOM lookup
-    // goes through the host's prefix, so two panels never share an id — and with
-    // no prefix set the lookups stay bare, so the single page works untouched.
-    // The IIFE keeps the script's own top-level bindings out of the shared global
-    // scope, or the second script to load would throw on redeclaration.
+    // Each panel script scopes its lookups behind the host's prefix —
+    // defense-in-depth now that the combined page frames the single pages in
+    // separate documents. With no prefix set the lookups stay bare, so the single
+    // page works untouched. The IIFE keeps the script's own top-level bindings
+    // out of the shared global scope.
     let (_server, port) = Server::start(Some(0)).expect("the server binds");
     let (status, body) = fetch(port, "/jam.js");
     assert_eq!(status, 200, "GET /jam.js is 200");

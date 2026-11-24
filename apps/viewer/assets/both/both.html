@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Deckard Panels</title>
+<link rel="stylesheet" href="/both.css">
+</head>
+<body>
+<!-- One page, both panels: each frame runs its panel's own single page in its
+     own document, so the panel scripts never meet. Fixed order, Jam then MK3;
+     the sheet stacks them on a narrow screen. -->
+<div id="both" hidden>
+  <section class="panel" id="panel-jam">
+    <h2>Jam</h2>
+    <iframe id="frame-jam" title="Jam panel"></iframe>
+  </section>
+  <section class="panel" id="panel-mk3">
+    <h2>MK3</h2>
+    <iframe id="frame-mk3" title="MK3 panel"></iframe>
+  </section>
+</div>
+<!-- Without a token in the address: one code field for the linked code, plus the
+     sibling's port when the address did not carry it. -->
+<div id="join" hidden>
+  <div id="join-card">
+    <h1>Play both panels</h1>
+    <p>Enter this tablet's code from the laptop's Tablet View window.</p>
+    <form id="join-form">
+      <input id="join-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="___ ___" aria-label="Tablet code">
+      <input id="join-sib" inputmode="numeric" placeholder="sibling port" aria-label="Sibling port">
+      <button id="join-go" type="submit">Join</button>
+    </form>
+    <p id="join-error"></p>
+  </div>
+</div>
+<script>window.BOTH_OWN="{{OWN}}";</script>
+<script src="/both.js"></script>
+</body>
+</html>

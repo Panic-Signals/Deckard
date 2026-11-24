@@ -69,6 +69,10 @@ const INDEX_HTML: &str = include_str!("../assets/jam/index.html");
 const JAM_CSS: &str = include_str!("../assets/jam/jam.css");
 /// The page's script: every control comes from `/layout.json` (see `jam.js`).
 const JAM_JS: &str = include_str!("../assets/jam/jam.js");
+/// The combined page and its script and sheet: both panels in two frames.
+const BOTH_HTML: &str = include_str!("../assets/both/both.html");
+const BOTH_CSS: &str = include_str!("../assets/both/both.css");
+const BOTH_JS: &str = include_str!("../assets/both/both.js");
 
 /// One frame's worth of work for the server thread: the lights to send, and the sequence number
 /// the frame carries so a repeated frame reads the same.
@@ -503,6 +507,9 @@ fn serve_http(stream: TcpStream) {
         Some("/jam.css") => ("200 OK", "text/css; charset=utf-8", JAM_CSS.as_bytes().to_vec()),
         Some("/jam.js") => ("200 OK", "application/javascript; charset=utf-8", JAM_JS.as_bytes().to_vec()),
         Some("/layout.json") => ("200 OK", "application/json; charset=utf-8", crate::jam_layout::as_json().to_string().into_bytes()),
+        Some("/both") => ("200 OK", "text/html; charset=utf-8", BOTH_HTML.replace("{{OWN}}", "jam").into_bytes()),
+        Some("/both.css") => ("200 OK", "text/css; charset=utf-8", BOTH_CSS.as_bytes().to_vec()),
+        Some("/both.js") => ("200 OK", "application/javascript; charset=utf-8", BOTH_JS.as_bytes().to_vec()),
         _ => ("404 Not Found", "text/plain; charset=utf-8", b"not found".to_vec()),
     };
     let head = format!("HTTP/1.1 {status}\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
