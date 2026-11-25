@@ -95,6 +95,10 @@ pub(crate) const TURN_DEG_PER_PIXEL: f32 = 20.0 / PIXELS_PER_STEP;
 /// Frames a second a move is credited with when it arrives with no measurable interval: one display
 /// frame, so its distance stands in for a rate.
 const TURN_FRAME_RATE: f32 = 60.0;
+/// The shortest interval a move is ever rated over: below half a 120 Hz touch frame, moves
+/// share one timestamp quantum — that is queue drain from a stall, never the hand, so rating
+/// it at face value reads the drain as a flick and whips the tail to full length.
+const TURN_MIN_DT: f32 = 1.0 / 240.0;
 
 /// The fastest the light turns. Past this a frame at 60 Hz jumps further than the trail is long, so
 /// a flick would read as random sparkle instead of as a whirl.
@@ -187,11 +191,12 @@ pub(crate) fn moved(prev: Option<Turn>, drag: f32, turned: bool, now: std::time:
     turn.dir = if drag > 0.0 { 1 } else { -1 };
     let positional = drag * TURN_DEG_PER_PIXEL;
     let dt = now.saturating_duration_since(turn.at).as_secs_f32();
-    if dt <= 0.0 {
-        // Two moves inside one clock tick: there is no interval to measure a rate over, so the
-        // light reads this move's **distance** instead — its travel at face value, and a rate as if
-        // the move took one frame, so the first frame of a flick already shows its streak rather
-        // than a stub. (Magnitude standing in for rate, which is the same thing one frame apart.)
+    if dt < TURN_MIN_DT {
+        // Two moves inside one clock tick — or a burst of them draining one queue: there is
+        // no interval to measure a rate over, so the light reads this move's **distance**
+        // instead — its travel at face value, and a rate as if the move took one frame, so the
+        // first frame of a flick already shows its streak rather than a stub. (Magnitude
+        // standing in for rate, which is the same thing one frame apart.)
         turn.phase += positional;
         turn.speed = (positional * TURN_FRAME_RATE).clamp(-TURN_MAX_SPEED, TURN_MAX_SPEED);
         return Some(turn);

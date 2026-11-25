@@ -153,6 +153,28 @@ fn a_reversed_move_moves_the_light_backwards() {
     assert!(back.phase < before, "the light moved backwards with the hand: {before} to {}", back.phase);
 }
 
+/// A burst of moves rates like one frame, never like the queue: when the pipeline stalls and
+/// the queued moves drain with ~1 ms processing gaps, rating them at face value reads the drain
+/// as a flick and whips the tail to full length on a slow drag. The rate must stand on one
+/// move's travel, the way the same-tick branch already does.
+#[test]
+fn burst_moves_rate_like_one_frame_not_the_queue() {
+    use std::time::{Duration, Instant};
+    let mut at = Instant::now();
+    let mut turn = crate::onscreen_mk3::moved(None, 2.0, true, at).expect("a nudge starts a turn");
+    for _ in 0..6 {
+        at += Duration::from_millis(25);
+        turn = crate::onscreen_mk3::moved(Some(turn), 2.0, true, at).expect("still turning");
+    }
+    assert!(turn.speed > 100.0 && turn.speed < 500.0, "slow and steady: {} deg/s", turn.speed);
+    // The stall: six moves' worth of hand travel delivered in one processing burst.
+    for _ in 0..8 {
+        at += Duration::from_millis(1);
+        turn = crate::onscreen_mk3::moved(Some(turn), 2.0, true, at).expect("still turning");
+    }
+    assert!(turn.speed < 600.0, "the burst must not read as a flick: {} deg/s", turn.speed);
+}
+
 /// Nothing lights until the drag has actually turned something: the dead zone is not a gesture.
 #[test]
 fn the_dead_zone_lights_nothing() {
