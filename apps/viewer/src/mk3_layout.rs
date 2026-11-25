@@ -403,8 +403,11 @@ fn style() -> serde_json::Value {
         "labelSize": LABEL_SIZE,
         // jog_dots: four detent dots on the ring at 0.92 of the half-size, compass points,
         // at the strip's own dot size (percentages of the stage); the wheel's turn light
-        // orbits at `rim`, inside the dots' ring.
-        "wheel": {"dots": 4, "ring": 0.92, "rim": 0.76, "dot_w_pct": 0.5448, "dot_h_pct": 0.5984},
+        // orbits at `rim`, inside the dots' ring. The page's dots read larger than the
+        // strip's, and keep a moulding grey of their own: direction indicators the eye
+        // finds without a lit LED behind them.
+        "wheel": {"dots": 4, "ring": 0.92, "rim": 0.76, "dot_w_pct": 0.82, "dot_h_pct": 0.9,
+            "dot_off": [122, 122, 120]},
         // paint_turn/turn_trail: speed x 0.085 s of persistence, 16-130 degrees, 0.18
         // dots per degree kept to 8-26, dot 0.15 of radius, head glow 2.4 x at 0.18,
         // trail dots 0.85 x decaying with power 1.2, cut below 0.03, all gone by 320 ms.

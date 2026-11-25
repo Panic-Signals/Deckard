@@ -154,6 +154,17 @@ fn as_json_carries_the_same_table_the_painter_reads() {
     let channel = list.iter().find(|c| c["id"] == "BUTTON_CHANNEL").expect("Channel in JSON");
     assert_eq!(channel["cap"], "silicon", "plain buttons carry the default silicon cap");
 }
+/// The jog's detent dots read at a glance: larger than the strip's dots, with a
+/// moulding grey of their own — direction indicators the eye finds without a lit
+/// LED behind them.
+#[test]
+fn the_jog_dots_are_sized_and_inked_to_read() {
+    let json = mk3_layout::as_json();
+    let wheel = &json["style"]["wheel"];
+    assert!((wheel["dot_w_pct"].as_f64().unwrap_or(0.0) - 0.82).abs() < 0.01, "dots read larger than the strip's: {:?}", wheel);
+    assert!((wheel["dot_h_pct"].as_f64().unwrap_or(0.0) - 0.9).abs() < 0.01, "dots read larger than the strip's: {:?}", wheel);
+    assert_eq!(wheel["dot_off"], serde_json::json!([122, 122, 120]), "their own moulding grey, never the strip's near-black");
+}
 
 /// The wheel's four directions are arms of the wheel, not dots: each target reaches from half a
 /// radius out to a radius and a third, is half a radius wide, stays inside the surface, leaves the

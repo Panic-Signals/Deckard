@@ -425,10 +425,13 @@ function paintLight(el, rgb, scale, gen) {
   el.classList.add("lit");
 }
 // One LED in a row, mirroring led_dot: a lit dot carries its glow, unlit it sits
-// in the moulding rather than as a hole.
+// in the moulding rather than as a hole. The jog's detent dots keep a moulding
+// grey of their own, bright enough to read at a glance — the strip's near-black
+// would swallow them on the wheel.
 function paintDot(el, rgb, style, scale) {
   if (!Array.isArray(rgb)) {
-    el.style.background = css(style.strip.dot_off);
+    const off = el.classList.contains("mk3-jdot") ? style.wheel.dot_off : style.strip.dot_off;
+    el.style.background = css(off);
     el.style.boxShadow = "none";
     el.classList.remove("lit");
     return;
