@@ -74,10 +74,13 @@ const BOTH_HTML: &str = include_str!("../assets/both/both.html");
 const BOTH_CSS: &str = include_str!("../assets/both/both.css");
 const BOTH_JS: &str = include_str!("../assets/both/both.js");
 
-/// One frame's worth of work for the server thread: the lights to send, and the sequence number
-/// the frame carries so a repeated frame reads the same.
+/// One frame's worth of work for the server thread: the lights and the encoder's turn to send,
+/// and the sequence number the frame carries so a repeated frame reads the same.
 struct ToServer {
     leds: Leds,
+    /// The encoder's turn while it is showing: the page paints the rim from the same gesture,
+    /// and a turn-only frame never touches the caps.
+    turns: Vec<crate::TurnWire>,
     seq: u32,
 }
 
@@ -213,14 +216,17 @@ impl Server {
 
     /// Queue this frame's lights for the server thread, and return at once in every case,
     /// including a full channel. A frame that changes nothing sends nothing: the page is already
-    /// showing it.
-    pub fn show(&mut self, leds: &Leds) {
-        if self.last_leds.as_ref() == Some(leds) {
+    /// showing it — but a turn still showing always goes out, so the rim follows the hand.
+    pub fn show(&mut self, leds: &Leds, turns: Vec<crate::TurnWire>) {
+        let leds_moved = self.last_leds.as_ref() != Some(leds);
+        if !leds_moved && turns.is_empty() {
             return;
         }
-        self.last_leds = Some(leds.clone());
+        if leds_moved {
+            self.last_leds = Some(leds.clone());
+        }
         self.seq = self.seq.wrapping_add(1);
-        let _ = self.tx.try_send(ToServer { leds: leds.clone(), seq: self.seq });
+        let _ = self.tx.try_send(ToServer { leds: leds.clone(), turns, seq: self.seq });
     }
 
     /// The page's input since the last call: the same events the hardware decoder emits, so they
@@ -230,14 +236,15 @@ impl Server {
     }
 }
 
-/// One browser client: its stable id (the key to its panel), the socket, and when it last spoke,
-/// so idle ones get a ping.
+/// One browser client: its stable id (the key to its panel), the socket, when it last spoke
+/// so idle ones get a ping, and the turns already on its rim — a frame goes out only when the
+/// showing set changes, so a held turn neither spams the socket nor freezes mid-gesture.
 struct Client {
     id: usize,
     ws: tungstenite::WebSocket<TcpStream>,
     active: Instant,
+    turns: Vec<(&'static str, i8, u32, u32)>,
 }
-
 /// The server thread: accept, upgrade, register the retained frame, then loop over accepts, the
 /// outbox and every socket. Nothing here touches the app state: frames arrive through `rx`, input
 /// leaves through `inbox`, and `watching` is the one thing the app reads back — whether any browser
@@ -269,12 +276,36 @@ fn run(
         }
         // Drain the outbox: resolve and frame off the frame thread, retain, broadcast.
         while let Ok(msg) = rx.try_recv() {
-            let json = lights_json(&msg.leds);
+            let json = lights_json(Some(&msg.leds), &msg.turns);
             let framed = frame(msg.seq, KIND_LIGHTS, &json);
             broadcast(&mut clients, &mut panels, &inbox, &framed);
             lights = Some((msg.seq, framed));
         }
         poll_clients(&mut clients, &mut panels, &inbox);
+        // Each tablet's own drags light its own encoder rim: a frame goes out only when
+        // the showing set changes, so a held turn neither spams the socket nor freezes
+        // mid-gesture. Joins see the shared trail through the retained frame.
+        {
+            let now = Instant::now();
+            let seq = lights.as_ref().map(|(n, _)| *n).unwrap_or(0);
+            let mut dead = Vec::new();
+            for (i, client) in clients.iter_mut().enumerate() {
+                let showing: Vec<crate::TurnWire> = panels.get(&client.id).map(|panel| panel.fresh_turns(now)).unwrap_or_default();
+                let key: Vec<(&'static str, i8, u32, u32)> =
+                    showing.iter().map(|t| (t.id, t.dir, t.phase.to_bits(), t.speed.to_bits())).collect();
+                if key != client.turns {
+                    let json = lights_json(None, &showing);
+                    if push(&mut client.ws, &frame(seq, KIND_LIGHTS, &json)) {
+                        client.turns = key;
+                    } else {
+                        dead.push(i);
+                    }
+                }
+            }
+            for i in dead.into_iter().rev() {
+                remove_client(&mut clients, &mut panels, &inbox, i);
+            }
+        }
         // A burned session ends the view completely: later upgrades are refused by the
         // handshake, and the sockets still open drop here — through the same removal
         // as a dead client, so nothing stays held. A poisoned lock keeps serving.
@@ -377,7 +408,7 @@ fn admit(
     next_id: &mut usize,
     lights: &Option<(u32, Vec<u8>)>,
 ) {
-    let mut client = Client { id: *next_id, ws, active: Instant::now() };
+    let mut client = Client { id: *next_id, ws, active: Instant::now(), turns: Vec::new() };
     client.ws.get_mut().set_read_timeout(None).ok();
     if client.ws.get_mut().set_nonblocking(true).is_err() {
         return;
@@ -637,17 +668,33 @@ fn light_json(light: Light) -> serde_json::Value {
 
 /// The lights the page paints, from [`crate::jam_lights`] — never a raw byte, so the page agrees
 /// with the on-screen panel: one object mapping each control's id to its light, `[r, g, b, drive]`
-/// for a cap (absent when dark) and eleven entries, `null` where a segment is dark, for a strip.
-fn lights_json(leds: &Leds) -> Vec<u8> {
+/// for a cap (absent when dark) and eleven entries, `null` where a segment is dark, for a strip —
+/// plus `"turns"`, the encoder's turn while it is showing (id to `{dir, phase, speed, age_ms}`),
+/// so the page paints the rim from the same gesture. Either half may travel alone.
+fn lights_json(leds: Option<&Leds>, turns: &[crate::TurnWire]) -> Vec<u8> {
     let mut map = serde_json::Map::new();
-    for control in crate::jam_layout::controls() {
-        if control.kind == Kind::Strip {
-            let row = crate::jam_lights::strip(leds, control.id).unwrap_or([None; deckard_jam::deckard::leds::SEGMENTS]);
-            let row: Vec<serde_json::Value> = row.iter().map(|seg| seg.map_or(serde_json::Value::Null, light_json)).collect();
-            map.insert(control.id.to_string(), serde_json::Value::Array(row));
-        } else if let Some(light) = crate::jam_lights::control(leds, control.id) {
-            map.insert(control.id.to_string(), light_json(light));
+    if let Some(leds) = leds {
+        for control in crate::jam_layout::controls() {
+            if control.kind == Kind::Strip {
+                let row = crate::jam_lights::strip(leds, control.id).unwrap_or([None; deckard_jam::deckard::leds::SEGMENTS]);
+                let row: Vec<serde_json::Value> = row.iter().map(|seg| seg.map_or(serde_json::Value::Null, light_json)).collect();
+                map.insert(control.id.to_string(), serde_json::Value::Array(row));
+            } else if let Some(light) = crate::jam_lights::control(leds, control.id) {
+                map.insert(control.id.to_string(), light_json(light));
+            }
         }
+    }
+    if !turns.is_empty() {
+        let mut wire = serde_json::Map::new();
+        for t in turns {
+            wire.insert(
+                t.id.to_string(),
+                serde_json::json!({
+                    "dir": t.dir, "phase": t.phase, "speed": t.speed, "age_ms": t.age_ms,
+                }),
+            );
+        }
+        map.insert("turns".to_string(), serde_json::Value::Object(wire));
     }
     serde_json::Value::Object(map).to_string().into_bytes()
 }

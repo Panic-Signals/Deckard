@@ -521,13 +521,20 @@ impl App {
         }
         let named = named(&frame);
         self.jam_panel_show(ctx, &named);
+        // The encoder's turn travels with the frame, from the panel's own gesture: the page
+        // paints the rim from the same drag the on-screen painter shows.
+        let turns = self
+            .jam_panel
+            .as_ref()
+            .map(|panel| panel.lock().unwrap_or_else(|e| e.into_inner()).panel.fresh_turns(std::time::Instant::now()))
+            .unwrap_or_default();
         if let Some(server) = self.jam_server.as_mut() {
-            server.show(&named);
+            server.show(&named, turns.clone());
         }
         // The tablet view's own server, beside the settings one: every shown frame
         // reaches it too, or the page renders and stays dark.
         if let Some(server) = self.tablet_jam.server_mut() {
-            server.show(&named);
+            server.show(&named, turns);
         }
     }
 

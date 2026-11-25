@@ -267,6 +267,17 @@ impl Panel {
         self.turning
     }
 
+    /// What the wire may show: the encoder's turn while it is showing, with the age the page
+    /// fades by — the same 320 ms clock as the MK3's rims, so a stale light never animates.
+    pub(crate) fn fresh_turns(&self, now: std::time::Instant) -> Vec<crate::TurnWire> {
+        let Some(turn) = self.turning else { return Vec::new() };
+        let age = now.saturating_duration_since(turn.at);
+        if age >= crate::onscreen_mk3::TURN_SHOW {
+            return Vec::new();
+        }
+        vec![crate::TurnWire { id: "BUTTON_WHEEL", dir: turn.dir, phase: turn.phase, speed: turn.speed, age_ms: age.as_millis() as u64 }]
+    }
+
     /// Drain and return the queued events; nothing else drains the queue.
     pub fn take(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.out)
@@ -815,6 +826,25 @@ mod tests {
         panel.wheel(3);
         let after = panel.turning().expect("still turning").phase;
         assert!(after > before, "a wheel tick advances the light the drag's way: {after} against {before}");
+    }
+
+    /// The wire carries what is showing: the encoder's turn with its age while fresh, nothing
+    /// once it rests past the fade and nothing when it never turned — so the page paints the
+    /// rim from the same gesture the painter shows, and a stale light never animates.
+    #[test]
+    fn fresh_turns_carry_the_wheels_turn_while_it_shows() {
+        use std::time::{Duration, Instant};
+        let mut panel = Panel::default();
+        let now = Instant::now();
+        assert!(panel.fresh_turns(now).is_empty(), "a wheel at rest shows nothing");
+        let grip = center("BUTTON_WHEEL");
+        panel.pointer_down(0, grip);
+        panel.pointer_move(0, grip + egui::vec2(0.0, -14.0));
+        let showing = panel.fresh_turns(Instant::now());
+        assert_eq!(showing.len(), 1, "one encoder, one turn");
+        assert_eq!(showing[0].id, "BUTTON_WHEEL", "the wire names the encoder");
+        assert!(showing[0].age_ms < 320, "the snapshot carries the age: {} ms", showing[0].age_ms);
+        assert!(panel.fresh_turns(now + Duration::from_millis(400)).is_empty(), "rested past the fade, the wire goes quiet");
     }
 
     #[test]

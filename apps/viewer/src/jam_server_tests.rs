@@ -214,7 +214,7 @@ fn lights_are_served_through_jam_lights() {
     assert!(leds.set("play", deckard_jam::deckard::leds::BRIGHT), "a transport button lit");
     assert!(leds.set_strip_segment(2, 11, palette(4, 3)), "the last segment of strip C");
     let mut ws = connect(port);
-    server.show(&leds);
+    server.show(&leds, Vec::new());
     let (_, kind, payload) = read_frame(&mut ws, WAIT).expect("a light frame arrives");
     assert_eq!(kind, 2, "the Jam's one frame kind is lights");
     let lights = lights_of(&payload);
@@ -247,7 +247,7 @@ fn a_dark_frame_names_no_caps_and_every_strip_row() {
     let mut ws = connect(port);
     // The retained frame is what a client joining here paints, and the encoder has no light of its
     // own: nothing may claim one.
-    server.show(&Leds::default());
+    server.show(&Leds::default(), Vec::new());
     let (_, _, payload) = read_frame(&mut ws, WAIT).expect("the first frame arrives");
     let lights = lights_of(&payload);
     assert!(lights.get("BUTTON_PLAY").is_none(), "an unlit cap is absent, so the page's `.lit` means what it says");
@@ -265,16 +265,40 @@ fn nothing_changed_sends_nothing() {
     let mut ws = connect(port);
     let mut leds = Leds::default();
     assert!(leds.set("play", deckard_jam::deckard::leds::BRIGHT));
-    server.show(&leds);
+    server.show(&leds, Vec::new());
     let first = read_frame(&mut ws, WAIT).expect("the frame arrives");
     // The same lights again: the page is already showing them, so no second frame goes out.
-    server.show(&leds);
+    server.show(&leds, Vec::new());
     assert!(read_frame(&mut ws, Duration::from_millis(300)).is_none(), "an unchanged frame never reaches the wire");
     // A changed one does, with a new sequence number.
     assert!(leds.set("play", deckard_jam::deckard::leds::DIM));
-    server.show(&leds);
+    server.show(&leds, Vec::new());
     let second = read_frame(&mut ws, WAIT).expect("the changed frame arrives");
     assert_ne!(first.0, second.0, "the sequence number moved: {} then {}", first.0, second.0);
+    drop(server);
+}
+/// A turn frame carries nothing but the turn: the encoder's rim paints from it while every
+/// cap keeps whatever the last lights frame said — a turn-only frame never touches the caps.
+#[test]
+fn a_turn_frame_carries_the_encoders_turn() {
+    let (mut server, port) = Server::start(None).expect("the server binds");
+    let mut ws = connect(port);
+    // Settle the LEDs first: the second frame moves nothing but the turn, so only
+    // the turn can explain a frame arriving at all.
+    let leds = Leds::default();
+    server.show(&leds, Vec::new());
+    let _ = read_frame(&mut ws, WAIT).expect("the settled lights arrive");
+    // The encoder turns: the frame carries the turn and no lights.
+    server.show(&leds, vec![crate::TurnWire { id: "BUTTON_WHEEL", dir: 1, phase: 90.0, speed: 400.0, age_ms: 12 }]);
+    let (_, kind, payload) = read_frame(&mut ws, WAIT).expect("the turn frame arrives");
+    assert_eq!(kind, 2, "turns ride the lights kind");
+    let json: serde_json::Value = serde_json::from_slice(&payload).expect("the turn frame is JSON");
+    assert!(json.get("BUTTON_WHEEL").is_none(), "a turn-only frame names no cap");
+    let turn = &json["turns"]["BUTTON_WHEEL"];
+    assert_eq!(turn["dir"], 1, "the wire carries the direction");
+    assert_eq!(turn["phase"], 90.0, "the wire carries the angle");
+    assert_eq!(turn["speed"], 400.0, "the wire carries the rate");
+    assert_eq!(turn["age_ms"], 12, "the wire carries the age");
     drop(server);
 }
 

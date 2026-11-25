@@ -76,6 +76,10 @@ function fitSurface() {
   surface.style.height = layout.height * scale + "px";
   for (const b of built) {
     place(b.el, b.rect, scale);
+    // The trail paints from these, never the layout: reading clientWidth inside
+    // the animation frame forced a synchronous reflow on every frame.
+    b.w = b.rect.w * scale;
+    b.h = b.rect.h * scale;
   }
   for (const bar of bars) {
     place(bar.el, bar.rect, scale);
@@ -359,6 +363,105 @@ function paintLights(lights) {
   }
 }
 
+// The turn light still showing, painted onto the encoder's rim: id to {dir, phase,
+// speed, age_ms}, fading by age like the MK3's. One rAF while anything shows; dots are
+// pooled spans per control, positioned in pixels every frame so a resize never strands them.
+let turnAnim = null; // { receivedAt } while the loop runs
+let activeTurns = {}; // id -> { dir, phase, speed, age_ms, receivedAt }
+// The trail's length in degrees for a light moving at `speed` deg/s: the glow's
+// persistence, mirroring turn_trail — a flick and a nudge tell themselves apart.
+function turnTrail(speed, trail) {
+  return Math.min(Math.max(Math.abs(speed) * trail.persistence, trail.min_deg), trail.max_deg);
+}
+function paintTurns(turns) {
+  const now = performance.now();
+  for (const id in turns) {
+    activeTurns[id] = { dir: turns[id].dir, phase: turns[id].phase, speed: turns[id].speed, age_ms: turns[id].age_ms, receivedAt: now };
+  }
+  if (turnAnim === null) {
+    turnAnim = { receivedAt: now };
+    requestAnimationFrame(paintTrail);
+  }
+}
+function paintTrail(now) {
+  const trail = layout.dressing.trail;
+  const ink = "rgb(" + layout.dressing.ink.turn.join(",") + ")";
+  let showing = false;
+  for (const b of built) {
+    const t = activeTurns[b.id];
+    if (!t) continue;
+    const age = t.age_ms + (now - t.receivedAt);
+    const fade = 1 - age / trail.show_ms;
+    if (fade <= 0) {
+      delete activeTurns[b.id];
+      hideTurnDots(b);
+      continue;
+    }
+    showing = true;
+    paintTurnDots(b, t, fade, trail, ink);
+  }
+  turnAnim = showing ? { receivedAt: now } : null;
+  if (showing) requestAnimationFrame(paintTrail);
+}
+function turnLayer(b) {
+  if (!b.turnLayer) {
+    const layer = document.createElement("div");
+    layer.className = "turn-layer";
+    b.el.appendChild(layer);
+    b.turnLayer = layer;
+    b.turnDots = [];
+    for (let i = 0; i < 26; i++) {
+      const dot = document.createElement("span");
+      dot.className = "turn-dot";
+      layer.appendChild(dot);
+      b.turnDots.push(dot);
+    }
+  }
+  return b.turnDots;
+}
+function hideTurnDots(b) {
+  if (!b.turnDots) return;
+  for (const dot of b.turnDots) dot.style.display = "none";
+}
+function paintTurnDots(b, t, fade, trail, ink) {
+  const dots = turnLayer(b);
+  const w = b.w;
+  const h = b.h;
+  if (w === 0 || h === 0) return;
+  // On the encoder's own rim, inside its silhouette, like the MK3's paint_turn rim.
+  const rim = layout.dressing.knob.rim * Math.min(w, h) / 2;
+  const cx = w / 2;
+  const cy = h / 2;
+  const dot = Math.max(rim * trail.dot_of_radius, 1);
+  const at = (angle) => {
+    const a = angle * Math.PI / 180;
+    return [cx + Math.sin(a) * rim, cy - Math.cos(a) * rim];
+  };
+  const len = turnTrail(t.speed, trail);
+  const count = Math.min(Math.max(Math.round(len * trail.dots_per_degree), trail.dots_min), trail.dots_max);
+  // The head first, with its glow, then the trail behind it, each dot dimmer.
+  const [hx, hy] = at(t.phase);
+  showDot(dots[0], hx, hy, dot * trail.head_glow, ink, trail.head_alpha * fade);
+  showDot(dots[1], hx, hy, dot, ink, fade);
+  let n = 2;
+  for (let k = 1; k <= count && n < dots.length; k++) {
+    const behind = k / count;
+    const lit = Math.pow(1 - behind, trail.decay) * fade;
+    if (lit <= trail.cutoff) continue;
+    const [x, y] = at(t.phase - t.dir * len * behind);
+    showDot(dots[n++], x, y, dot * 0.85, ink, lit);
+  }
+  for (let i = n; i < dots.length; i++) dots[i].style.display = "none";
+}
+function showDot(dot, x, y, r, ink, alpha) {
+  dot.style.display = "block";
+  dot.style.left = (x - r) + "px";
+  dot.style.top = (y - r) + "px";
+  dot.style.width = r * 2 + "px";
+  dot.style.height = r * 2 + "px";
+  dot.style.background = ink;
+  dot.style.opacity = alpha.toFixed(3);
+}
 function onWire(ev) {
   const view = new DataView(ev.data);
   const kind = view.getUint8(4);
@@ -371,7 +474,12 @@ function onWire(ev) {
     return;
   }
   try {
-    paintLights(JSON.parse(text));
+    const msg = JSON.parse(text);
+    // Turns ride the lights frame: the rim paints from the same gesture — but a
+    // turn-only frame carries no lights, and painting it as one would unlight
+    // every cap (a missing LED reads as a dark one).
+    if (msg.turns !== undefined) paintTurns(msg.turns);
+    if (Object.keys(msg).some((k) => k !== "turns")) paintLights(msg);
   } catch {
     // guard: a frame the page cannot parse is dropped, never fatal — the socket must
     // survive one bad payload because the next frame repairs the picture.

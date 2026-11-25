@@ -484,6 +484,14 @@ pub fn as_json() -> serde_json::Value {
             // The wheel is the MK3's encoder, one part across both panels: the same
             // shares the MK3 table serves (see `mk3_layout::knob_json`).
             "knob": crate::mk3_layout::knob_json(),
+            // The encoder's travelling light: the same persistence, length and fade as the
+            // MK3's rims, so one gesture reads the same on both panels (see `mk3_layout`).
+            "trail": {"show_ms": 320, "persistence": 0.085, "min_deg": 16.0, "max_deg": 130.0,
+                "dots_per_degree": 0.18, "dots_min": 8, "dots_max": 26,
+                "dot_of_radius": 0.15, "head_glow": 2.4, "head_alpha": 0.18,
+                "decay": 1.2, "cutoff": 0.03},
+            // The trail's ink: the MK3's warm white, one travelling light across both panels.
+            "ink": {"turn": [217, 217, 211]},
             "subSize": SUB_SIZE,
             "labelSize": LABEL_SIZE,
         },
