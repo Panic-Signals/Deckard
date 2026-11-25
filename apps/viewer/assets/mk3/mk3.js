@@ -269,19 +269,67 @@ document.addEventListener("visibilitychange", () => {
 
 // The PNG holds both screens side by side; each canvas takes the half that
 // matches its table order. The count gate keeps repeats off the canvas.
+let screenDecoding = false; // an Image is working: arrivals wait as the pending one
+let screenPending = null; // the newest payload still owed a decode
+let screenReady = null; // decoded { img, half, h } awaiting its animation frame
+let screenQueued = false; // a paint rAF is already asked for
+// Screens arrive faster than they decode while the panel scrolls: the server
+// sends every new counter and the loop broadcasts each, so a scroll burst is a
+// stack of PNGs every one of which used to decode and paint in turn — and the
+// jog's animation frames starved behind them. One decode in flight, always of
+// the newest frame; the paint lands at most once per animation frame, and the
+// backing store only reallocates when its size moved.
 function paintScreen(payload) {
+  if (screenDecoding) {
+    screenPending = payload;
+    return;
+  }
+  screenDecoding = true;
+  decodeScreen(payload);
+}
+function decodeScreen(payload) {
   const url = URL.createObjectURL(new Blob([payload], { type: "image/png" }));
   const img = new Image();
   img.onload = () => {
-    const half = img.naturalWidth / 2;
-    screens.forEach((s, i) => {
-      s.canvas.width = half;
-      s.canvas.height = img.naturalHeight;
-      s.ctx.drawImage(img, i * half, 0, half, img.naturalHeight, 0, 0, half, img.naturalHeight);
-    });
     URL.revokeObjectURL(url);
+    if (screenPending !== null) {
+      // Superseded mid-decode: never painted, straight on to the newest.
+      const next = screenPending;
+      screenPending = null;
+      decodeScreen(next);
+      return;
+    }
+    screenDecoding = false;
+    screenReady = { img: img, half: img.naturalWidth / 2, h: img.naturalHeight };
+    if (!screenQueued) {
+      screenQueued = true;
+      requestAnimationFrame(paintReadyScreen);
+    }
+  };
+  img.onerror = () => {
+    // A corrupt frame frees the decoder instead of freezing the screen: the
+    // newest good frame still paints, stale or owed.
+    URL.revokeObjectURL(url);
+    if (screenPending !== null) {
+      const next = screenPending;
+      screenPending = null;
+      decodeScreen(next);
+      return;
+    }
+    screenDecoding = false;
   };
   img.src = url;
+}
+function paintReadyScreen() {
+  screenQueued = false;
+  const ready = screenReady;
+  screenReady = null;
+  if (ready === null) return;
+  screens.forEach((s, i) => {
+    if (s.canvas.width !== ready.half) s.canvas.width = ready.half;
+    if (s.canvas.height !== ready.h) s.canvas.height = ready.h;
+    s.ctx.drawImage(ready.img, i * ready.half, 0, ready.half, ready.h, 0, 0, ready.half, ready.h);
+  });
 }
 
 // Colours arrive per control id and land in `--led-color`, which the `.lit`
