@@ -60,10 +60,18 @@ function place(el, r, scale) {
   el.style.height = r.h * scale + "px";
 }
 
-// Size the panel from the table: the scale derives from the viewport against the
-// table's own width and height, so the page never assumes the panel's size.
 function fitSurface() {
-  const scale = Math.min(window.innerWidth / layout.width, window.innerHeight / layout.height);
+  // Same-size panels: the Jam frame carries a vertical match factor (the user
+  // approved a small stretch over mismatched panels), and the stretch is always
+  // on — never toggled by orientation. Rotation fires several resizes with
+  // intermediate sizes, and a width-bound switch flips mid-flight and lands as
+  // a discrete jump after the frame settles; a constant stretch keeps every
+  // fit a pure scale on both panels. The fit accounts for it, so the stretched
+  // surface still fills the frame exactly and never overflows it.
+  const match = parseFloat(new URLSearchParams(location.search).get("vscale") || "1") || 1;
+  const scale = match !== 1
+    ? Math.min(window.innerWidth / layout.width, window.innerHeight / (layout.height * match))
+    : Math.min(window.innerWidth / layout.width, window.innerHeight / layout.height);
   surface.style.width = layout.width * scale + "px";
   surface.style.height = layout.height * scale + "px";
   for (const b of built) {
@@ -74,13 +82,9 @@ function fitSurface() {
     bar.el.style.gap = layout.dressing.segGap * scale + "px";
   }
   fitLabels();
-  // Same-size panels: stretch vertically to the MK3's aspect, but only when the
-  // frame is narrower than the panel (width-bound: it already fills a
-  // height-bound frame, and an unstretched single page must never move).
+  // No vscale, no transform: an unstretched single page never moves.
   // Pointer mapping needs no change: tablePoint reads the transformed box.
-  const widthBound = window.innerWidth / layout.width <= window.innerHeight / layout.height;
-  const match = parseFloat(new URLSearchParams(location.search).get("vscale") || "1") || 1;
-  if (widthBound && match !== 1) {
+  if (match !== 1) {
     surface.style.transform = "scaleY(" + match + ")";
     surface.style.transformOrigin = "center top";
   } else {
