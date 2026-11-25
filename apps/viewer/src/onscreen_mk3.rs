@@ -200,7 +200,10 @@ pub(crate) fn moved(prev: Option<Turn>, drag: f32, turned: bool, now: std::time:
     // frame never jumps further than the trail is long.
     let target = (positional / dt).clamp(-TURN_MAX_SPEED, TURN_MAX_SPEED);
     turn.speed = turn.speed * 0.55 + target * 0.45;
-    turn.phase += turn.speed * dt;
+    // The light stands where the hand put it: the phase integrates this move's own travel,
+    // never the smoothed rate over the interval — the rate lags on reversals and explodes
+    // across stalls, and either one teleports the head.
+    turn.phase += positional;
     turn.at = now;
     Some(turn)
 }

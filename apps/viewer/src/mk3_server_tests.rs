@@ -521,7 +521,6 @@ fn a_turn_only_frame_leaves_the_caps_alone() {
     drop(_server);
 }
 
-
 #[test]
 fn the_legends_take_the_cap_ink() {
     // A dark button's legend is backlit: dim grey with nothing behind it, brighter

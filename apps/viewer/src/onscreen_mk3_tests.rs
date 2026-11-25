@@ -117,6 +117,42 @@ fn a_micro_drag_moves_the_light_less_than_a_flick() {
     assert!(fast_turn.speed.abs() <= crate::onscreen_mk3::TURN_MAX_SPEED + 1.0, "the cap holds the rate: {} deg/s", fast_turn.speed);
 }
 
+/// A move that arrives after a stall advances the light by its own travel, never by the stale
+/// speed times the stall: a 2 px nudge half a second after a flick must not whirl the head two
+/// hundred degrees. (The phase used to integrate the smoothed rate over the caller's interval,
+/// so every pipeline stall teleported the head — and the trail with it.)
+#[test]
+fn a_stalled_move_advances_the_light_by_its_own_travel() {
+    use std::time::{Duration, Instant};
+    let dpp = crate::onscreen_mk3::TURN_DEG_PER_PIXEL;
+    let t0 = Instant::now();
+    let fast = crate::onscreen_mk3::moved(None, 30.0, true, t0).expect("a flick starts a turn");
+    assert!(fast.speed > 1000.0, "the prime really is fast: {}", fast.speed);
+    let before = fast.phase;
+    let after = crate::onscreen_mk3::moved(Some(fast), 2.0, true, t0 + Duration::from_millis(500)).expect("still turning");
+    let travelled = after.phase - before;
+    assert!((travelled - 2.0 * dpp).abs() < 0.01, "the nudge travelled {travelled}, the hand's {}", 2.0 * dpp);
+}
+
+/// A reversed move moves the light backwards at once: scrubbing back through the drums must not
+/// keep spinning the head forward on the old speed before whipping back.
+#[test]
+fn a_reversed_move_moves_the_light_backwards() {
+    use std::time::{Duration, Instant};
+    let mut at = Instant::now();
+    let mut turn = crate::onscreen_mk3::moved(None, 30.0, true, at).expect("a flick starts a turn");
+    for _ in 0..6 {
+        at += Duration::from_millis(5);
+        turn = crate::onscreen_mk3::moved(Some(turn), 30.0, true, at).expect("still turning");
+    }
+    assert!(turn.speed > 0.0, "spinning forward: {}", turn.speed);
+    let before = turn.phase;
+    at += Duration::from_millis(5);
+    let back = crate::onscreen_mk3::moved(Some(turn), -30.0, true, at).expect("still turning");
+    assert_eq!(back.dir, -1, "the direction flips at once");
+    assert!(back.phase < before, "the light moved backwards with the hand: {before} to {}", back.phase);
+}
+
 /// Nothing lights until the drag has actually turned something: the dead zone is not a gesture.
 #[test]
 fn the_dead_zone_lights_nothing() {
