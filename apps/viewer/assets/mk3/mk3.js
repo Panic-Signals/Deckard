@@ -19,6 +19,12 @@ const KIND_LIGHTS = 2;
 
 const surface = byId("surface");
 let layout = null;
+// What each element last painted, by element: a repeated lights frame rewrites
+// nothing, so button updates never storm the trail's animation frames. The key
+// carries the fit generation, so a resize still repaints the same colours once
+// (rounding and glow are scale-bound).
+let lastPaint = new Map(); // el -> paint key
+let fitGen = 0; // bumped by every fitSurface.
 let built = []; // { el, rect, id } in table order, rects straight from the table
 let screens = []; // { canvas, ctx }, one canvas per screen control
 const stripSegs = []; // { el, id } for the strip's 25 LEDs: "strip:01".."strip:25"
@@ -51,6 +57,7 @@ function send(msg) {
 // the viewport against the table's own width and height.
 function fitSurface() {
   const scale = Math.min(window.innerWidth / layout.width, window.innerHeight / layout.height);
+  fitGen++;
   surface.style.width = layout.width * scale + "px";
   surface.style.height = layout.height * scale + "px";
   for (const b of built) {
@@ -58,9 +65,12 @@ function fitSurface() {
     b.el.style.top = b.rect.y * scale + "px";
     b.el.style.width = b.rect.w * scale + "px";
     b.el.style.height = b.rect.h * scale + "px";
+    // The trail paints from these, never the layout: reading clientWidth inside
+    // the animation frame forced a synchronous reflow on every frame.
+    b.w = b.rect.w * scale;
+    b.h = b.rect.h * scale;
   }
   fitLabels();
-
 }
 
 // Every label the build leaves behind: shrink-to-fit after layout (and on every
@@ -279,16 +289,19 @@ function paintScreen(payload) {
 // and keeps its dark sheet style so it stays tappable. The flash is resolved
 // server-side: no animation here.
 function paintLights(colours) {
+  // One layout read per frame, never per control: the scale used to come out of
+  // paintLight, which measured the surface for every element it touched.
+  const scale = surface.clientWidth / layout.width;
   for (const b of built) {
-    paintLight(b.el, colours[b.id]);
+    paintLight(b.el, colours[b.id], scale, fitGen);
   }
   for (const s of stripSegs) {
-    paintLight(s.el, colours[s.id]);
+    paintLight(s.el, colours[s.id], scale, fitGen);
   }
   // The wheel's four directions are the ring's own detent dots, lit by the wheel's
   // LEDs like the strip's row (see paintWheelDots).
   for (const d of wheelDots) {
-    paintLight(d.el, colours[d.id]);
+    paintLight(d.el, colours[d.id], scale, fitGen);
   }
 }
 
@@ -307,9 +320,8 @@ function css(rgb, alpha) {
     ? "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")"
     : "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + alpha.toFixed(3) + ")";
 }
-function paintLight(el, rgb) {
+function paintLight(el, rgb, scale, gen) {
   const style = layout.style;
-  const scale = surface.clientWidth / layout.width;
   // No cap to paint: the wheel's press and directions are touch targets (their
   // LEDs live on the detent dots), and screens paint through their canvases.
   // No cap to paint: the wheel's press and directions are touch targets (their
@@ -318,9 +330,16 @@ function paintLight(el, rgb) {
   if (el.classList.contains("cap-bare") || el.classList.contains("kind-screen")
       || el.classList.contains("kind-knob") || el.classList.contains("kind-jog")
       || el.classList.contains("kind-strip")) {
+    if (lastPaint.get(el) === gen) return;
+    lastPaint.set(el, gen);
     el.classList.remove("lit");
     return;
   }
+  // A repeated frame rewrites nothing: the generation rides in the key so a
+  // resize still repaints the same colours once (rounding and glow scale).
+  const key = (Array.isArray(rgb) ? rgb.join(",") : "off") + "@" + gen;
+  if (lastPaint.get(el) === key) return;
+  lastPaint.set(el, key);
   if (el.classList.contains("mk3-jdot") || el.classList.contains("mk3-seg")) {
     paintDot(el, rgb, style, scale);
     return;
@@ -410,7 +429,7 @@ function paintWheelDots(table) {
     dot.style.top = (cy + at[i][1] * ry) + "%";
     dot.style.width = wheel.dot_w_pct + "%";
     dot.style.height = wheel.dot_h_pct + "%";
-    paintLight(dot, undefined);
+    paintLight(dot, undefined, surface.clientWidth / layout.width, fitGen);
     wheelDots.push({ el: dot, id: ["BUTTON_WHEEL_UP", "BUTTON_WHEEL_LEFT", "BUTTON_WHEEL_RIGHT", "BUTTON_WHEEL_DOWN"][i] });
   });
 }
@@ -479,8 +498,10 @@ function hideTurnDots(b) {
 }
 function paintTurnDots(b, t, fade, trail, ink) {
   const dots = turnLayer(b);
-  const w = b.el.clientWidth;
-  const h = b.el.clientHeight;
+  // Cached by fitSurface: measuring here forced a synchronous reflow on every
+  // animation frame, and every lights frame's style writes made each one dear.
+  const w = b.w;
+  const h = b.h;
   if (w === 0 || h === 0) return;
   // On the control's own rim, inside its silhouette — the rim the wheel's four
   // direction LEDs own stays clear on the jog, like paint_turn's rim.
