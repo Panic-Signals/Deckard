@@ -383,15 +383,22 @@ pub fn window(
     jam: &mut View<crate::jam_server::Server>,
     mk3: &mut View<crate::mk3_server::Server>,
 ) {
-    egui::Window::new("Tablet View").open(open).resizable(true).collapsible(false).show(ctx, |ui| {
-        crate::layout::dialog_style(ui);
-        ui.separator();
-        jam.show(ctx, ui, "Jam");
-        mk3.show(ctx, ui, "MK3");
-        show_both(ctx, ui, link, jam, mk3);
-        ui.separator();
-        ui.label(egui::RichText::new(format!("build {}", env!("DECKARD_GIT_HASH"))).small().weak());
-    });
+    egui::Window::new("Tablet View")
+        .open(open)
+        .resizable(true)
+        .collapsible(false)
+        // Wide enough that the headings, buttons and QR rows never wrap at first open:
+        // a narrow window clips the buttons and wraps the headings.
+        .default_width(380.0)
+        .show(ctx, |ui| {
+            crate::layout::dialog_style(ui);
+            ui.separator();
+            jam.show(ctx, ui, "Jam");
+            mk3.show(ctx, ui, "MK3");
+            show_both(ctx, ui, link, jam, mk3);
+            ui.separator();
+            ui.label(egui::RichText::new(format!("build {}", env!("DECKARD_GIT_HASH"))).small().weak());
+        });
 }
 /// The QR for a URL, black on white with the required quiet zone: one image pixel
 /// per module, so the panel scales it without touching the pattern.
