@@ -308,9 +308,11 @@ fn mikro_empty_pads_are_off_and_loaded_pads_flash_then_settle() {
 #[test]
 fn mikro_shift_mute_triggers_choke_without_muting_pads() {
     let mut app = app();
+    app.prehear_from = Some((std::time::Instant::now(), 0, 1000));
     run(&mut app, vec![Event::Button("BUTTON_SHIFT", true)]);
     let (leds, _screen, _route) = run(&mut app, vec![Event::Button("BUTTON_MUTE", true)]);
     assert_eq!(leds.get("LED_MUTE"), Some(deckard_mikro::leds::DIM));
+    assert!(app.prehear_from.is_none(), "SHIFT+MUTE choke must stop active sample/slice prehear too");
     let (leds, _screen, route) = run(&mut app, vec![Event::Button("BUTTON_MUTE", false), Event::Button("BUTTON_SHIFT", false)]);
     assert_eq!(leds.get("LED_MUTE"), Some(deckard_mikro::leds::DIM));
     assert_eq!(route.pads.iter().filter(|p| !p.is_empty()).count(), 16, "SHIFT+MUTE choke must not latch MUTE");
@@ -1046,15 +1048,22 @@ fn mikro_sampling_duplicate_pad_endpoints_and_export_chops_end_to_end() {
     app.update_sampling();
     assert_eq!(app.sampling.tab, 1, "SAMPLING opens straight onto EDIT tab when a sample is loaded");
 
-    // Drag Touch Strip to ~25% (frame ~11025) to adjust Sound 2's START endpoint; Sound 1 remains untouched at 0..44099!
-    run(&mut app, vec![Event::Strip(0, 0.25), Event::Strip(2, 0.25)]);
+    // Slide Touch Strip right to zoom waveform in, then turn Encoder to adjust Sound 2's START endpoint; Sound 1 remains untouched at 0..44099!
+    run(&mut app, vec![Event::Strip(0, 0.25), Event::Strip(1, 0.75), Event::Strip(2, 0.75)]);
+    app.update_sampling();
+    assert!(
+        app.sampling.view.is_some_and(|(a, b)| b - a < 44_100.0),
+        "Touch Strip slide right zooms waveform in: {:?}",
+        app.sampling.view
+    );
+    run(&mut app, vec![Event::EncoderTurn(4)]);
     app.update_sampling();
     {
         let doc = app.doc.as_ref().unwrap().borrow();
         let snd1 = &doc.project().groups[0].sounds[0].sampler.as_ref().unwrap().zones[0];
         let snd2 = &doc.project().groups[0].sounds[1].sampler.as_ref().unwrap().zones[0];
         assert_eq!(snd1.play_range, (0, 44099), "original Pad 1 endpoints stay untouched");
-        assert!(snd2.play_range.0 > 10_000 && snd2.play_range.0 < 12_000, "duplicated Pad 2 START trimmed independently: {:?}", snd2.play_range);
+        assert!(snd2.play_range.0 > 0 && snd2.play_range.0 < 44099, "duplicated Pad 2 START trimmed independently via Encoder: {:?}", snd2.play_range);
     }
 
     // 2. Focus Sound 1, switch to SLICE tab, set Split=4 & ApplyTo=Group, prehear Slice 2, and APPLY CHOPS!

@@ -343,11 +343,10 @@ new zone, switching strip/pad modes, or shutting down.
   empty pad).
 - **`RECORD`:** Start/stop/cancel recording, adjust input/threshold/monitor/`TYPE`, and step or
   assign takes (`APPLY LAYER`).
-- **Smart Strip inside Sampling:** Drag or tap the 25-LED Touch Strip to scrub frame endpoints
-  (`START`/`END`, `SLICE START`/`SLICE END`) proportionally across the zoomed view, scrub
-  through slices on `SLICE`, sweep continuous knobs (`GAIN`/`PAN`/`TUNE`/`SENSITIVITY`), or scroll
-  zoomed view (`SHIFT + Strip`). The strip LEDs illuminate the active play/slice window (`dim`)
-  and focused boundary (`on`).
+- **Smart Strip inside Sampling:** Slide the 25-LED Touch Strip right/left to zoom the sample
+  waveform in and out around the view center (`SHIFT + Strip` scrolls horizontally across the
+  zoomed sample). The strip LEDs illuminate the active play/slice window (`dim`) and focused
+  boundary (`on`).
 
 ---
 

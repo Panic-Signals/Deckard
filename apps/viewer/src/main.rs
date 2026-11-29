@@ -7335,10 +7335,12 @@ impl App {
             A::Repeat("on", v) => self.repeat_soft = v > 0.5,
             A::Repeat(what, v) => self.arp_edit(&format!("arp/{what}"), v),
             A::ChokeAll => {
-                if let Some(Ok(out)) = &self.output
-                    && out.has_engine()
-                {
-                    out.live(deckard_engine::Live::ChokeAll);
+                self.prehear_from = None;
+                if let Some(Ok(out)) = &self.output {
+                    out.prehear(None, 0.0);
+                    if out.has_engine() {
+                        out.live(deckard_engine::Live::ChokeAll);
+                    }
                 }
             }
             A::DeletePattern { group, pattern } => {

@@ -531,16 +531,23 @@ function S.strip(st, s, kind, pos)
 
   if kind == "up" then
     st.sampling_strip_slice = nil
+    st.sampling_strip_pos = nil
+    return true
+  end
+
+  if kind == "down" then
+    st.sampling_strip_pos = pos
     return true
   end
 
   local v0 = (smp.view and smp.view[1]) or 0
   local v1 = (smp.view and smp.view[2]) or smp.frames
   if v1 <= v0 then v0, v1 = 0, smp.frames end
+  local w = v1 - v0
 
-  -- SHIFT + Strip scrolls the zoomed window smoothly (or pans playhead).
-  if st.shift() and kind == "move" then
-    local w = v1 - v0
+  -- SHIFT + Strip scrolls the zoomed window horizontally.
+  if st.shift() then
+    st.sampling_strip_pos = pos
     if w < smp.frames then
       local a = st.clamp(pos * (smp.frames - w), 0, smp.frames - w)
       deckard.sampling_call("view", a, a + w)
@@ -548,63 +555,21 @@ function S.strip(st, s, kind, pos)
     return true
   end
 
-  local item = S.current(st, s)
-  local frame = math.floor(v0 + pos * (v1 - v0) + 0.5)
-
-  if item and item.kind == "slice_edge" then
-    local slices = smp.slices
-    local idx = item.slice
-    if slices and slices[idx] then
-      local lo = (slices[idx - 1] and (slices[idx - 1] + 1)) or 0
-      local hi = (slices[idx + 1] and (slices[idx + 1] - 1)) or math.max(0, smp.frames - 1)
-      local clamped = st.clamp(frame, lo, math.max(lo, hi))
-      deckard.sampling_call("move_slice", idx, clamped)
-    end
-    return true
-  end
-
-  if item and item.kind == "slice_focus" then
-    local slices = smp.slices or {}
-    if #slices > 0 then
-      local idx = st.clamp(math.floor(pos * #slices) + 1, 1, #slices)
-      if kind == "down" or idx ~= st.sampling_strip_slice then
-        st.sampling_strip_slice = idx
-        st.sampling_slice = idx
-        deckard.sampling_call("prehear", slices[idx], slices[idx + 1] or (smp.play and smp.play[2]) or smp.frames)
+  -- Plain Strip in Sampler view zooms in/out around the current view center
+  -- (slide right = zoom in, slide left = zoom out).
+  local prev = st.sampling_strip_pos
+  st.sampling_strip_pos = pos
+  if prev ~= nil then
+    local delta = pos - prev
+    if delta ~= 0 then
+      local min_w = math.min(smp.frames, 64)
+      local nw = st.clamp(w / (64 ^ delta), min_w, smp.frames)
+      local mid = (v0 + v1) / 2
+      local a = st.clamp(mid - nw / 2, 0, smp.frames - nw)
+      local b = a + nw
+      if a ~= v0 or b ~= v1 then
+        deckard.sampling_call("view", a, b)
       end
-    end
-    return true
-  end
-
-  if item and item.kind == "knob" and item.knob then
-    local k = item.knob
-    if is_frame_knob(k) then
-      local clamped = st.clamp(frame, k.min or 0, k.max or math.max(0, smp.frames - 1))
-      deckard.sampling_knob(item.page or 1, item.knob_idx or 1, clamped)
-      return true
-    elseif (k.max or 0) > (k.min or 0) then
-      local raw = (k.min or 0) + pos * ((k.max or 1) - (k.min or 0))
-      local step = k.step or 1
-      local snapped = math.floor((raw - (k.min or 0)) / step + 0.5) * step + (k.min or 0)
-      snapped = st.clamp(math.floor(snapped * 1000 + 0.5) / 1000, k.min or 0, k.max or 1)
-      deckard.sampling_knob(item.page or 1, item.knob_idx or 1, snapped)
-      return true
-    end
-  end
-
-  if item and item.kind == "layer_level" then
-    local val = math.floor(pos * 100 + 0.5) / 100
-    deckard.sampling_call("layer_level", st.clamp(val, 0.0, 1.0))
-    return true
-  end
-
-  -- Default when on non-numeric items: trim PLAY END cleanly or focus slice on SLICE tab!
-  if sm.tab == 3 and smp.slices and #smp.slices > 0 then
-    local idx = st.clamp(math.floor(pos * #smp.slices) + 1, 1, #smp.slices)
-    if kind == "down" or idx ~= st.sampling_strip_slice then
-      st.sampling_strip_slice = idx
-      st.sampling_slice = idx
-      deckard.sampling_call("prehear", smp.slices[idx], smp.slices[idx + 1] or (smp.play and smp.play[2]) or smp.frames)
     end
   end
   return true

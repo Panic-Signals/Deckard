@@ -1970,17 +1970,27 @@ fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
         ..Default::default()
     });
 
-    // Open SAMPLING -> EDIT PLAY RANGE START -> Touch Strip moves START smoothly to mid sample (22050) & lights strip LEDs.
+    // Open SAMPLING -> EDIT: Touch Strip zooms waveform in (slide right) and out (slide left),
+    // SHIFT + Strip scrolls the zoomed view, and strip LEDs light active play range!
     d.button("BUTTON_SAMPLING", true, &v, now);
     d.button("BUTTON_SAMPLING", false, &v, now);
-    assert_eq!(
-        actions(d.strip(0, 0, "down", 0.5, &v, now)),
-        vec![Action::SamplingKnob { page: 0, knob: 0, value: 22050.0 }],
-    );
-    d.strip(0, 0, "up", 0.5, &v, now);
+    assert!(actions(d.strip(0, 0, "down", 0.25, &v, now)).is_empty());
+    let zoom_in = actions(d.strip(0, 0, "move", 0.75, &v, now));
+    let (a, b) = match zoom_in.as_slice() {
+        [Action::SamplingCall(SamplingCall::View(a, b))] => (*a, *b),
+        other => panic!("expected SamplingCall::View zoom in, got {other:?}"),
+    };
+    assert!(b - a < 44100.0 && a > 0.0 && b < 44100.0, "sliding right zooms in: ({a}, {b})");
+    v.sampling.sample.as_mut().unwrap().view = (a, b);
+    d.button("BUTTON_SHIFT", true, &v, now);
+    let scrolled = actions(d.strip(0, 0, "move", 0.0, &v, now));
+    assert_eq!(scrolled, vec![Action::SamplingCall(SamplingCall::View(0.0, b - a))]);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    d.strip(0, 0, "up", 0.0, &v, now);
     let leds = d.mikro_leds(&v, now);
     assert_eq!(leds.get("LED_TS_01"), Some(deckard_mikro::leds::ON), "active frame endpoint lights bright");
     assert_eq!(leds.get("LED_TS_25"), Some(deckard_mikro::leds::DIM), "play range end lights dim");
+    v.sampling.sample.as_mut().unwrap().view = (0.0, 44100.0);
 
     // RIGHT moves to PLAY RANGE END -> Encoder trims END; ENCODER_PRESS previews active play range.
     d.button("BUTTON_RIGHT", true, &v, now);
@@ -2012,16 +2022,15 @@ fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
     );
     d.pad(c2, r2, false, &v, now);
 
-    // Move focused Slice 2's START boundary cleanly via Strip, and export chops via SHIFT + ENCODER_PRESS!
+    // Move focused Slice 2's START boundary cleanly via Encoder, and export chops via SHIFT + ENCODER_PRESS!
     for _ in 0..3 {
         d.button("BUTTON_RIGHT", true, &v, now);
         d.button("BUTTON_RIGHT", false, &v, now);
     }
-    assert_eq!(
-        actions(d.strip(0, 0, "down", 0.30, &v, now)),
-        vec![Action::SamplingCall(SamplingCall::MoveSlice(1, 13230))],
-    );
-    d.strip(0, 0, "up", 0.30, &v, now);
+    assert!(matches!(
+        actions(d.encoder(1, &v, now)).as_slice(),
+        [Action::SamplingCall(SamplingCall::MoveSlice(1, f))] if *f > 11025
+    ));
     d.button("BUTTON_SHIFT", true, &v, now);
     assert_eq!(
         actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
