@@ -295,10 +295,12 @@ impl Mikro {
         Ok(())
     }
 
-    /// Turn every LED off and forget the last-shown state.
+    /// Turn every LED and OLED pixel off and forget the last-shown state.
     pub fn dark(&mut self) -> Result<(), String> {
         self.shown = None;
-        self.show(&leds::Leds::default())
+        let leds = self.show(&leds::Leds::default());
+        let screen = self.write_screen(&Screen::new());
+        leds.and(screen)
     }
 
     /// Push a [`Screen`] framebuffer to the OLED (two 265-byte HID writes).

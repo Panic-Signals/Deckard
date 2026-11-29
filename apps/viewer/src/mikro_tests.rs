@@ -788,3 +788,12 @@ fn mikro_tap_led_lit_and_shift_tap_toggles_metronome() {
     let (leds, _screen, _) = run(&mut app, vec![]);
     assert_eq!(leds.get("LED_TAP"), Some(ON));
 }
+
+#[test]
+fn quitting_blanks_the_mikro_screen() {
+    let mut app = app();
+    app.mikro = Some(crate::mikro_io::MikroIo::detached());
+    eframe::App::on_exit(&mut app);
+    let scr = app.mikro.as_ref().unwrap().queued_screen().expect("a blank screen frame is queued");
+    assert!(scr.buf.iter().all(|&b| b == 0xff), "every OLED byte must be 0xff (dark) on exit");
+}

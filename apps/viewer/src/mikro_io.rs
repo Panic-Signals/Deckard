@@ -33,6 +33,7 @@ struct Shared {
     velocity_scaling: i8,
     leds: Option<Leds>,
     screen: Option<Screen>,
+    goodbye: Option<Screen>,
     repaint: Option<eframe::egui::Context>,
     /// DECKARD is closing: lights and screen off, then stop.
     closing: bool,
@@ -102,7 +103,13 @@ impl MikroIo {
 
     /// Leave the lights and screen dark. Waits (up to a second) for the thread to do it.
     pub fn shut_down(&self) {
-        self.shared.lock().unwrap().closing = true;
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.goodbye = Some(Screen::new());
+            s.leds = None;
+            s.screen = None;
+            s.closing = true;
+        }
         let until = Instant::now() + Duration::from_secs(1);
         while Instant::now() < until {
             {
@@ -113,6 +120,18 @@ impl MikroIo {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// A Mikro handle with no USB thread, for tests that only check shutdown cleanup.
+    #[cfg(test)]
+    pub(crate) fn detached() -> MikroIo {
+        MikroIo { shared: Arc::default() }
+    }
+
+    /// The screen frame `shut_down` queued, if it has.
+    #[cfg(test)]
+    pub(crate) fn queued_screen(&self) -> Option<Screen> {
+        self.shared.lock().unwrap().goodbye.clone()
     }
 }
 
@@ -188,6 +207,10 @@ fn run(shared: &Mutex<Shared>) {
             if closing || !enabled {
                 let _ = mikro.dark();
                 let mut s = shared.lock().unwrap();
+                s.leds = None;
+                s.screen = None;
+                s.route = None;
+                s.events.clear();
                 s.closed = closing;
                 s.connected = false;
                 release(&s, &mut sounding);
