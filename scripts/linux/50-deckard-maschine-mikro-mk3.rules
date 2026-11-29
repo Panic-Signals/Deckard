@@ -1,0 +1,15 @@
+# Native Instruments Maschine Mikro MK3 (17cc:1700)
+#
+# Grant the logged-in user access to both the USB device (for future bulk interfaces)
+# and the HID raw interface (for pads, buttons, encoder, touch strip, LEDs, and the
+# OLED screen — all of which go over HID on the Mikro MK3, unlike the full MK3).
+#
+# Install:
+#   sudo cp scripts/linux/50-deckard-maschine-mikro-mk3.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger
+#
+# Verify:
+#   ls -l /dev/hidraw* | grep -i 1700
+#   cargo run -p deckard-mikro --example mikro-probe
+SUBSYSTEM=="usb", ATTRS{idVendor}=="17cc", ATTRS{idProduct}=="1700", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="17cc", ATTRS{idProduct}=="1700", MODE="0660", TAG+="uaccess"

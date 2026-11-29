@@ -120,6 +120,9 @@ mod jam_strip;
 #[cfg(test)]
 mod jam_tests;
 mod jam_window;
+mod mikro_io;
+#[cfg(test)]
+mod mikro_tests;
 mod keep_running;
 mod keys;
 mod layers;
@@ -1274,6 +1277,11 @@ pub struct App {
     /// Same-frame `View` built by `mk3_events` and handed off to `jam_events` when
     /// nothing changed in between, avoiding building `surface_view()` multiple times/frame.
     frame_surface_view: Option<(SurfaceViewStamp, deckard_surface::View)>,
+    /// The Maschine Mikro MK3 over USB, and its script while it's connected.
+    mikro: Option<mikro_io::MikroIo>,
+    mikro_device: Option<deckard_surface::device::Device>,
+    /// The last Mikro script error shown.
+    mikro_error: Option<String>,
     /// MIDI controllers run by scripts (the Launchpad Pro); none found in tests.
     midi_devices: midi_devices::MidiDevices,
     /// The last MIDI controller script error shown.
@@ -3225,6 +3233,9 @@ impl App {
         self.sync_preferences(ui);
         ui.checkbox(&mut self.settings.jam_enabled, "Maschine JAM").on_hover_text(
             "DECKARD drives a JAM plugged in over USB. Switch it off when Maschine should have the JAM to itself: with both running, each acts on every press and they overwrite each other's lights.",
+        );
+        ui.checkbox(&mut self.settings.mikro_enabled, "Maschine Mikro MK3").on_hover_text(
+            "DECKARD drives a Maschine Mikro MK3 plugged in over USB. Switch it off when another application should have the controller to itself.",
         );
         if ni_services::SUPPORTED {
             let seen = self.ni_services.seen;
@@ -6555,8 +6566,8 @@ impl App {
                     })
                 })
                 .collect(),
-            // (Only while the plug-in browser shows: the list is long.)
-            modules: if self.surface.page() == "module" { self.module_views() } else { Vec::new() },
+            // (Only while the plug-in browser shows, or Mikro plug-in mode can open its module loader: the list is long.)
+            modules: if self.surface.page() == "module" || (self.mikro_device.is_some() && !self.channel) { self.module_views() } else { Vec::new() },
             eq: None,
             filter: None,
             picture: None,
@@ -6598,9 +6609,9 @@ impl App {
             sampling: self.sampling_surface_view(),
             ..Default::default()
         };
-        // (Only while BROWSE or Quick Browse's list shows, or the JAM has the panel open:
+        // (Only while BROWSE or Quick Browse's list shows, or the JAM / Mikro has the panel open:
         // the results can be long.)
-        if self.surface.page() == "browse" || self.quick_browse.is_some() || (self.jam_device.is_some() && self.browser.open) {
+        if self.surface.page() == "browse" || self.quick_browse.is_some() || ((self.jam_device.is_some() || self.mikro_device.is_some()) && self.browser.open) {
             let b = self.browser.view();
             for name in &b.products {
                 plugin_pictures::ensure_browser_product(&self.surface, name);
@@ -7244,6 +7255,7 @@ impl App {
             }
             A::Turn { knob, inc, fine } => self.control_request(R::Turn { pos: knob, inc, fine }),
             A::EraseKnob(knob) => self.control_request(R::Erase { pos: knob }),
+            A::StepKnob { knob, steps, fine } => self.step_knob(knob, steps, fine),
             A::Page(next) => self.control_request(R::Page(next)),
             A::PluginPage(n) => {
                 let Some(doc) = self.doc.clone() else { return };
@@ -7300,6 +7312,13 @@ impl App {
                 }
             }
             A::GroovePage(n) => self.control_request(deckard_lua_host::state::ControlRequest::GroovePage(n)),
+            A::GrooveApply => {
+                let Some(doc) = self.doc.clone() else { return };
+                let button = layout::channel_page(self, &doc.borrow()).and_then(|(_, _, pg)| pg.button);
+                if let Some(b) = button {
+                    self.groove(b);
+                }
+            }
             A::Strip(..) | A::StripNote { .. } | A::PerformFx => self.surface_strip(a),
             A::Edit(what) => self.surface_edit(what),
             A::StepModAt(at) => self.surface_step_mod_at(at),
@@ -7403,6 +7422,9 @@ impl App {
             }
             A::WatchInput(on) => self.input_watched = on,
             A::Library(on) => {
+                if !on {
+                    self.stop_prehear();
+                }
                 if self.browser.open != on {
                     self.browse(browser::BrowseAct::Toggle);
                 }
@@ -7487,6 +7509,13 @@ impl App {
             A::AddGroup => layout::apply_acts(self, vec![Act::AddGroup]),
             A::DeleteGroup(g) => layout::apply_acts(self, vec![Act::DeleteGroup(g)]),
             A::MoveGroup { from, to } => layout::apply_acts(self, vec![Act::MoveGroup(from, to)]),
+            A::Seek(tick) => {
+                if self.song_view {
+                    self.seek_arrangement(tick);
+                } else {
+                    self.seek_pattern(tick);
+                }
+            }
             A::UserChordNote { set, slot, note } => self.user_chords.toggle(set, slot, note),
             A::UserChordDelete { set, slot } => self.user_chords.delete(set, slot),
             A::UserChordMove { set, slot, next } => self.user_chords.move_chord(set, slot, next),
@@ -7929,6 +7958,98 @@ impl App {
         layout::apply_acts(self, vec![act]);
     }
 
+    /// Step Control knob `pos` (0..8) by discrete detent clicks (e.g. Maschine Mikro MK3's
+    /// push encoder): discrete choices/toggles move one option per click, continuous values
+    /// move 5% (1% when `fine`).
+    pub(crate) fn step_knob(&mut self, pos: usize, steps: i64, fine: bool) {
+        use layout::{Act, Edit};
+        if steps == 0 {
+            return;
+        }
+        let Some(doc) = self.doc.clone() else { return };
+        let (knobs, routes) = if self.channel {
+            let Some((_, _, pg)) = layout::channel_page(self, &doc.borrow()) else { return };
+            (pg.slots, pg.routes)
+        } else {
+            let Some(pg) = self.slot.and_then(|i| layout::slot_page(self, doc.borrow().project(), i)) else { return };
+            (pg.knobs, pg.routes)
+        };
+        let Some(Some((_, _, value, Some(edit)))) = knobs.get(pos).cloned() else { return };
+        let k = pos.min(7);
+        self.knob_turned[k] = Some(std::time::Instant::now());
+        self.knob_acc[k] = 0.0;
+
+        let act = match edit {
+            Edit::Route(cur) => {
+                let Some((_, _, sets)) = routes.iter().find(|(i, ..)| *i == pos) else { return };
+                if sets.is_empty() {
+                    return;
+                }
+                let to = match cur {
+                    usize::MAX => 0,
+                    c if steps > 0 => (c + steps as usize).min(sets.len() - 1),
+                    c => c.saturating_sub((-steps) as usize),
+                };
+                if to == cur {
+                    return;
+                }
+                Act::SetRoute(sets[to].clone())
+            }
+            Edit::Toggle(..) => {
+                let cur = i64::from(value >= 0.5);
+                let to = (cur + steps).clamp(0, 1);
+                if to == cur {
+                    return;
+                }
+                edit.to_act(to as f32)
+            }
+            Edit::Choice(_, _, options, cur, _) => {
+                let max = options.len().saturating_sub(1) as i64;
+                let to = (cur as i64 + steps).clamp(0, max) as usize;
+                if to == cur {
+                    return;
+                }
+                edit.to_act(to as f32 / (options.len().max(2) - 1) as f32)
+            }
+            Edit::Int(_, _, lo, hi, _) => {
+                let cur = (lo + f64::from(value) * (hi - lo)).round();
+                let to = (cur + steps as f64).clamp(lo, hi);
+                edit.to_act(((to - lo) / (hi - lo).max(1.0)) as f32)
+            }
+            Edit::PluginChoice(slot, id, count, cur, _) => {
+                let zhora_out = {
+                    let d = doc.borrow();
+                    self.zhora_offered(d.project(), id, cur)
+                };
+                let to = match zhora_out {
+                    Some(channels) => zhora_ui::step_choice(cur, steps, &channels),
+                    None => (cur as i64 + steps).clamp(0, count as i64) as usize,
+                };
+                if to == cur {
+                    return;
+                }
+                Act::PluginParam(slot, id, to as f64 / count.max(1) as f64)
+            }
+            Edit::MidiInputParam(_, _, _, _, count, _) if count >= 2 => {
+                let cur = (f64::from(value) * (count - 1) as f64).round() as i64;
+                let to = (cur + steps).clamp(0, (count - 1) as i64);
+                edit.to_act(to as f32 / (count - 1) as f32)
+            }
+            Edit::Param(t, f, lo, hi, _) if (f.starts_with("sequence_") || f == "base_key") && hi - lo >= 2.0 => {
+                let span = hi - lo;
+                let per_step = if fine || span < 20.0 { 1.0 } else { 5.0 };
+                let cur = (lo + f64::from(value) * span).round();
+                let to = (cur + steps as f64 * per_step).clamp(lo, hi).round();
+                Act::SetParam(t, f, to)
+            }
+            _ => {
+                let delta = steps as f64 * if fine { 0.01 } else { 0.05 };
+                edit.to_act((f64::from(value) + delta).clamp(0.0, 1.0) as f32)
+            }
+        };
+        layout::apply_acts(self, vec![act]);
+    }
+
     /// Tell the controller scripts about focus changes made with the mouse.
     fn sync_controller(&mut self) {
         let (group, scene, section, ideas) = ((self.group, self.sound), self.scene, self.section, !self.song_view);
@@ -8088,6 +8209,9 @@ impl App {
             }
             if let Some(j) = &self.jam {
                 j.set_output(out.sender());
+            }
+            if let Some(m) = &self.mikro {
+                m.set_output(out.sender());
             }
             self.midi_wired = true;
         }
@@ -12088,6 +12212,7 @@ impl App {
             Ok(result) if generation == self.prehear_generation => match result {
                 Ok(sample) => {
                     self.open_output_now();
+                    self.ensure_engine();
                     if let Some(Ok(out)) = &self.output {
                         out.prehear(Some(std::sync::Arc::new(sample)), self.browser.prehear_gain);
                     }
@@ -12118,12 +12243,24 @@ impl App {
 
     pub(crate) fn prehear_item(&mut self, item: &deckard_library::Item) {
         self.prehear_from = None;
-        let Some(file) = browser::prehear_file(item) else {
+        let file = browser::prehear_file(item).or_else(|| {
+            if item.kind != deckard_library::Kind::Sound {
+                return None;
+            }
+            let doc = self.doc.as_ref()?.borrow();
+            let bytes = std::fs::read(&item.path).ok()?;
+            let refs = doc.sound_sample_refs(&bytes)?;
+            let mut r = deckard_engine::library::Resolver::new(Some(&item.path));
+            r.set_extra(&self.samples.library_dirs);
+            refs.iter().find_map(|sr| r.resolve(sr))
+        });
+        let Some(file) = file else {
             self.stop_prehear();
             return;
         };
         self.stop_prehear();
         self.open_output_now();
+        self.ensure_engine();
         let generation = self.prehear_generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -14369,6 +14506,7 @@ impl App {
         self.frame_surface_view = None;
         self.mk3_sync(ctx, &mut requests, true);
         self.jam_sync(ctx, true);
+        self.mikro_sync(ctx, true);
         self.frame_surface_view = None;
         self.handle(requests);
         self.sync_selection();
@@ -14449,6 +14587,9 @@ impl eframe::App for App {
         }
         if let Some(j) = &self.jam {
             j.shut_down();
+        }
+        if let Some(m) = &self.mikro {
+            m.shut_down();
         }
         // The app leaves without running destructors: an ASIO driver is let go of here.
         if deckard_engine::devices::driver() == deckard_engine::devices::AudioDriver::Asio {
@@ -14717,6 +14858,7 @@ impl App {
         self.frame_surface_view = None;
         self.mk3_sync(ui.ctx(), &mut hw_requests, false);
         self.jam_sync(ui.ctx(), false);
+        self.mikro_sync(ui.ctx(), false);
         self.frame_surface_view = None;
         if !hw_requests.is_empty() {
             self.handle(hw_requests);

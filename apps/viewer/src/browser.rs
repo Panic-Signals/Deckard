@@ -410,7 +410,16 @@ impl Browser {
             C::Attribute(_, i) => {
                 BrowseAct::Characters(i.and_then(|i| self.results.characters.get(i).map(|c| c.0.clone())).into_iter().collect())
             }
-            C::Focus(by) => BrowseAct::Focus((focus as i64 + by).max(0) as usize),
+            C::Focus(by) => BrowseAct::Focus(match self.selected {
+                Some(i) => (i as i64 + by).max(0) as usize,
+                None => {
+                    if by >= 0 {
+                        (by - 1).max(0) as usize
+                    } else {
+                        0
+                    }
+                }
+            }),
             C::Load => BrowseAct::Load(focus, None),
             C::ToggleFavorites => BrowseAct::Favorites(!q.favorites),
             C::Prehear => BrowseAct::Prehear(focus),
@@ -698,8 +707,13 @@ fn preview_in_dir(previews: &Path, name: &str, stem: Option<&str>, uuid: Option<
         }
     }
     let stem = stem?;
-    let wav_stem = previews.join(format!("{stem}.wav"));
-    wav_stem.is_file().then_some(wav_stem)
+    for ext in ["ogg", "wav"] {
+        let p = previews.join(format!("{stem}.{ext}"));
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 fn nbpl_samples_dir() -> Option<&'static Path> {

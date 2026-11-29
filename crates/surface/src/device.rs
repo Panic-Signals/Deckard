@@ -44,8 +44,12 @@ pub type PadNotes = Vec<(usize, usize, i64)>;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PadMap {
     pub pads: Vec<PadNotes>,
-    /// What every hit plays at: click-pads have no pressure.
+    /// What every hit plays at: click-pads have no pressure, or Fixed Velocity on pressure pads.
     pub velocity: i64,
+    /// Whether pressure-sensitive pads ignore hit pressure and play at `velocity`.
+    pub fixed_velocity: bool,
+    /// Optional per-pad velocity overrides (e.g. 16 Velocities mode), indexed by `col + row × 8`.
+    pub pad_velocities: Vec<Option<i64>>,
 }
 
 /// A note of a Print to Clip: its pitch, start and length (beats) and velocity.
@@ -136,6 +140,8 @@ struct Run {
     handlers: Table,
     /// What a HID device's `leds()` set.
     lights: Rc<RefCell<deckard_jam::Leds>>,
+    mikro_lights: Rc<RefCell<deckard_mikro::leds::Leds>>,
+    mikro_screen: Rc<RefCell<deckard_mikro::Screen>>,
 }
 
 /// A MIDI device's loaded scripts.
@@ -267,11 +273,29 @@ impl Device {
         self.run.as_ref()?.shared.borrow().oso.clone()
     }
 
+    /// What a Maschine Mikro MK3's LEDs should show.
+    pub fn mikro_leds(&mut self, v: &View, now: Instant) -> deckard_mikro::leds::Leds {
+        if let Some(run) = &self.run {
+            *run.mikro_lights.borrow_mut() = deckard_mikro::leds::Leds::blank();
+        }
+        let _ = self.call(v, now, "leds", ());
+        self.run.as_ref().map_or_else(deckard_mikro::leds::Leds::default, |run| run.mikro_lights.borrow().clone())
+    }
+
+    /// What a Maschine Mikro MK3's 128×32 OLED screen should show.
+    pub fn mikro_screen(&mut self, v: &View, now: Instant) -> deckard_mikro::Screen {
+        if let Some(run) = &self.run {
+            run.mikro_screen.borrow_mut().clear();
+        }
+        let _ = self.call(v, now, "screen", ());
+        self.run.as_ref().map_or_else(deckard_mikro::Screen::default, |run| run.mikro_screen.borrow().clone())
+    }
+
     /// Where a HID device's pads play now: its `pads()`, which returns
     /// `{ velocity = n, [column + (row − 1) × 8] = { group, sound, pitch, pitch … } }`, or
     /// `nil` for nothing played. Groups and sounds count from 1 in the script.
     pub fn pad_map(&mut self, v: &View, now: Instant) -> PadMap {
-        let empty = PadMap { pads: vec![Vec::new(); 64], velocity: 100 };
+        let empty = PadMap { pads: vec![Vec::new(); 64], velocity: 100, fixed_velocity: false, pad_velocities: vec![None; 64] };
         if self.run.is_none() {
             return empty;
         }
@@ -363,23 +387,33 @@ fn start(sources: &Sources, id: &str) -> mlua::Result<Run> {
     let outs = Rc::new(RefCell::new(Vec::new()));
     install(&lua, id, &outs)?;
     let lights = Rc::new(RefCell::new(deckard_jam::Leds::blank()));
+    let mikro_lights = Rc::new(RefCell::new(deckard_mikro::leds::Leds::blank()));
+    let mikro_screen = Rc::new(RefCell::new(deckard_mikro::Screen::new()));
     // (Only a HID device's: a MIDI device's lights are its own bytes.)
     let manifest: Option<Table> = sources::run(&lua, sources, "device.lua").ok();
-    if manifest.as_ref().is_some_and(|t| hid_of(t).ok().flatten().is_some()) {
+    let hid = manifest.as_ref().and_then(|t| hid_of(t).ok().flatten());
+    if id == "maschine_mikro_mk3" || hid == Some((0x17cc, 0x1700)) {
+        install_mikro_lights(&lua, &mikro_lights)?;
+        install_mikro_screen(&lua, &mikro_screen)?;
+    } else if hid.is_some() {
         install_lights(&lua, &lights)?;
     }
     sources::install_require(&lua, sources.clone())?;
     let handlers: Table = sources::run(&lua, sources, "main.lua")?;
-    Ok(Run { _lua: lua, shared, outs, handlers, lights })
+    Ok(Run { _lua: lua, shared, outs, handlers, lights, mikro_lights, mikro_screen })
 }
 
-/// `{ velocity = n, [pad] = { group, sound, pitch … } }` as a [`PadMap`].
+/// `{ velocity = n, fixed_velocity = bool, [pad] = { group, sound, pitch …, velocity = v } }` as a [`PadMap`].
 fn pad_map_of(t: &Table) -> mlua::Result<PadMap> {
     let mut pads = vec![Vec::new(); 64];
+    let mut pad_velocities = vec![None; 64];
     for (i, notes) in pads.iter_mut().enumerate() {
         let Some(p) = t.get::<Option<Table>>(i + 1)? else { continue };
         let group = p.get::<usize>(1)?.max(1) - 1;
         let sound = p.get::<usize>(2)?.max(1) - 1;
+        if let Some(v) = p.get::<Option<i64>>("velocity")? {
+            pad_velocities[i] = Some(v.clamp(1, 127));
+        }
         for pitch in p.sequence_values::<i64>().skip(2) {
             let pitch = pitch?;
             if (0..=127).contains(&pitch) {
@@ -387,7 +421,12 @@ fn pad_map_of(t: &Table) -> mlua::Result<PadMap> {
             }
         }
     }
-    Ok(PadMap { pads, velocity: t.get::<Option<i64>>("velocity")?.unwrap_or(100).clamp(1, 127) })
+    Ok(PadMap {
+        pads,
+        velocity: t.get::<Option<i64>>("velocity")?.unwrap_or(100).clamp(1, 127),
+        fixed_velocity: t.get::<Option<bool>>("fixed_velocity")?.unwrap_or(false),
+        pad_velocities,
+    })
 }
 
 /// What a colour light's arguments make: `"off"`, `"dim"` or `"on"` (white), or a palette
@@ -484,6 +523,314 @@ fn install_lights(lua: &Lua, lights: &Rc<RefCell<deckard_jam::Leds>>) -> mlua::R
             Ok(())
         })?,
     )?;
+    Ok(())
+}
+
+fn colour_of_mikro(name: &str, how: &Value, bright: &Value) -> mlua::Result<u8> {
+    use deckard_mikro::leds::{SHADE_BRIGHT, SHADE_DIM, SHADE_FLASH, WHITE, colour};
+    let shade = match bright {
+        Value::Boolean(true) | Value::Nil => SHADE_BRIGHT,
+        Value::Boolean(false) => SHADE_DIM,
+        Value::String(s) => match s.to_str()?.as_ref() {
+            "on" | "pale" | "bright" => SHADE_BRIGHT,
+            "faint" | "dim" => SHADE_DIM,
+            "flash" => SHADE_FLASH,
+            "off" | "dark" => 0,
+            other => return Err(mlua::Error::runtime(format!("light {name}: shade \"{other}\"? (faint, dim, bright, pale)"))),
+        },
+        Value::Integer(i) => *i as u8,
+        _ => return Err(mlua::Error::runtime(format!("light {name}: bright is true, false or a shade's name"))),
+    };
+    match how {
+        Value::Nil => Ok(0),
+        Value::Integer(i) => Ok(colour(*i, shade)),
+        Value::Number(n) => Ok(colour(*n as i64, shade)),
+        Value::String(s) => match s.to_str()?.as_ref() {
+            "off" | "dark" => Ok(0),
+            "dim" => Ok(colour(WHITE, SHADE_DIM)),
+            "on" => Ok(colour(WHITE, SHADE_BRIGHT)),
+            "pale" => Ok(colour(WHITE, SHADE_BRIGHT)),
+            other => Err(mlua::Error::runtime(format!("light {name}: \"{other}\"? (off, dim, on, or a palette colour)"))),
+        },
+        _ => Err(mlua::Error::runtime(format!("light {name}: a level or a palette colour"))),
+    }
+}
+
+/// A Maschine Mikro MK3's lights on `deckard`.
+fn install_mikro_lights(lua: &Lua, lights: &Rc<RefCell<deckard_mikro::leds::Leds>>) -> mlua::Result<()> {
+    use deckard_mikro::leds::{BACKLIGHT, DIM, OFF, ON};
+    let d: Table = lua.globals().get("deckard")?;
+    let l = lights.clone();
+    d.set(
+        "led",
+        lua.create_function(move |_, (name, how, _bright): (String, Value, Value)| {
+            let mut leds = l.borrow_mut();
+            let norm_name = if let Some(stripped) = name.strip_prefix("BUTTON_") {
+                format!("LED_{stripped}")
+            } else if !name.starts_with("LED_") {
+                format!("LED_{name}")
+            } else {
+                name.clone()
+            };
+            let norm_name = match norm_name.as_str() {
+                "LED_PLAY" => "LED_TRANSPORT_PLAY",
+                "LED_RECORD" | "LED_REC" => "LED_TRANSPORT_RECORD",
+                "LED_STOP" => "LED_TRANSPORT_STOP",
+                "LED_RESTART" | "LED_LOOP" => "LED_TRANSPORT_LOOP",
+                "LED_ERASE" => "LED_TRANSPORT_ERASE",
+                "LED_SAMPLE" => "LED_SAMPLING",
+                "LED_AUTO_WRITE" => "LED_AUTO",
+                "LED_FIX_VEL" | "LED_FIXED_VEL" | "LED_FIXED_VELOCITY" => "LED_FIX_VELOCITY",
+                other => other,
+            };
+            let level = match how {
+                Value::String(s) => match s.to_str()?.as_ref() {
+                    "off" => BACKLIGHT,
+                    "dark" => OFF,
+                    "dim" => DIM,
+                    "on" => ON,
+                    other => return Err(mlua::Error::runtime(format!("light {name}: \"{other}\"? (off, dark, dim, on)"))),
+                },
+                Value::Integer(i) => i as u8,
+                Value::Number(n) => (n as i64) as u8,
+                Value::Boolean(b) => if b { ON } else { BACKLIGHT },
+                Value::Nil => OFF,
+                _ => return Err(mlua::Error::runtime(format!("light {name}: off, dim or on"))),
+            };
+            let _ = leds.button(norm_name, level) || leds.set(norm_name, level);
+            Ok(())
+        })?,
+    )?;
+
+    let l = lights.clone();
+    d.set(
+        "pad_led",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            let mut leds = l.borrow_mut();
+            let args: Vec<Value> = args.into_iter().collect();
+            let (pad_num, how, bright) = match args.as_slice() {
+                [col, row, how, bright, ..] => {
+                    let c = match col {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    let r = match row {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    let pad = (4usize.saturating_sub(r)) * 4 + c;
+                    (pad, how.clone(), bright.clone())
+                }
+                [pad, how, bright, ..] => {
+                    let p = match pad {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    (p, how.clone(), bright.clone())
+                }
+                [pad, how] => {
+                    let p = match pad {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    (p, how.clone(), Value::Nil)
+                }
+                _ => return Err(mlua::Error::runtime("pad_led requires pad/coords and colour")),
+            };
+            let byte = colour_of_mikro("pad", &how, &bright)?;
+            leds.pad(pad_num, byte);
+            Ok(())
+        })?,
+    )?;
+
+    let l = lights.clone();
+    d.set(
+        "strip_led",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            let mut leds = l.borrow_mut();
+            let args: Vec<Value> = args.into_iter().collect();
+            let (seg_idx, how) = match args.as_slice() {
+                [_strip, seg, how, ..] => {
+                    let s = match seg {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    (s, how.clone())
+                }
+                [seg, how] => {
+                    let s = match seg {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    (s, how.clone())
+                }
+                _ => return Err(mlua::Error::runtime("strip_led requires segment and brightness")),
+            };
+            let level = match how {
+                Value::String(s) => match s.to_str()?.as_ref() {
+                    "off" | "dark" => OFF,
+                    "dim" => DIM,
+                    "on" => ON,
+                    other => return Err(mlua::Error::runtime(format!("strip_led: \"{other}\"? (off, dim, on)"))),
+                },
+                Value::Integer(i) => (i as u8).min(ON),
+                Value::Number(n) => (n as u8).min(ON),
+                Value::Boolean(b) => if b { ON } else { OFF },
+                _ => OFF,
+            };
+            if (1..=25).contains(&seg_idx) {
+                leds.strip_segment(seg_idx - 1, level);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    Ok(())
+}
+
+/// A Maschine Mikro MK3's 128×64 OLED screen on `deckard.screen`.
+fn install_mikro_screen(lua: &Lua, screen: &Rc<RefCell<deckard_mikro::Screen>>) -> mlua::Result<()> {
+    let d: Table = lua.globals().get("deckard")?;
+    let scr = lua.create_table()?;
+
+    let s = screen.clone();
+    scr.set(
+        "clear",
+        lua.create_function(move |_, ()| {
+            s.borrow_mut().clear();
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "status",
+        lua.create_function(move |_, (left, right): (String, String)| {
+            s.borrow_mut().status_bar(&left, &right);
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "text",
+        lua.create_function(move |_, (row, col, text, on): (usize, usize, String, Option<bool>)| {
+            s.borrow_mut().draw_text(row, col, &text, on.unwrap_or(true));
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "marquee",
+        lua.create_function(
+            move |_, (row, col, width, scroll_px, text, on): (usize, usize, usize, usize, String, Option<bool>)| {
+                s.borrow_mut().draw_text_scrolled(row, col, width, scroll_px, &text, on.unwrap_or(true));
+                Ok(())
+            },
+        )?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "text_centered",
+        lua.create_function(move |_, (row, col_start, width, text, on): (usize, usize, usize, String, Option<bool>)| {
+            s.borrow_mut().draw_text_centered(row, col_start, width, &text, on.unwrap_or(true));
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "text_right",
+        lua.create_function(move |_, (row, right_col, text, on): (usize, usize, String, Option<bool>)| {
+            s.borrow_mut().draw_text_right(row, right_col, &text, on.unwrap_or(true));
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "rect",
+        lua.create_function(move |_, (row, col, height, width, on): (usize, usize, usize, usize, Option<bool>)| {
+            s.borrow_mut().rect(row, col, height, width, on.unwrap_or(true));
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "frame_rect",
+        lua.create_function(move |_, (row, col, height, width, on): (usize, usize, usize, usize, Option<bool>)| {
+            s.borrow_mut().frame_rect(row, col, height, width, on.unwrap_or(true));
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "invert_rect",
+        lua.create_function(move |_, (row, col, height, width): (usize, usize, usize, usize)| {
+            s.borrow_mut().invert_rect(row, col, height, width);
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "bar",
+        lua.create_function(move |_, (row, col, width, height, percent): (usize, usize, usize, usize, f64)| {
+            s.borrow_mut().progress_bar(row, col, width, height, percent);
+            Ok(())
+        })?,
+    )?;
+
+    let s = screen.clone();
+    scr.set(
+        "big_digit",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            let args: Vec<Value> = args.into_iter().collect();
+            let (row, col, digit, scale, on) = match args.as_slice() {
+                [r, c, d, s, on, ..] => {
+                    let r = match r { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
+                    let c = match c { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
+                    let d = match d { Value::Integer(i) => *i as u8, Value::Number(n) => *n as u8, _ => 0 };
+                    let s = match s { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 2 };
+                    let on = match on { Value::Boolean(b) => *b, _ => true };
+                    (r, c, d, s, on)
+                }
+                [r, c, d, fourth] => {
+                    let r = match r { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
+                    let c = match c { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
+                    let d = match d { Value::Integer(i) => *i as u8, Value::Number(n) => *n as u8, _ => 0 };
+                    let (s, on) = match fourth {
+                        Value::Boolean(b) => (2, *b),
+                        Value::Integer(i) => (*i as usize, true),
+                        Value::Number(n) => (*n as usize, true),
+                        _ => (2, true),
+                    };
+                    (r, c, d, s, on)
+                }
+                [r, c, d] => {
+                    let r = match r { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
+                    let c = match c { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
+                    let d = match d { Value::Integer(i) => *i as u8, Value::Number(n) => *n as u8, _ => 0 };
+                    (r, c, d, 2, true)
+                }
+                _ => return Err(mlua::Error::runtime("big_digit requires row, col, digit")),
+            };
+            s.borrow_mut().draw_big_digit(row, col, digit, scale, on);
+            Ok(())
+        })?,
+    )?;
+
+    d.set("screen", scr)?;
     Ok(())
 }
 

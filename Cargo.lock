@@ -2149,6 +2149,7 @@ dependencies = [
  "deckard-library",
  "deckard-link",
  "deckard-lua-host",
+ "deckard-mikro",
  "deckard-mk3",
  "deckard-model",
  "deckard-nwl",
@@ -2262,6 +2263,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckard-mikro"
+version = "0.1.0"
+dependencies = [
+ "hidapi",
+]
+
+[[package]]
 name = "deckard-mk3"
 version = "0.1.0"
 dependencies = [
@@ -2340,6 +2348,7 @@ name = "deckard-surface"
 version = "0.1.0"
 dependencies = [
  "deckard-jam",
+ "deckard-mikro",
  "deckard-mk3",
  "deckard-model",
  "epaint_default_fonts",
