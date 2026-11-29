@@ -91,11 +91,15 @@ The module-local `st` table persists across callbacks:
 st.mode          -- "pad" | "keyboard" | "chords" | "step"
 st.overlay       -- nil | "scene" | "pattern" | "events" | "grid" | "variation"
                  --      | "navigate" | "plugin" | "macro" | "duplicate" | "perform"
-st.octave        -- integer –3..3  (keyboard / chords)
-st.step_page     -- 0-based 16-step page index (step sequencer)
+st.octave        -- integer –3..3  (keyboard / chords live octave offset)
+st.kbd_param     -- 1 (SCALE: Bank+Scale) | 2 (ROOT: Root+Octave)
+st.chord_mode    -- 1 (Harmonizer) | 2 (Chord Set) | 3 (User Chord)
+st.chord_types   -- { chromatic, scale, set, user }
+st.chord_position-- 1..19 (10 = Root; 1/19 = Auto)
+st.chord_param   -- 1 (CHORD: Mode+Type) | 2 (POS) | 3 (SCALE) | 4 (ROOT)
+st.step_segment  -- 0-based 16-step page in Step mode
 st.quick_param   -- nil | "volume" | "swing" | "tempo" | "velocity" | "position" | "tune"
-st.quick_target  -- nil | {kind="sound"|"group"|"master", index=…}
-st.quick_info    -- nil | {label, value_str, target_str}  (OLED cache)
+st.quick_target  -- nil | {kind="sound"|"group"|"master", ...}
 ```
 
 ---
@@ -116,23 +120,43 @@ Pads 1–16 correspond to Sounds 1–16 in the focused Group.
 
 ### Keyboard Mode
 
-Pads 1–16 lay out a chromatic scale starting from the current root note at the current
-octave. The layout matches the standard Maschine Mikro MK3 layout: pad 1 = root, pads 2–4
-= scale degrees, etc. Pads outside the current scale are shown `dim`, in-scale pads `on`.
+Pads 1–16 lay out notes across the focused Sound's scale (`s.scale.bank` and
+`s.scale.kind`, synced with Deckard via `deckard.scales` and `deckard.scale()`),
+starting from `(s.scale.root or 60) + st.octave * 12`. Root-octave pads glow bright white;
+other in-range pads glow `dim` in the Sound/Group color (flashing on hit); out-of-range
+notes (`< 0` or `> 127`) remain off.
 
-| Interaction | Result |
-|---|---|
-| LEFT / RIGHT | Move octave down / up (range −3 to +3); LED `on` while held if move is possible |
-| Pad strike | Play focused Sound at the pad's pitch |
-| Encoder (while in Keyboard mode) | Fine-tune root note |
+| Control | Page 1: `SCALE` | Page 2: `ROOT` |
+|---|---|---|
+| LEFT / RIGHT | Navigate to `SCALE` / `ROOT` | Navigate to `SCALE` / `ROOT` |
+| Encoder (turn) | Scroll scales **continuously across all 8 Banks** (`Main` → `Modes` → `Jazz` …) | Step Root Note (`±1` semitone) |
+| Encoder (press) | Jump straight to the next Scale Bank in place | Reset Octave to `0` |
+| SHIFT + Encoder | Jump whole Scale Banks (`±1`) without leaving the page | Shift live Octave (`-3..+3`) |
+| SHIFT + LEFT / RIGHT | Shift live Octave (`-3..+3`) from either page | Shift live Octave (`-3..+3`) |
 
-Arrow LEDs: `on` when held and the octave can move in that direction; `dim` otherwise.
+Arrow LEDs: `dim` when another parameter page exists in that direction (`on` while held,
+`off` at page bounds). Holding `SHIFT` switches arrow LEDs to indicate live Octave bounds.
 
 ### Chords Mode
 
-Same pad layout as Keyboard but each pad plays the full chord for that scale degree. The
-chord voicing follows the focused scale type. Octave transposition and arrow LEDs behave
-identically to Keyboard mode.
+Plays full polyphonic chords via `deckard.chord()` and shares the active Scale & Root
+settings with Keyboard mode.
+
+- **Harmonizer (`MODE: Harmonizer`, default):** Maps Pads 1–16 to scale degrees and
+  builds chords using the active scale (`Major` / `1-3-5` triad by default).
+- **Chord Set (`MODE: Chord Set`) & User Chord (`MODE: User Chord`):** Maps Pads 1–12
+  to the chosen set's 12 chords (`Major 1–8`, `Minor 1–8`, `Set 1–16`); Pads 13–16 remain
+  off and silent.
+- **Inversions & Voice Leading (`POS`):** Supports `Auto`, `-8..-1`, `Root`, and `1..8`,
+  advancing `Auto` state on pad hits.
+
+| Control | Page 1: `CHORD` | Page 2: `POS` | Page 3: `SCALE` | Page 4: `ROOT` |
+|---|---|---|---|---|
+| LEFT / RIGHT | Flip pages 1–4 | Flip pages 1–4 | Flip pages 1–4 | Flip pages 1–4 |
+| Encoder (turn) | Step Chord Type | Step Position (`Auto`, `-8..+8`, `Root`) | Scroll scales seamlessly across Banks | Step Root Note (`±1` semitone) |
+| Encoder (press) | Switch Chord Mode (`Harm` / `Chd Set` / `User`) | Reset to `Root` | Jump whole Scale Bank in place | Reset Octave to `0` |
+| SHIFT + Encoder | Switch Chord Mode (`±1`) | Step Position | Jump Scale Bank (`±1`) | Shift live Octave (`-3..+3`) |
+| SHIFT + LEFT / RIGHT | Shift live Octave (`-3..+3`) from any page | Shift live Octave (`-3..+3`) | Shift live Octave (`-3..+3`) | Shift live Octave (`-3..+3`) |
 
 ### Step Sequencer Mode
 
@@ -345,22 +369,40 @@ SELECT + Pad: focus that Sound without playing it.
 
 | Pad | Silkscreen label | Action |
 |---|---|---|
-| 1 | UNDO | Undo one step |
-| 2 | REDO | Redo one step |
-| 3 | QUANTIZE | Quantize focused pattern |
-| 4 | QUANTIZE 50% | Quantize at 50 % strength |
-| 5 | CLEAR | Clear focused pattern |
-| 6 | DOUBLE | Double pattern length |
-| 7 | SEMI-UP | Transpose selection +1 semitone |
-| 8 | SEMI-DOWN | Transpose selection −1 semitone |
-| 9 | OCT-UP | Transpose selection +1 octave |
-| 10 | OCT-DOWN | Transpose selection −1 octave |
-| 11 | SET ROOT | Open root-note selector |
-| 12 | SET SCALE | Open scale selector |
-| 13 | IN LEFT | Trim pattern start right |
-| 14 | IN RIGHT | Trim pattern start left |
-| 15 | OUT LEFT | Trim pattern end left |
-| 16 | OUT RIGHT | Trim pattern end right |
+| 1 | UNDO | Undo one take (`undo`) |
+| 2 | REDO | Redo one take (`redo`) |
+| 3 | UNDO STEP | Undo one edit step (`undo_step`) |
+| 4 | REDO STEP | Redo one edit step (`redo_step`) |
+| 5 | QUANTIZE | Quantize pattern events (`quantize`) |
+| 6 | QUANTIZE 50% | Quantize pattern events at 50 % strength (`quantize_half`) |
+| 7 | NUDGE − | Nudge selected/shown events backward (`nudge_shown`, `-1`) |
+| 8 | NUDGE + | Nudge selected/shown events forward (`nudge_shown`, `+1`) |
+| 9 | CLEAR | Clear notes (`events("clear")`) |
+| 10 | CLR MOD | Clear modulation (`edit("clear_modulation")`) |
+| 11 | COPY | Copy (`edit("copy")`) |
+| 12 | PASTE | Paste (`edit("paste")`) |
+| 13 | SEMI − | Transpose recorded events −1 semitone |
+| 14 | SEMI + | Transpose recorded events +1 semitone |
+| 15 | OCT − | Transpose recorded events −1 octave (−12 st) |
+| 16 | OCT + | Transpose recorded events +1 octave (+12 st) |
+
+---
+
+## Hardware I/O Performance & Clean Shutdown (`mikro_io.rs`)
+
+- **Input-first HID polling:** The dedicated `DECKARD MIKRO` USB thread polls HID
+  (`poll(1)` — `1 ms` timeout, paired with `controller_timing::Polling` on Windows) and
+  dispatches `Live::NoteOn` / `Live::NoteRelease` before writing LED or OLED updates.
+- **Pixel-diffed OLED writes:** `0xe0` OLED packets are sent only when the 512-byte
+  framebuffer actually differs from the previously transmitted frame (`screen_seq` + pixel
+  comparison), avoiding redundant 500 Hz USB HID transfers when idle or drumming.
+- **Sub-frame Pad LED flash (`PadFlash`):** Lit playable pads (`!= 0` with active `PadMap`
+  notes) flash `SHADE_FLASH` directly on the HID thread on `PadOn` and snap back to their
+  pre-flash shade on `PadOff` without waiting for GUI VSync, while keeping empty pads dark.
+- **Clean shutdown / OLED blanking:** On exit (`App::on_exit` → `MikroIo::shut_down`) or
+  disabling in Preferences ▸ MIDI, `Mikro::dark()` turns off all LEDs (`0x80`) and writes
+  an all-dark (`0xff`) OLED frame (`Screen::new()`) so stale text is not left burned in,
+  and releases any held notes.
 
 ---
 
@@ -414,12 +456,12 @@ pressure-to-velocity mapping over the strip length that the hardware applies) is
 fully parity-aligned with the reference hardware output. Tracked as a follow-up in
 `docs/CONTROLLER-BUGS.md`.
 
-### Open Controller Bug Tracker Items (Mikro-relevant)
+### Open Controller Bug Tracker Items
 
-| # | Area | Description |
-|---|---|---|
-| C62 | Keyboard | Notes the sequencer plays do not light their pads in Keyboard mode while a pattern is running |
-| C60 | Plug-in | A bypassed effect doesn't look visually bypassed in the plug-in chain |
+| # | Area | Description | Status for Mikro MK3 |
+|---|---|---|---|
+| C62 | Keyboard | Notes the sequencer plays do not light their pads in Keyboard mode while a pattern is running | Also applies to Mikro MK3 |
+| C60 | Plug-in | A bypassed effect doesn't look visually bypassed in the MK3 dual-screen chain (`lib/chain.lua`) | MK3-only (Mikro OLED already displays `BYP` / `"BYPASSED"`) |
 
 ---
 
@@ -427,20 +469,24 @@ fully parity-aligned with the reference hardware output. Tracked as a follow-up 
 
 | Test file | Suite | Count (2026-11-28) |
 |---|---|---|
-| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 514 passed, 0 failed (9 ignored) |
-| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 24 passed, 0 failed |
-| `crates/mikro/src/lib.rs`, `leds.rs`, `screen.rs` | `deckard-mikro` | 18 passed, 0 failed |
+| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 515 passed, 0 failed (9 ignored) |
+| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 27 passed, 0 failed |
+| `crates/mikro/src/lib.rs`, `leds.rs`, `screen.rs` | `deckard-mikro` | 19 passed, 0 failed |
 | `crates/library/tests/user.rs` | `deckard-library` | 31 passed, 0 failed |
 
 Selected integration tests:
 
 - `mikro_stop_led_lit_while_playing_and_solo_sound_dispatches_action` — STOP LED and SOLO routing
-- `mikro_keyboard_mode_lights_octave_arrow_leds` — arrow LEDs in keyboard / chords
+- `mikro_keyboard_mode_lights_octave_arrow_leds` — page arrows & `SHIFT` octave LEDs
+- `mikro_chords_mode_plays_chords_and_edits_chord_and_scale_params` — polyphonic Chords, seamless cross-bank Scale scrolling, Bank/Mode switching
+- `mikro_chords_mode_plays_polyphonic_chords_and_edits_scale_end_to_end` — viewer Chords + Scale round-trip
 - `mikro_step_mode_lights_only_active_steps_in_group_color` — step sequencer pad colors
 - `mikro_perform_and_shift_perform_selects_perform_fx` — PERFORM overlay and SHIFT + PERFORM
 - `mikro_quick_param_tap_latch_hold_targeting_and_oled` — VOLUME / SWING / TEMPO latch & OLED
 - `mikro_tap_button_led_is_lit_and_brightens_on_hold_or_metronome` — TAP LED states
 - `mikro_tap_led_lit_and_shift_tap_toggles_metronome` — SHIFT + TAP metronome toggle
+- `mikro_pad_flash_updates_immediately_on_press_and_restores_on_release` — sub-frame `PadFlash` tracker
+- `quitting_blanks_the_mikro_screen` — OLED all-dark (`0xff`) blanking on exit
 
 ---
 
