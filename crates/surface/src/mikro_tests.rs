@@ -1923,3 +1923,126 @@ fn mikro_auto_hold_strip_and_extended_lock() {
     d.button("BUTTON_LOCK", false, &v, now);
     assert_eq!(actions(d.button("BUTTON_LOCK", true, &v, now)), vec![Action::Lock("button", 0)]);
 }
+
+#[test]
+fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
+    use crate::{KnobPage, SampleView, SamplingCall, SamplingKnob};
+
+    let mut d = mikro();
+    let mut v = mikro_view();
+    let now = Instant::now();
+
+    let sk = |key: &str, name: &str, text: &str, value: f64, min: f64, max: f64, step: f64| SamplingKnob {
+        key: key.into(),
+        name: name.into(),
+        text: text.into(),
+        value,
+        min,
+        max,
+        step,
+        turn: 0.01,
+    };
+
+    v.sampling.tab = 1; // 0-based -> 2 EDIT
+    v.sampling.pages[1] = vec![KnobPage {
+        name: "PLAY RANGE".into(),
+        knobs: vec![
+            sk("Edit.Start", "START", "0", 0.0, 0.0, 44098.0, 1.0),
+            sk("Edit.End", "END", "44099", 44099.0, 1.0, 44099.0, 1.0),
+        ],
+    }];
+    v.sampling.pages[2] = Vec::new();
+    v.sampling.slice = vec![
+        sk("Slice.Mode", "MODE", "Split", 1.0, 0.0, 5.0, 1.0),
+        sk("Slice.Split", "SLICES", "4", 1.0, 0.0, 3.0, 1.0),
+        sk("Slice.To", "TO", "Single", 0.0, 0.0, 1.0, 1.0),
+        sk("Slice.Apply", "PATTERN", "Replace", 0.0, 0.0, 2.0, 1.0),
+        sk("Slice.Order", "ORDER", "Sequential", 0.0, 0.0, 1.0, 1.0),
+    ];
+    v.sampling.sample = Some(SampleView {
+        name: "Beat.wav".into(),
+        frames: 44100,
+        rate: 44100,
+        view: (0.0, 44100.0),
+        play: (0, 44099),
+        slices: vec![0, 11025, 22050, 33075],
+        focus_slice: Some(0),
+        ..Default::default()
+    });
+
+    // Open SAMPLING -> EDIT PLAY RANGE START -> Touch Strip moves START smoothly to mid sample (22050) & lights strip LEDs.
+    d.button("BUTTON_SAMPLING", true, &v, now);
+    d.button("BUTTON_SAMPLING", false, &v, now);
+    assert_eq!(
+        actions(d.strip(0, 0, "down", 0.5, &v, now)),
+        vec![Action::SamplingKnob { page: 0, knob: 0, value: 22050.0 }],
+    );
+    d.strip(0, 0, "up", 0.5, &v, now);
+    let leds = d.mikro_leds(&v, now);
+    assert_eq!(leds.get("LED_TS_01"), Some(deckard_mikro::leds::ON), "active frame endpoint lights bright");
+    assert_eq!(leds.get("LED_TS_25"), Some(deckard_mikro::leds::DIM), "play range end lights dim");
+
+    // RIGHT moves to PLAY RANGE END -> Encoder trims END; ENCODER_PRESS previews active play range.
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    let end_edit = actions(d.encoder(-1, &v, now));
+    assert!(matches!(end_edit.as_slice(), [Action::SamplingKnob { page: 0, knob: 1, value }] if *value < 44099.0));
+    assert_eq!(
+        actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
+        vec![Action::SamplingCall(SamplingCall::Prehear(0, 44099))],
+    );
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+
+    // SHIFT + RIGHT switches EDIT -> SLICE; pads silence audio, light slice map, and Pad 2 selects & prehears Slice 2!
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(actions(d.button("BUTTON_RIGHT", true, &v, now)), vec![Action::SamplingTab(2)]);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    v.sampling.tab = 2; // 0-based -> 3 SLICE
+
+    assert!(d.pad_map(&v, now).pads.iter().all(|p| p.is_empty()), "SLICE tab silences normal pad triggering");
+    let leds = d.mikro_leds(&v, now);
+    assert_eq!(leds.get("LED_PAD_1"), Some(deckard_mikro::leds::palette(16, 4)));
+    assert_eq!(leds.get("LED_PAD_5"), Some(0));
+
+    let (c2, r2) = pad_rc(2);
+    assert_eq!(
+        actions(d.pad(c2, r2, true, &v, now)),
+        vec![Action::SamplingCall(SamplingCall::Prehear(11025, 22050))],
+    );
+    d.pad(c2, r2, false, &v, now);
+
+    // Move focused Slice 2's START boundary cleanly via Strip, and export chops via SHIFT + ENCODER_PRESS!
+    for _ in 0..3 {
+        d.button("BUTTON_RIGHT", true, &v, now);
+        d.button("BUTTON_RIGHT", false, &v, now);
+    }
+    assert_eq!(
+        actions(d.strip(0, 0, "down", 0.30, &v, now)),
+        vec![Action::SamplingCall(SamplingCall::MoveSlice(1, 13230))],
+    );
+    d.strip(0, 0, "up", 0.30, &v, now);
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(
+        actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
+        vec![Action::SamplingCall(SamplingCall::ApplySlices)],
+    );
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+
+    // New Sampler Layers mode: tab 2 EDIT -> SHIFT + RIGHT opens tab 5 LAYERS directly; sampler_ask OK confirms.
+    v.sampling.sampler = Some(2); // layers
+    v.sampling.tab = 1;
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(actions(d.button("BUTTON_RIGHT", true, &v, now)), vec![Action::SamplingTab(4)]);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+
+    v.sampling.sampler_ask = Some(1);
+    assert!(d.mikro_screen(&v, now).buf.iter().any(|&b| b != 0xff));
+    assert_eq!(
+        actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
+        vec![Action::SamplingCall(SamplingCall::SamplerAnswer(true))],
+    );
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+}

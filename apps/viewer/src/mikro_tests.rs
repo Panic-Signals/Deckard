@@ -1013,3 +1013,89 @@ fn mikro_auto_hold_strip_and_extended_lock_end_to_end() {
     press(&mut app, "BUTTON_LOCK");
     assert_eq!(app.mikro_error, None);
 }
+
+#[test]
+fn mikro_sampling_duplicate_pad_endpoints_and_export_chops_end_to_end() {
+    let mut app = app();
+    let rate = 44_100;
+    let tone = deckard_engine::sample::Sample {
+        rate,
+        frames: (0..rate as usize).map(|i| [(i as f32 * 220.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5; 2]).collect(),
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Break.wav");
+    deckard_engine::edit::write_wav(&path, &tone).unwrap();
+    app.load_take(0, 0, &path, tone.frames.len());
+    app.update_sampling();
+
+    // 1. Duplicate Sound 1 -> Sound 2, focus Sound 2, open SAMPLING on EDIT, and trim START via Touch Strip.
+    run(&mut app, vec![
+        Event::Button("BUTTON_DUPLICATE", true),
+        Event::PadOn(1, 0.8),
+        Event::PadOff(1),
+        Event::PadOn(2, 0.8),
+        Event::PadOff(2),
+        Event::Button("BUTTON_DUPLICATE", false),
+        Event::Button("BUTTON_SELECT", true),
+        Event::PadOn(2, 0.8),
+        Event::PadOff(2),
+        Event::Button("BUTTON_SELECT", false),
+    ]);
+    assert_eq!(app.sound, 1, "Sound 2 is focused after duplication");
+    press(&mut app, "BUTTON_SAMPLING");
+    app.update_sampling();
+    assert_eq!(app.sampling.tab, 1, "SAMPLING opens straight onto EDIT tab when a sample is loaded");
+
+    // Drag Touch Strip to ~25% (frame ~11025) to adjust Sound 2's START endpoint; Sound 1 remains untouched at 0..44099!
+    run(&mut app, vec![Event::Strip(0, 0.25), Event::Strip(2, 0.25)]);
+    app.update_sampling();
+    {
+        let doc = app.doc.as_ref().unwrap().borrow();
+        let snd1 = &doc.project().groups[0].sounds[0].sampler.as_ref().unwrap().zones[0];
+        let snd2 = &doc.project().groups[0].sounds[1].sampler.as_ref().unwrap().zones[0];
+        assert_eq!(snd1.play_range, (0, 44099), "original Pad 1 endpoints stay untouched");
+        assert!(snd2.play_range.0 > 10_000 && snd2.play_range.0 < 12_000, "duplicated Pad 2 START trimmed independently: {:?}", snd2.play_range);
+    }
+
+    // 2. Focus Sound 1, switch to SLICE tab, set Split=4 & ApplyTo=Group, prehear Slice 2, and APPLY CHOPS!
+    run(&mut app, vec![
+        Event::Button("BUTTON_SELECT", true),
+        Event::PadOn(1, 0.8),
+        Event::PadOff(1),
+        Event::Button("BUTTON_SELECT", false),
+        Event::Button("BUTTON_SHIFT", true),
+        Event::Button("BUTTON_RIGHT", true),
+        Event::Button("BUTTON_RIGHT", false),
+        Event::Button("BUTTON_SHIFT", false),
+    ]);
+    app.update_sampling();
+    assert_eq!(app.sampling.tab, 2, "SLICE tab open");
+
+    // Set Slice.Split -> 4 slices and Slice.To -> Group
+    let v = app.surface_view().sampling;
+    let split = v.slice.iter().position(|k| k.key == "Slice.Split").unwrap();
+    let four = (v.slice[split].min as usize..=v.slice[split].max as usize)
+        .find(|&i| crate::layout::sampling::SPLIT_COUNTS[i] == 4)
+        .unwrap();
+    let to_key = v.slice.iter().position(|k| k.key == "Slice.To").unwrap();
+    app.surface_act(deckard_surface::Action::SamplingKnob { page: 0, knob: split, value: four as f64 });
+    app.surface_act(deckard_surface::Action::SamplingKnob { page: 0, knob: to_key, value: 1.0 }); // Group
+    app.update_sampling();
+    assert_eq!(app.sampling.slices.len(), 4);
+
+    // Hit Pad 2 to prehear Slice 2, then press SHIFT + ENCODER_PRESS to export chops to a new Group!
+    let groups_before = app.doc.as_ref().unwrap().borrow().project().groups.len();
+    run(&mut app, vec![
+        Event::PadOn(2, 0.8),
+        Event::PadOff(2),
+        Event::Button("BUTTON_SHIFT", true),
+        Event::Button("BUTTON_ENCODER_PRESS", true),
+        Event::Button("BUTTON_ENCODER_PRESS", false),
+        Event::Button("BUTTON_SHIFT", false),
+    ]);
+    let doc = app.doc.as_ref().unwrap().borrow();
+    assert_eq!(doc.project().groups.len(), groups_before + 1, "exported 4 chops onto a new Group's pads");
+    let chop_grp = &doc.project().groups[groups_before];
+    assert_eq!(chop_grp.sounds[0].sampler.as_ref().unwrap().zones[0].play_range.0, 0);
+    assert!(chop_grp.sounds[1].sampler.as_ref().unwrap().zones[0].play_range.0 > 0);
+}

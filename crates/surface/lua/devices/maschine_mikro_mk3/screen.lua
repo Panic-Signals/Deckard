@@ -7,6 +7,7 @@ local note_repeat = require("note_repeat")
 local notes_strip = require("notes_strip")
 local overlays = require("overlays")
 local plugin = require("plugin")
+local sampling = require("sampling")
 
 local S = {}
 
@@ -306,31 +307,58 @@ local function draw_grid(st, s)
   deckard.screen.text(23, 2, trunc("STEP " .. step_lbl .. (g.step_snap and " [SNAP]" or " [FREE]"), 21), true)
 end
 
-local SAMPLING_TABS = { "RECORD", "EDIT", "SLICE", "ZONE" }
+local SAMPLING_TABS = { [1] = "RECORD", [2] = "EDIT", [3] = "SLICE", [4] = "ZONE", [5] = "LAYERS" }
+local SAMPLER_BADGE = { original = "ORG", advanced = "ADV", layers = "LYR" }
 
 local function draw_sampling(st, s)
   local sm = s.sampling or {}
-  local tab_name = SAMPLING_TABS[sm.tab or 1] or "RECORD"
-  deckard.screen.status("SAMPLING", tab_name)
-  if draw_popup(st) then return end
-  local title
-  if sm.sample and sm.sample.name and sm.sample.name ~= "" then
-    title = sm.sample.name
-  elseif sm.no_sample and sm.no_sample.title then
-    title = sm.no_sample.title
-  else
-    title = "SAMPLER"
-  end
-  marquee_text("sampling_row1", 13, 2, 125, title)
-  local sub = "TURN: TAB"
+  local tab = sm.tab or 1
+  local tab_name = SAMPLING_TABS[tab] or "RECORD"
+  local badge = SAMPLER_BADGE[sm.sampler or ""] or ""
+  local right_hdr = badge ~= "" and (tab_name .. " " .. badge) or tab_name
   if sm.record and sm.record.recording then
-    sub = "RECORDING..."
+    right_hdr = "REC..."
+  elseif sm.record and sm.record.waiting then
+    right_hdr = "WAIT..."
+  end
+  deckard.screen.status("SAMPLING", trunc(right_hdr, 9))
+  if draw_popup(st) then return end
+
+  if sm.sampler_ask then
+    local mode = string.upper(sm.sampler_ask)
+    marquee_text("sampling_row1", 13, 2, 125, "> SWITCH " .. mode .. "?")
+    deckard.screen.text(23, 2, "OK:ENC    CANCEL:LEFT", true)
+    return
+  end
+
+  local item, idx, total = sampling.current(st, s)
+  local row1
+  if item then
+    local val = sampling.value_text(st, s, item)
+    row1 = "> " .. (item.label or "") .. ": " .. val
+  elseif sm.no_sample and sm.no_sample.title then
+    row1 = sm.no_sample.title
+  elseif sm.sample and sm.sample.name and sm.sample.name ~= "" then
+    row1 = sm.sample.name
+  else
+    row1 = "SAMPLER"
+  end
+  marquee_text("sampling_row1", 13, 2, 125, row1)
+
+  local sub = "SHIFT+<->: TAB"
+  if sm.record and sm.record.recording then
+    sub = "RECORDING...  ENC:STOP"
   elseif sm.record and sm.record.waiting then
     sub = "WAITING INPUT"
-  elseif sm.sample and sm.sample.slices then
-    sub = string.format("SLICES: %d", #sm.sample.slices)
-  elseif sm.no_sample and sm.no_sample.detail then
+  elseif sm.no_sample and sm.no_sample.detail and not item then
     sub = sm.no_sample.detail
+  elseif sm.sample then
+    local sname = trunc(sm.sample.name or "SAMPLE", 13)
+    if total > 0 then
+      sub = string.format("%s %d/%d", sname, idx, total)
+    else
+      sub = sname
+    end
   end
   marquee_text("sampling_row2", 23, 2, 125, sub)
 end

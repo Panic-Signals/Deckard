@@ -13,6 +13,7 @@ local note_repeat = require("note_repeat")
 local notes_strip = require("notes_strip")
 local overlays = require("overlays")
 local plugin = require("plugin")
+local sampling = require("sampling")
 local screen = require("screen")
 
 local M = {}
@@ -95,6 +96,10 @@ local st = {
   mixer_view = false,
   sampling_open = false,
   sampling_seen_app = false,
+  sampling_item = 1,
+  sampling_slice = nil,
+  sampling_takes_pads = false,
+  sampling_strip_slice = nil,
 
   -- Plug-in / Channel / Module Loader sub-state
   held_plugin = false,
@@ -491,7 +496,7 @@ function st.clear_overlays()
   st.dup_flash = nil
 end
 
-function st.pad_silenced()
+function st.pad_silenced(s)
   if st.shift() then return true end
   if st.held_group or st.held_select or st.held_solo or st.held_mute or st.held_erase then
     return true
@@ -502,6 +507,7 @@ function st.pad_silenced()
       or st.overlay == "lock" then
     return true
   end
+  if sampling.pad_silenced(st, s or deckard.state()) then return true end
   return false
 end
 
@@ -619,6 +625,10 @@ function M.open()
   st.mixer_view = false
   st.sampling_open = false
   st.sampling_seen_app = false
+  st.sampling_item = 1
+  st.sampling_slice = nil
+  st.sampling_takes_pads = false
+  st.sampling_strip_slice = nil
   st.plugin_knob = 1
   st.plugin_kind = 1
   st.plugin_format = "Internal"
@@ -654,7 +664,7 @@ function M.button(name, down)
   local s = deckard.state()
   local canon = st.normalize(name)
 
-  -- Encoder push routed by priority: note_repeat -> notes_strip -> lock -> overlay -> plugin -> browse -> quick_param unlatch
+  -- Encoder push routed by priority: note_repeat -> notes_strip -> lock -> overlay -> plugin -> browse -> sampling -> quick_param unlatch
   if canon == "ENCODER_PRESS" then
     if not down then return end
     if note_repeat.encoder_press(st) then return end
@@ -663,6 +673,7 @@ function M.button(name, down)
     if overlays.encoder_press(st) then return end
     if plugin.encoder_press(st) then return end
     if browse.encoder_press(st) then return end
+    if sampling.encoder_press(st) then return end
     if st.quick_param then
       st.clear_quick_param()
       return
@@ -781,12 +792,13 @@ function M.button(name, down)
     return
   end
 
-  -- Delegate to note_repeat, notes_strip, lock, overlays, then browse
+  -- Delegate to note_repeat, notes_strip, lock, overlays, browse, then sampling
   if note_repeat.button(st, canon, down) then return end
   if notes_strip.button(st, canon, down) then return end
   if lock_overlay.button(st, canon, down) then return end
   if overlays.button(st, canon, down) then return end
   if browse.button(st, canon, down) then return end
+  if sampling.button(st, canon, down) then return end
 
   if not down then return end
 
@@ -948,9 +960,10 @@ function M.pad(col, row, down)
   local s = deckard.state()
   local qp = st.active_quick_param()
 
-  -- Active overlays / duplicate handle pads first
+  -- Active overlays / duplicate / sampling handle pads first
   if lock_overlay.pad(st, pad) then return end
   if overlays.pad(st, pad) then return end
+  if sampling.pad(st, pad) then return end
 
   -- GROUP + Pad picks/mutes/solos/deletes Group, and pad (#groups + 1) creates a new group
   -- (or targets that Group while VOLUME / TUNE quick-param mode is active).
@@ -1083,6 +1096,7 @@ function M.strip(_strip_idx, _finger, kind, pos)
   if note_repeat.strip(st, kind, pos) then return end
 
   local s = deckard.state()
+  if sampling.strip(st, s, kind, pos) then return end
   if notes_strip.strip(st, s, kind, pos) then return end
 
   if st.strip_mode == "pitch" then
@@ -1204,12 +1218,8 @@ function M.encoder(steps)
   -- 3. BROWSE toggle active
   if browse.encoder(st, steps) then return end
 
-  -- Sampling view active: encoder cycles Sampling tabs (1=RECORD..4=ZONE)
-  if st.sampling_is_open(s) and steps ~= 0 then
-    local tab = st.clamp((s.sampling and s.sampling.tab or 1) + (steps > 0 and 1 or -1), 1, 4)
-    deckard.sampling_tab(tab)
-    return
-  end
+  -- Sampling view active: edit focused parameter / slice / zone / layer / tab
+  if sampling.encoder(st, steps) then return end
 
   -- Keyboard / Chords parameter editing (active parameter cycled by Encoder Press or SHIFT + LEFT/RIGHT)
   if adjust_keys_param(s, steps, shift) then
@@ -1233,7 +1243,7 @@ function M.pads()
   }
 
   -- Silence fast-path audio whenever pads are consumed by a modifier or overlay.
-  if st.pad_silenced() then
+  if st.pad_silenced(s) then
     return map
   end
 
@@ -1463,6 +1473,9 @@ function M.leds()
 
   overlays.leds(st, s)
   lock_overlay.leds(st, s)
+  if not st.held_group and not st.dup_active then
+    sampling.leds(st, s)
+  end
 end
 
 function M.screen()

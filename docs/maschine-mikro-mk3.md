@@ -82,9 +82,9 @@ Each packet covers one half of the display (top/bottom 128 × 16 rows). The scre
 | `note_repeat.lua` | Note Repeat & Arpeggiator overlay (`NOTE_REPEAT` hold/tap/lock, `SHIFT + NOTE_REPEAT` Arp latch, parameter browsing, encoder editing, Gate Reset / Hold shortcuts, 4-zone Touch Strip Rate Presets). |
 | `notes_strip.lua` | Smart Strip `NOTES` strumming (`AUTO` pad/keyboard/chord-strings, `CHORD STRINGS`, `SCALE`), speed-sensitive velocity (with Fixed Velocity override), 25-segment zone LEDs, and `SHIFT + NOTES` setup overlay. |
 | `overlays.lua` | Named overlay sub-states: `scene`, `pattern`, `events`, `grid`, `variation`, `navigate`, `plugin`, `macro`, `duplicate`, `perform`. Each overlay registers its own button, pad, encoder, and LED handlers that override `main.lua`'s while active. |
-| `screen.lua` | 128 × 32 OLED renderer. `S.draw()` dispatches to per-mode drawing routines: `draw_mode`, `draw_note_repeat`, `draw_notes`, `draw_lock`, `draw_browse`, `draw_quick_param`, `draw_perform`, `draw_step`, `draw_events`, `draw_plugin`, `draw_navigate`, `draw_duplicate`, plus the idle/status bar. |
-| `browse.lua` | Library browser overlay: encoder to scroll, encoder press to load/prehear, STAR to toggle favourites filter, pads inactive while browsing. |
 | `plugin.lua` | Plug-in / Macro overlay: eight knobs via encoder + LEFT / RIGHT, SHIFT + MACRO sets macro targets, unlatches `quick_param`. |
+| `sampling.lua` | Full Sampling controller (`RECORD`, `EDIT`, `SLICE`, `ZONE`, plus New Sampler `LAYERS` & `TEMPO/PITCH`/`PLAYBACK`/`STEMS`), Smart Strip frame/parameter scrubbing, slice pad prehear/catch/apply export. |
+| `screen.lua` | 128 × 32 OLED renderer. `S.draw()` dispatches to per-mode drawing routines: `draw_mode`, `draw_note_repeat`, `draw_notes`, `draw_lock`, `draw_browse`, `draw_quick_param`, `draw_perform`, `draw_sampling`, `draw_step`, `draw_events`, `draw_plugin`, `draw_navigate`, `draw_duplicate`, plus the idle/status bar. |
 | `device.lua` | Manifest: device name, VID/PID, udev rule path. |
 
 ### State object (`st`)
@@ -318,6 +318,36 @@ new zone, switching strip/pad modes, or shutting down.
   (`On`/`Off`), `MODE` (`Travel`/`Target`), `TIME`/`GRID`, and `UPDATE`; `SHIFT + Encoder Press`
   updates the focused snapshot (`ERASE + Encoder Press` deletes it). Press `LOCK` to close.
 
+### Sampling (`SAMPLING` — Classic & New Sampler)
+
+`SAMPLING` drives both Classic Sampler and Deckard's New Sampler (`Original` / `Advanced` /
+`Layers`):
+
+- **Navigation:** `LEFT` / `RIGHT` step parameters and actions in the active tab; `SHIFT + LEFT`
+  / `RIGHT` switch tabs (`RECORD`, `EDIT`, `SLICE`, `ZONE`, or `LAYERS` in place of `SLICE` on
+  New Sampler `Layers` mode). Opening `SAMPLING` on a sampled pad lands directly on `EDIT`
+  `PLAY RANGE START` so duplicated pads (`DUPLICATE + Pad A -> Pad B`, `SELECT + Pad B`) can be
+  trimmed immediately.
+- **`EDIT` / `ZONE` / `LAYERS`:** Adjust `PLAY RANGE` (`START`/`END`), `SELECTION`, `LOOP`
+  (`ACTIVE`/`START`/`END`/`XFADE`), New Sampler `TEMPO/PITCH`, `PLAYBACK`, `TAIL/MOTION`, `SYNC`,
+  `STEMS`, `WARP`, and `LAYERS` focus/level/morph, plus destructive edits (`TRUNCATE`, `NORMALIZE`,
+  `REVERSE`, `FADE IN`, `FADE OUT`, `AUTOLOOP`, `STEMS`, `CONVERT`, `ANALYZE`/`SYNC PROJ`). Encoder
+  adjusts (`SHIFT + Encoder` for fine frame/cent stepping); Encoder press audits active range or
+  runs the focused action. Pads stay playable.
+- **`SLICE` (Chopping & Exporting):** Select `Slice.Mode` (`Split`, `Grid`, `Detect`, `Manual`,
+  `Find`, `Random`), tune sensitivity/counts, hit **Pads 1–16** to select & prehear slices (or
+  drop manual slices while playing), move individual **`SLICE START` / `SLICE END`** boundaries,
+  pick `APPLY TO` (`Single` keyzones vs `Group` 16-pad export), and export via **`APPLY CHOPS`**
+  (`SHIFT + Encoder Press` shortcut anywhere in `SLICE`) or **`KEY SHIFT`** (single chop → next
+  empty pad).
+- **`RECORD`:** Start/stop/cancel recording, adjust input/threshold/monitor/`TYPE`, and step or
+  assign takes (`APPLY LAYER`).
+- **Smart Strip inside Sampling:** Drag or tap the 25-LED Touch Strip to scrub frame endpoints
+  (`START`/`END`, `SLICE START`/`SLICE END`) proportionally across the zoomed view, scrub
+  through slices on `SLICE`, sweep continuous knobs (`GAIN`/`PAN`/`TUNE`/`SENSITIVITY`), or scroll
+  zoomed view (`SHIFT + Strip`). The strip LEDs illuminate the active play/slice window (`dim`)
+  and focused boundary (`on`).
+
 ---
 
 ## Transport & Hardware Controls
@@ -526,14 +556,16 @@ off or BROWSE is closed.
 
 | Test file | Suite | Count (2026-11-28) |
 |---|---|---|
-| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 519 passed, 0 failed (9 ignored) |
-| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 31 passed, 0 failed |
+| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 520 passed, 0 failed (9 ignored) |
+| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 32 passed, 0 failed |
 | `crates/mikro/src/lib.rs`, `leds.rs`, `screen.rs` | `deckard-mikro` | 19 passed, 0 failed |
 | `crates/library/tests/user.rs` | `deckard-library` | 31 passed, 0 failed |
 
 Selected integration tests:
 
 - `mikro_stop_led_lit_while_playing_and_solo_sound_dispatches_action` — STOP LED and SOLO routing
+- `mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler` — `EDIT` endpoints, Smart Strip boundary/knob scrubbing, `SLICE` prehear/move/`apply_slices`, New Sampler `LAYERS` & confirm prompt
+- `mikro_sampling_duplicate_pad_endpoints_and_export_chops_end_to_end` — viewer Pad duplication -> independent `START` trim via Touch Strip -> `Split=4` `Group` chop export round-trip
 - `mikro_auto_hold_strip_and_extended_lock` — hold-`AUTO` + Touch Strip unlatch and `SHIFT + LOCK` 64-slot / Morph / Erase workflow
 - `mikro_auto_hold_strip_and_extended_lock_end_to_end` — viewer hold-`AUTO` + Extended Lock round-trip
 - `mikro_notes_strip_strums_pads_keyboard_and_chord_strings` — Smart Strip NOTES strumming across Pad, Keyboard, Chord Strings, 2-octave spread, and mode-switch note release

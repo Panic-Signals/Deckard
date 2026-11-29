@@ -68,6 +68,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("devices/maschine_mikro_mk3/notes_strip.lua", include_str!("../lua/devices/maschine_mikro_mk3/notes_strip.lua")),
     ("devices/maschine_mikro_mk3/overlays.lua", include_str!("../lua/devices/maschine_mikro_mk3/overlays.lua")),
     ("devices/maschine_mikro_mk3/plugin.lua", include_str!("../lua/devices/maschine_mikro_mk3/plugin.lua")),
+    ("devices/maschine_mikro_mk3/sampling.lua", include_str!("../lua/devices/maschine_mikro_mk3/sampling.lua")),
     ("devices/maschine_mikro_mk3/screen.lua", include_str!("../lua/devices/maschine_mikro_mk3/screen.lua")),
     ("themes/deep.lua", include_str!("../lua/themes/deep.lua")),
     ("themes/lcd.lua", include_str!("../lua/themes/lcd.lua")),
