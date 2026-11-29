@@ -323,9 +323,10 @@ new zone, switching strip/pad modes, or shutting down.
 `SAMPLING` drives both Classic Sampler and Deckard's New Sampler (`Original` / `Advanced` /
 `Layers`):
 
-- **Navigation:** `LEFT` / `RIGHT` step parameters and actions in the active tab; `SHIFT + LEFT`
-  / `RIGHT` switch tabs (`RECORD`, `EDIT`, `SLICE`, `ZONE`, or `LAYERS` in place of `SLICE` on
-  New Sampler `Layers` mode). Opening `SAMPLING` on a sampled pad lands directly on `EDIT`
+- **Navigation:** Hold `SAMPLING` + turn the **Encoder** (or press `SHIFT + LEFT` / `RIGHT`) to
+  switch tabs (`RECORD`, `EDIT`, `SLICE`, `ZONE`, or `LAYERS` in place of `SLICE` on New
+  Sampler `Layers` mode); tap `SAMPLING` without turning to toggle Sampling open/closed.
+  `LEFT` / `RIGHT` step parameters and actions in the active tab. Opening `SAMPLING` on a sampled pad lands directly on `EDIT`
   `PLAY RANGE START` so duplicated pads (`DUPLICATE + Pad A -> Pad B`, `SELECT + Pad B`) can be
   trimmed immediately.
 - **`EDIT` / `ZONE` / `LAYERS`:** Adjust `PLAY RANGE` (`START`/`END`), `SELECTION`, `LOOP`

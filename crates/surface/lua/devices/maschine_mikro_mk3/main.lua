@@ -96,6 +96,9 @@ local st = {
   mixer_view = false,
   sampling_open = false,
   sampling_seen_app = false,
+  held_sampling = false,
+  sampling_used = false,
+  sampling_opened_on_down = false,
   sampling_item = 1,
   sampling_slice = nil,
   sampling_takes_pads = false,
@@ -792,6 +795,36 @@ function M.button(name, down)
     return
   end
 
+  -- SAMPLING: tap toggles open/closed; hold + Encoder flips tabs (RECORD/EDIT/SLICE/ZONE)
+  if canon == "SAMPLING" then
+    if down then
+      local open = st.sampling_is_open(s)
+      st.held_sampling = true
+      st.sampling_used = false
+      if not open then
+        st.sampling_opened_on_down = true
+        st.sampling_open = true
+        deckard.sampling(true)
+        st.clear_overlays()
+        st.browse = false
+        st.popup("SAMPLING", "OPEN")
+      else
+        st.sampling_opened_on_down = false
+      end
+    elseif st.held_sampling then
+      local keep_open = st.sampling_used or st.sampling_opened_on_down
+      st.held_sampling = false
+      st.sampling_used = false
+      st.sampling_opened_on_down = false
+      if not keep_open and st.sampling_is_open(s) then
+        st.sampling_open = false
+        deckard.sampling(false)
+        st.popup("SAMPLING", "CLOSED")
+      end
+    end
+    return
+  end
+
   -- Delegate to note_repeat, notes_strip, lock, overlays, browse, then sampling
   if note_repeat.button(st, canon, down) then return end
   if notes_strip.button(st, canon, down) then return end
@@ -827,18 +860,6 @@ function M.button(name, down)
     st.mode = "step"
     st.sixteen_vel = false
     st.clear_overlays()
-
-  -- Sampling, Lock & Note Repeat / Arp
-  elseif canon == "SAMPLING" then
-    local open = st.sampling_is_open(s)
-    local next_open = not open
-    st.sampling_open = next_open
-    deckard.sampling(next_open)
-    if next_open then
-      st.clear_overlays()
-      st.browse = false
-    end
-    st.popup("SAMPLING", next_open and "OPEN" or "CLOSED")
 
   -- Strip mode selection & SHIFT + PERFORM (Perform FX add / select)
   elseif canon == "PITCH" then
@@ -1205,6 +1226,11 @@ function M.encoder(steps)
   if st.held_group and steps ~= 0 then
     local max_bank = math.max(1, math.floor(#(s.groups or {}) / 8) + 1)
     st.group_bank = st.clamp((st.group_bank or 1) + (steps > 0 and 1 or -1), 1, max_bank)
+    return
+  end
+
+  -- Holding SAMPLING + encoder flips Sampling tabs (RECORD/EDIT/SLICE/ZONE)
+  if st.held_sampling and sampling.encoder(st, steps) then
     return
   end
 

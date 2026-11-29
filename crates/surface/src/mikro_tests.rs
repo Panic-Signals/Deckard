@@ -1121,8 +1121,8 @@ fn mikro_sampling_auto_lock_note_repeat_grid_and_section() {
     v.sampling.no_sample = Some(crate::NoSample { title: "NO SAMPLE".into(), detail: "Load one".into() });
     let scr = d.mikro_screen(&v, now);
     assert!(scr.buf.iter().any(|&b| b != 0xff));
-    assert_eq!(actions(d.button("BUTTON_SAMPLING", true, &v, now)), vec![Action::Sampling(false)]);
-    d.button("BUTTON_SAMPLING", false, &v, now);
+    assert!(actions(d.button("BUTTON_SAMPLING", true, &v, now)).is_empty());
+    assert_eq!(actions(d.button("BUTTON_SAMPLING", false, &v, now)), vec![Action::Sampling(false)]);
     v.sampling.no_sample = None;
 
     // AUTO toggles AutoWrite and reflects LED_AUTO.
@@ -2045,4 +2045,58 @@ fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
         vec![Action::SamplingCall(SamplingCall::SamplerAnswer(true))],
     );
     d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+}
+
+#[test]
+fn mikro_sampling_hold_plus_encoder_flips_tabs_without_closing() {
+    use crate::{KnobPage, SampleView, SamplingKnob};
+    let mut d = mikro();
+    let mut v = mikro_view();
+    let now = Instant::now();
+    // Hold SAMPLING from closed -> opens Sampling, turns through tabs via Encoder, stays open on release.
+    assert_eq!(actions(d.button("BUTTON_SAMPLING", true, &v, now)), vec![Action::Sampling(true)]);
+    v.sampling.sample = Some(SampleView {
+        name: "Chop.wav".into(),
+        rate: 44_100,
+        frames: 44_100,
+        view: (0.0, 44_100.0),
+        play: (0, 44_099),
+        focus_zone: 0,
+        ..Default::default()
+    });
+    v.sampling.pages[1] = vec![KnobPage {
+        name: "PLAY RANGE".into(),
+        knobs: vec![SamplingKnob {
+            key: "Play.Start".into(),
+            name: "START".into(),
+            value: 0.0,
+            text: "0".into(),
+            min: 0.0,
+            max: 44_099.0,
+            step: 1.0,
+            turn: 0.01,
+        }],
+    }];
+    v.sampling.tab = 0;
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::SamplingTab(1)]);
+    v.sampling.tab = 1;
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::SamplingTab(2)]);
+    v.sampling.tab = 2;
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::SamplingTab(3)]);
+    v.sampling.tab = 3;
+    assert!(actions(d.button("BUTTON_SAMPLING", false, &v, now)).is_empty());
+
+    // Already open: hold SAMPLING + Encoder -1 returns SLICE -> EDIT -> RECORD and stays open on release.
+    assert!(actions(d.button("BUTTON_SAMPLING", true, &v, now)).is_empty());
+    assert_eq!(actions(d.encoder(-1, &v, now)), vec![Action::SamplingTab(2)]);
+    v.sampling.tab = 2;
+    assert_eq!(actions(d.encoder(-1, &v, now)), vec![Action::SamplingTab(1)]);
+    v.sampling.tab = 1;
+    assert_eq!(actions(d.encoder(-1, &v, now)), vec![Action::SamplingTab(0)]);
+    v.sampling.tab = 0;
+    assert!(actions(d.button("BUTTON_SAMPLING", false, &v, now)).is_empty());
+
+    // Plain tap of SAMPLING without turning Encoder closes Sampling cleanly on release.
+    assert!(actions(d.button("BUTTON_SAMPLING", true, &v, now)).is_empty());
+    assert_eq!(actions(d.button("BUTTON_SAMPLING", false, &v, now)), vec![Action::Sampling(false)]);
 }

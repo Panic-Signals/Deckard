@@ -345,8 +345,10 @@ local function draw_sampling(st, s)
   end
   marquee_text("sampling_row1", 13, 2, 125, row1)
 
-  local sub = "SHIFT+<->: TAB"
-  if sm.record and sm.record.recording then
+  local sub = "SAMPLING+ENC / SHIFT+<->"
+  if st.held_sampling then
+    sub = "HOLD+ENC: " .. tab_name
+  elseif sm.record and sm.record.recording then
     sub = "RECORDING...  ENC:STOP"
   elseif sm.record and sm.record.waiting then
     sub = "WAITING INPUT"

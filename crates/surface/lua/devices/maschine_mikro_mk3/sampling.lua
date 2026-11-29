@@ -51,6 +51,22 @@ function S.tab_sequence(sm)
   return { 1, 2, 3, 4 }
 end
 
+local function step_tab(st, sm, dir)
+  local seq = S.tab_sequence(sm)
+  local pos = 1
+  for i, t in ipairs(seq) do
+    if t == sm.tab then pos = i; break end
+  end
+  local to = seq[st.clamp(pos + dir, 1, #seq)]
+  if to and to ~= sm.tab then
+    deckard.sampling_tab(to)
+    st.sampling_item = 1
+    st.popup("SAMPLING", S.TABS[to] or "TAB")
+    return true
+  end
+  return false
+end
+
 local function has_tempo_page(sm)
   for _, p in ipairs((sm.pages and sm.pages[2]) or {}) do
     if p.name == "TEMPO / PITCH" then return true end
@@ -307,17 +323,7 @@ function S.button(st, canon, down)
     if not down then return true end
     local dir = canon == "RIGHT" and 1 or -1
     if st.shift() then
-      local seq = S.tab_sequence(sm)
-      local pos = 1
-      for i, t in ipairs(seq) do
-        if t == sm.tab then pos = i; break end
-      end
-      local to = seq[st.clamp(pos + dir, 1, #seq)]
-      if to and to ~= sm.tab then
-        deckard.sampling_tab(to)
-        st.sampling_item = 1
-        st.popup("SAMPLING", S.TABS[to] or "TAB")
-      end
+      step_tab(st, sm, dir)
     else
       local _, idx, count = S.current(st, s)
       if count > 0 then
@@ -377,13 +383,15 @@ function S.encoder(st, steps)
   local sm = sm_of(s)
   if sm.sampler_ask then return true end
 
+  if st.held_sampling then
+    st.sampling_used = true
+    step_tab(st, sm, steps > 0 and 1 or -1)
+    return true
+  end
+
   local item = S.current(st, s)
   if not item then
-    local seq = S.tab_sequence(sm)
-    local pos = 1
-    for i, t in ipairs(seq) do if t == sm.tab then pos = i; break end end
-    local to = seq[st.clamp(pos + (steps > 0 and 1 or -1), 1, #seq)]
-    if to then deckard.sampling_tab(to) end
+    step_tab(st, sm, steps > 0 and 1 or -1)
     return true
   end
 
