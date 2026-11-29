@@ -966,3 +966,50 @@ fn mikro_notes_strip_end_to_end() {
     assert_eq!(app.mikro_error, None);
     run(&mut app, vec![Event::PadOff(1)]);
 }
+
+#[test]
+fn mikro_auto_hold_strip_and_extended_lock_end_to_end() {
+    let mut app = app();
+
+    // Hold AUTO while sliding MOD strip -> auto_write releases back to false on button up.
+    press(&mut app, "BUTTON_MOD");
+    run(&mut app, vec![Event::Button("BUTTON_AUTO", true), Event::Strip(1, 0.5)]);
+    assert!(app.surface_view().auto_write);
+    run(&mut app, vec![Event::Button("BUTTON_AUTO", false)]);
+    assert!(!app.surface_view().auto_write, "hold AUTO + touch strip must unlatch on release");
+
+    // SHIFT + LOCK enters Extended Lock, saves Pad 1 & Pad 2 snapshots, enables Morph, updates, deletes Pad 2.
+    run(&mut app, vec![
+        Event::Button("BUTTON_SHIFT", true),
+        Event::Button("BUTTON_LOCK", true),
+        Event::Button("BUTTON_LOCK", false),
+        Event::Button("BUTTON_SHIFT", false),
+        Event::PadOn(1, 0.8),
+        Event::PadOff(1),
+        Event::PadOn(2, 0.8),
+        Event::PadOff(2),
+    ]);
+    let lock = app.surface_view().lock;
+    assert_eq!(lock.slots, vec![0, 1]);
+    assert_eq!(lock.focus, Some(1));
+
+    // Switch to MORPH via RIGHT, turn +1 -> morph enabled; advance Bank via LEFT + EncoderTurn +1 -> Bank 2!
+    press(&mut app, "BUTTON_RIGHT");
+    run(&mut app, vec![Event::EncoderTurn(1)]);
+    assert!(app.surface_view().lock.morph);
+    press(&mut app, "BUTTON_LEFT");
+    run(&mut app, vec![Event::EncoderTurn(1)]);
+    assert_eq!(app.surface_view().lock.bank, 1, "Encoder on BANK steps to bank 2 (0-based 1)");
+
+    // Return to Bank 1, delete Slot 2 via ERASE + Pad 2, then close Extended Lock with LOCK.
+    run(&mut app, vec![Event::EncoderTurn(-1)]);
+    run(&mut app, vec![
+        Event::Button("BUTTON_ERASE", true),
+        Event::PadOn(2, 0.8),
+        Event::PadOff(2),
+        Event::Button("BUTTON_ERASE", false),
+    ]);
+    assert_eq!(app.surface_view().lock.slots, vec![0]);
+    press(&mut app, "BUTTON_LOCK");
+    assert_eq!(app.mikro_error, None);
+}

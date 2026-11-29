@@ -8,6 +8,7 @@
 -- - screen.lua   : 128x32 monochrome OLED renderer
 
 local browse = require("browse")
+local lock_overlay = require("lock_overlay")
 local note_repeat = require("note_repeat")
 local notes_strip = require("notes_strip")
 local overlays = require("overlays")
@@ -67,7 +68,7 @@ local st = {
   browse_field = 6,          -- 1=Kind, 2=Product, 3=Type, 4=SubType, 5=Char, 6=Results
   browse_prehear = true,
 
-  -- Active pad overlay: nil | "scene" | "pattern" | "events" | "variation" | "navigate" | "plugin" | "note_repeat"
+  -- Active pad overlay: nil | "scene" | "pattern" | "events" | "variation" | "navigate" | "plugin" | "note_repeat" | "notes" | "lock"
   overlay = nil,
   overlay_pinned = false,
   overlay_used = false,
@@ -75,6 +76,7 @@ local st = {
   nr_used = false,
   nr_shift_down = false,
   nr_strip_preset = nil,
+  lock_param = 1,
 
   -- Orthogonal DUPLICATE state
   dup_active = false,
@@ -496,7 +498,8 @@ function st.pad_silenced()
   end
   if st.dup_active then return true end
   if st.overlay == "scene" or st.overlay == "pattern" or st.overlay == "events"
-      or st.overlay == "navigate" or st.overlay == "grid" or st.overlay == "perform" then
+      or st.overlay == "navigate" or st.overlay == "grid" or st.overlay == "perform"
+      or st.overlay == "lock" then
     return true
   end
   return false
@@ -604,6 +607,7 @@ function M.open()
   st.browse_prehear = true
   st.clear_overlays()
   st.nr_param = 1
+  st.lock_param = 1
   notes_strip.reset(st)
   st.last_held_pad = nil
   st.scene_bank = 1
@@ -650,11 +654,12 @@ function M.button(name, down)
   local s = deckard.state()
   local canon = st.normalize(name)
 
-  -- Encoder push routed by priority: note_repeat -> notes_strip -> overlay -> plugin -> browse -> quick_param unlatch
+  -- Encoder push routed by priority: note_repeat -> notes_strip -> lock -> overlay -> plugin -> browse -> quick_param unlatch
   if canon == "ENCODER_PRESS" then
     if not down then return end
     if note_repeat.encoder_press(st) then return end
     if notes_strip.encoder_press(st) then return end
+    if lock_overlay.encoder_press(st) then return end
     if overlays.encoder_press(st) then return end
     if plugin.encoder_press(st) then return end
     if browse.encoder_press(st) then return end
@@ -776,9 +781,10 @@ function M.button(name, down)
     return
   end
 
-  -- Delegate to note_repeat, notes_strip, overlays, then browse
+  -- Delegate to note_repeat, notes_strip, lock, overlays, then browse
   if note_repeat.button(st, canon, down) then return end
   if notes_strip.button(st, canon, down) then return end
+  if lock_overlay.button(st, canon, down) then return end
   if overlays.button(st, canon, down) then return end
   if browse.button(st, canon, down) then return end
 
@@ -821,10 +827,6 @@ function M.button(name, down)
       st.browse = false
     end
     st.popup("SAMPLING", next_open and "OPEN" or "CLOSED")
-  elseif canon == "LOCK" then
-    deckard.lock("button")
-    local active = s.lock and s.lock.active
-    st.popup("LOCK", active and "OFF" or "ON")
 
   -- Strip mode selection & SHIFT + PERFORM (Perform FX add / select)
   elseif canon == "PITCH" then
@@ -947,6 +949,7 @@ function M.pad(col, row, down)
   local qp = st.active_quick_param()
 
   -- Active overlays / duplicate handle pads first
+  if lock_overlay.pad(st, pad) then return end
   if overlays.pad(st, pad) then return end
 
   -- GROUP + Pad picks/mutes/solos/deletes Group, and pad (#groups + 1) creates a new group
@@ -1076,6 +1079,7 @@ end
 function M.strip(_strip_idx, _finger, kind, pos)
   st.strip_pos = pos
   st.strip_active = (kind ~= "up")
+  if st.auto_held and kind ~= "up" then st.auto_used = true end
   if note_repeat.strip(st, kind, pos) then return end
 
   local s = deckard.state()
@@ -1190,9 +1194,10 @@ function M.encoder(steps)
     return
   end
 
-  -- 2. Active overlays (including Note Repeat/Arp, Notes Strum, held FIXED VEL, and PLUG-IN)
+  -- 2. Active overlays (including Note Repeat/Arp, Notes Strum, Extended Lock, held FIXED VEL, and PLUG-IN)
   if note_repeat.encoder(st, steps) then return end
   if notes_strip.encoder(st, steps) then return end
+  if lock_overlay.encoder(st, steps) then return end
   if overlays.encoder(st, steps) then return end
   if plugin.encoder(st, steps) then return end
 
@@ -1282,7 +1287,8 @@ function M.leds()
   deckard.led("TEMPO", (qp == "tempo" or qp == "tune" or st.held("TEMPO")) and "on" or "dim")
   deckard.led("SAMPLING", st.sampling_is_open(s) and "on" or "dim")
   deckard.led("AUTO", s.auto_write and "on" or "dim")
-  deckard.led("LOCK", (s.lock and s.lock.active) and "on" or "dim")
+  local lock_lit = (s.lock and s.lock.active) or st.overlay == "lock"
+  deckard.led("LOCK", lock_lit and "on" or "dim")
   local nr = s.note_repeat
   local nr_lit = (nr and (nr.active or nr.locked)) or st.overlay == "note_repeat"
   deckard.led("NOTE_REPEAT", nr_lit and "on" or "dim")
@@ -1456,6 +1462,7 @@ function M.leds()
   end
 
   overlays.leds(st, s)
+  lock_overlay.leds(st, s)
 end
 
 function M.screen()

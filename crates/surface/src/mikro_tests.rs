@@ -1851,3 +1851,75 @@ fn mikro_notes_strip_strums_pads_keyboard_and_chord_strings() {
     d.button("BUTTON_PITCH", false, &v, now);
     d.pad(c1, r1, false, &v, now);
 }
+
+#[test]
+fn mikro_auto_hold_strip_and_extended_lock() {
+    let mut d = mikro();
+    let mut v = mikro_view();
+    let now = Instant::now();
+
+    // Holding AUTO while dragging the Touch Strip writes temporarily and releases Auto-Write on up.
+    d.button("BUTTON_MOD", true, &v, now);
+    d.button("BUTTON_MOD", false, &v, now);
+    assert_eq!(actions(d.button("BUTTON_AUTO", true, &v, now)), vec![Action::AutoWrite(true)]);
+    v.auto_write = true;
+    assert_eq!(actions(d.strip(0, 0, "move", 0.75, &v, now)), vec![Action::Strip("mod", 0.75)]);
+    assert_eq!(actions(d.button("BUTTON_AUTO", false, &v, now)), vec![Action::AutoWrite(false)]);
+    v.auto_write = false;
+
+    // SHIFT + LOCK opens Extended Lock overlay (pads silenced; LED_LOCK on; OLED rendered).
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert!(actions(d.button("BUTTON_LOCK", true, &v, now)).is_empty());
+    d.button("BUTTON_LOCK", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    assert!(d.pad_map(&v, now).pads.iter().all(|p| p.is_empty()), "Extended Lock silences pad notes");
+    assert_eq!(d.mikro_leds(&v, now).get("LED_LOCK"), Some(deckard_mikro::leds::ON));
+    assert!(d.mikro_screen(&v, now).buf.iter().any(|&b| b != 0xff));
+
+    // Pads capture/recall snapshots; occupied pads glow WHITE (RED under ERASE) and delete on ERASE+Pad.
+    let (c1, r1) = pad_rc(1);
+    let (c2, r2) = pad_rc(2);
+    assert_eq!(actions(d.pad(c1, r1, true, &v, now)), vec![Action::Lock("pad", 0)]);
+    d.pad(c1, r1, false, &v, now);
+    v.lock.slots = vec![0];
+    v.lock.focus = Some(0);
+    let leds = d.mikro_leds(&v, now);
+    assert_eq!(leds.get("LED_PAD_1"), Some(deckard_mikro::leds::palette(16, 4)));
+    assert_eq!(leds.get("LED_PAD_2"), Some(0));
+
+    d.button("BUTTON_ERASE", true, &v, now);
+    assert_eq!(actions(d.pad(c1, r1, true, &v, now)), vec![Action::Lock("delete_slot", 0)]);
+    d.pad(c1, r1, false, &v, now);
+    assert!(actions(d.pad(c2, r2, true, &v, now)).is_empty(), "ERASE + empty pad is a no-op");
+    d.pad(c2, r2, false, &v, now);
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::Lock("delete", 0)]);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    d.button("BUTTON_ERASE", false, &v, now);
+
+    // BANK -> MORPH -> MODE -> TIME editing + SHIFT+ENCODER_PRESS snapshot update.
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::Lock("bank", 1)]);
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::Lock("morph", 1)]);
+    v.lock.morph = true;
+    v.lock.time = 1;
+    v.lock.grid = 3;
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::Lock("morph_mode", 1)]);
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::Lock("morph_time", 2)]);
+    v.lock.mode = 1;
+    assert_eq!(actions(d.encoder(-1, &v, now)), vec![Action::Lock("morph_grid", 2)]);
+
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::Lock("update", 0)]);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+
+    // Plain LOCK closes Extended Lock without firing Action::Lock("button", 0).
+    assert!(actions(d.button("BUTTON_LOCK", true, &v, now)).is_empty());
+    d.button("BUTTON_LOCK", false, &v, now);
+    assert_eq!(actions(d.button("BUTTON_LOCK", true, &v, now)), vec![Action::Lock("button", 0)]);
+}

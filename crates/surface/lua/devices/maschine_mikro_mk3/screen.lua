@@ -2,6 +2,7 @@
 -- Clean-room Deckard Lua script.
 
 local browse = require("browse")
+local lock_overlay = require("lock_overlay")
 local note_repeat = require("note_repeat")
 local notes_strip = require("notes_strip")
 local overlays = require("overlays")
@@ -387,6 +388,42 @@ local function draw_notes(st, s)
   deckard.screen.text_right(23, 124, play_state, true)
 end
 
+local function draw_lock(st, s)
+  local l = s.lock or {}
+  local bank = l.bank or 1
+  local banks = math.max(1, l.banks or 1)
+  local param, idx, total = lock_overlay.current_param(st, l)
+  local right_hdr = l.morph
+    and (l.mode == 1 and ("TGT " .. (lock_overlay.GRIDS[(l.grid or 0) + 1] or "1/8"))
+                     or ("TRV " .. (lock_overlay.TIMES[(l.time or 0) + 1] or "1 Bar")))
+    or string.format("BNK %d/%d", bank, banks)
+  deckard.screen.status("EXTENDED LOCK", trunc(right_hdr, 9))
+  if draw_popup(st) then return end
+
+  local line1
+  if param == "BANK" then
+    line1 = string.format(">BANK: %d / %d", bank, banks)
+  elseif param == "MORPH" then
+    line1 = ">MORPH: " .. (l.morph and "ON" or "OFF")
+  elseif param == "MODE" then
+    line1 = ">MODE: " .. (lock_overlay.MODES[(l.mode or 0) + 1] or "Travel")
+  elseif param == "TIME" then
+    if (l.mode or 0) == 1 then
+      line1 = ">GRID: " .. (lock_overlay.GRIDS[(l.grid or 0) + 1] or "1/8")
+    else
+      line1 = ">TIME: " .. (lock_overlay.TIMES[(l.time or 0) + 1] or "1 Bar")
+    end
+  else
+    line1 = l.focus and string.format(">UPDATE: SLOT %d", l.focus) or ">UPDATE: (NONE)"
+  end
+  marquee_text("lock_param", 13, 2, 125, line1)
+
+  local slot_txt = l.focus and string.format("SLOT %d  %d/%d", l.focus, idx, total) or string.format("PADS:TAKE %d/%d", idx, total)
+  local right_bot = l.active and "LOCKED" or (s.playing and "PLAY" or "STOP")
+  deckard.screen.text(23, 2, trunc(slot_txt, 16), true)
+  deckard.screen.text_right(23, 124, right_bot, true)
+end
+
 local function draw_quick_param(st, s)
   local info = st.quick_info(s)
   if not info then return end
@@ -442,6 +479,9 @@ function S.draw(st, s)
     return
   elseif st.overlay == "notes" then
     draw_notes(st, s)
+    return
+  elseif st.overlay == "lock" then
+    draw_lock(st, s)
     return
   elseif st.dup_active then
     draw_duplicate(st)

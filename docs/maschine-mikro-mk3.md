@@ -78,10 +78,11 @@ Each packet covers one half of the display (top/bottom 128 × 16 rows). The scre
 | File | Responsibilities |
 |---|---|
 | `main.lua` | Top-level device definition, `M.open` / `M.button` / `M.pad` / `M.strip` / `M.encoder` / `M.pads` / `M.leds`. All mode transitions, transport controls, Group operations, quick-param (VOLUME / SWING / TEMPO), Mute, Solo, Erase, Select, keyboard/chords pad output, step sequencer paging. |
+| `lock_overlay.lua` | Lock Snapshot workflow: quick `LOCK` snapshot/recall + `SHIFT + LOCK` Extended Lock overlay (64 slots across 4 Banks, `ERASE + Pad`, `UPDATE` / `DELETE`, Morph `Travel`/`Target` timing). |
 | `note_repeat.lua` | Note Repeat & Arpeggiator overlay (`NOTE_REPEAT` hold/tap/lock, `SHIFT + NOTE_REPEAT` Arp latch, parameter browsing, encoder editing, Gate Reset / Hold shortcuts, 4-zone Touch Strip Rate Presets). |
 | `notes_strip.lua` | Smart Strip `NOTES` strumming (`AUTO` pad/keyboard/chord-strings, `CHORD STRINGS`, `SCALE`), speed-sensitive velocity (with Fixed Velocity override), 25-segment zone LEDs, and `SHIFT + NOTES` setup overlay. |
 | `overlays.lua` | Named overlay sub-states: `scene`, `pattern`, `events`, `grid`, `variation`, `navigate`, `plugin`, `macro`, `duplicate`, `perform`. Each overlay registers its own button, pad, encoder, and LED handlers that override `main.lua`'s while active. |
-| `screen.lua` | 128 × 32 OLED renderer. `S.draw()` dispatches to per-mode drawing routines: `draw_mode`, `draw_note_repeat`, `draw_notes`, `draw_browse`, `draw_quick_param`, `draw_perform`, `draw_step`, `draw_events`, `draw_plugin`, `draw_navigate`, `draw_duplicate`, plus the idle/status bar. |
+| `screen.lua` | 128 × 32 OLED renderer. `S.draw()` dispatches to per-mode drawing routines: `draw_mode`, `draw_note_repeat`, `draw_notes`, `draw_lock`, `draw_browse`, `draw_quick_param`, `draw_perform`, `draw_step`, `draw_events`, `draw_plugin`, `draw_navigate`, `draw_duplicate`, plus the idle/status bar. |
 | `browse.lua` | Library browser overlay: encoder to scroll, encoder press to load/prehear, STAR to toggle favourites filter, pads inactive while browsing. |
 | `plugin.lua` | Plug-in / Macro overlay: eight knobs via encoder + LEFT / RIGHT, SHIFT + MACRO sets macro targets, unlatches `quick_param`. |
 | `device.lua` | Manifest: device name, VID/PID, udev rule path. |
@@ -94,8 +95,9 @@ The module-local `st` table persists across callbacks:
 st.mode          -- "pad" | "keyboard" | "chords" | "step"
 st.overlay       -- nil | "scene" | "pattern" | "events" | "grid" | "variation"
                  --      | "navigate" | "plugin" | "macro" | "duplicate" | "perform"
-                 --      | "note_repeat" | "notes"
+                 --      | "note_repeat" | "notes" | "lock"
 st.nr_param      -- focused Note Repeat / Arp parameter index (1..5 or 1..15)
+st.lock_param    -- focused Extended Lock parameter index (`BANK`, `MORPH`, `MODE`, `TIME`, `UPDATE`)
 st.notes_strum   -- { mode = "auto"|"chord"|"scale", spread = 1|2, sounding, zone }
 st.octave        -- integer –3..3  (keyboard / chords live octave offset)
 st.kbd_param     -- 1 (SCALE: Bank+Scale) | 2 (ROOT: Root+Octave)
@@ -301,6 +303,20 @@ new zone, switching strip/pad modes, or shutting down.
   string spread.
 - **Strip LEDs:** Highlights the touched string/pad zone bright (`on`), dims available zone
   centers (`<= 8` zones) or low/mid/high anchors while idle.
+
+### Extended Lock (`LOCK` / `SHIFT + LOCK`) & `AUTO`
+
+- **`AUTO`:** Tap to toggle modulation Auto-Write (`LED_AUTO` `on` while armed); hold `AUTO`
+  while turning the Encoder or dragging the Touch Strip (`MOD`/`PERFORM`/`PITCH`) to write
+  temporary automation that disarms automatically on release.
+- **`LOCK`:** Tap to take/update the focused Lock Snapshot (`deckard.lock("button")`); tap
+  again to recall (or morph) it.
+- **`SHIFT + LOCK` (Extended Lock overlay):** Silences pad audio and maps Pads 1–16 to Lock
+  Snapshot slots across 4 Banks (64 slots total). Occupied pads glow white (`on` = focused,
+  `dim` = saved, `off` = empty). Press an empty pad to save or a saved pad to recall; hold
+  `ERASE + Pad` to delete a slot; `LEFT`/`RIGHT` + Encoder configures `BANK`, `MORPH`
+  (`On`/`Off`), `MODE` (`Travel`/`Target`), `TIME`/`GRID`, and `UPDATE`; `SHIFT + Encoder Press`
+  updates the focused snapshot (`ERASE + Encoder Press` deletes it). Press `LOCK` to close.
 
 ---
 
@@ -510,14 +526,16 @@ off or BROWSE is closed.
 
 | Test file | Suite | Count (2026-11-28) |
 |---|---|---|
-| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 518 passed, 0 failed (9 ignored) |
-| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 30 passed, 0 failed |
+| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 519 passed, 0 failed (9 ignored) |
+| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 31 passed, 0 failed |
 | `crates/mikro/src/lib.rs`, `leds.rs`, `screen.rs` | `deckard-mikro` | 19 passed, 0 failed |
 | `crates/library/tests/user.rs` | `deckard-library` | 31 passed, 0 failed |
 
 Selected integration tests:
 
 - `mikro_stop_led_lit_while_playing_and_solo_sound_dispatches_action` — STOP LED and SOLO routing
+- `mikro_auto_hold_strip_and_extended_lock` — hold-`AUTO` + Touch Strip unlatch and `SHIFT + LOCK` 64-slot / Morph / Erase workflow
+- `mikro_auto_hold_strip_and_extended_lock_end_to_end` — viewer hold-`AUTO` + Extended Lock round-trip
 - `mikro_notes_strip_strums_pads_keyboard_and_chord_strings` — Smart Strip NOTES strumming across Pad, Keyboard, Chord Strings, 2-octave spread, and mode-switch note release
 - `mikro_notes_strip_end_to_end` — viewer Smart Strip strumming + `SHIFT + NOTES` spread round-trip
 - `mikro_note_repeat_hold_tap_settings_and_strip_presets` — Note Repeat hold/tap, parameters, Gate Reset, Lock/Hold shortcuts, Touch Strip Rate Presets
