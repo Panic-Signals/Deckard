@@ -937,3 +937,32 @@ fn mikro_pad_pressure_velocity_respects_fixed_and_per_pad_overrides() {
     assert_eq!(crate::mikro_io::repeat_pressure_velocity(Some(&map), 1, 0.5, 0), None);
     assert!(crate::mikro_io::repeat_pressure_velocity(Some(&map), 2, 0.5, 0).is_some());
 }
+
+#[test]
+fn mikro_notes_strip_end_to_end() {
+    let mut app = app();
+    let doc = app.doc.clone().unwrap();
+    doc.borrow_mut().add_slot(0, 0, 0, &deckard_doc::NewModule::Sampler).unwrap();
+
+    // Enter CHORDS + NOTES strip mode; light LED_NOTES, hold Pad 1 (C Major), and strum across the strip.
+    press(&mut app, "BUTTON_CHORDS");
+    press(&mut app, "BUTTON_NOTES");
+    let (leds, _screen, _route) = run(&mut app, vec![Event::PadOn(1, 0.8), Event::Strip(0, 0.1)]);
+    assert_eq!(leds.get("LED_NOTES"), Some(deckard_mikro::leds::ON));
+    assert!(app.output.as_ref().is_some_and(|o| o.as_ref().is_ok_and(|s| s.has_engine())), "strumming must start/drive audio engine");
+
+    // Swipe through strings and toggle 2-octave spread via SHIFT + NOTES + ENCODER_PRESS cleanly.
+    run(&mut app, vec![
+        Event::Strip(1, 0.5),
+        Event::Strip(1, 0.9),
+        Event::Strip(2, 0.9),
+        Event::Button("BUTTON_SHIFT", true),
+        Event::Button("BUTTON_NOTES", true),
+        Event::Button("BUTTON_NOTES", false),
+        Event::Button("BUTTON_SHIFT", false),
+    ]);
+    let (_leds, screen, _route) = run(&mut app, vec![Event::Button("BUTTON_ENCODER_PRESS", true), Event::Button("BUTTON_ENCODER_PRESS", false)]);
+    assert!(screen.buf.iter().any(|&b| b != 0xff));
+    assert_eq!(app.mikro_error, None);
+    run(&mut app, vec![Event::PadOff(1)]);
+}

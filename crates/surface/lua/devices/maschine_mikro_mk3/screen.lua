@@ -3,6 +3,7 @@
 
 local browse = require("browse")
 local note_repeat = require("note_repeat")
+local notes_strip = require("notes_strip")
 local overlays = require("overlays")
 local plugin = require("plugin")
 
@@ -365,6 +366,27 @@ local function draw_note_repeat(st, s)
   deckard.screen.text_right(23, 124, play_state, true)
 end
 
+local function draw_notes(st, s)
+  local ns = st.notes_strum or {}
+  local mode_label = notes_strip.MODE_LABELS[ns.mode or "auto"] or "AUTO"
+  local spread_label = (ns.spread or 1) >= 2 and "2 OCT" or "1 OCT"
+  local targets = notes_strip.targets(st, s)
+  deckard.screen.status("NOTES STRIP", spread_label)
+  if draw_popup(st) then return end
+
+  local p = ns.param or 1
+  local line1 = p == 1
+    and (">MODE: " .. mode_label)
+    or string.format(">SPREAD: %s (%s)", spread_label, mode_label)
+  marquee_text("notes_strum", 13, 2, 125, line1)
+  local bottom = ns.sounding
+    and ("HIT: " .. (ns.sounding.label or "--"))
+    or string.format("%d ZONES  ENC:SPRD", #targets)
+  local play_state = s.recording and "REC" or (s.playing and "PLAY" or "STOP")
+  deckard.screen.text(23, 2, trunc(bottom, 16), true)
+  deckard.screen.text_right(23, 124, play_state, true)
+end
+
 local function draw_quick_param(st, s)
   local info = st.quick_info(s)
   if not info then return end
@@ -417,6 +439,9 @@ function S.draw(st, s)
     return
   elseif st.overlay == "note_repeat" then
     draw_note_repeat(st, s)
+    return
+  elseif st.overlay == "notes" then
+    draw_notes(st, s)
     return
   elseif st.dup_active then
     draw_duplicate(st)

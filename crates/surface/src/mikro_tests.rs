@@ -1783,3 +1783,71 @@ fn mikro_arpeggiator_shift_latch_and_parameters() {
     d.button("BUTTON_NOTE_REPEAT", false, &v, now);
     d.button("BUTTON_SHIFT", false, &v, now);
 }
+
+#[test]
+fn mikro_notes_strip_strums_pads_keyboard_and_chord_strings() {
+    let mut d = mikro();
+    let mut v = mikro_view();
+    let now = Instant::now();
+
+    let note = |sound: usize, pitch: i64, velocity: i64, on: bool| Action::StripNote { sound, pitch, velocity, on };
+
+    // Pressing NOTES selects Smart Strip Notes mode and lights LED_NOTES.
+    d.button("BUTTON_NOTES", true, &v, now);
+    d.button("BUTTON_NOTES", false, &v, now);
+    let leds = d.mikro_leds(&v, now);
+    assert_eq!(leds.get("LED_NOTES"), Some(deckard_mikro::leds::ON));
+    assert_eq!(leds.get("LED_PITCH"), Some(deckard_mikro::leds::DIM));
+
+    // Pad mode (no pads held): strums across all 16 sounds; skips same-zone moves; releases on up.
+    assert_eq!(actions(d.strip(0, 0, "down", 0.0, &v, now)), vec![note(0, 60, 100, true)]);
+    assert!(actions(d.strip(0, 0, "move", 0.03, &v, now)).is_empty(), "same pad zone does not retrigger");
+    assert_eq!(actions(d.strip(0, 0, "move", 0.2, &v, now)), vec![note(0, 60, 100, false), note(3, 60, 100, true)]);
+    assert_eq!(actions(d.strip(0, 0, "up", 0.2, &v, now)), vec![note(3, 60, 100, false)]);
+
+    // Pad mode (Pads 2 and 5 held): strums only those held sounds and lights strip zones.
+    let (c2, r2) = pad_rc(2);
+    let (c5, r5) = pad_rc(5);
+    d.pad(c2, r2, true, &v, now);
+    d.pad(c5, r5, true, &v, now);
+    assert_eq!(actions(d.strip(0, 0, "down", 0.9, &v, now)), vec![note(4, 60, 100, true)]);
+    let leds = d.mikro_leds(&v, now);
+    assert_eq!(leds.get("LED_TS_25"), Some(deckard_mikro::leds::ON));
+    assert_eq!(actions(d.strip(0, 0, "move", 0.1, &v, now)), vec![note(4, 60, 100, false), note(1, 60, 100, true)]);
+    assert_eq!(actions(d.strip(0, 0, "up", 0.1, &v, now)), vec![note(1, 60, 100, false)]);
+    d.pad(c2, r2, false, &v, now);
+    d.pad(c5, r5, false, &v, now);
+
+    // Fixed Velocity + Keyboard mode: strums mapped keys across the strip.
+    (v.fixed_velocity, v.velocity) = (true, 90);
+    d.button("BUTTON_KEYBOARD", true, &v, now);
+    d.button("BUTTON_KEYBOARD", false, &v, now);
+    assert_eq!(actions(d.strip(0, 0, "down", 1.0, &v, now)), vec![note(0, 75, 90, true)]);
+    assert_eq!(actions(d.strip(0, 0, "up", 1.0, &v, now)), vec![note(0, 75, 90, false)]);
+
+    // Chords mode + single held chord pad (Pad 1 -> C Maj [60, 64, 67]): strums individual strings!
+    d.button("BUTTON_CHORDS", true, &v, now);
+    d.button("BUTTON_CHORDS", false, &v, now);
+    let (c1, r1) = pad_rc(1);
+    d.pad(c1, r1, true, &v, now);
+    assert_eq!(actions(d.strip(0, 0, "down", 0.05, &v, now)), vec![note(0, 60, 90, true)]);
+    assert_eq!(actions(d.strip(0, 0, "move", 0.45, &v, now)), vec![note(0, 60, 90, false), note(0, 64, 90, true)]);
+    assert_eq!(actions(d.strip(0, 0, "move", 0.85, &v, now)), vec![note(0, 64, 90, false), note(0, 67, 90, true)]);
+    assert_eq!(actions(d.strip(0, 0, "up", 0.85, &v, now)), vec![note(0, 67, 90, false)]);
+
+    // SHIFT + NOTES opens Strum Setup overlay; Encoder Press toggles 2-Octave spread ([60,64,67,72,76,79]).
+    d.button("BUTTON_SHIFT", true, &v, now);
+    d.button("BUTTON_NOTES", true, &v, now);
+    d.button("BUTTON_NOTES", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    let scr = d.mikro_screen(&v, now);
+    assert!(scr.buf.iter().any(|&b| b != 0xff));
+    d.button("BUTTON_ENCODER_PRESS", true, &v, now);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    assert_eq!(actions(d.strip(0, 0, "down", 0.55, &v, now)), vec![note(0, 72, 90, true)]);
+
+    // Switching strip mode to PITCH while holding strip cleanly releases the sounding note.
+    assert_eq!(actions(d.button("BUTTON_PITCH", true, &v, now)), vec![note(0, 72, 90, false)]);
+    d.button("BUTTON_PITCH", false, &v, now);
+    d.pad(c1, r1, false, &v, now);
+}

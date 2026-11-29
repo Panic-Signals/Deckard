@@ -79,8 +79,9 @@ Each packet covers one half of the display (top/bottom 128 × 16 rows). The scre
 |---|---|
 | `main.lua` | Top-level device definition, `M.open` / `M.button` / `M.pad` / `M.strip` / `M.encoder` / `M.pads` / `M.leds`. All mode transitions, transport controls, Group operations, quick-param (VOLUME / SWING / TEMPO), Mute, Solo, Erase, Select, keyboard/chords pad output, step sequencer paging. |
 | `note_repeat.lua` | Note Repeat & Arpeggiator overlay (`NOTE_REPEAT` hold/tap/lock, `SHIFT + NOTE_REPEAT` Arp latch, parameter browsing, encoder editing, Gate Reset / Hold shortcuts, 4-zone Touch Strip Rate Presets). |
+| `notes_strip.lua` | Smart Strip `NOTES` strumming (`AUTO` pad/keyboard/chord-strings, `CHORD STRINGS`, `SCALE`), speed-sensitive velocity (with Fixed Velocity override), 25-segment zone LEDs, and `SHIFT + NOTES` setup overlay. |
 | `overlays.lua` | Named overlay sub-states: `scene`, `pattern`, `events`, `grid`, `variation`, `navigate`, `plugin`, `macro`, `duplicate`, `perform`. Each overlay registers its own button, pad, encoder, and LED handlers that override `main.lua`'s while active. |
-| `screen.lua` | 128 × 32 OLED renderer. `S.draw()` dispatches to per-mode drawing routines: `draw_mode`, `draw_note_repeat`, `draw_browse`, `draw_quick_param`, `draw_perform`, `draw_step`, `draw_events`, `draw_plugin`, `draw_navigate`, `draw_duplicate`, plus the idle/status bar. |
+| `screen.lua` | 128 × 32 OLED renderer. `S.draw()` dispatches to per-mode drawing routines: `draw_mode`, `draw_note_repeat`, `draw_notes`, `draw_browse`, `draw_quick_param`, `draw_perform`, `draw_step`, `draw_events`, `draw_plugin`, `draw_navigate`, `draw_duplicate`, plus the idle/status bar. |
 | `browse.lua` | Library browser overlay: encoder to scroll, encoder press to load/prehear, STAR to toggle favourites filter, pads inactive while browsing. |
 | `plugin.lua` | Plug-in / Macro overlay: eight knobs via encoder + LEFT / RIGHT, SHIFT + MACRO sets macro targets, unlatches `quick_param`. |
 | `device.lua` | Manifest: device name, VID/PID, udev rule path. |
@@ -93,8 +94,9 @@ The module-local `st` table persists across callbacks:
 st.mode          -- "pad" | "keyboard" | "chords" | "step"
 st.overlay       -- nil | "scene" | "pattern" | "events" | "grid" | "variation"
                  --      | "navigate" | "plugin" | "macro" | "duplicate" | "perform"
-                 --      | "note_repeat"
+                 --      | "note_repeat" | "notes"
 st.nr_param      -- focused Note Repeat / Arp parameter index (1..5 or 1..15)
+st.notes_strum   -- { mode = "auto"|"chord"|"scale", spread = 1|2, sounding, zone }
 st.octave        -- integer –3..3  (keyboard / chords live octave offset)
 st.kbd_param     -- 1 (SCALE: Bank+Scale) | 2 (ROOT: Root+Octave)
 st.chord_mode    -- 1 (Harmonizer) | 2 (Chord Set) | 3 (User Chord)
@@ -279,6 +281,26 @@ Stutter, Tremolo, Scratcher). Encoder adjusts the focused FX parameter. Touch st
 the ENGAGE position for the active FX. LEFT / RIGHT scroll the parameter pages.
 
 Strip LEDs show a 25-segment live position indicator while PERFORM is active.
+
+### NOTES (Smart Strip Strumming)
+
+`NOTES` switches the Smart Strip into polyphonic strumming mode (`deckard.strip_note()`).
+Any active strummed note is cleanly released when lifting off the strip, sliding into a
+new zone, switching strip/pad modes, or shutting down.
+
+- **Pad / Step mode (`AUTO`):** Strums held pads in ascending order, or all 16 Sounds when
+  no pads are held.
+- **Keyboard mode (`AUTO`):** Strums held mapped keys, or all 16 scale degrees left-to-right.
+- **Chords mode (`AUTO`):** Hold **1 pad** to split its chord into individual low-to-high
+  guitar/harp strings across the strip; hold **0 or 2+ pads** to strum between full chords.
+- **Dynamic vs. Fixed velocity:** Uses `s.velocity` when Fixed Velocity is enabled, and maps
+  live strip swipe speed (`|Δpos| / Δt`) to velocity (`64..127`) during motion.
+- **`SHIFT + NOTES` (Strum Setup overlay):** Opens the `NOTES STRIP` OLED setup (pads stay
+  playable). Encoder switches strum mode (`AUTO` / `CHORD STRINGS` / `SCALE`), `LEFT` /
+  `RIGHT` selects `MODE` or `SPREAD`, and Encoder press toggles `1 OCT` ↔ `2 OCT` chord
+  string spread.
+- **Strip LEDs:** Highlights the touched string/pad zone bright (`on`), dims available zone
+  centers (`<= 8` zones) or low/mid/high anchors while idle.
 
 ---
 
@@ -475,14 +497,6 @@ off or BROWSE is closed.
 
 ## Known Limitations & Follow-up Items
 
-### NOTES (Strum / Smart Strip)
-
-The NOTES button activates Smart Strip strum mode. The basic strumming dispatch (`Host::strum`,
-`ControlRequest::StripNote`) is working. The strumming velocity *curve* (the nonlinear
-pressure-to-velocity mapping over the strip length that the hardware applies) is not yet
-fully parity-aligned with the reference hardware output. Tracked as a follow-up in
-`docs/CONTROLLER-BUGS.md`.
-
 ### Open Controller Bug Tracker Items
 
 | # | Area | Description | Status for Mikro MK3 |
@@ -496,14 +510,16 @@ fully parity-aligned with the reference hardware output. Tracked as a follow-up 
 
 | Test file | Suite | Count (2026-11-28) |
 |---|---|---|
-| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 517 passed, 0 failed (9 ignored) |
-| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 29 passed, 0 failed |
+| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 518 passed, 0 failed (9 ignored) |
+| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 30 passed, 0 failed |
 | `crates/mikro/src/lib.rs`, `leds.rs`, `screen.rs` | `deckard-mikro` | 19 passed, 0 failed |
 | `crates/library/tests/user.rs` | `deckard-library` | 31 passed, 0 failed |
 
 Selected integration tests:
 
 - `mikro_stop_led_lit_while_playing_and_solo_sound_dispatches_action` — STOP LED and SOLO routing
+- `mikro_notes_strip_strums_pads_keyboard_and_chord_strings` — Smart Strip NOTES strumming across Pad, Keyboard, Chord Strings, 2-octave spread, and mode-switch note release
+- `mikro_notes_strip_end_to_end` — viewer Smart Strip strumming + `SHIFT + NOTES` spread round-trip
 - `mikro_note_repeat_hold_tap_settings_and_strip_presets` — Note Repeat hold/tap, parameters, Gate Reset, Lock/Hold shortcuts, Touch Strip Rate Presets
 - `mikro_arpeggiator_shift_latch_and_parameters` — `SHIFT + NOTE_REPEAT` Arp latch, Keyboard/Chords preservation, Advanced parameter jump
 - `mikro_note_repeat_and_arpeggiator_end_to_end` — viewer Note Repeat & Arp (`RepeatMode::NoteRepeat` / `RepeatMode::Arp`) round-trip

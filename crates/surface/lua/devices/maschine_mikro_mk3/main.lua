@@ -9,6 +9,7 @@
 
 local browse = require("browse")
 local note_repeat = require("note_repeat")
+local notes_strip = require("notes_strip")
 local overlays = require("overlays")
 local plugin = require("plugin")
 local screen = require("screen")
@@ -603,6 +604,7 @@ function M.open()
   st.browse_prehear = true
   st.clear_overlays()
   st.nr_param = 1
+  notes_strip.reset(st)
   st.last_held_pad = nil
   st.scene_bank = 1
   st.pattern_bank = 1
@@ -636,6 +638,7 @@ function M.open()
 end
 
 function M.close()
+  notes_strip.stop(st)
   st.strip_active = false
   if st.browse then
     st.browse = false
@@ -647,10 +650,11 @@ function M.button(name, down)
   local s = deckard.state()
   local canon = st.normalize(name)
 
-  -- Encoder push routed by priority: note_repeat -> overlay -> plugin -> browse -> quick_param unlatch
+  -- Encoder push routed by priority: note_repeat -> notes_strip -> overlay -> plugin -> browse -> quick_param unlatch
   if canon == "ENCODER_PRESS" then
     if not down then return end
     if note_repeat.encoder_press(st) then return end
+    if notes_strip.encoder_press(st) then return end
     if overlays.encoder_press(st) then return end
     if plugin.encoder_press(st) then return end
     if browse.encoder_press(st) then return end
@@ -772,8 +776,9 @@ function M.button(name, down)
     return
   end
 
-  -- Delegate to note_repeat, overlays, then browse
+  -- Delegate to note_repeat, notes_strip, overlays, then browse
   if note_repeat.button(st, canon, down) then return end
+  if notes_strip.button(st, canon, down) then return end
   if overlays.button(st, canon, down) then return end
   if browse.button(st, canon, down) then return end
 
@@ -781,21 +786,25 @@ function M.button(name, down)
 
   -- Mode switching (exits pinned overlays and 16 Velocities)
   if canon == "PAD_MODE" then
+    notes_strip.stop(st)
     if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
     st.mode = "pad"
     st.sixteen_vel = false
     st.clear_overlays()
   elseif canon == "KEYBOARD" then
+    notes_strip.stop(st)
     if st.mode ~= "keyboard" and st.mode ~= "chords" then deckard.keyboard_mode(true) end
     st.mode = "keyboard"
     st.sixteen_vel = false
     st.clear_overlays()
   elseif canon == "CHORDS" then
+    notes_strip.stop(st)
     if st.mode ~= "keyboard" and st.mode ~= "chords" then deckard.keyboard_mode(true) end
     st.mode = "chords"
     st.sixteen_vel = false
     st.clear_overlays()
   elseif canon == "STEP" then
+    notes_strip.stop(st)
     if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
     st.mode = "step"
     st.sixteen_vel = false
@@ -819,12 +828,15 @@ function M.button(name, down)
 
   -- Strip mode selection & SHIFT + PERFORM (Perform FX add / select)
   elseif canon == "PITCH" then
+    notes_strip.stop(st)
     st.strip_mode = "pitch"
-    if st.overlay == "perform" then st.overlay = nil; st.overlay_pinned = false end
+    if st.overlay == "perform" or st.overlay == "notes" then st.overlay = nil; st.overlay_pinned = false end
   elseif canon == "MOD" then
+    notes_strip.stop(st)
     st.strip_mode = "mod"
-    if st.overlay == "perform" then st.overlay = nil; st.overlay_pinned = false end
+    if st.overlay == "perform" or st.overlay == "notes" then st.overlay = nil; st.overlay_pinned = false end
   elseif canon == "PERFORM" then
+    notes_strip.stop(st)
     st.strip_mode = "perform"
     local grp = s.groups and s.groups[s.group]
     if st.shift() then
@@ -841,15 +853,12 @@ function M.button(name, down)
         st.popup("PERFORM FX", (grp and grp.perform and grp.perform.name) or "Filter")
       end
     else
-      if st.overlay == "perform" then
+      if st.overlay == "perform" or st.overlay == "notes" then
         st.overlay = nil
         st.overlay_pinned = false
       end
       st.popup("PERFORM", (grp and grp.perform and grp.perform.name) or "SHIFT+PERF: FX")
     end
-  elseif canon == "NOTES" then
-    st.strip_mode = "notes"
-    if st.overlay == "perform" then st.overlay = nil; st.overlay_pinned = false end
 
   -- Transport controls
   elseif canon == "PLAY" then
@@ -1069,6 +1078,9 @@ function M.strip(_strip_idx, _finger, kind, pos)
   st.strip_active = (kind ~= "up")
   if note_repeat.strip(st, kind, pos) then return end
 
+  local s = deckard.state()
+  if notes_strip.strip(st, s, kind, pos) then return end
+
   if st.strip_mode == "pitch" then
     local bend = (pos - 0.5) * 2.0
     if kind == "up" then bend = 0.0 end
@@ -1178,8 +1190,9 @@ function M.encoder(steps)
     return
   end
 
-  -- 2. Active overlays (including Note Repeat/Arp, held FIXED VEL, and PLUG-IN)
+  -- 2. Active overlays (including Note Repeat/Arp, Notes Strum, held FIXED VEL, and PLUG-IN)
   if note_repeat.encoder(st, steps) then return end
+  if notes_strip.encoder(st, steps) then return end
   if overlays.encoder(st, steps) then return end
   if plugin.encoder(st, steps) then return end
 
@@ -1292,7 +1305,9 @@ function M.leds()
   deckard.led("NOTES", st.strip_mode == "notes" and "on" or "dim")
 
   -- Touch strip 25 LEDs
-  if st.strip_active then
+  if notes_strip.strip_leds(st, s) then
+    -- handled by notes_strip
+  elseif st.strip_active then
     local seg = math.floor(st.strip_pos * 24 + 0.5) + 1
     for i = 1, 25 do
       if st.strip_mode == "pitch" then
@@ -1354,6 +1369,7 @@ function M.leds()
 
   -- Browse & Overlay button LEDs
   note_repeat.leds(st, s)
+  notes_strip.leds(st)
   browse.leds(st, s)
   plugin.leds(st, s)
 
