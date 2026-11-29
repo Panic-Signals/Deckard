@@ -301,6 +301,22 @@ impl Leds {
         self.pad(n, 0);
     }
 
+    /// Read pad `n` (1-based, 1–16, bottom-left first)'s current colour byte.
+    pub fn get_pad(&self, n: usize) -> Option<u8> {
+        pad_number_to_index(n).map(|idx| self.buf[40 + idx])
+    }
+
+    /// Promote pad `n` (1-based, 1–16) to [`SHADE_FLASH`] while keeping its palette colour.
+    /// Leaves off (`0x00`) pads dark.
+    pub fn flash_pad(&mut self, n: usize) {
+        if let Some(idx) = pad_number_to_index(n) {
+            let b = self.buf[40 + idx];
+            if b != 0 {
+                self.buf[40 + idx] = (b & !0x03) | SHADE_FLASH;
+            }
+        }
+    }
+
     // ---- Touch-strip segment LEDs (bytes 56–80) --------------------------
 
     /// Set strip segment `seg` (0-based, 0–24, left to right) to `brightness`.
@@ -501,5 +517,18 @@ mod tests {
         assert_eq!(scaled.buf[1 + 22], 50, "play button dimmed to 50%");
         assert_eq!(scaled.buf[56], 50, "strip segment dimmed to 50%");
         assert_eq!(scaled.buf[52], 0x46, "pad colour unaffected by brightness scaling");
+    }
+
+    #[test]
+    fn flash_pad_preserves_palette_and_keeps_off_pads_dark() {
+        let mut l = Leds::default();
+        l.pad(1, colour(2, SHADE_DIM));
+        l.pad_off(2);
+
+        l.flash_pad(1);
+        l.flash_pad(2);
+
+        assert_eq!(l.get_pad(1), Some(colour(2, SHADE_FLASH)));
+        assert_eq!(l.get_pad(2), Some(0), "off pad stays off when flashed");
     }
 }

@@ -826,3 +826,36 @@ fn mikro_chords_mode_plays_polyphonic_chords_and_edits_scale_end_to_end() {
     let (_leds, _screen, route) = run(&mut app, vec![]);
     assert_eq!(route.pads[25].as_slice(), &[(0, 0, 62)]);
 }
+
+#[test]
+fn mikro_pad_flash_updates_immediately_on_press_and_restores_on_release() {
+    use deckard_mikro::leds::{Leds, SHADE_BRIGHT, SHADE_DIM, SHADE_FLASH, colour};
+
+    let mut tracker = crate::mikro_io::PadFlash::default();
+    let mut base = Leds::default();
+    base.pad(1, colour(3, SHADE_DIM));
+    base.pad_off(4); // empty pad stays off
+    tracker.on_script_leds(base);
+
+    // Sub-frame PadOn immediately flashes pad 1 without waiting for Lua, leaves pad 4 dark.
+    tracker.on_pad(1, true);
+    tracker.on_pad(4, true);
+    assert_eq!(tracker.leds().get_pad(1), Some(colour(3, SHADE_FLASH)));
+    assert_eq!(tracker.leds().get_pad(4), Some(0));
+
+    // Lua frame arrives while pad 1 is held and echoes SHADE_FLASH; pre-flash DIM byte is still remembered.
+    let mut while_held = Leds::default();
+    while_held.pad(1, colour(3, SHADE_FLASH));
+    tracker.on_script_leds(while_held);
+    assert_eq!(tracker.leds().get_pad(1), Some(colour(3, SHADE_FLASH)));
+
+    // Immediate PadOff snaps back to pre-flash shade before Lua sees the release.
+    tracker.on_pad(1, false);
+    assert_eq!(tracker.leds().get_pad(1), Some(colour(3, SHADE_DIM)));
+
+    // Post-release Lua frame sets SHADE_BRIGHT (focused sound): clears temporary restore cleanly.
+    let mut after_release = Leds::default();
+    after_release.pad(1, colour(3, SHADE_BRIGHT));
+    tracker.on_script_leds(after_release);
+    assert_eq!(tracker.leds().get_pad(1), Some(colour(3, SHADE_BRIGHT)));
+}

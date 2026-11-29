@@ -32,7 +32,9 @@ struct Shared {
     route: Option<PadMap>,
     velocity_scaling: i8,
     leds: Option<Leds>,
+    leds_seq: u64,
     screen: Option<Screen>,
+    screen_seq: u64,
     goodbye: Option<Screen>,
     repaint: Option<eframe::egui::Context>,
     /// DECKARD is closing: lights and screen off, then stop.
@@ -93,12 +95,16 @@ impl MikroIo {
 
     /// Light the LEDs so (only what changed is sent).
     pub fn set_leds(&self, leds: Leds) {
-        self.shared.lock().unwrap().leds = Some(leds);
+        let mut s = self.shared.lock().unwrap();
+        s.leds = Some(leds);
+        s.leds_seq = s.leds_seq.wrapping_add(1);
     }
 
-    /// Update the 128×32 monochrome OLED screen.
+    /// Update the 128×32 monochrome OLED screen (only sent when pixels change).
     pub fn set_screen(&self, screen: Screen) {
-        self.shared.lock().unwrap().screen = Some(screen);
+        let mut s = self.shared.lock().unwrap();
+        s.screen = Some(screen);
+        s.screen_seq = s.screen_seq.wrapping_add(1);
     }
 
     /// Leave the lights and screen dark. Waits (up to a second) for the thread to do it.
@@ -169,6 +175,57 @@ pub(crate) fn hit(route: Option<&PadMap>, pad: usize, pressure: f64, scaling: i8
     }
 }
 
+/// Immediate sub-frame pad LED flash tracker for the HID poll thread.
+/// Eliminates the GUI VSync wait between a pad strike and its visual flash,
+/// while preserving dark (`0x00`) off-pads and restoring the pre-flash shade on release.
+#[derive(Default)]
+pub(crate) struct PadFlash {
+    base: Leds,
+    rest: [u8; 16],
+    held: [bool; 16],
+    released: [bool; 16],
+}
+
+impl PadFlash {
+    pub(crate) fn on_script_leds(&mut self, next: Leds) {
+        self.base = next;
+        for pad in 1..=16 {
+            let i = pad - 1;
+            if !self.held[i] {
+                self.rest[i] = self.base.get_pad(pad).unwrap_or(0);
+                self.released[i] = false;
+            }
+        }
+    }
+
+    pub(crate) fn on_pad(&mut self, pad: usize, down: bool) {
+        if !(1..=16).contains(&pad) {
+            return;
+        }
+        let i = pad - 1;
+        if down {
+            self.held[i] = true;
+            self.released[i] = false;
+        } else {
+            self.held[i] = false;
+            self.released[i] = true;
+        }
+    }
+
+    pub(crate) fn leds(&self) -> Leds {
+        let mut out = self.base.clone();
+        for pad in 1..=16 {
+            let i = pad - 1;
+            if self.held[i] {
+                out.flash_pad(pad);
+            } else if self.released[i] {
+                out.pad(pad, self.rest[i]);
+            }
+        }
+        out
+    }
+}
+
 fn run(shared: &Mutex<Shared>) {
     loop {
         {
@@ -199,10 +256,15 @@ fn run(shared: &Mutex<Shared>) {
         let mut events = Vec::new();
         // What each pad (1..16) started, so it stops the same notes however the route changed.
         let mut sounding: Vec<PadNotes> = vec![Vec::new(); 16];
+        let mut pad_flash = PadFlash::default();
+        let mut applied_leds_seq = 0u64;
+        let mut applied_screen_seq = 0u64;
+        let mut shown_screen: Option<[u8; deckard_mikro::screen::BUFFER_SIZE]> = None;
+
         loop {
-            let (closing, enabled, leds, screen, scaling) = {
+            let (closing, enabled) = {
                 let s = shared.lock().unwrap();
-                (s.closing, s.enabled, s.leds.clone(), s.screen.clone(), s.velocity_scaling)
+                (s.closing, s.enabled)
             };
             if closing || !enabled {
                 let _ = mikro.dark();
@@ -220,57 +282,103 @@ fn run(shared: &Mutex<Shared>) {
                 break;
             }
 
-            // Write LEDs (only changes sent over HID report 0x80)
-            let wrote_leds = leds.as_ref().map_or(Ok(()), |l| mikro.show(l));
-
-            // Write Screen (report 0xe0)
-            let wrote_screen = if let Some(scr) = screen.as_ref().filter(|s| s.is_dirty()) {
-                mikro.write_screen(scr)
-            } else {
-                Ok(())
-            };
-
-            let read = wrote_leds.and(wrote_screen).and_then(|()| mikro.poll(2, &mut events));
-            if let Err(e) = read {
+            // 1. Poll HID inputs first (1 ms timeout, wakes immediately on packets)
+            if let Err(e) = mikro.poll(1, &mut events) {
                 let mut s = shared.lock().unwrap();
                 s.status = format!("Maschine Mikro MK3: {e}");
                 s.connected = false;
                 release(&s, &mut sounding);
                 break;
             }
-            if events.is_empty() {
-                continue;
-            }
-            let mut s = shared.lock().unwrap();
-            let out = s.output.clone().filter(Sender::has_engine);
-            let route = s.route.clone();
-            for e in &events {
-                match *e {
-                    Event::PadOn(pad, pressure) if (1..=16).contains(&pad) => {
-                        let (notes, velocity) = hit(route.as_ref(), pad, pressure, scaling);
-                        match &out {
-                            Some(o) => {
-                                for &(group, sound, pitch) in &notes {
-                                    o.live(Live::NoteOn { group, sound, pitch, velocity, length: i64::MAX });
+
+            // 2. Dispatch audio NoteOn/Release and optimistic pad LED flash immediately
+            let mut flash_dirty = false;
+            if !events.is_empty() {
+                let mut s = shared.lock().unwrap();
+                let out = s.output.clone().filter(Sender::has_engine);
+                let route = s.route.clone();
+                let scaling = s.velocity_scaling;
+                for e in &events {
+                    match *e {
+                        Event::PadOn(pad, pressure) if (1..=16).contains(&pad) => {
+                            let (notes, velocity) = hit(route.as_ref(), pad, pressure, scaling);
+                            if !notes.is_empty() {
+                                pad_flash.on_pad(pad, true);
+                                flash_dirty = true;
+                            }
+                            match &out {
+                                Some(o) => {
+                                    for &(group, sound, pitch) in &notes {
+                                        o.live(Live::NoteOn { group, sound, pitch, velocity, length: i64::MAX });
+                                    }
+                                    sounding[pad - 1] = notes;
                                 }
-                                sounding[pad - 1] = notes;
-                            }
-                            None => s.pending.extend(notes.iter().map(|&(g, n, p)| (g, n, p, velocity))),
-                        }
-                    }
-                    Event::PadOff(pad) if (1..=16).contains(&pad) => {
-                        if let Some(o) = &out {
-                            for (group, sound, pitch) in std::mem::take(&mut sounding[pad - 1]) {
-                                o.live(Live::NoteRelease { group, sound, pitch });
+                                None => s.pending.extend(notes.iter().map(|&(g, n, p)| (g, n, p, velocity))),
                             }
                         }
+                        Event::PadOff(pad) if (1..=16).contains(&pad) => {
+                            pad_flash.on_pad(pad, false);
+                            flash_dirty = true;
+                            if let Some(o) = &out {
+                                for (group, sound, pitch) in std::mem::take(&mut sounding[pad - 1]) {
+                                    o.live(Live::NoteRelease { group, sound, pitch });
+                                }
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                }
+                s.events.append(&mut events);
+                if let Some(ctx) = &s.repaint {
+                    ctx.request_repaint();
                 }
             }
-            s.events.append(&mut events);
-            if let Some(ctx) = &s.repaint {
-                ctx.request_repaint();
+
+            // 3. Flush LEDs (0x80) when Lua pushed a new frame or an instant pad flash changed
+            let next_leds = {
+                let s = shared.lock().unwrap();
+                if s.leds_seq != applied_leds_seq {
+                    s.leds.clone().map(|l| (s.leds_seq, l))
+                } else {
+                    None
+                }
+            };
+            let has_leds = if let Some((seq, l)) = next_leds {
+                pad_flash.on_script_leds(l);
+                applied_leds_seq = seq;
+                true
+            } else {
+                flash_dirty && applied_leds_seq != 0
+            };
+            if has_leds && let Err(e) = mikro.show(&pad_flash.leds()) {
+                let mut s = shared.lock().unwrap();
+                s.status = format!("Maschine Mikro MK3: {e}");
+                s.connected = false;
+                release(&s, &mut sounding);
+                break;
+            }
+
+            // 4. Flush OLED screen (0xe0) ONLY when pixels actually changed
+            let next_screen = {
+                let s = shared.lock().unwrap();
+                if s.screen_seq != applied_screen_seq {
+                    s.screen.clone().map(|scr| (s.screen_seq, scr))
+                } else {
+                    None
+                }
+            };
+            if let Some((seq, scr)) = next_screen {
+                applied_screen_seq = seq;
+                if shown_screen.as_ref() != Some(&scr.buf) {
+                    if let Err(e) = mikro.write_screen(&scr) {
+                        let mut s = shared.lock().unwrap();
+                        s.status = format!("Maschine Mikro MK3: {e}");
+                        s.connected = false;
+                        release(&s, &mut sounding);
+                        break;
+                    }
+                    shown_screen = Some(scr.buf);
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(500));
