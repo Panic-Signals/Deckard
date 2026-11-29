@@ -875,3 +875,65 @@ fn mikro_pad_flash_updates_immediately_on_press_and_restores_on_release() {
     tracker.on_script_leds(after_release);
     assert_eq!(tracker.leds().get_pad(1), Some(colour(3, SHADE_BRIGHT)));
 }
+
+#[test]
+fn mikro_note_repeat_and_arpeggiator_end_to_end() {
+    use deckard_engine::repeat::RepeatMode;
+
+    let mut app = app();
+    let doc = app.doc.clone().unwrap();
+    doc.borrow_mut().add_slot(0, 0, 0, &deckard_doc::NewModule::Sampler).unwrap();
+    let _ = app.surface_view();
+
+    // Momentary NOTE_REPEAT hold + pad strike engages Repeat and turns it off on release.
+    run(&mut app, vec![Event::Button("BUTTON_NOTE_REPEAT", true), Event::PadOn(1, 0.8), Event::PadOff(1)]);
+    assert!(app.repeat_soft);
+    assert!(matches!(app.repeat_sent, Some((_, RepeatMode::NoteRepeat))));
+    run(&mut app, vec![Event::Button("BUTTON_NOTE_REPEAT", false)]);
+    assert!(!app.repeat_soft);
+    assert!(app.repeat_sent.is_none());
+
+    // SHIFT + NOTE_REPEAT activates latched Arpeggiator in Keyboard mode and forwards settings + presets.
+    run(&mut app, vec![
+        Event::Button("BUTTON_SHIFT", true),
+        Event::Button("BUTTON_NOTE_REPEAT", true),
+        Event::Button("BUTTON_NOTE_REPEAT", false),
+        Event::Button("BUTTON_SHIFT", false),
+    ]);
+    assert!(app.piano_roll, "SHIFT + NOTE_REPEAT switches App to keyboard/arp mode");
+    assert!(app.arp_locked);
+    assert!(matches!(app.repeat_sent, Some((_, RepeatMode::Arp))));
+
+    // Turn Encoder on param 1 (TYPE: Up -> Down) and touch Strip zone 4 (1/32 preset).
+    run(&mut app, vec![Event::EncoderTurn(1)]);
+    assert_eq!(app.surface_view().note_repeat.settings[0].text, "Down");
+    run(&mut app, vec![Event::Strip(0, 0.90), Event::Strip(2, 0.90)]);
+    assert_eq!(app.surface_view().note_repeat.preset, 3);
+
+    // Second SHIFT + NOTE_REPEAT toggles Arp off.
+    run(&mut app, vec![
+        Event::Button("BUTTON_SHIFT", true),
+        Event::Button("BUTTON_NOTE_REPEAT", true),
+        Event::Button("BUTTON_NOTE_REPEAT", false),
+        Event::Button("BUTTON_SHIFT", false),
+    ]);
+    assert!(!app.arp_locked);
+    assert!(app.repeat_sent.is_none());
+}
+
+#[test]
+fn mikro_pad_pressure_velocity_respects_fixed_and_per_pad_overrides() {
+    use deckard_surface::device::PadMap;
+
+    let mut map = PadMap::default();
+    assert!(crate::mikro_io::repeat_pressure_velocity(Some(&map), 1, 0.5, 0).is_some());
+
+    map.fixed_velocity = true;
+    assert_eq!(crate::mikro_io::repeat_pressure_velocity(Some(&map), 1, 0.5, 0), None);
+
+    map.fixed_velocity = false;
+    map.pad_velocities = vec![None; 64];
+    map.pad_velocities[24] = Some(100); // Pad 1 maps to col 0, row 3 => index 24
+    assert_eq!(crate::mikro_io::repeat_pressure_velocity(Some(&map), 1, 0.5, 0), None);
+    assert!(crate::mikro_io::repeat_pressure_velocity(Some(&map), 2, 0.5, 0).is_some());
+}

@@ -8,6 +8,7 @@
 -- - screen.lua   : 128x32 monochrome OLED renderer
 
 local browse = require("browse")
+local note_repeat = require("note_repeat")
 local overlays = require("overlays")
 local plugin = require("plugin")
 local screen = require("screen")
@@ -65,10 +66,14 @@ local st = {
   browse_field = 6,          -- 1=Kind, 2=Product, 3=Type, 4=SubType, 5=Char, 6=Results
   browse_prehear = true,
 
-  -- Active pad overlay: nil | "scene" | "pattern" | "events" | "variation" | "navigate" | "plugin"
+  -- Active pad overlay: nil | "scene" | "pattern" | "events" | "variation" | "navigate" | "plugin" | "note_repeat"
   overlay = nil,
   overlay_pinned = false,
   overlay_used = false,
+  nr_param = 1,
+  nr_used = false,
+  nr_shift_down = false,
+  nr_strip_preset = nil,
 
   -- Orthogonal DUPLICATE state
   dup_active = false,
@@ -467,6 +472,9 @@ function st.clear_overlays()
   st.overlay = nil
   st.overlay_pinned = false
   st.overlay_used = false
+  st.nr_used = false
+  st.nr_shift_down = false
+  st.nr_strip_preset = nil
   st.held_plugin = false
   st.plugin_used = false
   st.plugin_shift_down = false
@@ -594,6 +602,7 @@ function M.open()
   st.browse_field = 6
   st.browse_prehear = true
   st.clear_overlays()
+  st.nr_param = 1
   st.last_held_pad = nil
   st.scene_bank = 1
   st.pattern_bank = 1
@@ -638,9 +647,10 @@ function M.button(name, down)
   local s = deckard.state()
   local canon = st.normalize(name)
 
-  -- Encoder push routed by priority: overlay -> plugin -> browse -> quick_param unlatch
+  -- Encoder push routed by priority: note_repeat -> overlay -> plugin -> browse -> quick_param unlatch
   if canon == "ENCODER_PRESS" then
     if not down then return end
+    if note_repeat.encoder_press(st) then return end
     if overlays.encoder_press(st) then return end
     if plugin.encoder_press(st) then return end
     if browse.encoder_press(st) then return end
@@ -762,7 +772,8 @@ function M.button(name, down)
     return
   end
 
-  -- Delegate to overlays first, then browse
+  -- Delegate to note_repeat, overlays, then browse
+  if note_repeat.button(st, canon, down) then return end
   if overlays.button(st, canon, down) then return end
   if browse.button(st, canon, down) then return end
 
@@ -805,15 +816,6 @@ function M.button(name, down)
     deckard.lock("button")
     local active = s.lock and s.lock.active
     st.popup("LOCK", active and "OFF" or "ON")
-  elseif canon == "NOTE_REPEAT" then
-    local nr_on = (s.note_repeat and s.note_repeat.active) == true
-    if st.shift() then
-      st.mode = "keyboard"
-      st.sixteen_vel = false
-      st.clear_overlays()
-    end
-    deckard.note_repeat("on", not nr_on)
-    st.popup(st.shift() and "ARP" or "NOTE REPEAT", (not nr_on) and "ON" or "OFF")
 
   -- Strip mode selection & SHIFT + PERFORM (Perform FX add / select)
   elseif canon == "PITCH" then
@@ -928,6 +930,9 @@ function M.pad(col, row, down)
     st.last_held_pad = nil
   end
   if not down then return end
+  if st.overlay == "note_repeat" and not st.overlay_pinned then
+    st.nr_used = true
+  end
 
   local s = deckard.state()
   local qp = st.active_quick_param()
@@ -1062,6 +1067,7 @@ end
 function M.strip(_strip_idx, _finger, kind, pos)
   st.strip_pos = pos
   st.strip_active = (kind ~= "up")
+  if note_repeat.strip(st, kind, pos) then return end
 
   if st.strip_mode == "pitch" then
     local bend = (pos - 0.5) * 2.0
@@ -1172,7 +1178,8 @@ function M.encoder(steps)
     return
   end
 
-  -- 2. Active overlays (including held FIXED VEL and PLUG-IN)
+  -- 2. Active overlays (including Note Repeat/Arp, held FIXED VEL, and PLUG-IN)
+  if note_repeat.encoder(st, steps) then return end
   if overlays.encoder(st, steps) then return end
   if plugin.encoder(st, steps) then return end
 
@@ -1263,7 +1270,9 @@ function M.leds()
   deckard.led("SAMPLING", st.sampling_is_open(s) and "on" or "dim")
   deckard.led("AUTO", s.auto_write and "on" or "dim")
   deckard.led("LOCK", (s.lock and s.lock.active) and "on" or "dim")
-  deckard.led("NOTE_REPEAT", (s.note_repeat and s.note_repeat.active) and "on" or "dim")
+  local nr = s.note_repeat
+  local nr_lit = (nr and (nr.active or nr.locked)) or st.overlay == "note_repeat"
+  deckard.led("NOTE_REPEAT", nr_lit and "on" or "dim")
   deckard.led("GROUP", st.held_group and "on" or "dim")
   deckard.led("SELECT", st.held_select and "on" or "dim")
   deckard.led("SOLO", st.held_solo and "on" or "dim")
@@ -1344,6 +1353,7 @@ function M.leds()
   end
 
   -- Browse & Overlay button LEDs
+  note_repeat.leds(st, s)
   browse.leds(st, s)
   plugin.leds(st, s)
 

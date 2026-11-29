@@ -8,10 +8,11 @@ encoder turn, pad strike and touch-strip event is handled by its own clean-room 
 and independent USB capture analysis. No proprietary Native Instruments code or binaries are
 used at any point.
 
-**Status, 2026-11-28.** Full hardware parity for all pad modes, the step sequencer, the
-library browser, transport controls, parameter controls (VOLUME / SWING / TEMPO and their
-SHIFT secondaries), Perform FX, Mute, Solo, Group banking, keyboard and chords modes, and
-the OLED status screen. Known gaps are listed at the end of this file.
+**Status, 2026-11-28.** Full hardware parity for all pad modes, Note Repeat & Arpeggiator,
+the step sequencer, the library browser, transport controls, parameter controls
+(VOLUME / SWING / TEMPO and their SHIFT secondaries), Perform FX, Mute, Solo, Group
+banking, keyboard and chords modes, and the OLED status screen. Known gaps are listed at the
+end of this file.
 
 ---
 
@@ -77,8 +78,9 @@ Each packet covers one half of the display (top/bottom 128 × 16 rows). The scre
 | File | Responsibilities |
 |---|---|
 | `main.lua` | Top-level device definition, `M.open` / `M.button` / `M.pad` / `M.strip` / `M.encoder` / `M.pads` / `M.leds`. All mode transitions, transport controls, Group operations, quick-param (VOLUME / SWING / TEMPO), Mute, Solo, Erase, Select, keyboard/chords pad output, step sequencer paging. |
+| `note_repeat.lua` | Note Repeat & Arpeggiator overlay (`NOTE_REPEAT` hold/tap/lock, `SHIFT + NOTE_REPEAT` Arp latch, parameter browsing, encoder editing, Gate Reset / Hold shortcuts, 4-zone Touch Strip Rate Presets). |
 | `overlays.lua` | Named overlay sub-states: `scene`, `pattern`, `events`, `grid`, `variation`, `navigate`, `plugin`, `macro`, `duplicate`, `perform`. Each overlay registers its own button, pad, encoder, and LED handlers that override `main.lua`'s while active. |
-| `screen.lua` | 128 × 32 OLED renderer. `S.draw()` dispatches to per-mode drawing routines: `draw_mode`, `draw_browse`, `draw_quick_param`, `draw_perform`, `draw_step`, `draw_events`, `draw_plugin`, `draw_navigate`, `draw_duplicate`, plus the idle/status bar. |
+| `screen.lua` | 128 × 32 OLED renderer. `S.draw()` dispatches to per-mode drawing routines: `draw_mode`, `draw_note_repeat`, `draw_browse`, `draw_quick_param`, `draw_perform`, `draw_step`, `draw_events`, `draw_plugin`, `draw_navigate`, `draw_duplicate`, plus the idle/status bar. |
 | `browse.lua` | Library browser overlay: encoder to scroll, encoder press to load/prehear, STAR to toggle favourites filter, pads inactive while browsing. |
 | `plugin.lua` | Plug-in / Macro overlay: eight knobs via encoder + LEFT / RIGHT, SHIFT + MACRO sets macro targets, unlatches `quick_param`. |
 | `device.lua` | Manifest: device name, VID/PID, udev rule path. |
@@ -91,6 +93,8 @@ The module-local `st` table persists across callbacks:
 st.mode          -- "pad" | "keyboard" | "chords" | "step"
 st.overlay       -- nil | "scene" | "pattern" | "events" | "grid" | "variation"
                  --      | "navigate" | "plugin" | "macro" | "duplicate" | "perform"
+                 --      | "note_repeat"
+st.nr_param      -- focused Note Repeat / Arp parameter index (1..5 or 1..15)
 st.octave        -- integer –3..3  (keyboard / chords live octave offset)
 st.kbd_param     -- 1 (SCALE: Bank+Scale) | 2 (ROOT: Root+Octave)
 st.chord_mode    -- 1 (Harmonizer) | 2 (Chord Set) | 3 (User Chord)
@@ -238,6 +242,32 @@ DUPLICATE + source Pad: sets the duplicate source. DUPLICATE + target Pad: copie
 to target. Source pad flashes the Group color during selection; target confirms with a
 white flash. DOUBLE doubles the Pattern length, filling the new half with the existing
 content.
+
+### Note Repeat & Arpeggiator (`NOTE_REPEAT` / `SHIFT + NOTE_REPEAT`)
+
+Drives DECKARD's sample-accurate engine `Repeater` (`crates/engine/src/repeat.rs`) directly
+from the hardware, keeping all 16 pads playable while the overlay is open and forwarding
+continuous pad aftertouch as `Live::RepeatPressure` velocity updates (respecting Fixed
+Velocity and 16 Velocities overrides).
+
+- **Momentary hold (`NOTE_REPEAT` + play pads / adjust):** repeats held pads on the
+  selected rhythmic grid (`1 Bar`–`1/128`, Normal / Triplet / Dotted) and automatically turns
+  Note Repeat off on release unless `LOCK` is enabled.
+- **Tap-to-pin (`NOTE_REPEAT`):** pins the `NOTE REPEAT` / `ARPEGGIATOR` OLED view so you
+  can edit settings hands-free; tapping `NOTE_REPEAT` again closes it.
+- **Arp mode (`SHIFT + NOTE_REPEAT`):** engages `RepeatMode::Arp` (`deckard.keyboard_mode(true)`),
+  locks the arpeggiator on so both hands stay free, and preserves **Chords** mode if
+  already active (or switches from Pad/Step into **Keyboard** mode). Pressing
+  `SHIFT + NOTE_REPEAT` a second time disables Arp Lock and closes the overlay.
+
+| Control | Action (`NOTE_REPEAT` / `ARPEGGIATOR` overlay) |
+|---|---|
+| `LEFT` / `RIGHT` | Step Note Repeat parameters (`RATE`, `UNIT`, `GATE`, `HOLD`, `LOCK`) or Arp parameters (`TYPE`, `RATE`, `UNIT`, `SEQUENCE`, `OCTAVES`, `DYNAMIC`, `GATE`, `HOLD`, `LOCK`, `RETRIGGER`, `REPEAT`, `OFFSET`, `INVERSION`, `MIN. KEY`, `MAX. KEY`) |
+| `SHIFT + LEFT` / `RIGHT` | Jump straight between Arp Main (`1`) and Advanced (`RETRIGGER`) pages |
+| Encoder (turn) | Edit focused parameter (`5%` step for `GATE`/`DYNAMIC`; `1%` fine with `SHIFT`) |
+| Encoder (press) | Toggle `LOCK` (or reset `GATE` to `100%` when focused on `GATE`) |
+| `SHIFT` + Encoder (press) | Toggle `HOLD` latch |
+| Touch Strip (4 LED blocks) | Tap or slide across the four lit zones to select Rate Presets 1–4 (`1/4`, `1/8`, `1/16`, `1/32`) live |
 
 ### Perform
 
@@ -399,6 +429,10 @@ SELECT + Pad: focus that Sound without playing it.
 - **Sub-frame Pad LED flash (`PadFlash`):** Lit playable pads (`!= 0` with active `PadMap`
   notes) flash `SHADE_FLASH` directly on the HID thread on `PadOn` and snap back to their
   pre-flash shade on `PadOff` without waiting for GUI VSync, while keeping empty pads dark.
+- **Hardware-direct note & velocity I/O (`mikro_io.rs`):** On `PadOn` / `PadPressure` /
+  `PadOff`, the HID thread dispatches `Live::NoteOn`, `Live::RepeatPressure` (modulating
+  active Note Repeat / Arp velocity when not locked by Fixed Velocity or 16 Velocities), and
+  `Live::NoteRelease` directly to the audio engine.
 - **Clean shutdown / OLED blanking:** On exit (`App::on_exit` → `MikroIo::shut_down`) or
   disabling in Preferences ▸ MIDI, `Mikro::dark()` turns off all LEDs (`0x80`) and writes
   an all-dark (`0xff`) OLED frame (`Screen::new()`) so stale text is not left burned in,
@@ -441,13 +475,6 @@ off or BROWSE is closed.
 
 ## Known Limitations & Follow-up Items
 
-### NOTE REPEAT
-
-The initial NOTE REPEAT framework is in place: the button opens the Note Repeat / Arp
-page, and the hardware strip drives repeat rate. Full engine-synchronized repeat timing
-(subdivisions aligned to the song position, not wall-clock) is still being verified
-against hardware behavior and is tracked in `docs/note-repeat-arp.md`.
-
 ### NOTES (Strum / Smart Strip)
 
 The NOTES button activates Smart Strip strum mode. The basic strumming dispatch (`Host::strum`,
@@ -469,14 +496,18 @@ fully parity-aligned with the reference hardware output. Tracked as a follow-up 
 
 | Test file | Suite | Count (2026-11-28) |
 |---|---|---|
-| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 515 passed, 0 failed (9 ignored) |
-| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 27 passed, 0 failed |
+| `crates/surface/src/mikro_tests.rs` | `deckard-surface` | 517 passed, 0 failed (9 ignored) |
+| `apps/viewer/src/mikro_tests.rs` | `deckard` (mikro filter) | 29 passed, 0 failed |
 | `crates/mikro/src/lib.rs`, `leds.rs`, `screen.rs` | `deckard-mikro` | 19 passed, 0 failed |
 | `crates/library/tests/user.rs` | `deckard-library` | 31 passed, 0 failed |
 
 Selected integration tests:
 
 - `mikro_stop_led_lit_while_playing_and_solo_sound_dispatches_action` — STOP LED and SOLO routing
+- `mikro_note_repeat_hold_tap_settings_and_strip_presets` — Note Repeat hold/tap, parameters, Gate Reset, Lock/Hold shortcuts, Touch Strip Rate Presets
+- `mikro_arpeggiator_shift_latch_and_parameters` — `SHIFT + NOTE_REPEAT` Arp latch, Keyboard/Chords preservation, Advanced parameter jump
+- `mikro_note_repeat_and_arpeggiator_end_to_end` — viewer Note Repeat & Arp (`RepeatMode::NoteRepeat` / `RepeatMode::Arp`) round-trip
+- `mikro_pad_pressure_velocity_respects_fixed_and_per_pad_overrides` — continuous `Live::RepeatPressure` modulation vs Fixed / 16 Velocities
 - `mikro_keyboard_mode_lights_octave_arrow_leds` — page arrows & `SHIFT` octave LEDs
 - `mikro_chords_mode_plays_chords_and_edits_chord_and_scale_params` — polyphonic Chords, seamless cross-bank Scale scrolling, Bank/Mode switching
 - `mikro_chords_mode_plays_polyphonic_chords_and_edits_scale_end_to_end` — viewer Chords + Scale round-trip

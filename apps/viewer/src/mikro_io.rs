@@ -175,6 +175,19 @@ pub(crate) fn hit(route: Option<&PadMap>, pad: usize, pressure: f64, scaling: i8
     }
 }
 
+/// Velocity update for continuous pad pressure (Note Repeat / Arp dynamics).
+/// Returns `None` when fixed velocity or a per-pad velocity override (e.g. 16 Velocities)
+/// controls the pad's loudness.
+pub(crate) fn repeat_pressure_velocity(route: Option<&PadMap>, pad: usize, pressure: f64, scaling: i8) -> Option<i64> {
+    if let Some(r) = route {
+        let idx = pad_map_index(pad);
+        if r.fixed_velocity || r.pad_velocities.get(idx).copied().flatten().is_some() {
+            return None;
+        }
+    }
+    Some(((crate::mk3_io::pad_velocity(pressure, scaling) * 127.0).round() as i64).clamp(1, 127))
+}
+
 /// Immediate sub-frame pad LED flash tracker for the HID poll thread.
 /// Eliminates the GUI VSync wait between a pad strike and its visual flash,
 /// while preserving dark (`0x00`) off-pads and restoring the pre-flash shade on release.
@@ -256,6 +269,7 @@ fn run(shared: &Mutex<Shared>) {
         let mut events = Vec::new();
         // What each pad (1..16) started, so it stops the same notes however the route changed.
         let mut sounding: Vec<PadNotes> = vec![Vec::new(); 16];
+        let mut last_vel: [Option<i64>; 16] = [None; 16];
         let mut pad_flash = PadFlash::default();
         let mut applied_leds_seq = 0u64;
         let mut applied_screen_seq = 0u64;
@@ -302,6 +316,7 @@ fn run(shared: &Mutex<Shared>) {
                     match *e {
                         Event::PadOn(pad, pressure) if (1..=16).contains(&pad) => {
                             let (notes, velocity) = hit(route.as_ref(), pad, pressure, scaling);
+                            last_vel[pad - 1] = Some(velocity);
                             if !notes.is_empty() {
                                 pad_flash.on_pad(pad, true);
                                 flash_dirty = true;
@@ -316,9 +331,23 @@ fn run(shared: &Mutex<Shared>) {
                                 None => s.pending.extend(notes.iter().map(|&(g, n, p)| (g, n, p, velocity))),
                             }
                         }
+                        Event::PadPressure(pad, pressure) if (1..=16).contains(&pad) => {
+                            if !sounding[pad - 1].is_empty()
+                                && let Some(velocity) = repeat_pressure_velocity(route.as_ref(), pad, pressure, scaling)
+                                && last_vel[pad - 1] != Some(velocity)
+                            {
+                                last_vel[pad - 1] = Some(velocity);
+                                if let Some(o) = &out {
+                                    for &(group, sound, pitch) in &sounding[pad - 1] {
+                                        o.live(Live::RepeatPressure { group, sound, pitch, velocity });
+                                    }
+                                }
+                            }
+                        }
                         Event::PadOff(pad) if (1..=16).contains(&pad) => {
                             pad_flash.on_pad(pad, false);
                             flash_dirty = true;
+                            last_vel[pad - 1] = None;
                             if let Some(o) = &out {
                                 for (group, sound, pitch) in std::mem::take(&mut sounding[pad - 1]) {
                                     o.live(Live::NoteRelease { group, sound, pitch });
@@ -499,6 +528,7 @@ impl App {
         // remains true when populating `v.browser` and `v.control.modules` for LEDs and OLED.
         self.mikro_device = Some(d);
         let view = if view_stale {
+            self.sync_arp();
             self.update_slot_view();
             self.surface_view()
         } else {

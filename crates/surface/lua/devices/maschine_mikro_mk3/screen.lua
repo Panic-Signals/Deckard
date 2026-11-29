@@ -2,6 +2,7 @@
 -- Clean-room Deckard Lua script.
 
 local browse = require("browse")
+local note_repeat = require("note_repeat")
 local overlays = require("overlays")
 local plugin = require("plugin")
 
@@ -342,6 +343,28 @@ local function draw_perform(st, s)
   deckard.screen.text(23, 2, "PAD 1-8/TURN  OK:ENC", true)
 end
 
+local function draw_note_repeat(st, s)
+  local r = s.note_repeat or {}
+  local arp = note_repeat.is_arp(st)
+  local param, idx, total = note_repeat.current(st)
+  local name, val = note_repeat.param_display(s, param)
+  local rate_set = r.settings and r.settings.rate
+  local gate_set = r.settings and r.settings.gate
+  local rate_txt = (r.presets and r.preset and r.presets[r.preset]) or (rate_set and rate_set.text) or "1/16"
+  local flags = (r.locked and "L" or "") .. (r.hold and "H" or "")
+  local right_hdr = flags ~= "" and (rate_txt .. " " .. flags) or rate_txt
+  deckard.screen.status(arp and "ARPEGGIATOR" or "NOTE REPEAT", trunc(right_hdr, 9))
+  if draw_popup(st) then return end
+
+  marquee_text("nr_param", 13, 2, 125, "> " .. name .. ": " .. val)
+  local play_state = s.recording and "REC" or (s.playing and "PLAY" or "STOP")
+  local summary = (param.key == "rate" or param.key == "rate_unit" or param.key == "type")
+    and string.format("GT:%s %d/%d", (gate_set and gate_set.text) or "100%", idx, total)
+    or string.format("%s %d/%d", rate_txt, idx, total)
+  deckard.screen.text(23, 2, trunc(summary, 16), true)
+  deckard.screen.text_right(23, 124, play_state, true)
+end
+
 local function draw_quick_param(st, s)
   local info = st.quick_info(s)
   if not info then return end
@@ -391,6 +414,9 @@ function S.draw(st, s)
     return
   elseif st.overlay == "perform" then
     draw_perform(st, s)
+    return
+  elseif st.overlay == "note_repeat" then
+    draw_note_repeat(st, s)
     return
   elseif st.dup_active then
     draw_duplicate(st)

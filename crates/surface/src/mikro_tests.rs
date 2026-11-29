@@ -1627,3 +1627,159 @@ fn mikro_chords_mode_plays_chords_and_edits_chord_and_scale_params() {
     assert!(pad_pitches(&mut d, &v, 13).is_empty(), "pads 13..16 are silent in Chord Set mode");
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_13"), Some(0), "pad 13 LED is off in Chord Set mode");
 }
+
+fn mapped_pitches(d: &mut Device, v: &View, now: Instant, pad: usize) -> Vec<i64> {
+    let map = d.pad_map(v, now);
+    map.pads[pad_map_idx(pad)].iter().map(|&(_, _, p)| p).collect()
+}
+
+fn repeat_view_with_settings() -> View {
+    let mut v = mikro_view();
+    let setting = |key: &str, name: &str, text: &str, value: f64, min: f64, max: f64, step: f64| crate::RepeatSetting {
+        key: key.into(),
+        name: name.into(),
+        text: text.into(),
+        value,
+        min,
+        max,
+        step,
+        turn: 0.05,
+    };
+    v.note_repeat.presets = vec!["1/4".into(), "1/8".into(), "1/16".into(), "1/32".into()];
+    v.note_repeat.preset = 2; // 1/16 (0-based -> 3 in Lua)
+    v.note_repeat.settings = vec![
+        setting("type", "TYPE", "Up", 0.0, 0.0, 5.0, 1.0),
+        setting("rate", "RATE", "1/16", 4.0, 0.0, 7.0, 1.0),
+        setting("rate_unit", "UNIT", "Normal", 0.0, 0.0, 2.0, 1.0),
+        setting("sequence", "SEQUENCE", "Off", 0.0, 0.0, 8.0, 1.0),
+        setting("octaves", "OCTAVES", "1", 1.0, 1.0, 8.0, 1.0),
+        setting("dynamic", "DYNAMIC", "100%", 1.0, 0.01, 2.0, 0.01),
+        setting("gate", "GATE", "100%", 1.0, 0.0, 2.0, 0.01),
+        setting("retrigger", "RETRIGGER", "Off", 0.0, 0.0, 16.0, 1.0),
+        setting("repeat", "REPEAT", "Off", 0.0, 0.0, 16.0, 1.0),
+        setting("offset", "OFFSET", "0", 0.0, -8.0, 8.0, 1.0),
+        setting("inversion", "INVERSION", "Off", 0.0, 0.0, 4.0, 1.0),
+        setting("min_key", "MIN. KEY", "C-2", 0.0, 0.0, 127.0, 1.0),
+        setting("max_key", "MAX. KEY", "G8", 127.0, 0.0, 127.0, 1.0),
+    ];
+    v
+}
+
+#[test]
+fn mikro_note_repeat_hold_tap_settings_and_strip_presets() {
+    let mut d = mikro();
+    let mut v = repeat_view_with_settings();
+    let now = Instant::now();
+
+    // Hold NOTE_REPEAT + strike pad -> momentary Repeat ends on button release unless Locked.
+    assert_eq!(actions(d.button("BUTTON_NOTE_REPEAT", true, &v, now)), vec![Action::Repeat("on", 1.0)]);
+    v.note_repeat.active = true;
+    assert!(!mapped_pitches(&mut d, &v, now, 1).is_empty(), "pads remain playable while Note Repeat overlay is open");
+    let (c1, r1) = pad_rc(1);
+    d.pad(c1, r1, true, &v, now);
+    d.pad(c1, r1, false, &v, now);
+    assert_eq!(actions(d.button("BUTTON_NOTE_REPEAT", false, &v, now)), vec![Action::Repeat("on", 0.0)]);
+    v.note_repeat.active = false;
+
+    // Quick tap pins Note Repeat overlay; second tap closes it.
+    assert_eq!(actions(d.button("BUTTON_NOTE_REPEAT", true, &v, now)), vec![Action::Repeat("on", 1.0)]);
+    d.button("BUTTON_NOTE_REPEAT", false, &v, now);
+    v.note_repeat.active = true;
+
+    // OLED renders live Note Repeat view while overlay is open.
+    let nr_scr = d.mikro_screen(&v, now);
+    assert!(nr_scr.buf.iter().any(|&b| b != 0xff));
+
+    // Touch strip segments switch Rate Presets 1..4 and illuminate divided LED blocks.
+    assert_eq!(actions(d.strip(1, 0, "down", 0.10, &v, now)), vec![Action::Repeat("preset", 1.0)]);
+    assert!(actions(d.strip(1, 0, "move", 0.15, &v, now)).is_empty(), "moving within same preset zone does not re-emit");
+    assert_eq!(actions(d.strip(1, 0, "move", 0.90, &v, now)), vec![Action::Repeat("preset", 4.0)]);
+    d.strip(1, 0, "up", 0.90, &v, now);
+
+    v.note_repeat.preset = 3; // 4th preset (1-based 4 in Lua)
+    let leds = d.mikro_leds(&v, now);
+    assert_eq!(leds.get("LED_TS_01"), Some(deckard_mikro::leds::DIM));
+    assert_eq!(leds.get("LED_TS_07"), Some(0), "divider LED between zones 1 and 2 is dark");
+    assert_eq!(leds.get("LED_TS_20"), Some(deckard_mikro::leds::ON));
+
+    // Encoder adjusts RATE -> RIGHT -> UNIT -> RIGHT -> GATE (5% normal step, 1% with SHIFT), ENCODER_PRESS resets Gate to 100%.
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::Repeat("rate", 5.0)]);
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::Repeat("rate_unit", 1.0)]);
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    assert_eq!(actions(d.encoder(-1, &v, now)), vec![Action::Repeat("gate", 0.95)]);
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(actions(d.encoder(-1, &v, now)), vec![Action::Repeat("gate", 0.99)]);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::Repeat("gate", 1.0)]);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+
+    // RIGHT moves to HOLD and LOCK; SHIFT + ENCODER_PRESS toggles HOLD; ENCODER_PRESS toggles LOCK from Rate.
+    d.button("BUTTON_LEFT", true, &v, now);
+    d.button("BUTTON_LEFT", false, &v, now);
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::Repeat("locked", 1.0)]);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::Repeat("hold", 1.0)]);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+
+    // Second tap closes overlay.
+    assert_eq!(actions(d.button("BUTTON_NOTE_REPEAT", true, &v, now)), vec![Action::Repeat("on", 0.0)]);
+    d.button("BUTTON_NOTE_REPEAT", false, &v, now);
+}
+
+#[test]
+fn mikro_arpeggiator_shift_latch_and_parameters() {
+    let mut d = mikro();
+    let mut v = repeat_view_with_settings();
+    let now = Instant::now();
+
+    // SHIFT + NOTE_REPEAT switches Pad mode -> Keyboard mode, locks Arp on, and keeps pads playable.
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(
+        actions(d.button("BUTTON_NOTE_REPEAT", true, &v, now)),
+        vec![Action::KeyboardMode(true), Action::Repeat("locked", 1.0), Action::Repeat("on", 1.0)],
+    );
+    d.button("BUTTON_NOTE_REPEAT", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    v.note_repeat.active = true;
+    v.note_repeat.locked = true;
+
+    assert_eq!(mapped_pitches(&mut d, &v, now, 1), vec![60], "Keyboard pad 1 stays mapped while Arp overlay is open");
+    assert_eq!(actions(d.encoder(2, &v, now)), vec![Action::Repeat("type", 2.0)]);
+
+    // SHIFT + RIGHT jumps straight to Advanced Arp parameters (RETRIGGER -> ... -> MAX. KEY).
+    d.button("BUTTON_SHIFT", true, &v, now);
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    assert_eq!(actions(d.encoder(3, &v, now)), vec![Action::Repeat("retrigger", 3.0)]);
+
+    // Switching into Chords mode and triggering SHIFT + NOTE_REPEAT preserves Chords instead of forcing Keyboard.
+    d.button("BUTTON_CHORDS", true, &v, now);
+    d.button("BUTTON_CHORDS", false, &v, now);
+    v.note_repeat.active = false;
+    v.note_repeat.locked = false;
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(
+        actions(d.button("BUTTON_NOTE_REPEAT", true, &v, now)),
+        vec![Action::KeyboardMode(true), Action::Repeat("locked", 1.0), Action::Repeat("on", 1.0)],
+    );
+    d.button("BUTTON_NOTE_REPEAT", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    assert_eq!(mapped_pitches(&mut d, &v, now, 1), vec![60, 64, 67], "Chords mode remains active under Arp");
+
+    // Second SHIFT + NOTE_REPEAT disables Arp cleanly.
+    v.note_repeat.active = true;
+    v.note_repeat.locked = true;
+    d.button("BUTTON_SHIFT", true, &v, now);
+    assert_eq!(
+        actions(d.button("BUTTON_NOTE_REPEAT", true, &v, now)),
+        vec![Action::Repeat("locked", 0.0), Action::Repeat("on", 0.0)],
+    );
+    d.button("BUTTON_NOTE_REPEAT", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+}
