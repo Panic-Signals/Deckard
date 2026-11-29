@@ -443,20 +443,16 @@ function S.draw(st, s)
     local bank = scale.bank or 1
     local kind = scale.kind or 1
     local root_name = st.note_label(s, scale.root or 60)
-    local scale_short = (sc.short[bank] and sc.short[bank][kind]) or "Chrom"
     local scale_full = (sc.names[bank] and sc.names[bank][kind]) or "Chromatic"
     local bank_name = sc.banks[bank] or "Main"
-    local p = st.kbd_param or 2
-    local line2
+    local p = st.kbd_param or 1
     if p == 1 then
-      line2 = string.format(">ROOT:%s  OCT:%+d", root_name, st.octave or 0)
-    elseif p == 2 then
-      line2 = ">SCL:" .. scale_full
+      deckard.screen.text(13, 4, trunc("BANK:" .. bank_name .. "  (PUSH)", 20), true)
+      deckard.screen.text(23, 4, trunc(">" .. scale_full, 15), true)
     else
-      line2 = ">BANK:" .. bank_name
+      deckard.screen.text(13, 4, string.format(">ROOT:%s  OCT:%+d", root_name, st.octave or 0), true)
+      deckard.screen.text(23, 4, trunc(bank_name .. ":" .. scale_full, 15), true)
     end
-    deckard.screen.text(13, 4, trunc(line2, 20), true)
-    deckard.screen.text(23, 4, trunc(string.format("%s %s %+d", root_name, scale_short, st.octave or 0), 15), true)
     deckard.screen.text_right(23, 124, play_state, true)
   elseif st.mode == "chords" then
     local sc = deckard.scales
@@ -464,7 +460,6 @@ function S.draw(st, s)
     local bank = scale.bank or 1
     local kind = scale.kind or 1
     local root_name = st.note_label(s, scale.root or 60)
-    local scale_short = (sc.short[bank] and sc.short[bank][kind]) or "Chrom"
     local scale_full = (sc.names[bank] and sc.names[bank][kind]) or "Chromatic"
     local bank_name = sc.banks[bank] or "Main"
     local cm_full = sc.chord_modes[st.chord_mode] or "Harmonizer"
@@ -474,23 +469,23 @@ function S.draw(st, s)
     local ct_full = list[ct_idx] or "Major"
     local ct_short = (short_list and short_list[ct_idx]) or ct_full
     local pos_name = sc.positions[st.chord_position or 10] or "Root"
-    local p = st.chord_param or 2
-    local line2
+    local p = st.chord_param or 1
+    local line2, line3
     if p == 1 then
-      line2 = ">MODE:" .. cm_full
+      line2 = "MODE:" .. cm_full
+      line3 = ">" .. ct_full
     elseif p == 2 then
-      line2 = ">TYPE:" .. ct_full
-    elseif p == 3 then
       line2 = ">POS:" .. pos_name
-    elseif p == 4 then
-      line2 = string.format(">ROOT:%s  OCT:%+d", root_name, st.octave or 0)
-    elseif p == 5 then
-      line2 = ">SCL:" .. scale_full
+      line3 = cm_short .. " " .. ct_short
+    elseif p == 3 then
+      line2 = "BANK:" .. bank_name
+      line3 = ">" .. scale_full
     else
-      line2 = ">BANK:" .. bank_name
+      line2 = string.format(">ROOT:%s  OCT:%+d", root_name, st.octave or 0)
+      line3 = bank_name .. ":" .. scale_full
     end
     deckard.screen.text(13, 4, trunc(line2, 20), true)
-    deckard.screen.text(23, 4, trunc(string.format("%s %s %s", root_name, cm_short, ct_short), 15), true)
+    deckard.screen.text(23, 4, trunc(line3, 15), true)
     deckard.screen.text_right(23, 124, play_state, true)
   elseif st.mode == "step" then
     local info = st.step_info(s)

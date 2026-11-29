@@ -636,16 +636,27 @@ fn mikro_keyboard_mode_lights_arrows_and_shifts_octaves() {
     assert_eq!(leds.get("LED_LEFT"), Some(BACKLIGHT));
     assert_eq!(leds.get("LED_RIGHT"), Some(BACKLIGHT));
 
+    // Keyboard page 1 (SCALE): RIGHT lit to advance to page 2 (ROOT).
     press(&mut app, "BUTTON_KEYBOARD");
     let (leds, _screen, route) = run(&mut app, vec![]);
-    assert_eq!(leds.get("LED_LEFT"), Some(DIM));
+    assert_eq!(leds.get("LED_LEFT"), Some(BACKLIGHT));
     assert_eq!(leds.get("LED_RIGHT"), Some(DIM));
     assert_eq!(route.pads[24].as_slice(), &[(0, 0, 60)]);
 
+    // Plain RIGHT switches parameter page (1 SCALE -> 2 ROOT).
     press(&mut app, "BUTTON_RIGHT");
-    let (leds, _screen, route) = run(&mut app, vec![]);
+    let (leds, _screen, _route) = run(&mut app, vec![]);
     assert_eq!(leds.get("LED_LEFT"), Some(DIM));
-    assert_eq!(leds.get("LED_RIGHT"), Some(DIM));
+    assert_eq!(leds.get("LED_RIGHT"), Some(BACKLIGHT));
+
+    // SHIFT + RIGHT shifts octave (+12 semitones -> 72).
+    run(&mut app, vec![
+        Event::Button("BUTTON_SHIFT", true),
+        Event::Button("BUTTON_RIGHT", true),
+        Event::Button("BUTTON_RIGHT", false),
+        Event::Button("BUTTON_SHIFT", false),
+    ]);
+    let (_leds, _screen, route) = run(&mut app, vec![]);
     assert_eq!(route.pads[24].as_slice(), &[(0, 0, 72)]);
 }
 
@@ -804,7 +815,7 @@ fn mikro_chords_mode_plays_polyphonic_chords_and_edits_scale_end_to_end() {
     let doc = app.doc.clone().unwrap();
     doc.borrow_mut().add_slot(0, 0, 0, &deckard_doc::NewModule::Sampler).unwrap();
 
-    // Enter CHORDS: default Harmonizer / Chromatic / Major plays 3-note triad on Pad 1.
+    // Enter CHORDS (Page 1 = CHORD): default Harmonizer / Chromatic / Major plays 3-note triad on Pad 1.
     press(&mut app, "BUTTON_CHORDS");
     let (_leds, _screen, route) = run(&mut app, vec![]);
     assert_eq!(route.pads[24].as_slice(), &[(0, 0, 60), (0, 0, 64), (0, 0, 67)]);
@@ -813,15 +824,20 @@ fn mikro_chords_mode_plays_polyphonic_chords_and_edits_scale_end_to_end() {
     let (_leds, _screen, route) = run(&mut app, vec![Event::EncoderTurn(1)]);
     assert_eq!(route.pads[24].as_slice(), &[(0, 0, 60), (0, 0, 63), (0, 0, 67)]);
 
-    // Press encoder 3 times: TYPE (2) -> POS (3) -> ROOT (4) -> SCL (5), turn +1 -> Major scale.
-    for _ in 0..3 {
-        press(&mut app, "BUTTON_ENCODER_PRESS");
+    // Press RIGHT twice: CHORD (1) -> POS (2) -> SCALE (3), turn +1 -> Major scale.
+    for _ in 0..2 {
+        press(&mut app, "BUTTON_RIGHT");
     }
     let (_leds, _screen, route) = run(&mut app, vec![Event::EncoderTurn(1)]);
     assert_eq!(app.surface_view().scale_kind, 1, "scale switched to Major");
     assert_eq!(route.pads[25].as_slice(), &[(0, 0, 62), (0, 0, 65), (0, 0, 69)], "Pad 2 plays D minor triad in C Major");
 
-    // Switching to Keyboard keeps the Major scale notes.
+    // Encoder press on SCALE page jumps directly to next Bank without backing out!
+    press(&mut app, "BUTTON_ENCODER_PRESS");
+    assert_eq!(app.surface_view().scale_bank, 1, "encoder press jumps bank in place");
+    assert_eq!(app.surface_view().scale_kind, 0);
+
+    // Switching to Keyboard keeps the selected scale (pad 2 = 62 in Dorian/Modes bank).
     press(&mut app, "BUTTON_KEYBOARD");
     let (_leds, _screen, route) = run(&mut app, vec![]);
     assert_eq!(route.pads[25].as_slice(), &[(0, 0, 62)]);

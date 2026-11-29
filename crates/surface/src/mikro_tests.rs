@@ -1285,19 +1285,26 @@ fn mikro_keyboard_mode_lights_octave_arrow_leds() {
     assert_eq!(leds.get("LED_LEFT"), Some(BACKLIGHT));
     assert_eq!(leds.get("LED_RIGHT"), Some(BACKLIGHT));
 
-    // Keyboard mode at octave 0: both LEFT and RIGHT glow (DIM), brightening to ON while held.
+    // Keyboard mode page 1 (SCALE) of 2: RIGHT lit (DIM), LEFT backlight; stepping RIGHT moves to page 2 (ROOT).
     d.button("BUTTON_KEYBOARD", true, &v, now);
     d.button("BUTTON_KEYBOARD", false, &v, now);
     let leds = d.mikro_leds(&v, now);
-    assert_eq!(leds.get("LED_LEFT"), Some(DIM));
+    assert_eq!(leds.get("LED_LEFT"), Some(BACKLIGHT));
     assert_eq!(leds.get("LED_RIGHT"), Some(DIM));
 
     d.button("BUTTON_RIGHT", true, &v, now);
     assert_eq!(d.mikro_leds(&v, now).get("LED_RIGHT"), Some(ON));
     d.button("BUTTON_RIGHT", false, &v, now);
+    let leds = d.mikro_leds(&v, now);
+    assert_eq!(leds.get("LED_LEFT"), Some(DIM));
+    assert_eq!(leds.get("LED_RIGHT"), Some(BACKLIGHT));
 
-    // Pushing right to max octave (+3) turns LED_RIGHT to backlight while LED_LEFT stays lit.
-    for _ in 0..2 {
+    // Holding SHIFT in Keyboard mode lights arrows for Octave (-3..+3) bounds.
+    d.button("BUTTON_SHIFT", true, &v, now);
+    let leds = d.mikro_leds(&v, now);
+    assert_eq!(leds.get("LED_LEFT"), Some(DIM));
+    assert_eq!(leds.get("LED_RIGHT"), Some(DIM));
+    for _ in 0..3 {
         d.button("BUTTON_RIGHT", true, &v, now);
         d.button("BUTTON_RIGHT", false, &v, now);
     }
@@ -1305,7 +1312,6 @@ fn mikro_keyboard_mode_lights_octave_arrow_leds() {
     assert_eq!(leds.get("LED_LEFT"), Some(DIM));
     assert_eq!(leds.get("LED_RIGHT"), Some(BACKLIGHT));
 
-    // Stepping down to min octave (-3) turns LED_LEFT to backlight while LED_RIGHT stays lit.
     for _ in 0..6 {
         d.button("BUTTON_LEFT", true, &v, now);
         d.button("BUTTON_LEFT", false, &v, now);
@@ -1313,6 +1319,7 @@ fn mikro_keyboard_mode_lights_octave_arrow_leds() {
     let leds = d.mikro_leds(&v, now);
     assert_eq!(leds.get("LED_LEFT"), Some(BACKLIGHT));
     assert_eq!(leds.get("LED_RIGHT"), Some(DIM));
+    d.button("BUTTON_SHIFT", false, &v, now);
 }
 
 #[test]
@@ -1552,26 +1559,42 @@ fn mikro_chords_mode_plays_chords_and_edits_chord_and_scale_params() {
         map.pads[pad_map_idx(pad)].iter().map(|&(_, _, p)| p).collect()
     };
 
-    // Enter CHORDS: default Harmonizer + Chromatic + Major triad (C3 = [60, 64, 67]).
+    // Enter CHORDS (Page 1 = CHORD): default Harmonizer + Chromatic + Major triad (C3 = [60, 64, 67]).
     d.button("BUTTON_CHORDS", true, &v, now);
     d.button("BUTTON_CHORDS", false, &v, now);
     assert_eq!(pad_pitches(&mut d, &v, 1), vec![60, 64, 67]);
     assert_eq!(pad_pitches(&mut d, &v, 2), vec![61, 65, 68]);
 
-    // Default active chord parameter is TYPE (2): turning encoder +1 switches Major -> Minor.
+    // Turning encoder on CHORD page changes Chord Type: Major -> Minor.
     d.encoder(1, &v, now);
     assert_eq!(pad_pitches(&mut d, &v, 1), vec![60, 63, 67]);
 
-    // Encoder press cycles TYPE (2) -> POS (3); turn -1 switches Root (10) -> -1 inversion.
-    d.button("BUTTON_ENCODER_PRESS", true, &v, now);
-    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    // RIGHT moves to Page 2 (POS); turn -1 switches Root (10) -> -1 inversion.
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
     d.encoder(-1, &v, now);
     assert_eq!(pad_pitches(&mut d, &v, 1), vec![55, 60, 63]);
 
-    // Restore Root inversion, then press Encoder to reach ROOT (4) and turn +2 -> Action::Scale root 62.
-    d.encoder(1, &v, now);
+    // Restore Root via ENCODER_PRESS, advance to Page 3 (SCALE), and check seamless bank crossing + jump.
     d.button("BUTTON_ENCODER_PRESS", true, &v, now);
     d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
+    // Turning +15 from (bank 0, kind 0) flows cleanly straight into (bank 1, kind 0)!
+    assert_eq!(
+        actions(d.encoder(15, &v, now)),
+        vec![Action::Scale { root: 60, bank: 1, kind: 0 }],
+    );
+    // ENCODER_PRESS on SCALE jumps whole Bank without backing out (bank 0 -> bank 1).
+    assert_eq!(
+        actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
+        vec![Action::Scale { root: 60, bank: 1, kind: 0 }],
+    );
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+
+    // RIGHT to Page 4 (ROOT), turn +2 -> Action::Scale root 62.
+    d.button("BUTTON_RIGHT", true, &v, now);
+    d.button("BUTTON_RIGHT", false, &v, now);
     assert_eq!(
         actions(d.encoder(2, &v, now)),
         vec![Action::Scale { root: 62, bank: 0, kind: 0 }],
@@ -1591,15 +1614,15 @@ fn mikro_chords_mode_plays_chords_and_edits_chord_and_scale_params() {
     assert_eq!(pad_pitches(&mut d, &v, 3), vec![64]);
     assert_eq!(pad_pitches(&mut d, &v, 4), vec![65]);
 
-    // Switch back to CHORDS and pick Chord Set mode (param 1): pads 1..12 play set chords, 13..16 off.
+    // Switch back to CHORDS (LEFT back to Page 1 CHORD) and press Encoder to toggle Harmonizer -> Chord Set.
     d.button("BUTTON_CHORDS", true, &v, now);
     d.button("BUTTON_CHORDS", false, &v, now);
-    // Cycle chord_param from 4 (ROOT) -> 5 (SCL) -> 6 (BANK) -> 1 (MODE).
     for _ in 0..3 {
-        d.button("BUTTON_ENCODER_PRESS", true, &v, now);
-        d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+        d.button("BUTTON_LEFT", true, &v, now);
+        d.button("BUTTON_LEFT", false, &v, now);
     }
-    d.encoder(1, &v, now); // MODE: Harmonizer -> Chord Set
+    d.button("BUTTON_ENCODER_PRESS", true, &v, now);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
     assert!(!pad_pitches(&mut d, &v, 1).is_empty(), "pad 1 plays first chord in Chord Set");
     assert!(pad_pitches(&mut d, &v, 13).is_empty(), "pads 13..16 are silent in Chord Set mode");
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_13"), Some(0), "pad 13 LED is off in Chord Set mode");
