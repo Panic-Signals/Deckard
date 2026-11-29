@@ -797,3 +797,32 @@ fn quitting_blanks_the_mikro_screen() {
     let scr = app.mikro.as_ref().unwrap().queued_screen().expect("a blank screen frame is queued");
     assert!(scr.buf.iter().all(|&b| b == 0xff), "every OLED byte must be 0xff (dark) on exit");
 }
+
+#[test]
+fn mikro_chords_mode_plays_polyphonic_chords_and_edits_scale_end_to_end() {
+    let mut app = app();
+    let doc = app.doc.clone().unwrap();
+    doc.borrow_mut().add_slot(0, 0, 0, &deckard_doc::NewModule::Sampler).unwrap();
+
+    // Enter CHORDS: default Harmonizer / Chromatic / Major plays 3-note triad on Pad 1.
+    press(&mut app, "BUTTON_CHORDS");
+    let (_leds, _screen, route) = run(&mut app, vec![]);
+    assert_eq!(route.pads[24].as_slice(), &[(0, 0, 60), (0, 0, 64), (0, 0, 67)]);
+
+    // Turning encoder edits Chord Type (Major -> Minor).
+    let (_leds, _screen, route) = run(&mut app, vec![Event::EncoderTurn(1)]);
+    assert_eq!(route.pads[24].as_slice(), &[(0, 0, 60), (0, 0, 63), (0, 0, 67)]);
+
+    // Press encoder 3 times: TYPE (2) -> POS (3) -> ROOT (4) -> SCL (5), turn +1 -> Major scale.
+    for _ in 0..3 {
+        press(&mut app, "BUTTON_ENCODER_PRESS");
+    }
+    let (_leds, _screen, route) = run(&mut app, vec![Event::EncoderTurn(1)]);
+    assert_eq!(app.surface_view().scale_kind, 1, "scale switched to Major");
+    assert_eq!(route.pads[25].as_slice(), &[(0, 0, 62), (0, 0, 65), (0, 0, 69)], "Pad 2 plays D minor triad in C Major");
+
+    // Switching to Keyboard keeps the Major scale notes.
+    press(&mut app, "BUTTON_KEYBOARD");
+    let (_leds, _screen, route) = run(&mut app, vec![]);
+    assert_eq!(route.pads[25].as_slice(), &[(0, 0, 62)]);
+}

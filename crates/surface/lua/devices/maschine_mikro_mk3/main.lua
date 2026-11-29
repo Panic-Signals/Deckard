@@ -51,6 +51,15 @@ local st = {
   octave = 0,                -- -3 .. +3
   step_segment = 0,          -- 0-based 16-step page in Step mode
 
+  -- Keyboard & Chords state (matches Deckard's scale & chord tables)
+  kbd_param = 2,             -- 1=ROOT, 2=SCALE, 3=BANK
+  chord_mode = 1,            -- 1=Harmonizer, 2=Chord Set, 3=User Chord
+  chord_types = { chromatic = 4, scale = 4, set = 1, user = 1 },
+  chord_position = 10,       -- 1..19 (10="Root", 1/19="Auto")
+  chord_auto = nil,
+  chord_auto_after = {},
+  chord_param = 2,           -- 1=MODE, 2=TYPE, 3=POS, 4=ROOT, 5=SCALE, 6=BANK
+
   -- Toggled modes
   browse = false,
   browse_field = 6,          -- 1=Kind, 2=Product, 3=Type, 4=SubType, 5=Char, 6=Results
@@ -157,6 +166,140 @@ local QUICK_MODES = {
   SWING  = { primary = "swing",  secondary = "position" },
   TEMPO  = { primary = "tempo",  secondary = "tune" },
 }
+
+local CHROMATIC_NAMES = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }
+
+function st.note_label(s, pitch)
+  if type(pitch) ~= "number" then return "--" end
+  local sc = s and s.scale
+  local ok, name = pcall(deckard.note_name, sc, (sc and sc.root) or 60, pitch)
+  if ok and type(name) == "string" and name ~= "" then
+    return name
+  end
+  return CHROMATIC_NAMES[pitch % 12 + 1] .. (pitch // 12 - 2)
+end
+
+function st.keyboard_base(s)
+  local root = (s and s.scale and s.scale.root) or 60
+  return root + (st.octave or 0) * 12
+end
+
+function st.scale_steps(s)
+  local scale = (s and s.scale) or { bank = 1, kind = 1, root = 60 }
+  local bank = deckard.scales.steps[scale.bank or 1]
+  return (bank and bank[scale.kind or 1]) or deckard.scales.steps[1][1]
+end
+
+function st.degree_note(s, base, deg)
+  local steps = st.scale_steps(s)
+  local n = #steps
+  local note = base + 12 * (deg // n) + steps[deg % n + 1]
+  if note < 0 or note > 127 then return nil end
+  return note
+end
+
+function st.chord_list(s)
+  local sc = deckard.scales
+  local scale = (s and s.scale) or { bank = 1, kind = 1 }
+  if st.chord_mode == 2 then return sc.chord_sets, sc.chord_sets_short, "set" end
+  if st.chord_mode == 3 then return sc.user_chord_sets, sc.user_chord_sets, "user" end
+  if (scale.bank or 1) == 1 and (scale.kind or 1) == 1 then
+    return sc.chords_chromatic, sc.chords_chromatic_short, "chromatic"
+  end
+  return sc.chords_scale, sc.chords_scale, "scale"
+end
+
+function st.mode_pad_pitches(s, pad, mode)
+  local m = mode or st.mode
+  local base = st.keyboard_base(s)
+  if m == "keyboard" then
+    local note = st.degree_note(s, base, pad - 1)
+    if not note then return {}, nil, nil end
+    return { note }, nil, note
+  elseif m == "chords" then
+    local note
+    if st.chord_mode == 1 then
+      note = st.degree_note(s, base, pad - 1)
+    elseif pad <= 12 then
+      local n = base + (pad - 1)
+      if n >= 0 and n <= 127 then note = n end
+    end
+    if not note then return {}, nil, nil end
+    local _, _, key = st.chord_list(s)
+    local spec = {
+      mode = st.chord_mode,
+      type = st.chord_types[key],
+      chromatic = st.chord_types.chromatic,
+      position = st.chord_position,
+      root = (s and s.scale and s.scale.root) or 60,
+    }
+    local pitches, after = deckard.chord(note, spec, st.chord_auto)
+    return pitches or {}, after, note
+  end
+  return {}, nil, nil
+end
+
+local function adjust_keys_param(s, steps, shift)
+  if steps == 0 then return false end
+  local sc = deckard.scales
+  local scale = (s and s.scale) or { root = 60, bank = 1, kind = 1 }
+  local root = scale.root or 60
+  local bank = scale.bank or 1
+  local kind = scale.kind or 1
+
+  if shift then
+    local to = st.clamp(root + steps, 0, 127)
+    if to ~= root then deckard.scale(to, bank, kind) end
+    return true
+  end
+
+  if st.mode == "chords" then
+    local p = st.chord_param
+    if p == 1 then
+      st.chord_mode = st.clamp(st.chord_mode + (steps > 0 and 1 or -1), 1, #sc.chord_modes)
+      st.chord_auto = nil
+      return true
+    elseif p == 2 then
+      local list, _, key = st.chord_list(s)
+      st.chord_types[key] = st.clamp(st.chord_types[key] + steps, 1, #list)
+      return true
+    elseif p == 3 then
+      st.chord_position = st.clamp(st.chord_position + steps, 1, #sc.positions)
+      st.chord_auto = nil
+      return true
+    elseif p == 4 then
+      local to = st.clamp(root + steps, 0, 127)
+      if to ~= root then deckard.scale(to, bank, kind) end
+      return true
+    elseif p == 5 then
+      local list = sc.names[bank] or sc.names[1]
+      local to = st.clamp(kind + steps, 1, #list)
+      if to ~= kind then deckard.scale(root, bank, to) end
+      return true
+    elseif p == 6 then
+      local to = st.clamp(bank + steps, 1, #sc.banks)
+      if to ~= bank then deckard.scale(root, to, 1) end
+      return true
+    end
+  elseif st.mode == "keyboard" then
+    local p = st.kbd_param
+    if p == 1 then
+      local to = st.clamp(root + steps, 0, 127)
+      if to ~= root then deckard.scale(to, bank, kind) end
+      return true
+    elseif p == 2 then
+      local list = sc.names[bank] or sc.names[1]
+      local to = st.clamp(kind + steps, 1, #list)
+      if to ~= kind then deckard.scale(root, bank, to) end
+      return true
+    elseif p == 3 then
+      local to = st.clamp(bank + steps, 1, #sc.banks)
+      if to ~= bank then deckard.scale(root, to, 1) end
+      return true
+    end
+  end
+  return false
+end
 
 function st.clear_quick_param()
   st.quick_param = nil
@@ -402,6 +545,13 @@ function M.open()
   st.strip_mode = "pitch"
   st.octave = 0
   st.step_segment = 0
+  st.kbd_param = 2
+  st.chord_mode = 1
+  st.chord_types = { chromatic = 4, scale = 4, set = 1, user = 1 }
+  st.chord_position = 10
+  st.chord_auto = nil
+  st.chord_auto_after = {}
+  st.chord_param = 2
   st.browse = false
   st.browse_field = 6
   st.browse_prehear = true
@@ -458,6 +608,13 @@ function M.button(name, down)
     if browse.encoder_press(st) then return end
     if st.quick_param then
       st.clear_quick_param()
+      return
+    end
+    if st.mode == "keyboard" then
+      st.kbd_param = (st.kbd_param % 3) + 1
+      return
+    elseif st.mode == "chords" then
+      st.chord_param = (st.chord_param % 6) + 1
       return
     end
     return
@@ -557,18 +714,22 @@ function M.button(name, down)
 
   -- Mode switching (exits pinned overlays and 16 Velocities)
   if canon == "PAD_MODE" then
+    if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
     st.mode = "pad"
     st.sixteen_vel = false
     st.clear_overlays()
   elseif canon == "KEYBOARD" then
+    if st.mode ~= "keyboard" and st.mode ~= "chords" then deckard.keyboard_mode(true) end
     st.mode = "keyboard"
     st.sixteen_vel = false
     st.clear_overlays()
   elseif canon == "CHORDS" then
+    if st.mode ~= "keyboard" and st.mode ~= "chords" then deckard.keyboard_mode(true) end
     st.mode = "chords"
     st.sixteen_vel = false
     st.clear_overlays()
   elseif canon == "STEP" then
+    if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
     st.mode = "step"
     st.sixteen_vel = false
     st.clear_overlays()
@@ -660,11 +821,15 @@ function M.button(name, down)
       deckard.follow(not s.follow)
     end
 
-  -- Octave or step-page navigation (when no overlay or browse claimed LEFT/RIGHT)
+  -- Octave, scale/chord field cursor (with SHIFT), or step-page navigation
   elseif canon == "LEFT" then
     if st.mode == "step" then
       local info = st.step_info(s)
       st.step_segment = st.clamp(info.seg - 1, 0, info.segments - 1)
+    elseif st.shift() and st.mode == "keyboard" then
+      st.kbd_param = ((st.kbd_param - 2) % 3) + 1
+    elseif st.shift() and st.mode == "chords" then
+      st.chord_param = ((st.chord_param - 2) % 6) + 1
     else
       st.octave = st.clamp(st.octave - 1, -3, 3)
     end
@@ -672,6 +837,10 @@ function M.button(name, down)
     if st.mode == "step" then
       local info = st.step_info(s)
       st.step_segment = st.clamp(info.seg + 1, 0, info.segments - 1)
+    elseif st.shift() and st.mode == "keyboard" then
+      st.kbd_param = (st.kbd_param % 3) + 1
+    elseif st.shift() and st.mode == "chords" then
+      st.chord_param = (st.chord_param % 6) + 1
     else
       st.octave = st.clamp(st.octave + 1, -3, 3)
     end
@@ -733,9 +902,10 @@ function M.pad(col, row, down)
   -- Base-mode ERASE + Pad
   if st.held_erase then
     if st.mode == "keyboard" or st.mode == "chords" then
-      local base = (st.mode == "chords" and 48 or 60) + st.octave * 12
-      local pitch = st.clamp(base + (pad - 1), 0, 127)
-      deckard.events("erase_pitch", pitch)
+      local pitches = st.mode_pad_pitches(s, pad)
+      for _, pitch in ipairs(pitches) do
+        deckard.events("erase_pitch", pitch)
+      end
     elseif st.shift() then
       deckard.reset_sound(pad)
     else
@@ -792,6 +962,13 @@ function M.pad(col, row, down)
   -- without toggling sequencer steps.
   if qp == "volume" or qp == "tune" then
     return
+  end
+
+  -- Advance Auto chord voice-leading when striking a pad in Chords mode
+  if st.mode == "chords" and not st.pad_silenced() and st.chord_auto_after[pad] then
+    if st.chord_position == 1 or st.chord_position == #deckard.scales.positions then
+      st.chord_auto = st.chord_auto_after[pad]
+    end
   end
 
   -- Base mode pad handling (empty pads in Pad mode must not become selected)
@@ -937,6 +1114,11 @@ function M.encoder(steps)
     return
   end
 
+  -- Keyboard / Chords parameter editing (active parameter cycled by Encoder Press or SHIFT + LEFT/RIGHT)
+  if adjust_keys_param(s, steps, shift) then
+    return
+  end
+
   -- 4. Idle fallback: navigate sounds / groups
   if shift then
     deckard.focus_group(st.clamp(s.group + steps, 1, math.max(1, #s.groups)))
@@ -972,19 +1154,19 @@ function M.pads()
         map[key] = { s.group, i, 60 }
       end
     end
-  elseif st.mode == "keyboard" then
-    local base_pitch = 60 + st.octave * 12
+  elseif st.mode == "keyboard" or st.mode == "chords" then
     for i = 1, 16 do
-      local col, row = pad_coords(i)
-      local key = col + (row - 1) * 8
-      map[key] = { s.group, s.sound, st.clamp(base_pitch + (i - 1), 0, 127) }
-    end
-  elseif st.mode == "chords" then
-    local base_pitch = 48 + st.octave * 12
-    for i = 1, 16 do
-      local col, row = pad_coords(i)
-      local key = col + (row - 1) * 8
-      map[key] = { s.group, s.sound, st.clamp(base_pitch + (i - 1), 0, 127) }
+      local pitches, after = st.mode_pad_pitches(s, i)
+      st.chord_auto_after[i] = after
+      if #pitches > 0 then
+        local col, row = pad_coords(i)
+        local key = col + (row - 1) * 8
+        local entry = { s.group, s.sound }
+        for _, p in ipairs(pitches) do
+          entry[#entry + 1] = p
+        end
+        map[key] = entry
+      end
     end
   end
 
@@ -1130,10 +1312,14 @@ function M.leds()
     local grp = s.groups[s.group]
     local snd = grp and grp.sounds and grp.sounds[s.sound]
     local pal = (snd and snd.used and snd.palette) or (snd and not snd.used and WHITE) or (grp and grp.palette) or WHITE
+    local root_pc = ((s.scale and s.scale.root) or 60) % 12
     for i = 1, 16 do
-      if st.held_pads[i] then
+      local pitches, _, note = st.mode_pad_pitches(s, i)
+      if #pitches == 0 then
+        deckard.pad_led(i, "off")
+      elseif st.held_pads[i] then
         deckard.pad_led(i, pal, "flash")
-      elseif (i - 1) % 12 == 0 then
+      elseif note and note % 12 == root_pc then
         deckard.pad_led(i, WHITE, "on")
       else
         deckard.pad_led(i, pal, "dim")

@@ -1540,3 +1540,67 @@ fn mikro_tap_button_led_is_lit_and_brightens_on_hold_or_metronome() {
     v.metronome = true;
     assert_eq!(d.mikro_leds(&v, now).get("LED_TAP"), Some(ON), "TAP glows bright when metronome is active");
 }
+
+#[test]
+fn mikro_chords_mode_plays_chords_and_edits_chord_and_scale_params() {
+    let mut d = mikro();
+    let mut v = mikro_view();
+    let now = Instant::now();
+
+    let pad_pitches = |d: &mut Device, v: &View, pad: usize| -> Vec<i64> {
+        let map = d.pad_map(v, now);
+        map.pads[pad_map_idx(pad)].iter().map(|&(_, _, p)| p).collect()
+    };
+
+    // Enter CHORDS: default Harmonizer + Chromatic + Major triad (C3 = [60, 64, 67]).
+    d.button("BUTTON_CHORDS", true, &v, now);
+    d.button("BUTTON_CHORDS", false, &v, now);
+    assert_eq!(pad_pitches(&mut d, &v, 1), vec![60, 64, 67]);
+    assert_eq!(pad_pitches(&mut d, &v, 2), vec![61, 65, 68]);
+
+    // Default active chord parameter is TYPE (2): turning encoder +1 switches Major -> Minor.
+    d.encoder(1, &v, now);
+    assert_eq!(pad_pitches(&mut d, &v, 1), vec![60, 63, 67]);
+
+    // Encoder press cycles TYPE (2) -> POS (3); turn -1 switches Root (10) -> -1 inversion.
+    d.button("BUTTON_ENCODER_PRESS", true, &v, now);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    d.encoder(-1, &v, now);
+    assert_eq!(pad_pitches(&mut d, &v, 1), vec![55, 60, 63]);
+
+    // Restore Root inversion, then press Encoder to reach ROOT (4) and turn +2 -> Action::Scale root 62.
+    d.encoder(1, &v, now);
+    d.button("BUTTON_ENCODER_PRESS", true, &v, now);
+    d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    assert_eq!(
+        actions(d.encoder(2, &v, now)),
+        vec![Action::Scale { root: 62, bank: 0, kind: 0 }],
+    );
+
+    // Non-chromatic scale (Major: bank 0, kind 1, root 60): Keyboard follows scale steps, Chords Harmonizer plays diatonic triads.
+    v.scale_root = 60;
+    v.scale_bank = 0;
+    v.scale_kind = 1;
+    assert_eq!(pad_pitches(&mut d, &v, 1), vec![60, 64, 67]); // C major
+    assert_eq!(pad_pitches(&mut d, &v, 2), vec![62, 65, 69]); // D minor
+
+    d.button("BUTTON_KEYBOARD", true, &v, now);
+    d.button("BUTTON_KEYBOARD", false, &v, now);
+    assert_eq!(pad_pitches(&mut d, &v, 1), vec![60]);
+    assert_eq!(pad_pitches(&mut d, &v, 2), vec![62]);
+    assert_eq!(pad_pitches(&mut d, &v, 3), vec![64]);
+    assert_eq!(pad_pitches(&mut d, &v, 4), vec![65]);
+
+    // Switch back to CHORDS and pick Chord Set mode (param 1): pads 1..12 play set chords, 13..16 off.
+    d.button("BUTTON_CHORDS", true, &v, now);
+    d.button("BUTTON_CHORDS", false, &v, now);
+    // Cycle chord_param from 4 (ROOT) -> 5 (SCL) -> 6 (BANK) -> 1 (MODE).
+    for _ in 0..3 {
+        d.button("BUTTON_ENCODER_PRESS", true, &v, now);
+        d.button("BUTTON_ENCODER_PRESS", false, &v, now);
+    }
+    d.encoder(1, &v, now); // MODE: Harmonizer -> Chord Set
+    assert!(!pad_pitches(&mut d, &v, 1).is_empty(), "pad 1 plays first chord in Chord Set");
+    assert!(pad_pitches(&mut d, &v, 13).is_empty(), "pads 13..16 are silent in Chord Set mode");
+    assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_13"), Some(0), "pad 13 LED is off in Chord Set mode");
+}
