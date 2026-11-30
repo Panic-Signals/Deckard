@@ -281,3 +281,33 @@ fn a_sync_zones_notes_go_by_its_own_tempo_and_each_slices_length() {
     notes.sort_unstable();
     assert_eq!(notes, [(0, 0, ppq / 4), (1, ppq / 4, ppq / 2), (2, ppq * 3 / 4, ppq / 4)]);
 }
+
+/// Slices on pads are one sample still: a pad cuts the others off, as the sample it came
+/// from played one place at a time. Each new group's pads share its first choke group;
+/// a sliced sound in a choke group of its own keeps that one.
+#[test]
+fn pads_of_one_sample_cut_each_other_off() {
+    for own in [0, 5] {
+        let (mut app, _tmp) = sliced(17);
+        let (g, s) = (app.group, app.sound);
+        if own > 0 {
+            let doc = app.doc.clone().unwrap();
+            doc.borrow_mut().set("Choke", deckard_doc::Target::Sound(g, s), "choke_group", mxprj::decode::Value::Int(own)).unwrap();
+        }
+        let n = project(&app).groups.len();
+        app.sampling_act(S::SliceToEnd(false));
+        app.sampling_act(S::ApplyTo(1));
+        app.sampling_act(S::ApplySlices);
+        let p = project(&app);
+        assert_eq!(p.groups.len(), n + 2, "{}", app.status);
+        let want = if own > 0 { own } else { 1 };
+        for i in 0..17 {
+            let c = &p.groups[n + i / 16].sounds[i % 16].channel;
+            assert_eq!((c.choke_group, c.choke_mode), (want, 0), "pad {i}: in the group, cutting and cut (Master)");
+        }
+        // An empty pad is in none.
+        assert_eq!(p.groups[n + 1].sounds[1].channel.choke_group, 0);
+        // The sliced sound is as it was.
+        assert_eq!(p.groups[g].sounds[s].channel.choke_group, own);
+    }
+}
