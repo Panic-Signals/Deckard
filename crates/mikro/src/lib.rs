@@ -60,16 +60,16 @@ pub const PRODUCT: u16 = 0x1700;
 /// Names follow the `NI.HW.BUTTON_*` convention used in the rest of Deckard's surface layer.
 /// Derived from open-source maschine-mikro-mk3-driver (controls.rs).
 pub const BUTTONS: &[(usize, &str)] = &[
-    (0,  "BUTTON_MASCHINE"),
-    (1,  "BUTTON_STAR"),
-    (2,  "BUTTON_BROWSE"),
-    (3,  "BUTTON_VOLUME"),
-    (4,  "BUTTON_SWING"),
-    (5,  "BUTTON_TEMPO"),
-    (6,  "BUTTON_PLUGIN"),
-    (7,  "BUTTON_SAMPLING"),
-    (8,  "BUTTON_LEFT"),
-    (9,  "BUTTON_RIGHT"),
+    (0, "BUTTON_MASCHINE"),
+    (1, "BUTTON_STAR"),
+    (2, "BUTTON_BROWSE"),
+    (3, "BUTTON_VOLUME"),
+    (4, "BUTTON_SWING"),
+    (5, "BUTTON_TEMPO"),
+    (6, "BUTTON_PLUGIN"),
+    (7, "BUTTON_SAMPLING"),
+    (8, "BUTTON_LEFT"),
+    (9, "BUTTON_RIGHT"),
     (10, "BUTTON_PITCH"),
     (11, "BUTTON_MOD"),
     (12, "BUTTON_PERFORM"),
@@ -166,8 +166,8 @@ impl Decoder {
     pub fn decode(&mut self, r: &[u8], out: &mut Vec<Event>) {
         match r.first() {
             Some(0x01) if r.len() >= 11 => self.controls(r, out),
-            Some(0x02)                  => self.pads(&r[1..], out),
-            _                           => {}
+            Some(0x02) => self.pads(&r[1..], out),
+            _ => {}
         }
     }
 
@@ -177,7 +177,7 @@ impl Decoder {
         let old = self.buttons;
         for &(bit, name) in BUTTONS {
             let was = (old[bit / 8] >> (bit % 8)) & 1;
-            let is  = (bits[bit / 8] >> (bit % 8)) & 1;
+            let is = (bits[bit / 8] >> (bit % 8)) & 1;
             if was != is {
                 out.push(Event::Button(name, is == 1));
             }
@@ -196,8 +196,8 @@ impl Decoder {
 
         // ---- touch strip (byte 10: 0 = off, 1–200 = position) ----
         let pos_raw = r[10];
-        let prev    = self.strip;
-        let pos     = if pos_raw == 0 { 0.0 } else { (pos_raw as f64 - 1.0) / 199.0 };
+        let prev = self.strip;
+        let pos = if pos_raw == 0 { 0.0 } else { (pos_raw as f64 - 1.0) / 199.0 };
         match (prev, pos_raw) {
             (0, 0) => {}
             (0, _) => out.push(Event::Strip(0, pos)),
@@ -215,9 +215,9 @@ impl Decoder {
                 break;
             }
             let Some(slot) = (e[0] < 16).then_some(e[0] as usize) else { continue };
-            let pad      = pad_number(e[0]);
+            let pad = pad_number(e[0]);
             let pressure = (((e[1] & 0x0f) as u16) << 8) | e[2] as u16;
-            let p_norm   = pressure as f64 / 4095.0;
+            let p_norm = pressure as f64 / 4095.0;
             match (e[1] & 0xf0) >> 4 {
                 0x0 | 0x1 => {
                     // PressOn or NoteOn
@@ -240,18 +240,16 @@ impl Decoder {
     }
 }
 
-
-
 // ---------------------------------------------------------------------------
 // Mikro — the top-level device handle
 // ---------------------------------------------------------------------------
 
 /// An open Maschine Mikro MK3. Mirrors the `Jam` type in `deckard-jam`.
 pub struct Mikro {
-    dev:     hidapi::HidDevice,
+    dev: hidapi::HidDevice,
     decoder: Decoder,
     /// Last flushed LED state; only the report is sent when it differs.
-    shown:   Option<leds::Leds>,
+    shown: Option<leds::Leds>,
 }
 
 impl Mikro {
@@ -262,11 +260,7 @@ impl Mikro {
     /// is not in use by NI software. On Linux, the udev rule
     /// `scripts/linux/50-deckard-maschine-mikro-mk3.rules` grants access.
     pub fn open() -> Result<Self, String> {
-        Ok(Mikro {
-            dev:     open()?,
-            decoder: Decoder::default(),
-            shown:   None,
-        })
+        Ok(Mikro { dev: open()?, decoder: Decoder::default(), shown: None })
     }
 
     /// Poll for events. Waits up to `timeout_ms` for the first report, then drains
@@ -318,10 +312,7 @@ impl Mikro {
 
     /// Manufacturer and product strings, for connection logging.
     pub fn device_strings(&self) -> (Option<String>, Option<String>) {
-        (
-            self.dev.get_manufacturer_string().ok().flatten(),
-            self.dev.get_product_string().ok().flatten(),
-        )
+        (self.dev.get_manufacturer_string().ok().flatten(), self.dev.get_product_string().ok().flatten())
     }
 }
 
@@ -347,8 +338,7 @@ pub fn open() -> Result<hidapi::HidDevice, String> {
         ));
     }
 
-    api.open(VENDOR, PRODUCT)
-        .map_err(|e| format!("couldn't open Maschine Mikro MK3: {e}"))
+    api.open(VENDOR, PRODUCT).map_err(|e| format!("couldn't open Maschine Mikro MK3: {e}"))
 }
 
 #[cfg(test)]
@@ -389,13 +379,7 @@ mod tests {
         r[1] = 0x00;
         r[3] = 0x40;
         d.decode(&r, &mut out);
-        assert_eq!(
-            out,
-            vec![
-                Event::Button("BUTTON_MASCHINE", false),
-                Event::Button("BUTTON_TRANSPORT_PLAY", true),
-            ]
-        );
+        assert_eq!(out, vec![Event::Button("BUTTON_MASCHINE", false), Event::Button("BUTTON_TRANSPORT_PLAY", true),]);
     }
 
     #[test]

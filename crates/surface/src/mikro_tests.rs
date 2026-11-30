@@ -7,16 +7,9 @@ use crate::device::{Device, Out, devices, manifest};
 use crate::tests_support::view;
 use crate::{Action, Browse, KnobView, NoteView, PatternView, SceneView, View};
 
-
 fn mikro_view() -> View {
     let mut v = view();
-    let pattern = |color: usize, slot: usize| PatternView {
-        name: "P".into(),
-        color,
-        bars: 1.0,
-        slot,
-        ..Default::default()
-    };
+    let pattern = |color: usize, slot: usize| PatternView { name: "P".into(), color, bars: 1.0, slot, ..Default::default() };
     v.groups[0].color = 2;
     v.groups[1].color = 9;
     v.groups[0].patterns = vec![pattern(2, 0), pattern(3, 1), pattern(2, 2)];
@@ -264,11 +257,7 @@ fn mikro_browse_toggle_scroll_prehear_and_load() {
     let mut d = mikro();
     let mut v = mikro_view();
     v.browser.kind = 6; // One-shots (0-based 6 -> Lua 7)
-    v.browser.results = vec![
-        ("Kick 01".into(), false),
-        ("Kick 02".into(), true),
-        ("Snare 01".into(), false),
-    ];
+    v.browser.results = vec![("Kick 01".into(), false), ("Kick 02".into(), true), ("Snare 01".into(), false)];
     v.browser.focus = 0;
     let now = Instant::now();
 
@@ -628,13 +617,22 @@ fn mikro_navigate_toggle_and_pads() {
     v.control.modules_visible = false;
     let leds = d.mikro_leds(&v, now);
     for (pad, pal) in [
-        (1, 16), (2, 16),   // WHITE: Page Left/Right
-        (3, 0),  (4, 0),    // RED: Octave Down/Up
-        (5, 2),  (6, 2),    // ORANGE: Scene Prev/Next
-        (7, 14), (8, 14),   // MAGENTA: Pattern Prev/Next
-        (9, 6),  (10, 6),   // GREEN: Group Prev/Next
-        (11, 4), (12, 4),   // YELLOW: Sound Prev/Next
-        (13, 8), (14, 8), (15, 8), (16, 8), // CYAN: Song, Mixer, Follow, Plugins
+        (1, 16),
+        (2, 16), // WHITE: Page Left/Right
+        (3, 0),
+        (4, 0), // RED: Octave Down/Up
+        (5, 2),
+        (6, 2), // ORANGE: Scene Prev/Next
+        (7, 14),
+        (8, 14), // MAGENTA: Pattern Prev/Next
+        (9, 6),
+        (10, 6), // GREEN: Group Prev/Next
+        (11, 4),
+        (12, 4), // YELLOW: Sound Prev/Next
+        (13, 8),
+        (14, 8),
+        (15, 8),
+        (16, 8), // CYAN: Song, Mixer, Follow, Plugins
     ] {
         assert_eq!(leds.get(&format!("LED_PAD_{pad}")), Some(colour(pal, SHADE_DIM)), "pad {pad}");
     }
@@ -880,10 +878,7 @@ fn mikro_shift_plugin_opens_channel_macro_and_steps_groups() {
 
     // SHIFT + PLUG-IN opens Channel ▸ Macro.
     d.button("BUTTON_SHIFT", true, &v, now);
-    assert_eq!(
-        actions(d.button("BUTTON_PLUGIN", true, &v, now)),
-        vec![Action::ModulesVisible(false), Action::PageGroup(3)]
-    );
+    assert_eq!(actions(d.button("BUTTON_PLUGIN", true, &v, now)), vec![Action::ModulesVisible(false), Action::PageGroup(3)]);
     d.button("BUTTON_PLUGIN", false, &v, now);
     d.button("BUTTON_SHIFT", false, &v, now);
     v.control.modules_visible = false;
@@ -1153,10 +1148,7 @@ fn mikro_sampling_auto_lock_note_repeat_grid_and_section() {
     d.button("BUTTON_FOLLOW", false, &v, now);
     d.button("BUTTON_SHIFT", false, &v, now);
     let (c5, r5) = pad_rc(5);
-    assert_eq!(
-        actions(d.pad(c5, r5, true, &v, now)),
-        vec![Action::Grid("step", 4), Action::Grid("step_snap", 1)]
-    );
+    assert_eq!(actions(d.pad(c5, r5, true, &v, now)), vec![Action::Grid("step", 4), Action::Grid("step_snap", 1)]);
     d.pad(c5, r5, false, &v, now);
     v.grid.step = 4;
     assert_eq!(actions(d.encoder(1, &v, now)), vec![Action::Grid("step", 5)]);
@@ -1199,10 +1191,7 @@ fn mikro_parameter_buttons_volume_velocity_swing_position_tempo_tune() {
     d.button("BUTTON_TEMPO", true, &v, now);
     assert_eq!(actions(d.encoder(2, &v, now)), vec![Action::Tempo(122.0)]);
     d.button("BUTTON_SHIFT", true, &v, now);
-    assert_eq!(
-        actions(d.encoder(-1, &v, now)),
-        vec![Action::SetTune { group: 0, sound: Some(0), semitones: 1.0 }]
-    );
+    assert_eq!(actions(d.encoder(-1, &v, now)), vec![Action::SetTune { group: 0, sound: Some(0), semitones: 1.0 }]);
     d.button("BUTTON_SHIFT", false, &v, now);
     d.button("BUTTON_TEMPO", false, &v, now);
 }
@@ -1581,24 +1570,15 @@ fn mikro_chords_mode_plays_chords_and_edits_chord_and_scale_params() {
     d.button("BUTTON_RIGHT", true, &v, now);
     d.button("BUTTON_RIGHT", false, &v, now);
     // Turning +15 from (bank 0, kind 0) flows cleanly straight into (bank 1, kind 0)!
-    assert_eq!(
-        actions(d.encoder(15, &v, now)),
-        vec![Action::Scale { root: 60, bank: 1, kind: 0 }],
-    );
+    assert_eq!(actions(d.encoder(15, &v, now)), vec![Action::Scale { root: 60, bank: 1, kind: 0 }],);
     // ENCODER_PRESS on SCALE jumps whole Bank without backing out (bank 0 -> bank 1).
-    assert_eq!(
-        actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
-        vec![Action::Scale { root: 60, bank: 1, kind: 0 }],
-    );
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::Scale { root: 60, bank: 1, kind: 0 }],);
     d.button("BUTTON_ENCODER_PRESS", false, &v, now);
 
     // RIGHT to Page 4 (ROOT), turn +2 -> Action::Scale root 62.
     d.button("BUTTON_RIGHT", true, &v, now);
     d.button("BUTTON_RIGHT", false, &v, now);
-    assert_eq!(
-        actions(d.encoder(2, &v, now)),
-        vec![Action::Scale { root: 62, bank: 0, kind: 0 }],
-    );
+    assert_eq!(actions(d.encoder(2, &v, now)), vec![Action::Scale { root: 62, bank: 0, kind: 0 }],);
 
     // Non-chromatic scale (Major: bank 0, kind 1, root 60): Keyboard follows scale steps, Chords Harmonizer plays diatonic triads.
     v.scale_root = 60;
@@ -1776,10 +1756,7 @@ fn mikro_arpeggiator_shift_latch_and_parameters() {
     v.note_repeat.active = true;
     v.note_repeat.locked = true;
     d.button("BUTTON_SHIFT", true, &v, now);
-    assert_eq!(
-        actions(d.button("BUTTON_NOTE_REPEAT", true, &v, now)),
-        vec![Action::Repeat("locked", 0.0), Action::Repeat("on", 0.0)],
-    );
+    assert_eq!(actions(d.button("BUTTON_NOTE_REPEAT", true, &v, now)), vec![Action::Repeat("locked", 0.0), Action::Repeat("on", 0.0)],);
     d.button("BUTTON_NOTE_REPEAT", false, &v, now);
     d.button("BUTTON_SHIFT", false, &v, now);
 }
@@ -1946,10 +1923,7 @@ fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
     v.sampling.tab = 1; // 0-based -> 2 EDIT
     v.sampling.pages[1] = vec![KnobPage {
         name: "PLAY RANGE".into(),
-        knobs: vec![
-            sk("Edit.Start", "START", "0", 0.0, 0.0, 44098.0, 1.0),
-            sk("Edit.End", "END", "44099", 44099.0, 1.0, 44099.0, 1.0),
-        ],
+        knobs: vec![sk("Edit.Start", "START", "0", 0.0, 0.0, 44098.0, 1.0), sk("Edit.End", "END", "44099", 44099.0, 1.0, 44099.0, 1.0)],
     }];
     v.sampling.pages[2] = Vec::new();
     v.sampling.slice = vec![
@@ -1997,10 +1971,7 @@ fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
     d.button("BUTTON_RIGHT", false, &v, now);
     let end_edit = actions(d.encoder(-1, &v, now));
     assert!(matches!(end_edit.as_slice(), [Action::SamplingKnob { page: 0, knob: 1, value }] if *value < 44099.0));
-    assert_eq!(
-        actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
-        vec![Action::SamplingCall(SamplingCall::Prehear(0, 44099))],
-    );
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::SamplingCall(SamplingCall::Prehear(0, 44099))],);
     d.button("BUTTON_ENCODER_PRESS", false, &v, now);
 
     // SHIFT + RIGHT switches EDIT -> SLICE; pads silence audio, light slice map, and Pad 2 selects & prehears Slice 2!
@@ -2016,10 +1987,7 @@ fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
     assert_eq!(leds.get("LED_PAD_5"), Some(0));
 
     let (c2, r2) = pad_rc(2);
-    assert_eq!(
-        actions(d.pad(c2, r2, true, &v, now)),
-        vec![Action::SamplingCall(SamplingCall::Prehear(11025, 22050))],
-    );
+    assert_eq!(actions(d.pad(c2, r2, true, &v, now)), vec![Action::SamplingCall(SamplingCall::Prehear(11025, 22050))],);
     d.pad(c2, r2, false, &v, now);
 
     // Move focused Slice 2's START boundary cleanly via Encoder, and export chops via SHIFT + ENCODER_PRESS!
@@ -2032,10 +2000,7 @@ fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
         [Action::SamplingCall(SamplingCall::MoveSlice(1, f))] if *f > 11025
     ));
     d.button("BUTTON_SHIFT", true, &v, now);
-    assert_eq!(
-        actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
-        vec![Action::SamplingCall(SamplingCall::ApplySlices)],
-    );
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::SamplingCall(SamplingCall::ApplySlices)],);
     d.button("BUTTON_ENCODER_PRESS", false, &v, now);
     d.button("BUTTON_SHIFT", false, &v, now);
 
@@ -2049,10 +2014,7 @@ fn mikro_sampling_edit_endpoints_slice_export_strip_and_new_sampler() {
 
     v.sampling.sampler_ask = Some(1);
     assert!(d.mikro_screen(&v, now).buf.iter().any(|&b| b != 0xff));
-    assert_eq!(
-        actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)),
-        vec![Action::SamplingCall(SamplingCall::SamplerAnswer(true))],
-    );
+    assert_eq!(actions(d.button("BUTTON_ENCODER_PRESS", true, &v, now)), vec![Action::SamplingCall(SamplingCall::SamplerAnswer(true))],);
     d.button("BUTTON_ENCODER_PRESS", false, &v, now);
 }
 

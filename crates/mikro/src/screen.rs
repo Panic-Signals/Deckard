@@ -148,10 +148,7 @@ impl Default for Screen {
 impl Screen {
     /// Create a blank (all-dark) screen.
     pub fn new() -> Self {
-        Self {
-            buf: [0xff; BUFFER_SIZE],
-            dirty: true,
-        }
+        Self { buf: [0xff; BUFFER_SIZE], dirty: true }
     }
 
     /// Whether pixels have been modified since the last clean mark.
@@ -186,7 +183,7 @@ impl Screen {
         if lit {
             self.buf[idx] &= !bit; // 0 = lit
         } else {
-            self.buf[idx] |= bit;  // 1 = dark
+            self.buf[idx] |= bit; // 1 = dark
         }
         self.dirty = true;
     }
@@ -360,15 +357,7 @@ impl Screen {
 
     /// Draw `text` clipped to `col..col + max_width`, scrolling smoothly left by `scroll_px`
     /// with a 4-space ticker gap when the text exceeds `max_width` pixels.
-    pub fn draw_text_scrolled(
-        &mut self,
-        row: usize,
-        col: usize,
-        max_width: usize,
-        scroll_px: usize,
-        text: &str,
-        lit: bool,
-    ) {
+    pub fn draw_text_scrolled(&mut self, row: usize, col: usize, max_width: usize, scroll_px: usize, text: &str, lit: bool) {
         if row >= HEIGHT || col >= WIDTH || max_width < 5 {
             return;
         }
@@ -419,11 +408,7 @@ impl Screen {
     /// Draw text centered within a column range `col_start..col_start + width`.
     pub fn draw_text_centered(&mut self, row: usize, col_start: usize, width: usize, text: &str, lit: bool) {
         let text_w = text.chars().count() * 6;
-        let c = if text_w < width {
-            col_start + (width - text_w) / 2
-        } else {
-            col_start
-        };
+        let c = if text_w < width { col_start + (width - text_w) / 2 } else { col_start };
         self.draw_text(row, c, text, lit);
     }
 

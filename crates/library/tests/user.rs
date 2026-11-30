@@ -291,9 +291,8 @@ fn sample_folders_populate_type_and_subtype_and_strip_wrappers() {
     let flat = all_shots.items.iter().find(|i| i.name == "flat").unwrap();
     assert!(flat.types.is_empty());
 
-    let drums_kick = ix
-        .query(&Query { kind: Kind::OneShot, user: true, types: vec!["Drums".into(), "Kick".into()], ..Query::default() })
-        .unwrap();
+    let drums_kick =
+        ix.query(&Query { kind: Kind::OneShot, user: true, types: vec!["Drums".into(), "Kick".into()], ..Query::default() }).unwrap();
     assert_eq!(drums_kick.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Kick Lilac"]);
 
     let loops = ix.query(&Query { kind: Kind::Loop, user: true, ..Query::default() }).unwrap();

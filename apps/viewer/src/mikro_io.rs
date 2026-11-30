@@ -366,11 +366,7 @@ fn run(shared: &Mutex<Shared>) {
             // 3. Flush LEDs (0x80) when Lua pushed a new frame or an instant pad flash changed
             let next_leds = {
                 let s = shared.lock().unwrap();
-                if s.leds_seq != applied_leds_seq {
-                    s.leds.clone().map(|l| (s.leds_seq, l))
-                } else {
-                    None
-                }
+                if s.leds_seq != applied_leds_seq { s.leds.clone().map(|l| (s.leds_seq, l)) } else { None }
             };
             let has_leds = if let Some((seq, l)) = next_leds {
                 pad_flash.on_script_leds(l);
@@ -390,11 +386,7 @@ fn run(shared: &Mutex<Shared>) {
             // 4. Flush OLED screen (0xe0) ONLY when pixels actually changed
             let next_screen = {
                 let s = shared.lock().unwrap();
-                if s.screen_seq != applied_screen_seq {
-                    s.screen.clone().map(|scr| (s.screen_seq, scr))
-                } else {
-                    None
-                }
+                if s.screen_seq != applied_screen_seq { s.screen.clone().map(|scr| (s.screen_seq, scr)) } else { None }
             };
             if let Some((seq, scr)) = next_screen {
                 applied_screen_seq = seq;
