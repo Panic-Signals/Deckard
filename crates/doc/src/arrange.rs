@@ -933,6 +933,32 @@ impl Document {
         self.apply("Section Scene", vec![Op::Set { path: item, value: Value::Ref(scene_oid) }])
     }
 
+    /// Section ▸ Clear (and Select ▸ None): the section plays no scene, and keeps its
+    /// length.
+    pub fn clear_section(&mut self, section: usize) -> Result<(), String> {
+        let l = self.lists()?;
+        let length = self.project.sections.get(section).ok_or("no such section")?.length;
+        let mut item = [l.sections.as_slice(), &[section as u32]].concat();
+        item = self.field_path(&item, &["second", "px", "scene"])?;
+        self.transaction("Clear Section", |d| {
+            d.set_section_length(section, Some(length))?;
+            d.apply("Clear Section", vec![Op::Set { path: item, value: Value::Null }])
+        })
+    }
+
+    /// Section ▸ Unique: a section whose scene another section plays too gets a copy of
+    /// the scene (with copies of its patterns) of its own. Returns the new scene.
+    pub fn make_section_unique(&mut self, section: usize) -> Result<usize, String> {
+        let scene = self.project.sections.get(section).ok_or("no such section")?.scene.ok_or("the section plays no scene")?;
+        let mut made = 0;
+        self.transaction("Unique Section", |d| {
+            made = d.duplicate_scene(scene)?;
+            d.copy_scene_patterns(made)?;
+            d.set_section_scene(section, made)
+        })?;
+        Ok(made)
+    }
+
     /// A section's length in ticks, or `None` to follow its scene (auto length).
     pub fn set_section_length(&mut self, section: usize, ticks: Option<i64>) -> Result<(), String> {
         let t = Target::Section(section);
@@ -1036,5 +1062,64 @@ mod slot_tests {
         assert_eq!(d.project().scenes, reloaded.project().scenes);
         assert_eq!(d.project().sections, reloaded.project().sections);
         assert_eq!(d.project().groups[0].sounds[0].plugin.as_ref().unwrap().chunk.as_ptr(), ptr_before);
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use crate::Document;
+
+    /// Pattern 1 in scene 1, played by two sections.
+    fn doc() -> Document {
+        let mut d = Document::new_project().unwrap();
+        if d.project().groups[0].patterns.is_empty() {
+            d.add_pattern(0, usize::MAX, "Pattern 1").unwrap();
+        }
+        d.assign_pattern(0, 0, Some(0)).unwrap();
+        d.add_section(0).unwrap();
+        d.add_section(0).unwrap();
+        d
+    }
+
+    /// Clear: the section plays nothing and keeps its place and length; saved and opened
+    /// again it's the same; a scene can be picked for it again.
+    #[test]
+    fn a_cleared_section_plays_no_scene() {
+        let mut d = doc();
+        let before = d.project().sections.clone();
+        d.clear_section(1).unwrap();
+        let look = |d: &Document| {
+            let s = &d.project().sections;
+            assert_eq!(s.len(), 2);
+            assert_eq!(s[1].scene, None);
+            assert_eq!(s[1].length, before[1].length);
+            assert_eq!(s[0], before[0]);
+        };
+        look(&d);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cleared.mxprj");
+        d.save_as(&path).unwrap();
+        look(&Document::open(&path).unwrap());
+        d.set_section_scene(1, 0).unwrap();
+        assert_eq!(d.project().sections[1].scene, Some(0));
+        d.undo();
+        d.undo();
+        assert_eq!(d.project().sections, before);
+    }
+
+    /// Unique: the section gets a scene of its own, playing a copy of the pattern.
+    #[test]
+    fn a_unique_section_has_its_own_scene_and_patterns() {
+        let mut d = doc();
+        let made = d.make_section_unique(1).unwrap();
+        let p = d.project();
+        assert_eq!(p.scenes.len(), 2);
+        assert_eq!(p.sections[0].scene, Some(0));
+        assert_eq!(p.sections[1].scene, Some(made));
+        assert_ne!(p.scenes[made].patterns, p.scenes[0].patterns, "its own copy of the pattern");
+        assert_eq!(p.groups[0].patterns.len(), 2);
+        d.undo();
+        assert_eq!(d.project().scenes.len(), 1);
+        assert_eq!(d.project().sections[1].scene, Some(0));
     }
 }

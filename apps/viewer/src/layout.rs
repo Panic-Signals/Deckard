@@ -24,6 +24,7 @@ mod mixer;
 pub mod sampling;
 pub mod save_dialog;
 mod song;
+pub(crate) mod song_menus;
 pub(crate) mod strip;
 pub(crate) mod value_entry;
 pub(crate) use mixer::silent_master_note;
@@ -1031,6 +1032,8 @@ pub enum Act {
     CreateClip(i64),
     /// Create an empty clip in group `.0` at an absolute Song tick.
     CreateClipIn(usize, i64),
+    /// What the Song view's menus ask for.
+    Song(song_menus::SongAct),
     /// Render pattern `.1` of group `.0` (the group, or the focused sound in Keyboard
     /// view): to a file in the Export Audio folder, or (`true`) into the group's first
     /// empty sound (Sample to Sound).
@@ -1637,6 +1640,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::Clip(g, c, a) => app.clip_act(g, c, a),
             Act::CreateClip(position) => app.create_empty_clip(position),
             Act::CreateClipIn(g, position) => app.create_empty_clip_in(g, position),
+            Act::Song(a) => app.song_act(a),
             Act::PatternAudio(g, pi, to_sound) => app.pattern_audio(g, pi, to_sound),
             Act::ToggleWaveform => app.toggle_waveform(),
             Act::SetColor(..)
@@ -3684,64 +3688,6 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         .clicked()
     {
         acts.push(Act::DeleteScene(s));
-        ui.close();
-    }
-}
-
-/// Right-click menu of a section (Song view).
-fn section_menu(ui: &mut Ui, p: &Project, i: usize, acts: &mut Vec<Act>) {
-    let bar = p.bar_length().max(1);
-    let len = p.sections[i].length;
-    ui.menu_button("Scene", |ui| {
-        for s in 0..p.scenes.len() {
-            if ui.selectable_label(p.sections[i].scene == Some(s), scene_name(p, s)).clicked() {
-                acts.push(Act::SectionScene(i, s));
-                ui.close();
-            }
-        }
-    });
-    ui.menu_button(format!("Length ({} bars)", len as f64 / bar as f64), |ui| {
-        if ui.button("Auto (the scene's length)").clicked() {
-            acts.push(Act::SectionLength(i, None));
-            ui.close();
-        }
-        for bars in [1, 2, 4, 8, 16, 32] {
-            if ui.button(format!("{bars} bars")).clicked() {
-                acts.push(Act::SectionLength(i, Some(bars * bar)));
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button("+1 bar").clicked() {
-            acts.push(Act::SectionLength(i, Some(len + bar)));
-            ui.close();
-        }
-        if ui.add_enabled(len > bar, egui::Button::new("-1 bar")).clicked() {
-            acts.push(Act::SectionLength(i, Some(len - bar)));
-            ui.close();
-        }
-    });
-    ui.separator();
-    if ui.add_enabled(i > 0, egui::Button::new("Move left")).clicked() {
-        acts.push(Act::MoveSection(i, i - 1));
-        ui.close();
-    }
-    if ui.add_enabled(i + 1 < p.sections.len(), egui::Button::new("Move right")).clicked() {
-        acts.push(Act::MoveSection(i, i + 1));
-        ui.close();
-    }
-    if ui.button("Duplicate (with a copy of its scene)").clicked() {
-        acts.push(Act::DuplicateSection(i));
-        ui.close();
-    }
-    let plays = p.sections[i].scene.and_then(|s| p.scenes.get(s)).is_some_and(|s| !s.patterns.is_empty());
-    if ui.add_enabled(plays, egui::Button::new("Convert to Clip(s)")).clicked() {
-        acts.push(Act::ConvertSectionToClips(i));
-        ui.close();
-    }
-    ui.separator();
-    if ui.button("Delete").clicked() {
-        acts.push(Act::DeleteSection(i));
         ui.close();
     }
 }

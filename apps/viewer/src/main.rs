@@ -202,6 +202,9 @@ mod session_record;
 mod session_tests;
 mod session_window;
 mod settings;
+mod song_ui;
+#[cfg(test)]
+mod song_ui_tests;
 mod splash;
 mod splice;
 mod stems;

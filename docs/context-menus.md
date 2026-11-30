@@ -151,6 +151,12 @@ The Maschine 2 screenshot matches: `Clear | Rename, Color ▸ | Duplicate, Delet
 `Duplicate`, `Convert to Clip(s)` (enabled when there is anything to convert), `Delete`.
 The Section Manager variant (`populateSectionItemContextMenu`) is the same minus Scene Tempo/Convert, and its last item is `Remove`.
 
+In DECKARD (`apps/viewer/src/layout/song_menus.rs`): Create adds a Section after this one playing a new empty Scene; Insert ▸ puts a
+Section playing the picked Scene before this one; Insert as Clips ▸ places the picked Scene's Patterns as Clips over this Section;
+Clear and Select ▸ None leave the Section playing no Scene (it keeps its length); Unique gives the Section a copy of its Scene and
+Patterns. DECKARD's own `Length` ▸, `Move left` and `Move right` follow the last separator. The `+` after the last Section (at the
+start of an empty Song) adds a Section playing the focused Scene.
+
 ## 6. Notes/events in the Pattern Editor (Event area, Group or Keyboard view)
 
 `EventPatternEditorGrid::openContextMenu` → `NoteEventContextMenuHelper::populateContextMenu`. The same menu
@@ -184,3 +190,9 @@ Keys: Del/Backspace delete, Cmd+X/C/V cut/copy/paste, Cmd+A select all, Alt+←/
 `MenuHelper::populateClipEventContextMenu`: `Clear` | `Rename` (enabled when ≤ 1 clip is selected), `Color` ▸ | `Double`,
 `Duplicate`, `Delete`. On an empty cell, `Insert as Clip` ▸ lists the Group's Patterns. The timeline menu has
 `Enable/Disable Loop` | `Auto-Loop Selection`, `Loop All` | `Convert to Clip(s)`.
+
+In DECKARD: a double-click on a lane's empty space makes an empty Clip one bar long there. The empty space's menu is
+`Insert Clip`, `Add Scene` | `Pattern` ▸ (`Create`, `None` and the Group's Patterns: what the Section there plays for this Group),
+`Insert as Clip` ▸. Over a Pattern block the Pattern's menu (§3), `Convert to Clip` and `Remove` (from the Section's Scene) come
+first. The timeline's menu starts with `Insert Clip` and `Add Scene`. Auto-Loop Selection loops the selected Clip, else the picked
+Section.
