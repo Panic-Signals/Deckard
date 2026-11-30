@@ -217,6 +217,11 @@ impl Document {
         p.decode(&self.types).map_err(|(e, at)| format!("{e} in {at}"))
     }
 
+    /// Sample file references inside a decoded `.mxsnd` sound file.
+    pub fn sound_sample_refs(&self, bytes: &[u8]) -> Option<Vec<SampleRef>> {
+        self.file_root(bytes, *b"SND ").ok().map(|o| sample_refs(&o))
+    }
+
     /// The file's object with ids of this project's (as a paste), fitted and validated
     /// for saving/reopening before mutating the document.
     pub(crate) fn fresh_obj(&mut self, root: Obj, kind: [u8; 4], type_name: &str) -> Result<Obj, String> {

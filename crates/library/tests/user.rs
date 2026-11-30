@@ -261,3 +261,44 @@ fn ensemble_favorites_are_per_snapshot_without_smearing() {
     assert!(r.items[0].favorite);
     assert!(!r.items[1].favorite);
 }
+
+#[test]
+fn sample_folders_populate_type_and_subtype_and_strip_wrappers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let root = d.join("My Samples");
+    touch(&root.join("Samples/Drums/Kick/Kick Lilac.wav"));
+    touch(&root.join("Samples/One Shots/Synth/Pluck/Bell.aif"));
+    touch(&root.join("Samples/Loops/Bass/Bass [120].wav"));
+    touch(&root.join("Samples/One-Shots/Perc/Shaker.wav"));
+    touch(&root.join("Samples/flat.wav"));
+
+    let mut ix = UserIndex::open(&d.join("library.db3")).unwrap();
+    assert_eq!(ix.scan(&[user_root(&root)]).unwrap(), 5);
+
+    let all_shots = ix.query(&Query { kind: Kind::OneShot, user: true, ..Query::default() }).unwrap();
+    assert_eq!(all_shots.types, [("Drums".to_string(), 1), ("Perc".to_string(), 1), ("Synth".to_string(), 1)]);
+
+    let kick = all_shots.items.iter().find(|i| i.name == "Kick Lilac").unwrap();
+    assert_eq!(kick.types, vec![vec!["Drums".to_string(), "Kick".to_string()]]);
+
+    let bell = all_shots.items.iter().find(|i| i.name == "Bell").unwrap();
+    assert_eq!(bell.types, vec![vec!["Synth".to_string(), "Pluck".to_string()]]);
+
+    let shaker = all_shots.items.iter().find(|i| i.name == "Shaker").unwrap();
+    assert_eq!(shaker.types, vec![vec!["Perc".to_string()]]);
+
+    let flat = all_shots.items.iter().find(|i| i.name == "flat").unwrap();
+    assert!(flat.types.is_empty());
+
+    let drums_kick = ix
+        .query(&Query { kind: Kind::OneShot, user: true, types: vec!["Drums".into(), "Kick".into()], ..Query::default() })
+        .unwrap();
+    assert_eq!(drums_kick.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Kick Lilac"]);
+
+    let loops = ix.query(&Query { kind: Kind::Loop, user: true, ..Query::default() }).unwrap();
+    assert_eq!(loops.items.len(), 1);
+    assert_eq!(loops.items[0].name, "Bass [120]");
+    assert_eq!(loops.items[0].tempo, Some(120.0));
+    assert_eq!(loops.items[0].types, vec![vec!["Bass".to_string()]]);
+}
