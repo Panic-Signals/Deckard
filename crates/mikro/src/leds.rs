@@ -46,9 +46,9 @@ pub const ON: u8 = 0x7f;
 pub const OFF: u8 = 0x00;
 
 // Pad colour shade values (low 2 bits of palette byte).
-pub const SHADE_DIM:    u8 = 0;
+pub const SHADE_DIM: u8 = 0;
 pub const SHADE_BRIGHT: u8 = 2;
-pub const SHADE_FLASH:  u8 = 3;
+pub const SHADE_FLASH: u8 = 3;
 
 /// White palette index (same value as in deckard-mk3 and deckard-jam).
 pub const WHITE: i64 = 16;
@@ -78,8 +78,8 @@ pub fn palette(colour: i64, state: i64) -> u8 {
     let colour = if (0..=WHITE).contains(&colour) { colour } else { WHITE };
     let shade = match state {
         2 | 3 => SHADE_DIM,
-        4     => SHADE_BRIGHT,
-        _     => SHADE_FLASH,
+        4 => SHADE_BRIGHT,
+        _ => SHADE_FLASH,
     };
     ((colour as u8 + 1) << 2) | shade
 }
@@ -123,9 +123,7 @@ pub fn palette_rgb(r: u8, g: u8, b: u8) -> u8 {
         60.0 * ((r - g) / d + 4.0)
     };
     // The hues of LEDColors 0..15, red round to fuchsia.
-    const HUES: [f64; 16] = [
-        0.0, 6.0, 23.0, 35.0, 52.0, 78.0, 120.0, 135.0, 177.0, 212.0, 240.0, 258.0, 280.0, 331.0, 346.0, 355.0,
-    ];
+    const HUES: [f64; 16] = [0.0, 6.0, 23.0, 35.0, 52.0, 78.0, 120.0, 135.0, 177.0, 212.0, 240.0, 258.0, 280.0, 331.0, 346.0, 355.0];
     let dist = |a: f64| (h - a).abs().min(360.0 - (h - a).abs());
     let colour = (0..16).min_by(|&a, &b| dist(HUES[a]).total_cmp(&dist(HUES[b]))).unwrap_or(0);
     palette(colour as i64, state)
@@ -182,19 +180,51 @@ pub const BUTTON_LEDS: [&str; 39] = [
 /// pads 13–16 (top row), 9–12, 5–8, 1–4 (bottom row).
 /// Matches [`deckard_mk3::leds::PAD_LEDS`].
 pub const PAD_LEDS: [&str; 16] = [
-    "LED_PAD_13", "LED_PAD_14", "LED_PAD_15", "LED_PAD_16",
-    "LED_PAD_9",  "LED_PAD_10", "LED_PAD_11", "LED_PAD_12",
-    "LED_PAD_5",  "LED_PAD_6",  "LED_PAD_7",  "LED_PAD_8",
-    "LED_PAD_1",  "LED_PAD_2",  "LED_PAD_3",  "LED_PAD_4",
+    "LED_PAD_13",
+    "LED_PAD_14",
+    "LED_PAD_15",
+    "LED_PAD_16",
+    "LED_PAD_9",
+    "LED_PAD_10",
+    "LED_PAD_11",
+    "LED_PAD_12",
+    "LED_PAD_5",
+    "LED_PAD_6",
+    "LED_PAD_7",
+    "LED_PAD_8",
+    "LED_PAD_1",
+    "LED_PAD_2",
+    "LED_PAD_3",
+    "LED_PAD_4",
 ];
 
 /// Named LED slots for the 25 touch-strip segments (bytes 56–80 of the report), left to right.
 pub const STRIP_LEDS: [&str; 25] = [
-    "LED_TS_01", "LED_TS_02", "LED_TS_03", "LED_TS_04", "LED_TS_05",
-    "LED_TS_06", "LED_TS_07", "LED_TS_08", "LED_TS_09", "LED_TS_10",
-    "LED_TS_11", "LED_TS_12", "LED_TS_13", "LED_TS_14", "LED_TS_15",
-    "LED_TS_16", "LED_TS_17", "LED_TS_18", "LED_TS_19", "LED_TS_20",
-    "LED_TS_21", "LED_TS_22", "LED_TS_23", "LED_TS_24", "LED_TS_25",
+    "LED_TS_01",
+    "LED_TS_02",
+    "LED_TS_03",
+    "LED_TS_04",
+    "LED_TS_05",
+    "LED_TS_06",
+    "LED_TS_07",
+    "LED_TS_08",
+    "LED_TS_09",
+    "LED_TS_10",
+    "LED_TS_11",
+    "LED_TS_12",
+    "LED_TS_13",
+    "LED_TS_14",
+    "LED_TS_15",
+    "LED_TS_16",
+    "LED_TS_17",
+    "LED_TS_18",
+    "LED_TS_19",
+    "LED_TS_20",
+    "LED_TS_21",
+    "LED_TS_22",
+    "LED_TS_23",
+    "LED_TS_24",
+    "LED_TS_25",
 ];
 
 /// Normalize alias names to canonical names used in BUTTON_LEDS.

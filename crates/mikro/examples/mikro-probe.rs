@@ -18,7 +18,7 @@ use deckard_mikro::{Event, Mikro, PRODUCT, VENDOR};
 fn main() {
     // ---- 1. Open -----------------------------------------------------------
     let mut mikro = match Mikro::open() {
-        Ok(m)  => m,
+        Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");
             std::process::exit(1);
@@ -26,18 +26,9 @@ fn main() {
     };
 
     let (mfr, product) = mikro.device_strings();
-    println!(
-        "Opened Maschine Mikro MK3  VID {:04x}  PID {:04x}",
-        VENDOR, PRODUCT
-    );
-    println!(
-        "  manufacturer : {}",
-        mfr.as_deref().unwrap_or("(none)")
-    );
-    println!(
-        "  product      : {}",
-        product.as_deref().unwrap_or("(none)")
-    );
+    println!("Opened Maschine Mikro MK3  VID {:04x}  PID {:04x}", VENDOR, PRODUCT);
+    println!("  manufacturer : {}", mfr.as_deref().unwrap_or("(none)"));
+    println!("  product      : {}", product.as_deref().unwrap_or("(none)"));
 
     // ---- 2. Report descriptor summary (matches jam-hid-reports.rs) ---------
     println!("\nHID report descriptor:");
@@ -56,22 +47,25 @@ fn main() {
                 let mut i = 0;
                 while i < d.len() {
                     let p = d[i];
-                    let len = match p & 3 { 3 => 4, x => x as usize };
+                    let len = match p & 3 {
+                        3 => 4,
+                        x => x as usize,
+                    };
                     let mut v = 0u32;
                     for k in 0..len {
                         v |= u32::from(*d.get(i + 1 + k).unwrap_or(&0)) << (8 * k);
                     }
                     match p & 0xfc {
-                        0x04 => page  = v,
-                        0x74 => size  = v,
+                        0x04 => page = v,
+                        0x74 => size = v,
                         0x94 => count = v,
-                        0x84 => id    = v,
+                        0x84 => id = v,
                         0x08 => usages.push(v),
                         0x80 | 0x90 | 0xb0 => {
                             let kind = match p & 0xfc {
                                 0x80 => "input",
                                 0x90 => "output",
-                                _    => "feature",
+                                _ => "feature",
                             };
                             *bytes_map.entry((kind, id)).or_default() += size * count;
                             let list: Vec<String> = usages.iter().map(|u| format!("{u:#x}")).collect();
@@ -86,10 +80,7 @@ fn main() {
                     i += 1 + len;
                 }
                 for ((kind, rid), fields) in &reports {
-                    println!(
-                        "  {kind:<8} {rid:#04x}: {} bytes",
-                        bytes_map[&(*kind, *rid)] / 8
-                    );
+                    println!("  {kind:<8} {rid:#04x}: {} bytes", bytes_map[&(*kind, *rid)] / 8);
                     for f in fields {
                         println!("    {f}");
                     }
@@ -110,16 +101,16 @@ fn main() {
         }
         for ev in &events {
             match ev {
-                Event::Button(name, true)  => println!("  ▼ {name}"),
+                Event::Button(name, true) => println!("  ▼ {name}"),
                 Event::Button(name, false) => println!("  ▲ {name}"),
-                Event::EncoderTurn(d)      => println!("  encoder  {:+}", d),
-                Event::Strip(0, pos)       => println!("  strip    touch   {:.3}", pos),
-                Event::Strip(1, pos)       => println!("  strip    move    {:.3}", pos),
-                Event::Strip(2, pos)       => println!("  strip    release {:.3}", pos),
-                Event::Strip(_, _)         => {}
-                Event::PadOn(pad, p)       => println!("  pad {:2}   on       p={:.4}", pad, p),
+                Event::EncoderTurn(d) => println!("  encoder  {:+}", d),
+                Event::Strip(0, pos) => println!("  strip    touch   {:.3}", pos),
+                Event::Strip(1, pos) => println!("  strip    move    {:.3}", pos),
+                Event::Strip(2, pos) => println!("  strip    release {:.3}", pos),
+                Event::Strip(_, _) => {}
+                Event::PadOn(pad, p) => println!("  pad {:2}   on       p={:.4}", pad, p),
                 Event::PadPressure(pad, p) => println!("  pad {:2}   pressure p={:.4}", pad, p),
-                Event::PadOff(pad)         => println!("  pad {:2}   off", pad),
+                Event::PadOff(pad) => println!("  pad {:2}   off", pad),
             }
         }
     }

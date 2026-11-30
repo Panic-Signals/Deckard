@@ -366,11 +366,7 @@ fn run(shared: &Mutex<Shared>) {
             // 3. Flush LEDs (0x80) when Lua pushed a new frame or an instant pad flash changed
             let next_leds = {
                 let s = shared.lock().unwrap();
-                if s.leds_seq != applied_leds_seq {
-                    s.leds.clone().map(|l| (s.leds_seq, l))
-                } else {
-                    None
-                }
+                if s.leds_seq != applied_leds_seq { s.leds.clone().map(|l| (s.leds_seq, l)) } else { None }
             };
             let has_leds = if let Some((seq, l)) = next_leds {
                 pad_flash.on_script_leds(l);
@@ -390,11 +386,7 @@ fn run(shared: &Mutex<Shared>) {
             // 4. Flush OLED screen (0xe0) ONLY when pixels actually changed
             let next_screen = {
                 let s = shared.lock().unwrap();
-                if s.screen_seq != applied_screen_seq {
-                    s.screen.clone().map(|scr| (s.screen_seq, scr))
-                } else {
-                    None
-                }
+                if s.screen_seq != applied_screen_seq { s.screen.clone().map(|scr| (s.screen_seq, scr)) } else { None }
             };
             if let Some((seq, scr)) = next_screen {
                 applied_screen_seq = seq;
@@ -441,6 +433,18 @@ fn release(s: &Shared, sounding: &mut [PadNotes]) {
 }
 
 impl App {
+    /// A Mikro pad press in Manual slicing is a chop trigger: put a marker at the
+    /// currently playing frame.  `Catch(true)` deliberately skips beat snapping so the
+    /// hardware press records the exact playhead position.
+    fn mikro_manual_slice_pad(&mut self) -> bool {
+        if self.sampling_open && self.sampling.tab == 2 && self.sampling.slice_mode == 3 && self.sampling.playhead.is_some() {
+            let before = self.sampling.slices.len();
+            self.sampling_act(crate::layout::sampling::SamplingAct::Catch(true));
+            return self.sampling.slices.len() != before;
+        }
+        false
+    }
+
     /// Synchronize the Maschine Mikro MK3 controller state with the app and surface scripts.
     pub(crate) fn mikro_sync(&mut self, ctx: &eframe::egui::Context, covered: bool) {
         let Some(m) = &self.mikro else { return };
@@ -496,6 +500,7 @@ impl App {
         };
 
         let mut asked = d.poll(now);
+        let mut manual_slice_changed = false;
         for e in coalesced(events) {
             asked.extend(match e {
                 Event::Button(name, down) => d.button(name, down, &view, now),
@@ -509,6 +514,7 @@ impl App {
                     d.strip(0, 0, kind_str, pos, &view, now)
                 }
                 Event::PadOn(pad, _) => {
+                    manual_slice_changed |= self.mikro_manual_slice_pad();
                     let col = ((pad - 1) % 4) as u8;
                     let row = (3 - (pad - 1) / 4) as u8;
                     d.pad(col, row, true, &view, now)
@@ -522,7 +528,7 @@ impl App {
             });
         }
         asked.extend(d.tick(&view, now));
-        let view_stale = !asked.is_empty();
+        let view_stale = !asked.is_empty() || manual_slice_changed;
         self.mikro_asked(asked);
         // Restore `mikro_device` before calling `surface_view()` so `self.mikro_device.is_some()`
         // remains true when populating `v.browser` and `v.control.modules` for LEDs and OLED.
