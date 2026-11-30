@@ -12061,6 +12061,7 @@ impl App {
                 }
                 return;
             }
+            B::RevealFile(path) => return self.reveal_browser_file(&path),
         }
         b.selected = None;
         b.set_query(q);

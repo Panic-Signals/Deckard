@@ -374,6 +374,10 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
                         acts.push(Act::Browse(BrowseAct::Favorite(i, !item.favorite)));
                         ui.close();
                     }
+                    if !item.path.as_os_str().is_empty() && ui.button("Open File Location").clicked() {
+                        acts.push(Act::Browse(BrowseAct::RevealFile(item.path.clone())));
+                        ui.close();
+                    }
                 });
             }
         },
@@ -399,6 +403,10 @@ fn files(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
                 acts.push(Act::Browse(BrowseAct::Folder(d.clone())));
             }
             resp.menu_on_right_click(|ui| {
+                if ui.button("Open File Location").clicked() {
+                    acts.push(Act::Browse(BrowseAct::RevealFile(d.clone())));
+                    ui.close();
+                }
                 if ui.button("Remove from Favorites").clicked() {
                     acts.push(Act::Browse(BrowseAct::PinFolder(d.clone(), false)));
                     ui.close();
@@ -415,7 +423,17 @@ fn files(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
         if ui.button(if pinned { "★" } else { "☆" }).on_hover_text("Pin this folder").clicked() {
             acts.push(Act::Browse(BrowseAct::PinFolder(b.files_dir.clone(), !pinned)));
         }
-        ui.add(egui::Label::new(RichText::new(format!("📁 {}", b.files_dir.display())).size(10.0).color(white(180))).truncate());
+        ui.add(
+            egui::Label::new(RichText::new(format!("📁 {}", b.files_dir.display())).size(10.0).color(white(180)))
+                .truncate()
+                .sense(Sense::click()),
+        )
+        .menu_on_right_click(|ui| {
+            if ui.button("Open File Location").clicked() {
+                acts.push(Act::Browse(BrowseAct::RevealFile(b.files_dir.clone())));
+                ui.close();
+            }
+        });
     });
     // Type or paste a path, then Enter. Clicking a folder clears whatever was typed.
     let path_id = Id::new("files-path");
@@ -470,6 +488,12 @@ fn files(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             if !e.dir && resp.drag_started() {
                 resp.dnd_set_drag_payload(DraggedFile(e.path.clone()));
             }
+            resp.menu_on_right_click(|ui| {
+                if ui.button("Open File Location").clicked() {
+                    acts.push(Act::Browse(BrowseAct::RevealFile(e.path.clone())));
+                    ui.close();
+                }
+            });
         }
     });
     group_load_row(app, ui, acts);

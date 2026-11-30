@@ -1027,3 +1027,155 @@ fn undo_after_opening_a_project_brings_the_last_one_back() {
     app.run_command(&ctx, crate::menu::Command::Undo(1));
     assert_eq!(app.path, None);
 }
+
+#[test]
+fn reveal_target_resolves_files_folders_and_missing_fallbacks() {
+    use crate::browser::{RevealTarget, reveal_target};
+    let (_tmp, dir) = temp();
+    let sample = dir.join("Kick, Hard.wav");
+    std::fs::write(&sample, b"x").unwrap();
+
+    // Existing file (even with forward slashes on Windows).
+    let with_slashes = PathBuf::from(sample.to_string_lossy().replace('\\', "/"));
+    let target = reveal_target(&with_slashes).expect("existing file resolves");
+    match target {
+        RevealTarget::File(p) => {
+            assert!(p.is_absolute());
+            assert_eq!(p.file_name().unwrap(), "Kick, Hard.wav");
+            #[cfg(windows)]
+            {
+                let s = p.to_string_lossy();
+                assert!(!s.contains('/'), "explorer requires backslashes: {s}");
+                assert!(!s.starts_with(r"\\?\"), "explorer rejects verbatim prefix: {s}");
+            }
+        }
+        other => panic!("expected RevealTarget::File, got {other:?}"),
+    }
+
+    // Existing folder opens directly.
+    assert!(matches!(reveal_target(&dir).expect("existing folder resolves"), RevealTarget::Folder(_)));
+
+    // Missing file inside an existing folder falls back to the folder.
+    let missing_in_dir = dir.join("Deleted.wav");
+    match reveal_target(&missing_in_dir).expect("missing file falls back to existing parent") {
+        RevealTarget::Folder(p) => assert_eq!(p.file_name(), dir.file_name()),
+        other => panic!("expected fallback to folder, got {other:?}"),
+    }
+
+    // Missing file and parent returns NotFound.
+    let gone = dir.join("no-such-folder/missing.wav");
+    assert_eq!(reveal_target(&gone).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(reveal_target(Path::new("")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn reveal_command_targets_platform_file_manager() {
+    use crate::browser::{RevealTarget, reveal_command};
+    #[cfg(windows)]
+    {
+        let file = PathBuf::from(r"C:\Samples\Kick, Hard.wav");
+        assert_eq!(crate::browser::windows_select_arg(&file), r#"/select,"C:\Samples\Kick, Hard.wav""#);
+        let cmd = reveal_command(&RevealTarget::File(file));
+        assert_eq!(cmd.get_program(), "explorer.exe");
+
+        let folder = PathBuf::from(r"C:\Samples");
+        let cmd = reveal_command(&RevealTarget::Folder(folder.clone()));
+        assert_eq!(cmd.get_program(), "explorer.exe");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, vec![folder.as_os_str()]);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let file = PathBuf::from("/tmp/Kick.wav");
+        let cmd = reveal_command(&RevealTarget::File(file.clone()));
+        assert_eq!(cmd.get_program(), "open");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, vec![std::ffi::OsStr::new("-R"), file.as_os_str()]);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let file = PathBuf::from("/tmp/Kick.wav");
+        let cmd = reveal_command(&RevealTarget::File(file));
+        assert_eq!(cmd.get_program(), "xdg-open");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, vec![std::ffi::OsStr::new("/tmp")]);
+    }
+}
+
+#[test]
+fn library_result_right_click_offers_open_file_location() {
+    use egui_kittest::kittest::Queryable;
+    let (_tmp, dir) = temp();
+    let Some(mut h) = open_browser(&dir) else { return };
+    act(&mut h, BrowseAct::Kind(Kind::Loop));
+    let heart_rect = h.query_all_by_label("Add to Favorites").next().expect("a result row's heart").rect();
+    let row_pos = egui::pos2(heart_rect.max.x + 40.0, heart_rect.center().y);
+    h.event(egui::Event::PointerMoved(row_pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: row_pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+    h.run_steps(2);
+    let open_btn = h.query_by_label("Open File Location").expect("context menu offers Open File Location");
+    open_btn.click();
+    h.run_steps(2);
+    // The fixture path does not exist on disk, so clicking reports the error in status
+    // without launching the system file manager.
+    assert!(h.state().status.starts_with("can't open file location:"), "expected missing-path status, got {:?}", h.state().status);
+}
+
+#[test]
+fn files_tab_right_click_offers_open_file_location() {
+    use egui_kittest::kittest::Queryable;
+    let (_tmp, dir) = temp();
+    wav(&dir.join("Hit.wav"), 441);
+    let Some(mut h) = open_browser(&dir) else { return };
+    act(&mut h, BrowseAct::Tab(crate::browser::Tab::Files));
+    act(&mut h, BrowseAct::Folder(dir.clone()));
+    act(&mut h, BrowseAct::PinFolder(dir.clone(), true));
+
+    // Pinned folder right-click menu.
+    let pin_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let pin_label = format!("★ {pin_name}");
+    let pos = h.query_by_label(&pin_label).expect("pinned folder button").rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("Open File Location").is_some(), "FILES pinned folder menu offers Open File Location");
+
+    // Current folder header right-click menu.
+    let dir_label = format!("📁 {}", dir.display());
+    let dir_pos = h.query_by_label(&dir_label).expect("current folder label").rect().center();
+    h.event(egui::Event::PointerMoved(dir_pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: dir_pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("Open File Location").is_some(), "FILES header folder menu offers Open File Location");
+
+    // File row right-click menu (directly below the path text box).
+    let path_rect = h.query_by_role(egui::accesskit::Role::TextInput).expect("path input").rect();
+    let entry_pos = egui::pos2(path_rect.center().x, path_rect.max.y + 14.0);
+    h.event(egui::Event::PointerMoved(entry_pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: entry_pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("Open File Location").is_some(), "FILES entry menu offers Open File Location");
+}
