@@ -382,6 +382,7 @@ fn host_frame(leds: deckard_mk3::leds::Leds, screens: Option<(u64, crate::mk3_io
             scaling: 0,
             fixed: 100,
             touches: [deckard_model::pad_touch::PadTouch::default(); 16],
+            base_keys: [crate::mk3_io::PAD_PITCH; 16],
         },
         leds,
         screens,

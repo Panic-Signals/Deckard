@@ -119,7 +119,9 @@ impl Touching {
         let (value, live) = match h.touch.mode {
             TouchMode::Velocity => {
                 let v = ((pad_velocity(pressure, route.scaling) * 127.0).round() as i64).clamp(1, 127);
-                (v as u8, Some(Live::RepeatPressure { group: g, sound: s, pitch, velocity: v }))
+                // (Fixed Velocity: the repeats stay at the hit's, however the pad is pressed.)
+                let live = route.velocity.is_none().then_some(Live::RepeatPressure { group: g, sound: s, pitch, velocity: v });
+                (v as u8, live)
             }
             TouchMode::PolyAt => {
                 let v = touch_value(pressure, &h.touch);

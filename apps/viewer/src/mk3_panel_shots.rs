@@ -85,6 +85,7 @@ pub(crate) fn frame() -> crate::Mk3Out {
             scaling: 0,
             fixed: 100,
             touches: [PadTouch::default(); 16],
+            base_keys: [crate::mk3_io::PAD_PITCH; 16],
         },
         leds,
         screens: Some((1, crate::mk3_io::ScreenFrame::Pixels(std::sync::Arc::new(vec![[9, 9, 9, 255]; 960 * 272])))),

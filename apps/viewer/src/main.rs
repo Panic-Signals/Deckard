@@ -41,6 +41,30 @@ mod controller;
 #[cfg(test)]
 mod controller_quality_tests;
 mod controller_timing;
+/// A zone's meta after an edit took its sample from `old_len` frames to `new_len`:
+/// its warp markers go; stretched (`stretched`), its tempo follows; cut, its length in
+/// beats does, and its grid moves by the `shift` frames taken from the front.
+fn resized(meta: &mut deckard_model::new_sampler::ZoneMeta, old_len: usize, new_len: usize, rate: u32, (shift, stretched): (usize, bool)) {
+    if new_len == old_len || old_len == 0 {
+        return;
+    }
+    let ratio = new_len as f64 / old_len as f64;
+    meta.warps.clear();
+    if stretched {
+        meta.bpm = meta.bpm.map(|b| b / ratio);
+        meta.grid_offset = (meta.grid_offset as f64 * ratio) as u64;
+    } else {
+        meta.beats = meta.beats.map(|b| b * ratio);
+        if let Some(per) = meta.bpm.map(|b| f64::from(rate) * 60.0 / b).filter(|p| *p >= 1.0) {
+            meta.grid_offset = (meta.grid_offset as f64 - shift as f64).rem_euclid(per) as u64;
+        }
+    }
+}
+
+/// The stem lane the bass is on ([`deckard_model::new_sampler::LANE_NAMES`]).
+const BASS_LANE: usize = 2;
+
+mod drag_out;
 mod drop_pos;
 mod drum_ui;
 mod export;
@@ -49,6 +73,9 @@ mod github;
 mod goodbye;
 mod group_move;
 mod icon;
+#[cfg(test)]
+mod quit_tests;
+mod theme_editor;
 
 /// The version shown: the release's (`DECKARD_VERSION`, set by the build scripts), else
 /// the crate's.
@@ -58,8 +85,29 @@ pub const VERSION: &str = match option_env!("DECKARD_VERSION") {
 };
 /// Built by the release scripts (with a version minted on GitHub), not from source.
 pub const RELEASE_BUILD: bool = option_env!("DECKARD_VERSION").is_some();
+pub(crate) type SurfaceViewStamp = (
+    Option<(usize, u64)>,
+    usize,
+    usize,
+    usize,
+    Option<usize>,
+    bool,
+    Option<usize>,
+    Option<deckard_doc::Chain>,
+    Option<((deckard_doc::Chain, usize), usize, std::time::Instant)>,
+    bool,
+);
+mod analysis;
 #[cfg(test)]
 mod auto_length_tests;
+mod beat;
+mod chop;
+mod chop_app;
+mod chop_group;
+#[cfg(test)]
+mod chop_group_tests;
+#[cfg(test)]
+mod chop_tests;
 mod dock;
 #[cfg(test)]
 mod dock_tests;
@@ -72,6 +120,9 @@ mod group_edit_tests;
 #[cfg(test)]
 mod header_tests;
 mod input_levels;
+mod instrument_change;
+#[cfg(test)]
+mod instrument_change_tests;
 mod jam_io;
 mod jam_layout;
 #[cfg(test)]
@@ -91,6 +142,9 @@ mod jam_tests;
 mod jam_window;
 mod keep_running;
 mod keys;
+mod layers;
+#[cfg(test)]
+mod layers_tests;
 mod layout;
 mod led_palette;
 #[cfg(test)]
@@ -113,6 +167,9 @@ mod midi_file;
 mod midi_io;
 mod midi_monitor;
 mod midi_ports;
+mod mikro_io;
+#[cfg(test)]
+mod mikro_tests;
 mod mk3_io;
 mod mk3_layout;
 #[cfg(test)]
@@ -148,18 +205,25 @@ mod onscreen_mk3_paint_tests;
 #[cfg(test)]
 mod onscreen_mk3_tests;
 #[cfg(test)]
+mod pad_base_key_tests;
+#[cfg(test)]
 mod pad_blink_tests;
 #[cfg(test)]
 mod pad_light_tests;
 mod pad_play;
 #[cfg(test)]
 mod pad_play_tests;
+mod panic_log;
 #[cfg(test)]
 mod parity_tests;
 mod plugin_macros;
+mod plugin_pages;
+#[cfg(test)]
+mod plugin_pages_tests;
 #[cfg(test)]
 mod plugin_panel_tests;
 mod plugin_pictures;
+mod plugin_spectrum;
 #[cfg(test)]
 mod preferences_tests;
 mod preset_load;
@@ -171,6 +235,7 @@ mod record;
 mod record_knobs;
 mod recorder;
 mod remote;
+mod render_jobs;
 mod sampler_ui;
 mod sampling_hw;
 #[cfg(test)]
@@ -179,6 +244,10 @@ mod serve_pairing;
 #[cfg(test)]
 mod serve_pairing_tests;
 mod session_backup;
+mod session_record;
+#[cfg(test)]
+mod session_tests;
+mod session_window;
 mod settings;
 mod splash;
 mod splice;
@@ -255,10 +324,12 @@ fn no_automatic_tabbing() {}
 fn main() {
     deckard_plugins::mark_main_thread();
     no_automatic_tabbing();
+    deckard_plugins::set_fault_logger(panic_log::record_plugin_fault);
     // A panic would leave through the loaded plug-ins' exit-time destructors (which
     // crash in Massive, Guitar Rig, Kontakt); report it and end the process instead.
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        panic_log::record(info);
         report(info);
         deckard_plugins::exit(101)
     }));
@@ -290,7 +361,7 @@ fn main() {
         }
         return;
     }
-    // --goodbye OUT.png: draw what the MK3's displays show after closing, and stop.
+    // --goodbye OUT.png: draw the standby picture, and stop. Closing leaves the displays black.
     if let Some(out) = flag("--goodbye") {
         let px: Vec<u8> = goodbye::picture().into_iter().flatten().collect();
         let image = egui::ColorImage::from_rgba_unmultiplied([goodbye::WIDTH, goodbye::HEIGHT], &px);
@@ -348,12 +419,17 @@ fn main() {
         args.windows(2).filter(|w| ["--press", "--pad", "--hold"].contains(&w[0].as_str())).map(|w| (w[0].clone(), w[1].clone())).collect();
     let width = if scripts.is_some() { 1500.0 + layout::CONTROLLER_WIDTH } else { 1500.0 };
     let app_icon = settings::Settings::load().app_icon;
+    let vsync = std::env::var_os("DECKARD_VSYNC").is_some();
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    wgpu_options.surface.present_mode = if vsync { eframe::wgpu::PresentMode::AutoVsync } else { eframe::wgpu::PresentMode::AutoNoVsync };
+    wgpu_options.surface.desired_maximum_frame_latency = Some(1);
     let options = eframe::NativeOptions {
         // The icon picked in Preferences ▸ General, from the start.
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([width, 930.0])
             .with_drag_and_drop(true)
             .with_icon(std::sync::Arc::new(app_icon.icon_data())),
+        wgpu_options,
         ..Default::default()
     };
     let splash = boot::splash_wanted(&args);
@@ -505,13 +581,20 @@ pub struct PluginView {
     /// When it was last drawn (or focused): views not seen for [`VIEW_KEEP`] go.
     pub(crate) seen: std::time::Instant,
     /// The slot's plug-in (its id in the project) when made: another there drops it.
-    plugin_id: String,
+    pub(crate) plugin_id: String,
+    /// The document revision and saved pages this view was built for (a page edit, undo
+    /// or redo rebuilds the view automatically).
+    pub(crate) pages_rev: u64,
+    pub(crate) saved_pages: Vec<deckard_model::PluginPage>,
     /// The instance it reads (another in the slot rebuilds the view).
-    instance: std::sync::Weak<std::sync::Mutex<deckard_plugins::Plugin>>,
+    instance: std::sync::Weak<deckard_plugins::SharedPlugin>,
     pub error: Option<String>,
     /// Values DECKARD sent (parameter, value, when) the plug-in may not report yet.
     pub sent: Vec<(u32, f64, std::time::Instant)>,
 }
+
+/// One populated slot of a [`ViewPage`]: (parameter info, display label, section heading).
+pub type ViewKnob = (deckard_plugins::ParamInfo, String, String);
 
 /// How often a view's values are read again, and the longest one waits when many are due.
 pub(crate) const VIEW_REFRESH: std::time::Duration = std::time::Duration::from_millis(100);
@@ -530,7 +613,7 @@ const SENT_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 /// sent ones it reports, or too old, forgotten.
 fn hold_sent(
     read: &mut [(f64, String)],
-    ids: &[u32],
+    ids: &[Option<u32>],
     sent: &mut Vec<(u32, f64, std::time::Instant)>,
     now: std::time::Instant,
     text: impl Fn(u32, f64) -> String,
@@ -539,7 +622,7 @@ fn hold_sent(
         if now.duration_since(at) >= SENT_HOLD {
             return false;
         }
-        let Some(k) = ids.iter().position(|&i| i == id) else { return true };
+        let Some(k) = ids.iter().position(|&i| i == Some(id)) else { return true };
         let Some(r) = read.get_mut(k) else { return true };
         if (r.0 - v).abs() < 1e-6 {
             return false;
@@ -549,25 +632,26 @@ fn hold_sent(
     });
 }
 
-/// One page: its name (may be empty) and knobs (the parameter, its label, a section
-/// heading starting there).
+/// One page: its name (may be empty) and up to eight knob slots (`None`: empty slot).
 pub struct ViewPage {
     pub name: String,
-    pub knobs: Vec<(deckard_plugins::ParamInfo, String, String)>,
-    /// Per knob: the names of its values when it is a choice (shown as a selector),
+    pub knobs: Vec<Option<ViewKnob>>,
+    /// Per knob slot: the names of its values when it is a choice (shown as a selector),
     /// else empty.
     pub choices: Vec<Vec<String>>,
     /// The plug-in's own page: its labels follow the plug-in (Plaits' engines).
-    own: bool,
+    pub(crate) own: bool,
 }
 
 impl ViewPage {
-    fn new(p: &deckard_plugins::Plugin, name: String, knobs: Vec<(deckard_plugins::ParamInfo, String, String)>) -> ViewPage {
+    fn new(p: &deckard_plugins::Plugin, name: String, knobs: Vec<Option<ViewKnob>>) -> ViewPage {
         // DECKARD's own plug-ins show their choices as selectors, as Maschine's modules.
         let choices = knobs
             .iter()
-            .map(|(i, ..)| match i.steps {
-                n @ 1..=32 if p.is_native() => (0..=n).map(|k| p.param_text(i.id, k as f64 / n as f64)).collect(),
+            .map(|k| match k {
+                Some((i, ..)) if (1..=32).contains(&i.steps) && p.is_native() => {
+                    (0..=i.steps).map(|n| p.param_text(i.id, n as f64 / i.steps as f64)).collect()
+                }
                 _ => Vec::new(),
             })
             .collect();
@@ -591,9 +675,14 @@ fn saved_page_name(pg: &deckard_model::PluginPage) -> String {
 }
 
 /// The plug-in's own pages (DECKARD's: they follow the plug-in, even once saved for a
-/// macro), the pages saved with it, or Maschine's automatic ones: its first 128
+/// macro), the pages saved with it, or else its mapping's pages (`mapped`, from the
+/// controller scripts' `mappings/`) followed by Maschine's automatic ones: its first 128
 /// automatable parameters, eight per page.
-fn view_pages(p: &deckard_plugins::Plugin, saved: &[deckard_model::PluginPage]) -> Vec<ViewPage> {
+fn view_pages(
+    p: &deckard_plugins::Plugin,
+    saved: &[deckard_model::PluginPage],
+    mapped: Option<&[deckard_surface::widget::mapping::PageParams]>,
+) -> Vec<ViewPage> {
     let own = p.pages();
     if !own.is_empty() {
         let all = p.parameter_list(false);
@@ -604,56 +693,83 @@ fn view_pages(p: &deckard_plugins::Plugin, saved: &[deckard_model::PluginPage]) 
                     .into_iter()
                     .filter_map(|(id, section)| {
                         let info = all.iter().find(|i| i.id == id)?.clone();
-                        Some((info.clone(), info.short.clone(), section))
+                        Some(Some((info.clone(), info.short.clone(), section)))
                     })
                     .collect();
                 ViewPage { own: true, ..ViewPage::new(p, name, knobs) }
             })
             .collect();
     }
-    let mut pages: Vec<ViewPage> = if saved.iter().any(|pg| !pg.params.is_empty()) {
-        let all = p.parameter_list(false);
-        saved
-            .iter()
-            .map(|pg| {
-                let knobs = pg
-                    .params
+    let mut pages: Vec<ViewPage> =
+        if !saved.is_empty() {
+            let all = p.parameter_list(false);
+            saved
+                .iter()
+                .map(|pg| {
+                    let mut knobs: Vec<Option<ViewKnob>> = pg
+                        .params
+                        .iter()
+                        .take(8)
+                        .map(|k| {
+                            if k.id == u32::MAX {
+                                return None;
+                            }
+                            let info = all.iter().find(|i| i.id == k.id).or_else(|| all.get(k.id as usize))?.clone();
+                            let label = if k.name.is_empty() { info.title.clone() } else { k.name.clone() };
+                            Some((info, label, k.section.clone()))
+                        })
+                        .collect();
+                    knobs.resize(8, None);
+                    ViewPage::new(p, saved_page_name(pg), knobs)
+                })
+                .collect()
+        } else {
+            let mut params = p.parameters();
+            // The mapping's pages first, in its order (each knob found by id, title or name);
+            // the parameters they leave follow, eight a page.
+            let mut pages = Vec::new();
+            for pg in mapped.unwrap_or_default() {
+                let knobs: Vec<Option<ViewKnob>> = pg
+                    .knobs
                     .iter()
-                    .filter_map(|k| {
-                        let info = all
-                            .iter()
-                            .find(|i| i.id == k.id)
-                            .or_else(|| (k.id != u32::MAX).then(|| all.get(k.id as usize)).flatten())?
-                            .clone();
-                        let label = if k.name.is_empty() { info.title.clone() } else { k.name.clone() };
-                        Some((info, label, k.section.clone()))
+                    .take(8)
+                    .map(|slot| {
+                        let r = slot.as_ref()?;
+                        let found =
+                            r.id.and_then(|id| params.iter().position(|i| i.id == id))
+                                .or_else(|| r.title.as_ref().and_then(|t| params.iter().position(|i| i.title.eq_ignore_ascii_case(t))))
+                                .or_else(|| params.iter().position(|i| r.knob.iter().any(|n| n.eq_ignore_ascii_case(&i.title))))?;
+                        let info = params.remove(found);
+                        Some((info.clone(), info.title.clone(), pg.name.clone()))
                     })
                     .collect();
-                ViewPage::new(p, saved_page_name(pg), knobs)
-            })
-            .filter(|pg| !pg.knobs.is_empty())
-            .collect()
-    } else {
-        p.parameters()
-            .into_iter()
-            .take(128)
-            .collect::<Vec<_>>()
-            .chunks(8)
-            .map(|c| ViewPage::new(p, String::new(), c.iter().map(|i| (i.clone(), i.title.clone(), String::new())).collect()))
-            .collect()
-    };
+                if knobs.iter().any(Option::is_some) {
+                    pages.push(ViewPage::new(p, pg.name.clone(), knobs));
+                }
+            }
+            let rest = 128usize.saturating_sub(pages.len() * 8);
+            pages.extend(
+                params.into_iter().take(rest).collect::<Vec<_>>().chunks(8).map(|c| {
+                    ViewPage::new(p, String::new(), c.iter().map(|i| Some((i.clone(), i.title.clone(), String::new()))).collect())
+                }),
+            );
+            pages
+        };
     name_unnamed_pages(&mut pages);
     pages
 }
 
 /// Give pages that have no explicit section headings (`autoname` NKS presets, or
 /// automatic parameter pages) section headings and page names derived from their knob
-/// labels.
+/// labels. Empty pages keep an empty name so they show as "Page N" / "N".
 fn name_unnamed_pages(pages: &mut [ViewPage]) {
     let mut prev: Option<(String, usize)> = None;
     for pg in pages.iter_mut() {
         if !pg.name.is_empty() {
             prev = Some((pg.name.clone(), 1));
+            continue;
+        }
+        if pg.knobs.iter().all(Option::is_none) {
             continue;
         }
         let derived = infer_knob_sections(&mut pg.knobs);
@@ -663,7 +779,7 @@ fn name_unnamed_pages(pages: &mut [ViewPage]) {
         } else if let Some((base, n)) = &mut prev {
             *n += 1;
             pg.name = format!("{base} {n}");
-        } else if let Some((_, first, sec)) = pg.knobs.first_mut() {
+        } else if let Some((_, first, sec)) = pg.knobs.iter_mut().flatten().next() {
             let fallback = first.split_whitespace().next().unwrap_or(first.as_str()).trim().to_string();
             let name = if fallback.is_empty() { "Main".to_string() } else { fallback };
             if sec.is_empty() {
@@ -677,11 +793,11 @@ fn name_unnamed_pages(pages: &mut [ViewPage]) {
 
 /// Infer section headings from knob labels when a page has none, and return the page
 /// name (up to two sections joined by `" / "`).
-fn infer_knob_sections(knobs: &mut [(deckard_plugins::ParamInfo, String, String)]) -> String {
-    if knobs.is_empty() || knobs.iter().any(|(_, _, s)| !s.trim().is_empty()) {
+fn infer_knob_sections(knobs: &mut [Option<ViewKnob>]) -> String {
+    if knobs.iter().all(Option::is_none) || knobs.iter().flatten().any(|(_, _, s)| !s.trim().is_empty()) {
         return String::new();
     }
-    let labels: Vec<String> = knobs.iter().map(|(_, l, _)| l.trim().to_string()).collect();
+    let labels: Vec<String> = knobs.iter().map(|k| k.as_ref().map_or(String::new(), |(_, l, _)| l.trim().to_string())).collect();
     let two_word = |s: &str| -> Option<String> {
         let mut w = s.split_whitespace();
         let (a, b, _) = (w.next()?, w.next()?, w.next()?);
@@ -690,6 +806,10 @@ fn infer_knob_sections(knobs: &mut [(deckard_plugins::ParamInfo, String, String)
     };
     let mut cands: Vec<Option<String>> = Vec::with_capacity(labels.len());
     for (i, l) in labels.iter().enumerate() {
+        if l.is_empty() {
+            cands.push(None);
+            continue;
+        }
         if let Some((sec, _)) = l.split_once(" - ").or_else(|| l.split_once(": ")).or_else(|| l.split_once(" / ")) {
             let sec = sec.trim();
             if !sec.is_empty() {
@@ -732,13 +852,13 @@ fn infer_knob_sections(knobs: &mut [(deckard_plugins::ParamInfo, String, String)
     let mut sections: Vec<String> = Vec::new();
     let mut last = String::new();
     for (k, sec) in cands.into_iter().enumerate() {
-        if let Some(sec) = sec {
-            if !sec.eq_ignore_ascii_case(&last) {
-                knobs[k].2 = sec.clone();
-                last = sec.clone();
-                if !sections.iter().any(|s| s.eq_ignore_ascii_case(&sec)) {
-                    sections.push(sec);
-                }
+        if let (Some(sec), Some(knob)) = (sec, knobs[k].as_mut())
+            && !sec.eq_ignore_ascii_case(&last)
+        {
+            knob.2 = sec.clone();
+            last = sec.clone();
+            if !sections.iter().any(|s| s.eq_ignore_ascii_case(&sec)) {
+                sections.push(sec);
             }
         }
     }
@@ -769,8 +889,12 @@ pub struct SaveDialog {
     pub library: String,
     pub folder: PathBuf,
     pub samples: bool,
+    /// Render an audio preview beside a sound for the browser to prehear.
+    pub preview: bool,
     /// The file is there: saving again replaces it.
     pub confirm_overwrite: bool,
+    /// Why the last Save didn't write it, shown in the dialog.
+    pub error: Option<String>,
 }
 
 /// A file saved: where, its tags, and whether with its samples.
@@ -781,6 +905,7 @@ pub struct Saved {
     path: PathBuf,
     info: mxprj::sound_info::SoundInfo,
     samples: bool,
+    preview: bool,
 }
 
 /// A slot's hosted plug-in whose preset saves as NKS ([`App::nks_plugin`]).
@@ -803,7 +928,7 @@ fn parse_list(text: &str) -> Vec<String> {
 }
 
 fn is_sample_file(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["wav", "aif", "aiff", "aifc"].contains(&e.to_ascii_lowercase().as_str()))
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| deckard_engine::sample::EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 fn new_zone(file: &Path, frames: usize, from: deckard_doc::ZoneFrom) -> deckard_doc::ZoneSpec {
@@ -850,12 +975,20 @@ fn open_output(settings: &settings::Settings, fallback: &mut Option<String>) -> 
     });
     // ASIO not being in use says more than which system device stood in.
     *fallback = no_asio.or(fallback.take());
-    let out = out?;
+    Ok(set_up_output(out?, settings))
+}
+
+/// An output just opened, with the settings' routing and timing.
+fn set_up_output(out: Output, settings: &settings::Settings) -> Output {
     out.set_routing(&settings.output_routing, settings.cv_mask());
     out.set_sample_accurate(settings.exact_timing);
     out.set_render_ahead(settings.render_ahead_ms as f64 / 1000.0);
-    Ok(out)
+    out
 }
+
+/// ASIO tried again after it didn't open: this often, this many times.
+const ASIO_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(3);
+const ASIO_RETRIES: u32 = 5;
 
 /// The interface input as Maschine's 32 input channels (Preferences ▸ Audio ▸
 /// Routing), frame by frame into `live`.
@@ -1017,6 +1150,8 @@ pub struct App {
     sound: usize,
     /// SELECT's other sounds in the focused group (the focused one is always selected).
     sound_selection: Vec<usize>,
+    /// Anchor sound in the focused group for Shift+click range selection.
+    sound_anchor: Option<usize>,
     scene: usize,
     /// The section picked in the Song view: the song plays from it, or jumps to it
     /// when the playing section ends.
@@ -1024,6 +1159,8 @@ pub struct App {
     /// The song panel shows the Song view (sections) instead of the Ideas view
     /// (scenes), as Maschine's IDEAS/SONG switch; PLAY follows it.
     song_view: bool,
+    /// The Song-mode loop range in ticks; this is transport state, not project data.
+    song_loop: Option<(i64, i64)>,
     /// The pattern editor shows the focused sound as a piano roll.
     piano_roll: bool,
     /// The scale notes are written in: (root note, MIDI 60 = C3; bank; scale in it), as
@@ -1046,6 +1183,13 @@ pub struct App {
     midi_change: bool,
     /// The MIDI Monitor window shows (View ▸ MIDI Monitor), and its choices.
     midi_monitor: bool,
+    /// The Audio & CPU Monitor window shows.
+    audio_monitor: bool,
+    /// Cross-platform system/process sampler used by the diagnostics window.
+    system_info: sysinfo::System,
+    /// Last sampled system diagnostics, held steady between refreshes for readability.
+    system_diagnostics: Vec<(&'static str, String)>,
+    system_diagnostics_at: Option<std::time::Instant>,
     monitor_view: midi_monitor::View,
     /// File ▸ Export Audio's panel and the export it runs.
     export: export::ExportPanel,
@@ -1102,9 +1246,17 @@ pub struct App {
     pending_launch: Option<usize>,
     /// The note sounding while the mouse button is down: (group, sound, pitch).
     held: Option<(usize, usize, i64)>,
+    /// The note the Sampling page's PLAY holds (group, sound, pitch), until its STOP.
+    audition: Option<(usize, usize, i64)>,
+    /// The slice a pad plays (the prehear, which tells no position): when it started
+    /// and its frames.
+    prehear_from: Option<(std::time::Instant, usize, usize)>,
     /// Scripted pointer input (`--input`): (seconds after start, (m/d/u = move, down,
     /// up, position)).
     input_script: Vec<(f32, (char, egui::Pos2))>,
+    /// A drag out of the window took the mouse ([`drag_out`]): the button it never
+    /// hears come up is let go for egui.
+    drag_release: bool,
     /// Load the project's plug-ins once the window has drawn (they take a moment, and
     /// a press that waits for them isn't a click any more).
     preload_plugins: bool,
@@ -1125,6 +1277,9 @@ pub struct App {
     catalog: settings::Catalog,
     /// The browser (LIBRARY / FILES), and the library it shows.
     browser: browser::Browser,
+    /// The browser preview being decoded, if any; the generation drops stale decodes.
+    prehear_task: Option<(u64, std::sync::mpsc::Receiver<Result<deckard_engine::sample::Sample, String>>)>,
+    prehear_generation: u64,
     /// REC: recording (or armed, stopped), and the take being recorded.
     recording: bool,
     take: record::Take,
@@ -1162,6 +1317,8 @@ pub struct App {
     /// Where each sound, group and preset was last saved, with its tags (Save writes
     /// there again).
     saved: std::collections::HashMap<deckard_doc::FileItem, Saved>,
+    /// "Create audio preview" was unticked in the Save dialog (for the session).
+    preview_declined: bool,
     /// Maschine's user folder, when not the usual one (tests).
     user_dir_override: Option<PathBuf>,
     prefs: Option<usize>,
@@ -1258,12 +1415,22 @@ pub struct App {
     jam_shot: bool,
     /// The last JAM script error shown.
     jam_error: Option<String>,
+    /// Same-frame `View` built by `mk3_events` and handed off to `jam_events` when
+    /// nothing changed in between, avoiding building `surface_view()` multiple times/frame.
+    frame_surface_view: Option<(SurfaceViewStamp, deckard_surface::View)>,
+    /// The Maschine Mikro MK3 over USB, and its script while it's connected.
+    mikro: Option<mikro_io::MikroIo>,
+    mikro_device: Option<deckard_surface::device::Device>,
+    /// The last Mikro script error shown.
+    mikro_error: Option<String>,
     /// MIDI controllers run by scripts (the Launchpad Pro); none found in tests.
     midi_devices: midi_devices::MidiDevices,
     /// The last MIDI controller script error shown.
     midi_device_error: Option<String>,
     /// Held while the app runs: macOS doesn't slow it in the background (C46).
     _running: Option<keep_running::Activity>,
+    /// Held while the song plays or something records: the computer stays awake.
+    awake: keep_running::StayAwake,
     /// Knob travel the controller's knobs have built up toward a stepped value's next step.
     knob_acc: [f64; 8],
     /// When each of the controller's knobs was last turned (a route's whole name shows
@@ -1273,8 +1440,11 @@ pub struct App {
     surface: deckard_surface::Surface,
     /// Its last script error, as shown in the status bar.
     surface_error: Option<String>,
-    /// Whether the MK3 showed its Browse page last frame (leaving it stops prehear).
+    /// Whether the MK3 showed its Browse page (or Quick Browse's list) last frame
+    /// (leaving it stops prehear).
     surface_was_browsing: bool,
+    /// Quick Browse's list shows on the MK3's Control page, for this group and sound.
+    quick_browse: Option<(usize, usize)>,
     /// The scripts' last screens sent to the MK3 (their draw count).
     mk3_screens_sent: u64,
     /// Commands sent to the output when the last edit went (see `follow_edits`).
@@ -1309,6 +1479,10 @@ pub struct App {
     /// Each plug-in's parameters (by chain and slot, with the plug-in's id), for the
     /// macros that control them.
     plugin_params: std::cell::RefCell<std::collections::HashMap<(deckard_doc::Chain, usize), (String, Vec<deckard_plugins::ParamInfo>)>>,
+    /// A stepped plug-in parameter's names as last read (by instance, id and steps):
+    /// [`App::knob_choices`] reads them with `try_lock`, and a frame that finds the
+    /// plug-in busy shows these rather than dropping the list for a dial.
+    step_names: std::cell::RefCell<std::collections::HashMap<(usize, u32, i32), Vec<String>>>,
     /// Open the focused sound's plug-in window one second after start-up
     /// (`--plugin-window`).
     pending_editor: bool,
@@ -1322,8 +1496,17 @@ pub struct App {
     fallback_told: Option<String>,
     asio_reopen_due: bool,
     asio_reopened: Option<std::time::Instant>,
+    /// ASIO wanted but not playing (often just after the computer wakes): when it was
+    /// last tried again, and how many times since the output was opened.
+    asio_retry: Option<(std::time::Instant, u32)>,
     /// The stem separation model offered at start-up: the question, then the install.
     stems_offer: Option<StemsOffer>,
+    /// TYPE: a mode asked for the sound (group, sound) that waits for its
+    /// confirmation (the change loses the sound's changes).
+    pub(crate) sampler_ask: Option<((usize, usize), deckard_model::new_sampler::SamplerMode)>,
+    /// In Layers, a take was picked on the sound (group, sound): EDIT works on it while
+    /// it is on no layer ([`App::shown_take`]).
+    pub(crate) take_shown: Option<(usize, usize)>,
     /// Asking to quit NI's agent, which holds the MK3's screens.
     ni_agent: ni_agent::Ask,
     /// Asking to stop NI's services, which fight DECKARD over a JAM's lights.
@@ -1374,9 +1557,17 @@ pub struct App {
     blinks: blink::Blinks,
     /// The (group, sound)s playing a note now, sequenced or live: their numbers flash.
     pub lit: std::collections::HashSet<(usize, usize)>,
+    /// The notes that have just started, sequenced or played, (group, sound, pitch): the
+    /// controller's pads flash white for them.
+    pub hits: std::collections::HashSet<(usize, usize, i64)>,
+    /// The (group, sound)s actively playing a loop in the engine now.
+    pub loop_lit: std::collections::HashSet<(usize, usize)>,
+    /// Live note pitches currently held per `(group, sound)`.
+    held_pitches: std::collections::HashMap<(usize, usize), Vec<i64>>,
     /// Sounds copied or cut from the sound menu, to paste.
     sound_clipboard: Vec<deckard_doc::SoundClip>,
     /// A copied group, as its group file.
+    plugin_clipboard: Option<deckard_doc::CopiedSlot>,
     group_clipboard: Option<Vec<u8>>,
     /// Notes cut or copied in the Pattern Editor.
     note_clip: Option<clipboard::NoteClip>,
@@ -1397,6 +1588,12 @@ pub struct App {
     hw_sampling_tab: Option<usize>,
     /// The stem separation running (EDIT ▸ STEMS; one at a time).
     stems: Option<stems::Job>,
+    /// The New Sampler's zones being analysed, and the document revision they were
+    /// last looked for at.
+    analysis: analysis::Jobs,
+    analysis_revision: Option<u64>,
+    /// The New Sampler's Sync and Keys renders being made.
+    renders: render_jobs::Renders,
     /// Where audio files dragged from the desktop are over the window, and those
     /// dropped this frame (they go to the sound row there: `drop_samples`).
     file_drag: Option<egui::Pos2>,
@@ -1419,6 +1616,12 @@ pub struct App {
     rec_base: Option<usize>,
     sampling: layout::sampling::SamplingState,
     recorder: recorder::Recorder,
+    /// Records the master output to a WAV file (File ▸ Session Record).
+    session: session_record::SessionRecorder,
+    /// The live session Recorder window is shown.
+    session_window_open: bool,
+    /// Whether the Recorder window floats above other windows (on by default).
+    session_window_pin: session_window::Pin,
     /// The Mixer is shown (instead of the work views), at sound level (the focused
     /// group's sounds) or group level, with its optional sections.
     mixer: bool,
@@ -1455,6 +1658,9 @@ pub struct App {
     recent: Vec<PathBuf>,
     /// What to do once the user has said what happens to unsaved changes.
     confirm: Option<Pending>,
+    /// The question's answer from the controller (0 save, 1 don't, 2 cancel), for the
+    /// dialog to act on.
+    confirm_choice: Option<u8>,
     /// Just updated to this release: asks whether to open its release notes.
     whats_new: Option<String>,
     /// The About box is open.
@@ -1483,6 +1689,15 @@ pub struct App {
     zhora_shown: std::cell::RefCell<Option<((usize, usize, usize), deckard_surface::ZhoraView)>>,
     /// The focused Tuner effect (chain, slot) as last shown, while the audio thread has it.
     tuner_shown: std::cell::RefCell<Option<((deckard_doc::Chain, usize), deckard_surface::TunerView)>>,
+    /// The focused synth's scope (chain, slot) as last shown, while the audio thread has it.
+    scope_shown: std::cell::RefCell<Option<((deckard_doc::Chain, usize), deckard_surface::ScopeView)>>,
+    /// A hosted plug-in's live output as its scope shows it: the slot, the instance tapped
+    /// (a reload makes a new one) and the tap's reader, and the picture last made.
+    live_scope: std::cell::RefCell<Option<zhora_ui::LiveScope>>,
+    /// The preview last rendered of an internal synth, with the module and the parameters
+    /// it was rendered from: rendered again only when they change.
+    internal_scope: std::cell::RefCell<Option<(String, Vec<(String, f64)>, deckard_surface::ScopeView)>>,
+    plugin_spectrum: std::cell::RefCell<Option<plugin_spectrum::Focus>>,
     /// When the Zhoras were last looked at for a finished Tune.
     tunes_watched: Option<std::time::Instant>,
 }
@@ -1506,6 +1721,32 @@ impl Default for Started {
 impl Started {
     fn elapsed(&self) -> std::time::Duration {
         self.0.elapsed()
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
+}
+
+fn format_duration(duration: std::time::Duration) -> String {
+    let seconds = duration.as_secs();
+    let days = seconds / 86_400;
+    let hours = seconds / 3_600 % 24;
+    let minutes = seconds / 60 % 60;
+    let seconds = seconds % 60;
+    if days > 0 {
+        format!("{days}d {hours}h {minutes}m")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m {seconds}s")
+    } else {
+        format!("{minutes}m {seconds}s")
     }
 }
 
@@ -1566,7 +1807,7 @@ const PEAK_HOLD: std::time::Duration = std::time::Duration::from_millis(1500);
 /// How often [`App::background`] comes back while the song plays or the meters move:
 /// nothing is drawn then to hold it to the display's rate, so an immediate repaint would
 /// spin. The MK3's pace while playing (C46).
-const BACKGROUND_PACE: std::time::Duration = std::time::Duration::from_millis(16);
+pub(crate) const BACKGROUND_PACE: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// How long after an edit the session is kept ([`App::keep_session`]).
 const SESSION_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
@@ -1709,9 +1950,13 @@ impl App {
 
     /// Let go of what belongs to the open document (playback, caches, plug-in views).
     fn leave_document(&mut self) {
+        self.sound_selection.clear();
+        self.sound_anchor = None;
         self.zone_of = None;
         self.lock_morph = None;
         self.lock_active = false;
+        self.looping = false;
+        self.song_loop = None;
         self.lock_plugins = Default::default();
         modulation::register();
         self.stop();
@@ -1767,6 +2012,8 @@ impl App {
             self.doc = Some(doc);
             self.error = None;
             (self.group, self.pattern, self.sound, self.scene) = (0, 0, 0, 0);
+            self.sound_selection.clear();
+            self.sound_anchor = None;
             self.section = None;
             self.focus_scene(0);
             self.restore_screen();
@@ -1812,6 +2059,7 @@ impl App {
                     d.reset_sound(g, s)?;
                     d.relabel_last("Cut Sound");
                     drop(d);
+                    self.saved.remove(&deckard_doc::FileItem::Sound(g, s));
                     self.samples.plugins.retain(|slot| {
                         !matches!(
                             slot,
@@ -1823,7 +2071,11 @@ impl App {
                     Ok(())
                 })
             }
-            Act::PasteSound(g, s) => doc.borrow_mut().paste_sounds(g, s, &self.sound_clipboard),
+            Act::PasteSound(g, s) => doc.borrow_mut().paste_sounds(g, s, &self.sound_clipboard).map(|_| {
+                for sound in s..s + self.sound_clipboard.len() {
+                    self.saved.remove(&deckard_doc::FileItem::Sound(g, sound));
+                }
+            }),
             Act::CopyGroup(g) => self.copy_group(g),
             Act::CutGroup(g) => self.copy_group(g).and_then(|_| {
                 self.delete_group(g)?;
@@ -1833,25 +2085,53 @@ impl App {
             Act::PasteGroup(g) => match &self.group_clipboard {
                 Some(bytes) => {
                     let mut d = doc.borrow_mut();
-                    d.load_group_file(g, bytes).map(|_| d.relabel_last("Paste Group"))
+                    d.load_group_file(g, bytes).map(|_| {
+                        d.relabel_last("Paste Group");
+                        self.forget_group_presets(g);
+                    })
                 }
                 None => Ok(()),
             },
             Act::DeleteGroup(g) => self.delete_group(g),
             Act::MoveGroup(g, to) => self.move_group(g, to),
             Act::ResetSound(g, s) => {
-                let r = doc.borrow_mut().reset_sound(g, s);
-                if r.is_ok() {
-                    self.samples.plugins.retain(|slot| {
-                        !matches!(
-                            slot,
-                            deckard_plugins::Slot::Sound { group, sound }
-                                | deckard_plugins::Slot::Chain { group, sound, .. }
-                                if *group == g && *sound == s
-                        )
+                let count = doc.borrow().project().groups.get(g).map_or(0, |gr| gr.sounds.len());
+                if let Some(sounds) = self.selected_sounds_for(g, s, count) {
+                    let r = doc.borrow_mut().transaction("Reset Sounds", |d| {
+                        for &si in &sounds {
+                            d.reset_sound(g, si)?;
+                        }
+                        Ok(())
                     });
+                    if r.is_ok() {
+                        for &si in &sounds {
+                            self.saved.remove(&deckard_doc::FileItem::Sound(g, si));
+                        }
+                        self.samples.plugins.retain(|slot| {
+                            !matches!(
+                                slot,
+                                deckard_plugins::Slot::Sound { group, sound }
+                                    | deckard_plugins::Slot::Chain { group, sound, .. }
+                                    if *group == g && sounds.contains(sound)
+                            )
+                        });
+                    }
+                    r
+                } else {
+                    let r = doc.borrow_mut().reset_sound(g, s);
+                    if r.is_ok() {
+                        self.saved.remove(&deckard_doc::FileItem::Sound(g, s));
+                        self.samples.plugins.retain(|slot| {
+                            !matches!(
+                                slot,
+                                deckard_plugins::Slot::Sound { group, sound }
+                                    | deckard_plugins::Slot::Chain { group, sound, .. }
+                                    if *group == g && *sound == s
+                            )
+                        });
+                    }
+                    r
                 }
-                r
             }
             Act::ExportMidi(g, s) => self.export_midi(g, s),
             Act::ImportMidi(g, s) => self.import_midi(g, s),
@@ -2307,6 +2587,17 @@ impl App {
         true
     }
 
+    /// The question about unsaved changes that waits, as the dialog words it, and
+    /// whether it's Revert's (nothing to save).
+    fn confirm_question(&self) -> Option<(String, bool)> {
+        let then = self.confirm.as_ref()?;
+        let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("the project".into(), |n| n.to_string_lossy().into_owned());
+        Some(match then {
+            Pending::Revert => (format!("Discard all changes to \"{name}\" since it was last saved?"), true),
+            _ => (format!("Save changes to \"{name}\"?"), false),
+        })
+    }
+
     fn dirty(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| d.borrow().is_dirty())
     }
@@ -2512,12 +2803,15 @@ impl App {
             C::MidiChange => self.midi_change = true,
             C::MidiMonitor => self.midi_monitor = !self.midi_monitor,
             C::TabletView => self.show_tablet = !self.show_tablet,
+            C::AudioMonitor => self.audio_monitor = !self.audio_monitor,
             C::ExportAudio => self.export.open = true,
             C::ExportMidi => {
                 if let Err(e) = self.export_song_midi(None) {
                     self.status = format!("can't export MIDI: {e}");
                 }
             }
+            C::SessionRecord => self.toggle_session_record(),
+            C::SessionRecorderWindow => self.session_window_open = !self.session_window_open,
             C::ShowController => self.show_controller = !self.show_controller,
             C::ShowMk3Panel(place) => {
                 let open = !matches!(place, menu::PanelPlace::Hidden);
@@ -2690,7 +2984,7 @@ impl App {
                 let got = out.block_frames() as u32;
                 if got > 0 && got != size {
                     ui.label("");
-                    ui.label(egui::RichText::new(format!("The interface uses {got} samples.")).weak());
+                    ui.add(egui::Label::new(egui::RichText::new(format!("The interface uses {got} samples.")).weak()).wrap());
                     ui.end_row();
                 }
                 ui.label("Audio load");
@@ -2723,7 +3017,7 @@ impl App {
                 hint += &format!(" Now: {n} sounds ahead, {late} times not ready.");
             }
             ui.label("");
-            ui.label(egui::RichText::new(hint).weak());
+            ui.add(egui::Label::new(egui::RichText::new(hint).weak()).wrap());
             ui.end_row();
             if ahead != self.settings.render_ahead_ms {
                 self.settings.render_ahead_ms = ahead;
@@ -2744,13 +3038,11 @@ impl App {
                 restart = true;
             }
         });
-        ui.label(
-            egui::RichText::new(
+        ui.add(egui::Label::new(egui::RichText::new(
                 "Larger buffers give heavy projects and plug-ins more room (fewer clicks); smaller ones make pads and keys respond sooner. \
                  \"Late\" blocks were heard as clicks.",
             )
-            .weak(),
-        );
+            .weak()).wrap());
         if size != self.settings.buffer_frames {
             self.settings.buffer_frames = size;
             restart = true;
@@ -2789,12 +3081,10 @@ impl App {
                 ui.label(format!("{}: {} Hz, {:?}, {latency:.1} ms from a block's start to the outputs, as the driver says", out.device, out.rate, out.format));
                 ui.end_row();
                 ui.label("");
-                ui.label(
-                    egui::RichText::new(
+                ui.add(egui::Label::new(egui::RichText::new(
                         "The driver has the last word on the buffer size and the rate. If it won't take the size below, set it in its own control panel: DECKARD follows.",
                     )
-                    .weak(),
-                );
+                    .weak()).wrap());
                 ui.end_row();
             }
         });
@@ -2814,9 +3104,18 @@ impl App {
     /// Close the audio output and whatever else holds the driver: playback stops.
     fn close_output(&mut self) {
         self.stop();
+        // Tearing down the `Output` drops the session recording's master tap. A device or
+        // buffer change at the SAME sample rate fires no RateChange, so clean-stop the
+        // session here (before the old `Output` is dropped) rather than let it pad pure
+        // silence for the rest of the set. `set_tap(None)` is moot: the `Output` is going.
+        if self.session.active() {
+            self.session.abort(session_record::StopReason::DeviceChange);
+            // The window stays open so it can show the "audio device changed" reason.
+        }
         self.output = None;
         self.midi_wired = false;
         self.live_input = None;
+        self.asio_retry = None;
         if deckard_engine::devices::driver() == deckard_engine::devices::AudioDriver::Asio {
             self.recorder.release_input();
         }
@@ -2871,6 +3170,49 @@ impl App {
         self.close_output();
         devices::rescan();
         self.open_output_now();
+    }
+
+    /// ASIO wanted but the system's driver standing in (or nothing playing): the driver
+    /// often isn't ready yet when the computer wakes, so try it again a few times, a few
+    /// seconds apart, keeping what plays until it opens. Not while the song plays or
+    /// anything records, which the switch would stop. An interface that stays away is
+    /// left alone after that (loading its driver holds the screen up a moment) until the
+    /// output is opened again.
+    fn retry_asio(&mut self) {
+        use deckard_engine::devices::{self, ASIO_BUILT, AudioDriver};
+        let missing = ASIO_BUILT
+            && self.settings.audio_driver == AudioDriver::Asio
+            && self.settings.asio_device.is_some()
+            && self.output.is_some()
+            && self.output_fallback.is_some();
+        if !missing {
+            self.asio_retry = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let (last, tries) = *self.asio_retry.get_or_insert((now, 0));
+        if tries >= ASIO_RETRIES
+            || now.duration_since(last) < ASIO_RETRY_GAP
+            || self.asio_reopen_due
+            || self.playing.is_some()
+            || self.recorder.busy()
+            || self.session.active()
+        {
+            return;
+        }
+        self.asio_retry = Some((now, tries + 1));
+        devices::set_driver(AudioDriver::Asio);
+        match Output::with_device(self.settings.asio_device.as_deref(), self.settings.buffer_frames, self.settings.multicore) {
+            Ok(out) => {
+                // close_output lets the recorder's input go too, as ASIO is the driver now.
+                self.close_output();
+                self.output = Some(Ok(set_up_output(out, &self.settings)));
+                self.output_fallback = None;
+                self.asio_retry = None;
+                self.open_output_now();
+            }
+            Err(_) => devices::set_driver(AudioDriver::System),
+        }
     }
 
     fn audio_preferences(&mut self, ui: &mut egui::Ui) {
@@ -2958,7 +3300,7 @@ impl App {
             }
         }
         if ASIO_BUILT && self.settings.audio_driver == AudioDriver::Asio && self.settings.asio_device.is_none() {
-            ui.label(egui::RichText::new("Pick the ASIO driver of your interface.").weak());
+            ui.add(egui::Label::new(egui::RichText::new("Pick the ASIO driver of your interface.").weak()).wrap());
         }
         let channels_of =
             |devices: &[(String, usize)], d: &Option<String>| devices.iter().find(|(n, _)| Some(n) == d.as_ref()).map_or(0, |(_, c)| *c);
@@ -2986,19 +3328,29 @@ impl App {
         });
         ui.separator();
         ui.horizontal(|ui| {
+            ui.strong("Session recording").on_hover_text("File ▸ Record Session to File… records the master output to a WAV.");
+            ui.label("Keep free");
+            let mut mb = self.settings.session_reserve_mb;
+            let drag = egui::DragValue::new(&mut mb).range(0..=1_000_000).speed(64).suffix(" MB");
+            if ui.add(drag).changed() {
+                self.settings.session_reserve_mb = mb;
+                self.settings.save();
+            }
+            ui.label(egui::RichText::new("the recording auto-stops before the drive drops below this (1 GB = 1024 MB)").weak());
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
             ui.strong("Routing");
             ui.selectable_value(&mut self.routing_outputs, false, "Input");
             ui.selectable_value(&mut self.routing_outputs, true, "Output");
         });
         let outs = self.routing_outputs;
-        ui.label(
-            egui::RichText::new(if outs {
+        ui.add(egui::Label::new(egui::RichText::new(if outs {
                 "Which channel of the interface each of DECKARD's outputs plays on. An alias names it wherever it's offered; one not connected isn't offered."
             } else {
                 "Which channel of the interface each of DECKARD's inputs reads. An alias names it wherever it's offered; one not connected isn't offered."
             })
-            .weak(),
-        );
+            .weak()).wrap());
         let before = (self.settings.output_routing.clone(), self.settings.output_cv_only.clone());
         let project = self.doc.as_ref().map(|d| d.borrow().project().clone()).unwrap_or_default();
         let (own, port, channels) = if outs { ("Out", "Output", out_channels) } else { ("In", "Input", in_channels) };
@@ -3058,6 +3410,9 @@ impl App {
         ui.checkbox(&mut self.settings.jam_enabled, "Maschine JAM").on_hover_text(
             "DECKARD drives a JAM plugged in over USB. Switch it off when Maschine should have the JAM to itself: with both running, each acts on every press and they overwrite each other's lights.",
         );
+        ui.checkbox(&mut self.settings.mikro_enabled, "Maschine Mikro MK3").on_hover_text(
+            "DECKARD drives a Maschine Mikro MK3 plugged in over USB. Switch it off when another application should have the controller to itself.",
+        );
         if ni_services::SUPPORTED {
             let seen = self.ni_services.seen;
             ui.horizontal(|ui| {
@@ -3087,7 +3442,7 @@ impl App {
         for (title, ports, prefix) in [("Inputs", &ins, "in:"), ("Outputs", &outs, "out:")] {
             ui.label(egui::RichText::new(title).strong());
             if ports.is_empty() {
-                ui.label(egui::RichText::new("No MIDI ports found").weak());
+                ui.add(egui::Label::new(egui::RichText::new("No MIDI ports found").weak()).wrap());
             }
             for name in ports {
                 let key = format!("{prefix}{name}");
@@ -3189,7 +3544,7 @@ impl App {
                 });
             }
         }
-        ui.label(egui::RichText::new(self.midi.status()).weak());
+        ui.add(egui::Label::new(egui::RichText::new(self.midi.status()).weak()).wrap());
     }
 
     /// The controllers' drum channels for the MIDI routing: each one's notes port (the
@@ -3247,7 +3602,12 @@ impl App {
                 .on_hover_text("Asks GitHub for DECKARD's latest release once per launch. Help ▸ About shows what it found.");
             ui.end_row();
             ui.label("");
-            ui.label(egui::RichText::new("File ▸ New starts from it: its groups, sounds, plug-ins, tempo and routing, untitled.").weak());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("File ▸ New starts from it: its groups, sounds, plug-ins, tempo and routing, untitled.").weak(),
+                )
+                .wrap(),
+            );
             ui.end_row();
         });
     }
@@ -3284,15 +3644,18 @@ impl App {
                     }
                 }
             });
-            ui.label(
-                egui::RichText::new(if cfg!(windows) {
-                    "The window and the taskbar show it. Shortcuts keep the icon they were installed with."
-                } else if cfg!(target_os = "macos") {
-                    "The Dock shows it while DECKARD runs; Finder keeps the app's own."
-                } else {
-                    "The window and the taskbar show it."
-                })
-                .weak(),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(if cfg!(windows) {
+                        "The window and the taskbar show it. Shortcuts keep the icon they were installed with."
+                    } else if cfg!(target_os = "macos") {
+                        "The Dock shows it while DECKARD runs; Finder keeps the app's own."
+                    } else {
+                        "The window and the taskbar show it."
+                    })
+                    .weak(),
+                )
+                .wrap(),
             );
         });
     }
@@ -3305,7 +3668,15 @@ impl App {
         let mut library_change = None;
         let mut controller_change = None;
         let mut wine_action = None;
-        egui::Window::new("Preferences").collapsible(false).resizable(true).default_size([760.0, 700.0]).open(&mut open).show(ctx, |ui| {
+        let (fit, wide) = (crate::layout::dialog_max_height(ctx), crate::layout::dialog_max_width(ctx));
+        egui::Window::new("Preferences")
+            .collapsible(false)
+            .resizable(true)
+            .default_size([760.0f32.min(wide), 700.0f32.min(fit)])
+            .max_height(fit)
+            .max_width(wide)
+            .open(&mut open)
+            .show(ctx, |ui| {
             crate::layout::dialog_style(ui);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut tab, 7, "General");
@@ -3315,11 +3686,19 @@ impl App {
                 ui.selectable_value(&mut tab, 5, "Library");
                 ui.selectable_value(&mut tab, 6, "Recording");
                 ui.separator();
-                ui.label(egui::RichText::new("Plug-ins:").weak());
+                ui.add(egui::Label::new(egui::RichText::new("Plug-ins:").weak()).wrap());
                 ui.selectable_value(&mut tab, 0, "Manager");
                 ui.selectable_value(&mut tab, 1, "Location");
             });
             ui.separator();
+            // Past the window's height the tab scrolls (a short screen). The Plug-in Manager's
+            // list scrolls by itself in the room left under its settings, and at least
+            // `LIST_MIN` (then the tab scrolls too: on Linux the Wine settings alone can be
+            // taller than a short screen).
+            const LIST_MIN: f32 = 160.0;
+            let view_h = ui.available_height();
+            egui::ScrollArea::vertical().id_salt(("prefs-tab", tab)).auto_shrink([false, false]).show(ui, |ui| {
+            let top = ui.cursor().top();
             if tab == 2 {
                 self.audio_preferences(ui);
             } else if tab == 7 {
@@ -3345,10 +3724,8 @@ impl App {
                         });
                     ui.end_row();
                     ui.label("");
-                    ui.label(
-                        egui::RichText::new("REC from a stop counts in this long first (SHIFT + REC on the controller: at least a bar).")
-                            .weak(),
-                    );
+                    ui.add(egui::Label::new(egui::RichText::new("REC from a stop counts in this long first (SHIFT + REC on the controller: at least a bar).")
+                            .weak()).wrap());
                     ui.end_row();
                     ui.label("Input Quantize");
                     ui.checkbox(&mut self.settings.input_quantize, "Snap recorded notes to the grid");
@@ -3356,7 +3733,7 @@ impl App {
                 });
             } else if tab == 5 {
                 ui.label("Folders of sound packs to list in the browser under Factory (each folder's name is its library).");
-                ui.label(egui::RichText::new("Maschine's own library is listed when it's installed; add packs here when it isn't.").weak());
+                ui.add(egui::Label::new(egui::RichText::new("Maschine's own library is listed when it's installed; add packs here when it isn't.").weak()).wrap());
                 let mut remove = None;
                 for d in &self.settings.library_folders {
                     ui.horizontal(|ui| {
@@ -3393,10 +3770,8 @@ impl App {
                     self.settings.pad_sensitivity = n;
                     ui.end_row();
                     ui.label("");
-                    ui.label(
-                        egui::RichText::new("How hard the MK3's pads must be pressed: higher, gentle presses play louder. The MK3 applies it, as with Maschine's Hardware > Pads.")
-                            .weak(),
-                    );
+                    ui.add(egui::Label::new(egui::RichText::new("How hard the MK3's pads must be pressed: higher, gentle presses play louder. The MK3 applies it, as with Maschine's Hardware > Pads.")
+                            .weak()).wrap());
                     ui.end_row();
                     // Velocity SCALING, as the MK3's own Settings page has it (Soft 3 … Hard 3):
                     // Maschine's measured curves (`mk3_io::pad_velocity`).
@@ -3411,10 +3786,8 @@ impl App {
                     self.settings.velocity_scaling = scaling;
                     ui.end_row();
                     ui.label("");
-                    ui.label(
-                        egui::RichText::new("The curve from pad pressure to velocity: Soft plays gentle hits louder, Hard needs harder ones. Maschine's curves, as in its Hardware > Pads.")
-                            .weak(),
-                    );
+                    ui.add(egui::Label::new(egui::RichText::new("The curve from pad pressure to velocity: Soft plays gentle hits louder, Hard needs harder ones. Maschine's curves, as in its Hardware > Pads.")
+                            .weak()).wrap());
                     ui.end_row();
                     // The two brightnesses are the MK3's own (its LEDs' level report, its
                     // displays' backlight byte), so they follow the model picked here rather
@@ -3427,7 +3800,7 @@ impl App {
                         self.settings.led_brightness = leds;
                         ui.end_row();
                         ui.label("");
-                        ui.label(egui::RichText::new("Every LED on the MK3, one level for the whole panel: Maschine's Hardware > LEDs.").weak());
+                        ui.add(egui::Label::new(egui::RichText::new("Every LED on the MK3, one level for the whole panel: Maschine's Hardware > LEDs.").weak()).wrap());
                         ui.end_row();
                         ui.label("Display brightness");
                         let mut displays = self.settings.display_brightness;
@@ -3435,11 +3808,11 @@ impl App {
                         self.settings.display_brightness = displays;
                         ui.end_row();
                         ui.label("");
-                        ui.label(egui::RichText::new("The MK3's two screens: Maschine's Hardware > Display.").weak());
+                        ui.add(egui::Label::new(egui::RichText::new("The MK3's two screens: Maschine's Hardware > Display.").weak()).wrap());
                         ui.end_row();
                         if self.mk3.is_none() {
                             ui.label("");
-                            ui.label(egui::RichText::new("Applies when the MK3 connects.").weak());
+                            ui.add(egui::Label::new(egui::RichText::new("Applies when the MK3 connects.").weak()).wrap());
                             ui.end_row();
                         }
                     }
@@ -3479,7 +3852,7 @@ impl App {
                         }
                         ui.end_row();
                         ui.label("");
-                        ui.label(egui::RichText::new("Windows screen driver lets DECKARD draw the screens. Maschine screen driver clears them and gives them back to Maschine.").weak());
+                        ui.add(egui::Label::new(egui::RichText::new("Windows screen driver lets DECKARD draw the screens. Maschine screen driver clears them and gives them back to Maschine.").weak()).wrap());
                         ui.end_row();
                     }
                     ui.label("Controller");
@@ -3500,7 +3873,26 @@ impl App {
                         controller_change = Some(choice);
                     }
                     ui.end_row();
-                    ui.label("Controller theme").on_hover_text("The MK3's screens, pads and groups.");
+                    ui.label("Desktop theme").on_hover_text("The software window. It does not change the hardware.");
+                    let mut desktop = self.settings.desktop_theme.clone();
+                    egui::ComboBox::from_id_salt("desktop-theme").selected_text(theme_name(&desktop)).show_ui(ui, |ui| {
+                        for t in self.surface.themes() {
+                            // Stock palettes are hardware themes. The window only has a look
+                            // for the hand-written themes, so the rest would be a no-op here.
+                            if deckard_surface::theme_file::source(&t).is_some() && t != desktop {
+                                continue;
+                            }
+                            let name = theme_name(&t);
+                            ui.selectable_value(&mut desktop, t, name);
+                        }
+                    });
+                    if desktop != self.settings.desktop_theme {
+                        self.settings.desktop_theme = desktop;
+                        self.settings.desktop_background = None;
+                        self.settings.desktop_text = None;
+                    }
+                    ui.end_row();
+                    ui.label("Hardware theme").on_hover_text("The Maschine's screens, pads and groups.");
                     let mut theme = self.settings.controller_theme.clone();
                     crate::layout::combo("controller-theme").selected_text(theme_name(&theme)).show_ui(ui, |ui| {
                         for t in self.surface.themes() {
@@ -3512,18 +3904,6 @@ impl App {
                         self.surface.set_lcd(&self.settings.lcd_mode);
                         self.surface.set_theme(&theme);
                         self.settings.controller_theme = self.surface.theme().to_string();
-                    }
-                    ui.end_row();
-                    ui.label("Desktop theme").on_hover_text("The software window. It does not change the controller.");
-                    let mut desktop = self.settings.desktop_theme.clone();
-                    egui::ComboBox::from_id_salt("desktop-theme").selected_text(theme_name(&desktop)).show_ui(ui, |ui| {
-                        for t in self.surface.themes() {
-                            let name = theme_name(&t);
-                            ui.selectable_value(&mut desktop, t, name);
-                        }
-                    });
-                    if desktop != self.settings.desktop_theme {
-                        self.settings.desktop_theme = desktop;
                     }
                     ui.end_row();
                     if self.settings.controller_theme == "lcd" || self.settings.desktop_theme == "lcd" {
@@ -3542,6 +3922,7 @@ impl App {
                         }
                         ui.end_row();
                     }
+                    theme_editor::show(ui, self);
                     ui.label("Maschine JAM");
                     ui.checkbox(&mut self.settings.relative_strips, "Relative level touchstrips").on_hover_text(
                         "On the mixer strips (LEVEL, AUX, SWING, TUNE, MACRO), a touch no longer sets the value where the finger lands, and a double tap no longer resets it: moving the finger changes the value by the distance moved, from where it was. CONTROL mode keeps absolute-fader behaviour. Off: a touch sets the value.",
@@ -3560,12 +3941,10 @@ impl App {
                     ui.end_row();
                     ui.label("");
                     let found = if self.scripts.is_some() { "found" } else { "not found" };
-                    ui.label(
-                        egui::RichText::new(format!(
+                    ui.add(egui::Label::new(egui::RichText::new(format!(
                             "What runs the MK3: Maschine's controller scripts, from your own Maschine install ({found}), or DECKARD's own layer. Automatic uses the scripts when they're found."
                         ))
-                        .weak(),
-                    );
+                        .weak()).wrap());
                     ui.end_row();
                 });
             } else if tab == 0 {
@@ -3575,12 +3954,12 @@ impl App {
                     ui.checkbox(&mut self.settings.use_au, "Use Audio Units");
                 });
                 ui.checkbox(&mut self.settings.scan_on_start, "Rescan plug-ins at start-up");
-                ui.label(egui::RichText::new("VST2 plug-ins are listed but can't be hosted yet.").weak());
+                ui.add(egui::Label::new(egui::RichText::new("VST2 plug-ins are listed but can't be hosted yet.").weak()).wrap());
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.catalog.scanning(), egui::Button::new("Rescan")).clicked() {
                         rescan = true;
                     }
-                    ui.label(egui::RichText::new(&self.catalog.status).weak());
+                    ui.add(egui::Label::new(egui::RichText::new(&self.catalog.status).weak()).wrap());
                 });
                 if cfg!(target_os = "linux") {
                     self.wine_section(ui, &mut wine_action);
@@ -3590,7 +3969,8 @@ impl App {
                 entries.sort_by(|a, b| {
                     (a.vendor.to_lowercase(), a.name.to_lowercase()).cmp(&(b.vendor.to_lowercase(), b.name.to_lowercase()))
                 });
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let list_h = (view_h - (ui.cursor().top() - top)).max(LIST_MIN);
+                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
                     egui::Grid::new("plugins").striped(true).num_columns(4).show(ui, |ui| {
                         ui.strong("On");
                         ui.strong("Plug-in");
@@ -3662,6 +4042,7 @@ impl App {
                     }
                 });
             }
+            });
         });
         if self.settings != before {
             self.settings.save();
@@ -3695,6 +4076,33 @@ impl App {
         }
     }
 
+    /// TYPE's question: a mode change keeps the sample shown and loses the rest.
+    fn sampler_mode_dialog(&mut self, ctx: &egui::Context) {
+        if self.sampler_ask.is_none() {
+            return;
+        }
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("sampler-mode")).show(ctx, |ui| {
+            crate::layout::fit_dialog(ui, |ui| {
+                crate::layout::dialog_style(ui);
+                ui.set_width(380.0);
+                ui.label(egui::RichText::new("Changing the mode loses all changes to this sound.").strong());
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        answer = Some(false);
+                    }
+                });
+            })
+        });
+        if let Some(ok) = answer {
+            self.answer_sampler_mode(ok);
+        }
+    }
+
     /// The unsaved-changes question and the About box.
     /// The offer to install the stem separation model, and the install it starts.
     fn stems_offer_dialog(&mut self, ctx: &egui::Context) {
@@ -3704,26 +4112,28 @@ impl App {
         match offer {
             StemsOffer::Asking => {
                 egui::Modal::new(egui::Id::new("stems-offer")).show(ctx, |ui| {
-                    crate::layout::dialog_style(ui);
-                    ui.set_width(420.0);
-                    ui.label(egui::RichText::new("Install stem separation?").strong());
-                    ui.add_space(4.0);
-                    ui.label(format!(
-                        "Sampling ▸ EDIT ▸ STEMS splits a sample into drums, bass, vocals and the rest with Meta's Demucs model, \
+                    crate::layout::fit_dialog(ui, |ui| {
+                        crate::layout::dialog_style(ui);
+                        ui.set_width(420.0);
+                        ui.label(egui::RichText::new("Install stem separation?").strong());
+                        ui.add_space(4.0);
+                        ui.label(format!(
+                            "Sampling ▸ EDIT ▸ STEMS splits a sample into drums, bass, vocals and the rest with Meta's Demucs model, \
                          a {} MB download that isn't bundled with DECKARD. It goes into DECKARD's settings folder.",
-                        stems::MODEL_MB
-                    ));
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("If you skip this, DECKARD downloads it the first time you use STEMS.").weak());
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Install").clicked() {
-                            start = true;
-                        }
-                        if ui.button("Not now").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            done = true;
-                        }
-                    });
+                            stems::MODEL_MB
+                        ));
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new("If you skip this, DECKARD downloads it the first time you use STEMS.").weak());
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Install").clicked() {
+                                start = true;
+                            }
+                            if ui.button("Not now").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                done = true;
+                            }
+                        });
+                    })
                 });
             }
             StemsOffer::Installing(rx) => {
@@ -3744,12 +4154,14 @@ impl App {
                 }
                 if !done {
                     egui::Modal::new(egui::Id::new("stems-offer")).show(ctx, |ui| {
-                        crate::layout::dialog_style(ui);
-                        ui.set_width(420.0);
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(format!("Downloading the stem separation model ({} MB)…", stems::MODEL_MB));
-                        });
+                        crate::layout::fit_dialog(ui, |ui| {
+                            crate::layout::dialog_style(ui);
+                            ui.set_width(420.0);
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(format!("Downloading the stem separation model ({} MB)…", stems::MODEL_MB));
+                            });
+                        })
                     });
                     ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 }
@@ -3795,20 +4207,22 @@ impl App {
         if let Some(version) = self.whats_new.clone() {
             let mut choice = None;
             egui::Modal::new(egui::Id::new("whats-new")).show(ctx, |ui| {
-                crate::layout::dialog_style(ui);
-                ui.set_width(360.0);
-                ui.label(egui::RichText::new(format!("DECKARD was updated to {version}")).strong());
-                ui.add_space(4.0);
-                ui.label("Would you like to see the release notes?");
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("See Release Notes").clicked() {
-                        choice = Some(true);
-                    }
-                    if ui.button("Not Now").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        choice = Some(false);
-                    }
-                });
+                crate::layout::fit_dialog(ui, |ui| {
+                    crate::layout::dialog_style(ui);
+                    ui.set_width(360.0);
+                    ui.label(egui::RichText::new(format!("DECKARD was updated to {version}")).strong());
+                    ui.add_space(4.0);
+                    ui.label("Would you like to see the release notes?");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("See Release Notes").clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button("Not Now").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            choice = Some(false);
+                        }
+                    });
+                })
             });
             if let Some(open) = choice {
                 if open {
@@ -3817,37 +4231,38 @@ impl App {
                 self.whats_new = None;
             }
         }
+        // (An answer from the controller with no question left to answer is dropped.)
+        let answered = self.confirm_choice.take();
         if let Some(then) = self.confirm.clone() {
-            let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("the project".into(), |n| n.to_string_lossy().into_owned());
-            let question = match then {
-                Pending::Revert => format!("Discard all changes to \"{name}\" since it was last saved?"),
-                _ => format!("Save changes to \"{name}\"?"),
-            };
-            let mut choice = None;
+            let question = self.confirm_question().map_or_else(String::new, |q| q.0);
+            // (Revert has no Save to press.)
+            let mut choice = answered.filter(|c| *c != 0 || !matches!(then, Pending::Revert));
             egui::Modal::new(egui::Id::new("unsaved-changes")).show(ctx, |ui| {
-                crate::layout::dialog_style(ui);
-                ui.set_width(360.0);
-                ui.label(egui::RichText::new(question).strong());
-                ui.add_space(4.0);
-                ui.label("Your changes will be lost if you don't save them.");
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if matches!(then, Pending::Revert) {
-                        if ui.button("Revert").clicked() {
-                            choice = Some(1);
+                crate::layout::fit_dialog(ui, |ui| {
+                    crate::layout::dialog_style(ui);
+                    ui.set_width(360.0);
+                    ui.label(egui::RichText::new(question).strong());
+                    ui.add_space(4.0);
+                    ui.label("Your changes will be lost if you don't save them.");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if matches!(then, Pending::Revert) {
+                            if ui.button("Revert").clicked() {
+                                choice = Some(1);
+                            }
+                        } else {
+                            if ui.button("Save").clicked() {
+                                choice = Some(0);
+                            }
+                            if ui.button("Don't Save").clicked() {
+                                choice = Some(1);
+                            }
                         }
-                    } else {
-                        if ui.button("Save").clicked() {
-                            choice = Some(0);
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            choice = Some(2);
                         }
-                        if ui.button("Don't Save").clicked() {
-                            choice = Some(1);
-                        }
-                    }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        choice = Some(2);
-                    }
-                });
+                    });
+                })
             });
             match choice {
                 Some(0) => {
@@ -3866,6 +4281,7 @@ impl App {
             }
         }
         self.stems_offer_dialog(ctx);
+        self.sampler_mode_dialog(ctx);
         let holding = self.mk3.as_ref().is_some_and(|m| m.agent_holding());
         if let Some(failure) = ni_agent::take_failure() {
             self.status = failure;
@@ -3892,16 +4308,168 @@ impl App {
             );
         }
         self.preferences(ctx);
+        self.audio_monitor(ctx);
         if self.about.is_some() && !about::show(self, ctx) {
             self.about = None;
         }
     }
 
+    fn audio_monitor(&mut self, ctx: &egui::Context) {
+        if !self.audio_monitor {
+            return;
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.audio_monitor = false;
+            return;
+        }
+        let mut open = true;
+        let monitor_size = ctx.input(|input| input.viewport().monitor_size).unwrap_or(egui::vec2(900.0, 700.0));
+        let window_size = egui::vec2(420.0, (monitor_size.y - 48.0).max(300.0));
+        egui::Window::new("Audio & CPU Monitor")
+            .title_bar(false)
+            .open(&mut open)
+            .resizable(true)
+            .default_size(window_size)
+            .max_size(window_size)
+            .show(ctx, |ui| {
+                crate::layout::dialog_style(ui);
+                let available_height = ui.available_height();
+                egui::ScrollArea::vertical().auto_shrink([true, false]).max_height(available_height).show(ui, |ui| {
+                    if let Some(Ok(out)) = &self.output {
+                        use std::sync::atomic::Ordering::Relaxed;
+                        let stats = &out.stats;
+                        let value = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed);
+                        ui.heading("Audio device");
+                        egui::Grid::new("audio-monitor-device").num_columns(2).show(ui, |ui| {
+                            ui.label("Driver");
+                            ui.label(out.driver.name());
+                            ui.end_row();
+                            ui.label("Device");
+                            ui.label(&out.device);
+                            ui.end_row();
+                            ui.label("Sample rate");
+                            ui.label(format!("{} Hz", out.rate));
+                            ui.end_row();
+                            ui.label("Buffer");
+                            ui.label(format!(
+                                "{} samples ({:.1} ms)",
+                                out.block_frames(),
+                                out.block_frames() as f64 / out.rate as f64 * 1000.0
+                            ));
+                            ui.end_row();
+                            ui.label("Reported latency");
+                            ui.label(format!("{:.1} ms", out.latency().as_secs_f64() * 1000.0));
+                            ui.end_row();
+                        });
+                        ui.separator();
+                        ui.heading("Audio thread");
+                        egui::Grid::new("audio-monitor-stats").num_columns(2).show(ui, |ui| {
+                            ui.label("Current load");
+                            ui.label(format!("{:.1} %", self.cpu_load * 100.0));
+                            ui.end_row();
+                            ui.label("Peak load");
+                            ui.label(format!("{:.1} %", value(&stats.peak_load) as f64 / 10.0));
+                            ui.end_row();
+                            ui.label("Callbacks");
+                            ui.label(value(&stats.callbacks).to_string());
+                            ui.end_row();
+                            ui.label("Late callbacks");
+                            ui.label(value(&stats.late).to_string());
+                            ui.end_row();
+                            ui.label("Missed blocks");
+                            ui.label(value(&stats.missed).to_string());
+                            ui.end_row();
+                            ui.label("Device errors / xruns");
+                            ui.label(value(&stats.device_errors).to_string());
+                            ui.end_row();
+                            ui.label("Queue-full events");
+                            ui.label(value(&stats.queue_full).to_string());
+                            ui.end_row();
+                        });
+                        ui.separator();
+                        ui.heading("Render-ahead");
+                        let (ahead, underruns) = out.telemetry(|t| (t.sounds_ahead, t.ahead_underruns));
+                        ui.label(format!("{ahead} sounds currently ahead; {underruns} not-ready events"));
+                        if let Some((threads, helped)) = out.render_threads() {
+                            ui.label(format!("{threads} render threads; {helped} worker-rendered jobs"));
+                        } else {
+                            ui.label("Render-ahead workers: off");
+                        }
+                    } else {
+                        ui.label("Audio output is not open.");
+                        ui.label("Start playback or open a browser preview to initialize it.");
+                    }
+                    ui.separator();
+                    ui.heading("System");
+                    for (label, value) in self.system_diagnostics() {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            ui.label(value);
+                        });
+                    }
+                });
+            });
+        self.audio_monitor = open;
+        if self.audio_monitor {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn system_diagnostics(&mut self) -> Vec<(&'static str, String)> {
+        const SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+        if self.system_diagnostics_at.is_some_and(|at| at.elapsed() < SAMPLE_INTERVAL) {
+            return self.system_diagnostics.clone();
+        }
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+        self.system_info.refresh_cpu_usage();
+        self.system_info.refresh_memory();
+        let pid = Pid::from_u32(std::process::id());
+        self.system_info.refresh_processes(ProcessesToUpdate::Some(&[pid]), false);
+        let mut diagnostics = Vec::new();
+        diagnostics.push(("System CPU", format!("{:.1} %", self.system_info.global_cpu_usage())));
+        diagnostics.push(("Logical CPUs", self.system_info.cpus().len().to_string()));
+        diagnostics.push(("Physical cores", System::physical_core_count().map_or_else(|| "unavailable".into(), |count| count.to_string())));
+        if let Some(process) = self.system_info.process(pid) {
+            diagnostics.push(("DECKARD CPU", format!("{:.1} %", process.cpu_usage())));
+            diagnostics.push(("Process memory", format_bytes(process.memory())));
+            diagnostics.push(("Virtual address space", format_bytes(process.virtual_memory())));
+            diagnostics.push(("Process threads", process.tasks().map_or_else(|| "unavailable".into(), |tasks| tasks.len().to_string())));
+        } else {
+            diagnostics.push(("DECKARD CPU", "unavailable".into()));
+            diagnostics.push(("Process memory", "unavailable".into()));
+            diagnostics.push(("Virtual address space", "unavailable".into()));
+            diagnostics.push(("Process threads", "unavailable".into()));
+        }
+        diagnostics.push((
+            "System memory",
+            format!("{} used / {} total", format_bytes(self.system_info.used_memory()), format_bytes(self.system_info.total_memory())),
+        ));
+        diagnostics.push(("Available memory", format_bytes(self.system_info.available_memory())));
+        diagnostics.push((
+            "Swap",
+            format!("{} used / {} total", format_bytes(self.system_info.used_swap()), format_bytes(self.system_info.total_swap())),
+        ));
+        diagnostics.push(("Uptime", format_duration(std::time::Duration::from_secs(System::uptime()))));
+
+        #[cfg(target_os = "linux")]
+        {
+            let load = std::fs::read_to_string("/proc/loadavg").ok().map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "));
+            diagnostics.push(("Load average", load.unwrap_or_else(|| "unavailable".into())));
+        }
+        self.system_diagnostics = diagnostics;
+        self.system_diagnostics_at = Some(std::time::Instant::now());
+        self.system_diagnostics.clone()
+    }
+
     /// Play `mode`; the arrangement from the focused section.
     fn play(&mut self, mode: Mode) {
-        let start = match (mode, self.section) {
-            (Mode::Arrangement, Some(i)) => self.doc.as_ref().map_or(0, |d| d.borrow().project().section_start(i)),
-            _ => 0,
+        let start = if mode == Mode::Arrangement && self.looping {
+            self.song_loop.map_or(0, |(start, _)| start)
+        } else {
+            match (mode, self.section) {
+                (Mode::Arrangement, Some(i)) => self.doc.as_ref().map_or(0, |d| d.borrow().project().section_start(i)),
+                _ => 0,
+            }
         };
         self.play_from(mode, start);
     }
@@ -3932,6 +4500,11 @@ impl App {
             engine.sync_start_within(late);
         }
         engine.looping = looping;
+        if mode == Mode::Arrangement
+            && let Some((start, end)) = self.song_loop
+        {
+            engine.set_loop_range(start, end);
+        }
         engine.metronome = self.metronome;
         if start > 0 {
             engine.seek(start);
@@ -4003,8 +4576,22 @@ impl App {
     /// Loop on or off, for what plays now too.
     fn set_looping(&mut self, on: bool) {
         self.looping = on;
+        if on && self.song_view {
+            if let Some(doc) = &self.doc {
+                self.song_loop = Some((0, doc.borrow().project().arrangement_length().max(0)));
+            }
+        }
+        self.store_screen();
+        if let Some(doc) = &self.doc {
+            doc.borrow_mut().mark_unsaved();
+        }
         if let (Some(mode), Some(Ok(out))) = (self.playing, &self.output) {
             out.set_looping(self.loops(mode));
+            if mode == Mode::Arrangement
+                && let Some((start, end)) = self.song_loop
+            {
+                out.set_loop_range(start, end);
+            }
         }
         if let Some(Ok(c)) = &mut self.controller {
             c.set_looping(on);
@@ -4191,6 +4778,119 @@ impl App {
     fn focus_sound(&mut self, sound: usize) {
         self.sound = sound;
         self.sound_selection.clear();
+        self.sound_anchor = Some(sound);
+    }
+
+    /// Whether `sound` in `group` is part of the active sound selection (focused or secondary).
+    pub(crate) fn is_sound_selected(&self, group: usize, sound: usize) -> bool {
+        group == self.group && (sound == self.sound || self.sound_selection.contains(&sound))
+    }
+
+    /// When two or more sounds in `group` are selected and `sound` is among them, returns
+    /// all selected sound indices in `0..count` in pad order.
+    pub(crate) fn selected_sounds_for(&self, group: usize, sound: usize, count: usize) -> Option<Vec<usize>> {
+        if group != self.group || self.sound_selection.is_empty() || !self.is_sound_selected(group, sound) {
+            return None;
+        }
+        let out: Vec<usize> = (0..count).filter(|&s| s == self.sound || self.sound_selection.contains(&s)).collect();
+        (out.len() > 1).then_some(out)
+    }
+
+    /// Click a sound in the Sound list or Mixer strip header:
+    /// Shift+click selects the inclusive range from `sound_anchor` (or `self.sound`) to `sound`;
+    /// Cmd/Ctrl+click (`toggle`) adds or removes `sound`; plain click focuses `sound`.
+    pub(crate) fn click_sound(&mut self, sound: usize, shift: bool, toggle: bool) {
+        let n = self.group_len();
+        if sound >= n {
+            return;
+        }
+        if shift {
+            let anchor = self.sound_anchor.filter(|&a| a < n).unwrap_or(self.sound);
+            let (lo, hi) = (anchor.min(sound), anchor.max(sound));
+            self.sound = sound;
+            self.sound_selection = (lo..=hi).filter(|&s| s != sound).collect();
+            self.sound_anchor = Some(anchor);
+        } else if toggle {
+            if sound == self.sound {
+                if let Some(next) = self.sound_selection.pop() {
+                    self.sound = next;
+                    self.sound_anchor = Some(next);
+                }
+            } else if self.sound_selection.contains(&sound) {
+                self.sound_selection.retain(|&s| s != sound);
+            } else {
+                if !self.sound_selection.contains(&self.sound) {
+                    self.sound_selection.push(self.sound);
+                }
+                self.sound_selection.retain(|&s| s != sound);
+                self.sound = sound;
+                self.sound_anchor = Some(sound);
+            }
+        } else {
+            self.focus_sound(sound);
+        }
+    }
+
+    /// Move focus to `sound` while keeping the current multi-selection when `sound` is
+    /// already selected (e.g. opening a context menu on a selected sound).
+    pub(crate) fn focus_selected_sound(&mut self, sound: usize) {
+        let n = self.group_len();
+        if sound >= n {
+            return;
+        }
+        if self.is_sound_selected(self.group, sound) {
+            if sound != self.sound {
+                if !self.sound_selection.contains(&self.sound) {
+                    self.sound_selection.push(self.sound);
+                }
+                self.sound_selection.retain(|&s| s != sound);
+                self.sound = sound;
+            }
+        } else {
+            self.focus_sound(sound);
+        }
+    }
+
+    /// Apply a sound swing edit across all selected sounds when `s` is part of a multi-selection.
+    pub(crate) fn set_multi_sound_swing(&mut self, g: usize, s: usize, sw: deckard_model::Swing, exact: bool) -> bool {
+        use deckard_doc::Target;
+        use mxprj::decode::Value;
+        let Some(doc) = self.doc.clone() else { return false };
+        let count = doc.borrow().project().groups.get(g).map_or(0, |gr| gr.sounds.len());
+        let Some(sounds) = self.selected_sounds_for(g, s, count) else { return false };
+        let edits: Vec<(Target, &str, Value)> = {
+            let d = doc.borrow();
+            let p = d.project();
+            let Some(old) = p.groups.get(g).and_then(|gr| gr.sounds.get(s)).map(|snd| snd.swing) else { return false };
+            let mut out = Vec::new();
+            if exact || (sw.amount - old.amount).abs() > 1e-9 {
+                let delta = sw.amount - old.amount;
+                for &si in &sounds {
+                    let cur = p.groups[g].sounds[si].swing.amount;
+                    let amount = if exact { sw.amount } else { cur + delta }.clamp(0.0, 100.0);
+                    out.push((Target::Sound(g, si), "swing_amount", Value::Float(amount)));
+                }
+            }
+            if exact || sw.cycle != old.cycle {
+                let cycle = sw.cycle.clamp(0, 7);
+                for &si in &sounds {
+                    out.push((Target::Sound(g, si), "swing_cycle", Value::Int(cycle)));
+                }
+            }
+            if exact || sw.invert != old.invert {
+                let inv = sw.invert as i64;
+                for &si in &sounds {
+                    out.push((Target::Sound(g, si), "swing_invert", Value::Int(inv)));
+                }
+            }
+            out
+        };
+        if !edits.is_empty()
+            && let Err(e) = doc.borrow_mut().set_many("Swing", &edits)
+        {
+            self.status = format!("can't set swing: {e}");
+        }
+        true
     }
 
     fn group_len(&self) -> usize {
@@ -4213,14 +4913,20 @@ impl App {
             } else {
                 self.sound_selection.push(index);
             }
+            if self.sound_anchor.is_none() {
+                self.sound_anchor = Some(self.sound);
+            }
         } else if selected {
             if index != self.sound && !self.sound_selection.contains(&self.sound) {
                 self.sound_selection.push(self.sound);
             }
+            self.sound_selection.retain(|&s| s != index);
             self.sound = index;
+            self.sound_anchor = Some(index);
         } else {
             self.sound = index;
             self.sound_selection.clear();
+            self.sound_anchor = Some(index);
         }
     }
 
@@ -4228,11 +4934,15 @@ impl App {
     fn select_all_sounds(&mut self) {
         let n = self.group_len();
         self.sound_selection = (0..n).filter(|&s| s != self.sound).collect();
+        if self.sound_anchor.is_none() {
+            self.sound_anchor = Some(self.sound);
+        }
     }
 
     /// SELECT + NONE: only the focused sound stays selected.
     fn select_no_sounds(&mut self) {
         self.sound_selection.clear();
+        self.sound_anchor = Some(self.sound);
     }
 
     /// The pattern `group` plays in the focused scene.
@@ -4256,8 +4966,8 @@ impl App {
     }
 
     /// Progress (0..1) shown on the MK3 touchstrip: the focused group's pattern (or,
-    /// while growing an empty Auto-length take, resetting every bar when nothing was
-    /// recorded during that bar), or the current bar with no pattern.
+    /// while growing an empty Auto-length take, the bars since the first recorded one), or
+    /// the current bar with no pattern.
     fn strip_progress(&self, head: Option<Playhead>) -> Option<f64> {
         let (at, length) = self.pattern_at(self.group, head).or_else(|| self.bar_at(head))?;
         if self.recording
@@ -4265,18 +4975,32 @@ impl App {
             && self.group == grow.group
             && self.scene_pattern(self.group) == Some(grow.pattern)
         {
-            let rel = head
-                .and_then(|h| {
-                    let d = self.doc.as_ref()?.borrow();
-                    Self::mode_pattern_tick(d.project(), h.mode, h.position, grow.group, grow.pattern)
-                })
-                .unwrap_or(at);
-            return Some(grow.strip_progress(rel));
+            let d = self.doc.as_ref()?.borrow();
+            let p = d.project();
+            let rel = head.and_then(|h| Self::mode_pattern_tick(p, h.mode, h.position, grow.group, grow.pattern)).unwrap_or(at);
+            let pattern = p.groups.get(grow.group).and_then(|g| g.patterns.get(grow.pattern));
+            let first_note = pattern.and_then(|pt| pt.notes.iter().map(|n| n.position - pt.start).min());
+            return Some(grow.strip_progress(rel, first_note));
         }
         Some(at as f64 / length as f64)
     }
 
-    fn scene_pattern(&self, group: usize) -> Option<usize> {
+    /// Sound `s` of group `g`'s Audio plug-in loop switched on (its focused take) or off
+    /// in the pattern the group plays (the focused one, for the focused group with none),
+    /// as Maschine's step pad and the pattern editor's double-click do. One undo step.
+    fn toggle_audio_loop(&mut self, g: usize, s: usize) -> Result<(), String> {
+        let doc = self.doc.clone().ok_or("no project")?;
+        let pi = self.scene_pattern(g).or((g == self.group).then_some(self.pattern)).ok_or("the group plays no pattern")?;
+        let mut d = doc.borrow_mut();
+        let p = d.project();
+        let snd = p.groups.get(g).and_then(|x| x.sounds.get(s)).ok_or("no such sound")?;
+        let take = snd.audio.as_ref().ok_or("the sound has no Audio plug-in")?.focused;
+        let pattern = p.groups[g].patterns.get(pi).ok_or("no such pattern")?;
+        let on = pattern.audio.iter().any(|c| c.sound == s);
+        if on { d.set_audio_in(g, s, &[pi], None, "Audio Off") } else { d.set_audio_in(g, s, &[pi], Some(take), "Audio On") }
+    }
+
+    pub(crate) fn scene_pattern(&self, group: usize) -> Option<usize> {
         let d = self.doc.as_ref()?.borrow();
         let s = d.project().scenes.get(self.scene)?;
         s.patterns.iter().find(|(g, _)| *g == group).map(|&(_, pi)| pi)
@@ -4647,6 +5371,25 @@ impl App {
         if self.recording {
             self.set_recording(false, false);
         }
+        // Sampling playback is a live audition, separate from the song transport. STOP
+        // must silence it as well; the markers remain for the next chopping pass.
+        if let Some((g, s, pitch)) = self.audition.take()
+            && let Some(Ok(out)) = &self.output
+        {
+            out.live(deckard_engine::Live::NoteRelease { group: g, sound: s, pitch });
+            out.live(deckard_engine::Live::ChokeSound { group: g, sound: s });
+        }
+        if let Some(Ok(out)) = &self.output {
+            // A Mikro pad can leave a live sample note in the engine even when it is
+            // not the Sampling page's tracked audition. Choke all live sounds so STOP
+            // is audible immediately, then clear any standalone prehear too.
+            out.live(deckard_engine::Live::ChokeAll);
+            out.prehear(None, 0.0);
+        }
+        self.prehear_from = None;
+        // A stopped sample cannot be chopped from its old playhead. Keep any Manual
+        // markers, though: STOP ends the chopping pass, not the work already done.
+        self.sampling.playhead = None;
         if let Some(h) = self.playhead() {
             self.parked = Some(Playhead { queued: None, ..h });
         }
@@ -4699,6 +5442,19 @@ impl App {
         self.parked = Some(Playhead { mode, queued: None, position: to as f64, played: to as f64 });
         self.placed_head = true;
         self.sync_transport();
+    }
+
+    pub(crate) fn set_song_loop(&mut self, start: i64, end: i64) {
+        let Some(doc) = self.doc.clone() else { return };
+        let length = doc.borrow().project().arrangement_length().max(0);
+        let start = start.clamp(0, length);
+        let end = end.clamp(start, length);
+        self.song_loop = Some((start, end));
+        self.store_screen();
+        doc.borrow_mut().mark_unsaved();
+        if let (Some(Mode::Arrangement), Some(Ok(out))) = (self.playing, &self.output) {
+            out.set_loop_range(start, end);
+        }
     }
 
     /// A knob moved while writing modulation (docs/superpowers/plans/
@@ -4853,7 +5609,7 @@ impl App {
             return Some(g.knob_value(id));
         }
         let v = self.plugin_views.get(&(c, slot))?;
-        let k = v.pages.get(v.page)?.knobs.iter().position(|(info, ..)| info.id == id)?;
+        let k = v.pages.get(v.page)?.knobs.iter().position(|s| s.as_ref().is_some_and(|(info, ..)| info.id == id))?;
         v.values.get(k).map(|(val, _)| *val)
     }
 
@@ -4868,6 +5624,78 @@ impl App {
             return Some((self.knob_travel(doc.project(), chain, &target)? + dev).clamp(0.0, 1.0));
         }
         self.mod_amount(edit).map(f64::from)
+    }
+
+    /// What knob `k` of the page shows with its parameter at `at` (0..1): the plug-in's
+    /// own text for a hosted one, the module's for a built-in one. `None` where it can't say.
+    /// The values a knob's parameter picks among, if it's a choice of a few (at most
+    /// six): DECKARD's choices and switches by name, a plug-in's stepped parameter by its
+    /// text at each step. Empty otherwise (the MK3 draws a dial, or nothing, over it).
+    fn knob_choices(&self, edit: layout::Edit) -> Vec<String> {
+        use layout::Edit;
+        const MAX: usize = 6;
+        let stepped = |chain: deckard_doc::Chain, slot: usize, id: u32| -> Option<Vec<String>> {
+            let v = self.plugin_views.get(&(chain, slot))?;
+            let page = v.pages.get(v.page)?;
+            let i = page.knobs.iter().position(|s| s.as_ref().is_some_and(|(info, ..)| info.id == id))?;
+            if let Some(names) = page.choices.get(i).filter(|c| !c.is_empty()) {
+                return Some(names.clone());
+            }
+            let steps = page.knobs[i].as_ref()?.0.steps;
+            if !(1..MAX as i32).contains(&steps) {
+                return None;
+            }
+            let inst = self.samples.plugins.existing(self.plugin_slot_key(chain, slot))?;
+            let key = (std::sync::Arc::as_ptr(&inst) as *const () as usize, id, steps);
+            let Ok(p) = inst.try_lock() else { return self.step_names.borrow().get(&key).cloned() };
+            let names: Vec<String> = (0..=steps).map(|s| p.param_text(id, f64::from(s) / f64::from(steps)).trim().to_string()).collect();
+            self.step_names.borrow_mut().insert(key, names.clone());
+            Some(names)
+        };
+        let names = match edit {
+            Edit::Choice(_, _, names, ..) => Some(names.iter().map(|s| s.to_string()).collect()),
+            Edit::Toggle(..) => Some(vec!["Off".to_string(), "On".to_string()]),
+            Edit::PluginChoice(slot, id, ..) | Edit::Plugin(slot, id, _) => stepped(self.chain(), slot, id),
+            Edit::PluginIn(c, i, id, _) => stepped(c, i, id),
+            _ => None,
+        };
+        names.filter(|n: &Vec<String>| (2..=MAX).contains(&n.len())).unwrap_or_default()
+    }
+
+    fn mod_text(&self, edit: layout::Edit, k: usize, at: f64) -> Option<String> {
+        use layout::Edit;
+        let (chain, target) = modulation::mod_target(edit)?;
+        let slot_i = target.slot?;
+        if let Edit::PluginIn(c, i, id, _) = edit {
+            let inst = self.samples.plugins.existing(self.plugin_slot_key(c, i))?;
+            let text = inst.try_lock().ok()?.param_text(id, at);
+            let units = self
+                .plugin_views
+                .get(&(c, i))
+                .and_then(|v| v.pages.get(v.page)?.knobs.iter().flatten().find(|(info, ..)| info.id == id))
+                .map(|(info, ..)| info.units.clone())
+                .unwrap_or_default();
+            return Some(if units.is_empty() || text.ends_with(&units) { text } else { format!("{text} {units}") });
+        }
+        let layout::Act::SetParam(t, field, value) = edit.to_act(at as f32) else { return None };
+        let doc = self.doc.as_ref()?.borrow();
+        let p = doc.project();
+        let slots = match chain {
+            deckard_doc::Chain::Sound(g, s) => &p.groups.get(g)?.sounds.get(s)?.slots,
+            deckard_doc::Chain::Group(g) => &p.groups.get(g)?.slots,
+            deckard_doc::Chain::Master => return None,
+        };
+        let pg = if let deckard_doc::Target::Sampler(g, s) = t {
+            let mut smp = p.groups.get(g)?.sounds.get(s)?.sampler.clone()?;
+            smp.set(field, value);
+            sampler_ui::page(&smp, g, s, self.sampler_page.min(sampler_ui::PAGES.len() - 1))
+        } else {
+            let mut slot = slots.get(slot_i)?.clone();
+            slot.params.iter_mut().find(|(f, _)| f == field)?.1 = value;
+            let names = crate::module_ui::pages(&slot.module)?;
+            module_ui::page_for(&slot, t, self.plugin_page.min(names.len().saturating_sub(1)))
+        };
+        pg.slots.into_iter().nth(k).flatten().map(|knob| knob.1)
     }
 
     /// Auto-write: the MK3's AUTO and the header's are one switch. The knob being
@@ -5211,7 +6039,6 @@ impl App {
         let mut grow = record::Grow::new(g, pi, bar);
         grow.before = len;
         if let Some(rel) = rel {
-            grow.advance_bar(rel);
             let _ = grow.reach(rel);
         }
         if doc.borrow_mut().set_pattern_length(g, pi, grow.length()).is_ok() {
@@ -5412,13 +6239,10 @@ impl App {
             }
             Self::mode_pattern_tick(p, mode, tick, g, pi)
         };
-        if let Some(rel) = rel {
-            grow.advance_bar(rel);
-            if let Some(len) = grow.reach(rel)
-                && let Err(e) = doc.borrow_mut().set_pattern_length(g, pi, len)
-            {
-                self.status = format!("can't grow the pattern: {e}");
-            }
+        if let Some(len) = rel.and_then(|rel| grow.reach(rel))
+            && let Err(e) = doc.borrow_mut().set_pattern_length(g, pi, len)
+        {
+            self.status = format!("can't grow the pattern: {e}");
         }
     }
 
@@ -5497,6 +6321,9 @@ impl App {
             return None;
         }
         let pace = controller::tick_every(self.playing.is_some() || self.recorder.busy() || self.recorder.is_metering());
+        if self.plugin_spectrum.borrow().as_ref().is_some_and(plugin_spectrum::Focus::is_live) {
+            return Some(pace.min(plugin_spectrum::FRAME_INTERVAL));
+        }
         Some(if self.surface.holding() || self.surface.animates() || self.filter_modulates() || self.picture_moves() {
             pace.min(std::time::Duration::from_millis(30))
         } else {
@@ -5560,6 +6387,7 @@ impl App {
             side_live: shot.side_live,
             dim: shot.dim,
             preview: shot.preview,
+            ..Default::default()
         })
     }
 
@@ -5690,6 +6518,21 @@ impl App {
         }
     }
 
+    pub(crate) fn surface_view_stamp(&self) -> SurfaceViewStamp {
+        (
+            self.doc.as_ref().map(|d| (std::rc::Rc::as_ptr(d) as usize, d.borrow().revision())),
+            self.group,
+            self.sound,
+            self.scene,
+            self.section,
+            self.song_view,
+            self.slot,
+            self.slot_of,
+            self.plugin_focus.and_then(|k| self.plugin_views.get(&k)).map(|v| (v.key, v.shown, v.refreshed)),
+            !self.surface_settings.values.is_empty(),
+        )
+    }
+
     /// Maschine's scripts are showing their Mixer page, when that page id exists.
     fn hardware_shows_mixer(host: &deckard_lua_host::Host) -> Option<bool> {
         let page = host.constant("NI.HW.PAGE_MIXER").ok()?;
@@ -5729,12 +6572,26 @@ impl App {
         // The group's sounds' Pad Touch, for what their held pads' pressure sends.
         let touches = |app: &App, group: usize| {
             let mut t = [deckard_model::pad_touch::PadTouch::default(); 16];
-            if let Some(g) = app.doc.as_ref().and_then(|d| d.borrow().project().groups.get(group).cloned()) {
+            if let Some(d) = &app.doc
+                && let Some(g) = d.borrow().project().groups.get(group)
+            {
                 for (t, s) in t.iter_mut().zip(&g.sounds) {
                     *t = s.pad_touch;
                 }
             }
             t
+        };
+        // The group's sounds' base keys: the note each pad plays in Pad mode.
+        let base_keys = |app: &App, group: usize| {
+            let mut k = [60; 16];
+            if let Some(d) = &app.doc
+                && let Some(g) = d.borrow().project().groups.get(group)
+            {
+                for (k, s) in k.iter_mut().zip(&g.sounds) {
+                    *k = s.channel.base_key.clamp(0, 127);
+                }
+            }
+            k
         };
         let mut mixer_on = None;
         let mut out = if let Some(Ok(c)) = &mut self.controller {
@@ -5781,7 +6638,17 @@ impl App {
             }
             let scaling = self.settings.velocity_scaling;
             let pin_changed = c.sync_pins(&mut self.settings.pinned_pages);
-            let route = mk3_io::PadRoute { play, group, keys, chords, velocity, scaling, fixed, touches: touches(self, group) };
+            let route = mk3_io::PadRoute {
+                play,
+                group,
+                keys,
+                chords,
+                velocity,
+                scaling,
+                fixed,
+                touches: touches(self, group),
+                base_keys: base_keys(self, group),
+            };
             if pin_changed {
                 #[cfg(not(test))]
                 self.settings.save();
@@ -5847,8 +6714,15 @@ impl App {
                 scaling: self.settings.velocity_scaling,
                 fixed: fixed.clamp(0, 127),
                 touches: touches(self, self.group),
+                base_keys: base_keys(self, self.group),
             };
-            Mk3Out { route, leds, screens: screens.map(|(n, p)| (n, mk3_io::ScreenFrame::Picture(p))), turns: Vec::new() }
+            self.frame_surface_view = Some((self.surface_view_stamp(), view));
+            Mk3Out {
+                route,
+                leds,
+                screens: screens.map(|(n, p)| (n, mk3_io::ScreenFrame::Picture(std::sync::Arc::new(p)))),
+                turns: Vec::new(),
+            }
         };
         out.turns = self.snapshot_turns();
         if let Some(on) = mixer_on {
@@ -5955,9 +6829,11 @@ impl App {
             }
             _ => text.to_string(),
         };
+        let mod_at: Vec<Option<f64>> = (0..8).map(|i| edits.get(i).copied().flatten().and_then(|e| self.mod_position(e))).collect();
         let control = ControlView {
             level: c.level,
             modules_visible: c.modules_visible,
+            quick_browse: self.quick_browse.is_some(),
             page_group: c.page_group,
             page_groups: c.page_groups,
             slot: c.focus_slot.and_then(|i| c.slots.get(i)).map(|s| s.name.clone()),
@@ -5982,6 +6858,17 @@ impl App {
                 .enumerate()
                 .map(|(i, k)| {
                     k.as_ref().map(|k| KnobView {
+                        mod_position: mod_at[i],
+                        mod_text: mod_at[i].and_then(|at| edits.get(i).copied().flatten().and_then(|e| self.mod_text(e, i, at))),
+                        choices: edits.get(i).copied().flatten().map(|e| self.knob_choices(e)).unwrap_or_default(),
+                        param_id: match edits.get(i).copied().flatten() {
+                            Some(
+                                layout::Edit::Plugin(_, id, _)
+                                | layout::Edit::PluginChoice(_, id, ..)
+                                | layout::Edit::PluginIn(_, _, id, _),
+                            ) => Some(id),
+                            _ => None,
+                        },
                         name: k.name.clone(),
                         section: k.section.clone(),
                         text: knob_text(i, &k.text),
@@ -5994,17 +6881,24 @@ impl App {
                     })
                 })
                 .collect(),
-            // (Only while the plug-in browser shows: the list is long.)
-            modules: if self.surface.page() == "module" { self.module_views() } else { Vec::new() },
+            // (Only while the plug-in browser shows, or Mikro plug-in mode can open its module loader: the list is long.)
+            modules: if self.surface.page() == "module" || (self.mikro_device.is_some() && !self.channel) {
+                self.module_views()
+            } else {
+                Vec::new()
+            },
             eq: None,
             filter: None,
             picture: None,
+            output_spectrum: Vec::new(),
             zhora: None,
             tuner: None,
+            scope: None,
             euclid: self.euclid_view(c.level, c.page, head),
             random: self.random_view(c.level, c.page, head),
         };
         let mut v = View {
+            ask: self.confirm_question().map(|(question, revert)| deckard_surface::AskView { question, revert }),
             recent: self.recent.iter().map(|p| p.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned())).collect(),
             settings: self.surface_settings.clone(),
             // (The strip hides while this is open, so a script declines an ENCODER press there.)
@@ -6034,8 +6928,12 @@ impl App {
             sampling: self.sampling_surface_view(),
             ..Default::default()
         };
-        // (Only while BROWSE shows, or the JAM has the panel open: the results can be long.)
-        if self.surface.page() == "browse" || (self.jam_device.is_some() && self.browser.open) {
+        // (Only while BROWSE or Quick Browse's list shows, or the JAM / Mikro has the panel open:
+        // the results can be long.)
+        if self.surface.page() == "browse"
+            || self.quick_browse.is_some()
+            || ((self.jam_device.is_some() || self.mikro_device.is_some()) && self.browser.open)
+        {
             let b = self.browser.view();
             for name in &b.products {
                 plugin_pictures::ensure_browser_product(&self.surface, name);
@@ -6054,14 +6952,18 @@ impl App {
                 patterns: b.patterns,
             };
         }
-        let Some(doc) = &self.doc else { return v };
+        let Some(doc) = &self.doc else {
+            self.plugin_spectrum.borrow_mut().take();
+            return v;
+        };
         let d = doc.borrow();
         let p = d.project();
+        let chain = self.chain();
+        let slot = d.chain_slots(chain).and_then(|slots| self.slot.and_then(|i| slots.get(i)));
+        (v.control.eq, v.control.output_spectrum) = self.plugin_spectrum_view(chain, self.slot.zip(slot));
         v.tempo = self.playing_scene_tempo(p).map_or(p.tempo, |t| t.1);
         // The built-in EQ's or Filter's curve, for the right screen. Both pages use it.
         if !self.channel {
-            let slot = d.chain_slots(self.chain()).and_then(|slots| self.slot.and_then(|i| slots.get(i)));
-            v.control.eq = slot.and_then(Self::eq_curve);
             let tempo = v.tempo;
             let live = self.slot.is_some_and(|i| Self::sidechain_routed(p, self.chain(), i));
             v.control.filter = slot.and_then(|s| Self::filter_curve(s, tempo, live));
@@ -6071,6 +6973,7 @@ impl App {
             if self.surface.page() == "control" {
                 v.control.zhora = self.zhora_view(p);
                 v.control.tuner = self.tuner_view();
+                v.control.scope = self.scope_view();
             }
         }
         v.project = p.name.clone();
@@ -6212,12 +7115,35 @@ impl App {
             .collect();
         v.section = self.focused_section(p);
         let bar = (p.numerator.max(1) * 3840 / p.denominator.max(1)).max(1) as f64;
+        let (has_live_engine, out_is_current) = match &self.output {
+            Some(Ok(out)) if out.has_engine() => (true, out.is_current()),
+            _ => (false, false),
+        };
+        let active_mode = self.playing.map(|m| live.map_or(m, |h| h.mode));
         v.groups = (0..p.groups.len())
             .map(|g| {
                 let grp = &p.groups[g];
                 let loudest = (0..grp.sounds.len()).map(|s| meter(g, s)).fold((0f32, 0f32), |m, x| (m.0.max(x.0), m.1.max(x.1)));
                 // The sounds with notes in any of the group's patterns.
                 let noted = doc_cache.group_noted.get(g);
+                let scene_pattern = p.scenes.get(self.scene).and_then(|sc| sc.patterns.iter().find(|(pg, _)| *pg == g).map(|&(_, pi)| pi));
+                let loop_pattern = match active_mode {
+                    Some(Mode::Pattern(pg, pi)) => (pg == g).then(|| grp.patterns.get(pi)).flatten(),
+                    Some(Mode::Scene(sc)) => {
+                        p.scenes.get(sc).and_then(|s| s.patterns.iter().find(|&&(pg, _)| pg == g)).and_then(|&(_, pi)| grp.patterns.get(pi))
+                    }
+                    Some(Mode::Arrangement) => head
+                        .and_then(|h| p.section_at(h.position as i64))
+                        .and_then(|i| p.sections[i].scene)
+                        .and_then(|sc| p.scenes.get(sc))
+                        .and_then(|s| s.patterns.iter().find(|&&(pg, _)| pg == g))
+                        .map(|&(_, pi)| pi)
+                        .or(scene_pattern)
+                        .and_then(|pi| grp.patterns.get(pi)),
+                    None => scene_pattern.or((g == self.group).then_some(self.pattern)).and_then(|pi| grp.patterns.get(pi)),
+                };
+                let group_ahead = self.settings.render_ahead_ms > 0 && g != self.group;
+                let pat_at = if v.playing { self.pattern_at(g, head).map(|(at, _)| at) } else { None };
                 GroupView {
                     name: grp.name.clone(),
                     rgb: layout::rgb(p, g, None),
@@ -6255,7 +7181,7 @@ impl App {
                             slot: pt.slot,
                         })
                         .collect(),
-                    scene_pattern: p.scenes.get(self.scene).and_then(|sc| sc.patterns.iter().find(|(pg, _)| *pg == g).map(|&(_, pi)| pi)),
+                    scene_pattern,
                     progress: head.and_then(|_| layout::group_progress(p, head, self.scene, g)).map(|(bars, played)| played / bars as f64),
                     playing_progress: head
                         .and_then(|h| {
@@ -6266,6 +7192,8 @@ impl App {
                     sounds: (0..grp.sounds.len())
                         .map(|s| {
                             let snd = &grp.sounds[s];
+                            let loop_mode = snd.instrument == "AudioModule"
+                                && snd.audio.as_ref().is_some_and(|a| a.mode == deckard_model::AudioMode::Loop);
                             SoundView {
                                 name: snd.name.clone(),
                                 rgb: layout::rgb(p, g, Some(s)),
@@ -6279,6 +7207,12 @@ impl App {
                                     || snd.channel.midi_out != deckard_model::MidiDest::None
                                     || noted.is_some_and(|n| n.contains(&s)),
                                 playing: self.lit.contains(&(g, s)),
+                                hits: {
+                                    let mut hits: Vec<i64> =
+                                        self.hits.iter().filter(|&&(hg, hs, _)| (hg, hs) == (g, s)).map(|&(_, _, p)| p).collect();
+                                    hits.sort_unstable();
+                                    hits
+                                },
                                 mix: deckard_surface::MixView {
                                     aux: snd.aux,
                                     swing: snd.swing.amount,
@@ -6299,6 +7233,63 @@ impl App {
                                 prob_locked: snd.probability_locked,
                                 selected: g == self.group && (s == self.sound || self.sound_selection.contains(&s)),
                                 audio: if g == self.group { self.loop_view(p, g, s) } else { None },
+                                loop_mode,
+                                loop_playing: {
+                                    let audio_loop_active = loop_mode
+                                        && !grp.muted
+                                        && !snd.muted
+                                        && loop_pattern.is_some_and(|pt| pt.audio.iter().any(|c| c.sound == s));
+                                    let sampler_loop_active = !grp.muted
+                                        && !snd.muted
+                                        && snd.sampler.as_ref().is_some_and(|smp| {
+                                            if smp.envelope_type == 0 {
+                                                return false;
+                                            }
+                                            let zone_loops = |pitch: i64, vel: Option<i64>| {
+                                                smp.zones.iter().any(|z| {
+                                                    z.loop_active
+                                                        && z.loop_range.1 > z.loop_range.0
+                                                        && (z.key_range.0..=z.key_range.1).contains(&pitch)
+                                                        && vel.is_none_or(|v| (z.velocity_range.0..=z.velocity_range.1).contains(&v))
+                                                })
+                                            };
+                                            if has_live_engine && !group_ahead && self.loop_lit.contains(&(g, s)) {
+                                                return true;
+                                            }
+                                            if !out_is_current {
+                                                if self
+                                                    .held_pitches
+                                                    .get(&(g, s))
+                                                    .is_some_and(|ps| ps.iter().any(|&pt| zone_loops(pt, None)))
+                                                {
+                                                    return true;
+                                                }
+                                                if matches!(self.held, Some((hg, hs, hp)) if (hg, hs) == (g, s) && zone_loops(hp, None)) {
+                                                    return true;
+                                                }
+                                            }
+                                            if v.playing && (!has_live_engine || !out_is_current || group_ahead) {
+                                                if let Some(pt) = loop_pattern {
+                                                    return match pat_at {
+                                                        Some(at) => {
+                                                            let tick = pt.start + at;
+                                                            pt.notes.iter().any(|n| {
+                                                                n.sound == s
+                                                                    && n.position <= tick
+                                                                    && tick < n.position + n.length
+                                                                    && zone_loops(n.pitch, Some(n.velocity))
+                                                            })
+                                                        }
+                                                        None => {
+                                                            pt.notes.iter().any(|n| n.sound == s && zone_loops(n.pitch, Some(n.velocity)))
+                                                        }
+                                                    };
+                                                }
+                                            }
+                                            false
+                                        });
+                                    audio_loop_active || sampler_loop_active
+                                },
                             }
                         })
                         .collect(),
@@ -6425,14 +7416,20 @@ impl App {
             }
             A::PatternSpan { start, length } => layout::apply_acts(self, vec![Act::PatternSpan(g, self.pattern, start, length)]),
             A::Color { of, color } => {
-                let t = match of {
-                    deckard_surface::ColorOf::Pattern => Target::Pattern(g, self.pattern),
-                    deckard_surface::ColorOf::Scene => Target::Scene(self.scene),
-                    deckard_surface::ColorOf::Group => Target::Group(g),
-                    deckard_surface::ColorOf::Sound => Target::Sound(g, self.sound),
+                let targets = match of {
+                    deckard_surface::ColorOf::Pattern => vec![Target::Pattern(g, self.pattern)],
+                    deckard_surface::ColorOf::Scene => vec![Target::Scene(self.scene)],
+                    deckard_surface::ColorOf::Group => vec![Target::Group(g)],
+                    deckard_surface::ColorOf::Sound => {
+                        let count = self.group_len();
+                        self.selected_sounds_for(g, self.sound, count).map_or_else(
+                            || vec![Target::Sound(g, self.sound)],
+                            |ss| ss.into_iter().map(|si| Target::Sound(g, si)).collect(),
+                        )
+                    }
                 };
                 let c = color.map_or(deckard_model::Color::Default, deckard_model::Color::Palette);
-                layout::apply_acts(self, vec![Act::SetColor(vec![t], c)]);
+                layout::apply_acts(self, vec![Act::SetColor(targets, c)]);
             }
             A::PatternEdit(what) => {
                 let a = match what {
@@ -6524,6 +7521,14 @@ impl App {
                     B::Prehear => C::Prehear,
                     B::Routing(on) => C::Routing(on),
                     B::Patterns(on) => C::Patterns(on),
+                    B::Locate => {
+                        self.browse_locate();
+                        return;
+                    }
+                    B::Quick(on) => {
+                        self.quick_browse = (on && self.browse_locate()).then_some((self.group, self.sound));
+                        return;
+                    }
                     B::SetFavorite => {
                         let i = self.browser.selected.unwrap_or(0);
                         let Some(on) = self.browser.results.items.get(i).map(|r| !r.favorite) else { return };
@@ -6572,6 +7577,7 @@ impl App {
             }
             A::Turn { knob, inc, fine } => self.control_request(R::Turn { pos: knob, inc, fine }),
             A::EraseKnob(knob) => self.control_request(R::Erase { pos: knob }),
+            A::StepKnob { knob, steps, fine } => self.step_knob(knob, steps, fine),
             A::Page(next) => self.control_request(R::Page(next)),
             A::PluginPage(n) => {
                 let Some(doc) = self.doc.clone() else { return };
@@ -6628,6 +7634,13 @@ impl App {
                 }
             }
             A::GroovePage(n) => self.control_request(deckard_lua_host::state::ControlRequest::GroovePage(n)),
+            A::GrooveApply => {
+                let Some(doc) = self.doc.clone() else { return };
+                let button = layout::channel_page(self, &doc.borrow()).and_then(|(_, _, pg)| pg.button);
+                if let Some(b) = button {
+                    self.groove(b);
+                }
+            }
             A::Strip(..) | A::StripNote { .. } | A::PerformFx => self.surface_strip(a),
             A::Edit(what) => self.surface_edit(what),
             A::StepModAt(at) => self.surface_step_mod_at(at),
@@ -6644,15 +7657,22 @@ impl App {
             A::Repeat("on", v) => self.repeat_soft = v > 0.5,
             A::Repeat(what, v) => self.arp_edit(&format!("arp/{what}"), v),
             A::ChokeAll => {
-                if let Some(Ok(out)) = &self.output
-                    && out.has_engine()
-                {
-                    out.live(deckard_engine::Live::ChokeAll);
+                self.prehear_from = None;
+                if let Some(Ok(out)) = &self.output {
+                    out.prehear(None, 0.0);
+                    if out.has_engine() {
+                        out.live(deckard_engine::Live::ChokeAll);
+                    }
                 }
             }
             A::DeletePattern { group, pattern } => {
                 if project(self).is_some_and(|p| p.groups.get(group).is_some_and(|grp| pattern < grp.patterns.len())) {
                     layout::apply_acts(self, vec![Act::DeletePattern(group, pattern)]);
+                }
+            }
+            A::ToggleAudioLoop { group, sound } => {
+                if let Err(e) = self.toggle_audio_loop(group, sound) {
+                    self.status = format!("can't switch the loop: {e}");
                 }
             }
             A::CopyPattern { group, from, to } => {
@@ -6726,6 +7746,9 @@ impl App {
             }
             A::WatchInput(on) => self.input_watched = on,
             A::Library(on) => {
+                if !on {
+                    self.stop_prehear();
+                }
                 if self.browser.open != on {
                     self.browse(browser::BrowseAct::Toggle);
                 }
@@ -6748,6 +7771,13 @@ impl App {
                 "bank" => self.lock_bank(n == 1),
                 setting => self.lock_setting(setting, n as f64),
             },
+            A::Ask(what) => {
+                self.confirm_choice = match what {
+                    "save" => Some(0),
+                    "discard" => Some(1),
+                    _ => Some(2),
+                }
+            }
             A::File(what, n) => {
                 use menu::Command as C;
                 let cmd = match what {
@@ -6803,6 +7833,13 @@ impl App {
             A::AddGroup => layout::apply_acts(self, vec![Act::AddGroup]),
             A::DeleteGroup(g) => layout::apply_acts(self, vec![Act::DeleteGroup(g)]),
             A::MoveGroup { from, to } => layout::apply_acts(self, vec![Act::MoveGroup(from, to)]),
+            A::Seek(tick) => {
+                if self.song_view {
+                    self.seek_arrangement(tick);
+                } else {
+                    self.seek_pattern(tick);
+                }
+            }
             A::UserChordNote { set, slot, note } => self.user_chords.toggle(set, slot, note),
             A::UserChordDelete { set, slot } => self.user_chords.delete(set, slot),
             A::UserChordMove { set, slot, next } => self.user_chords.move_chord(set, slot, next),
@@ -6833,11 +7870,19 @@ impl App {
                     "choke_group" => "Choke Group",
                     "choke_mode" => "Choke Mode",
                     "link_group" => "Link Group",
+                    "base_key" => "Base Key",
                     _ => "Link Mode",
                 };
-                if let Some(doc) = &self.doc
-                    && let Err(e) = doc.borrow_mut().set(label, Target::Sound(g, self.sound), field, mxprj::decode::Value::Int(v))
-                {
+                let count = self.group_len();
+                let res = if let Some(sounds) = self.selected_sounds_for(g, self.sound, count) {
+                    let edits: Vec<_> = sounds.into_iter().map(|si| (Target::Sound(g, si), field, mxprj::decode::Value::Int(v))).collect();
+                    self.doc.as_ref().map(|doc| doc.borrow_mut().set_many(label, &edits))
+                } else {
+                    self.doc
+                        .as_ref()
+                        .map(|doc| doc.borrow_mut().set(label, Target::Sound(g, self.sound), field, mxprj::decode::Value::Int(v)))
+                };
+                if let Some(Err(e)) = res {
                     self.status = format!("{label}: {e}");
                 }
             }
@@ -7237,6 +8282,98 @@ impl App {
         layout::apply_acts(self, vec![act]);
     }
 
+    /// Step Control knob `pos` (0..8) by discrete detent clicks (e.g. Maschine Mikro MK3's
+    /// push encoder): discrete choices/toggles move one option per click, continuous values
+    /// move 5% (1% when `fine`).
+    pub(crate) fn step_knob(&mut self, pos: usize, steps: i64, fine: bool) {
+        use layout::{Act, Edit};
+        if steps == 0 {
+            return;
+        }
+        let Some(doc) = self.doc.clone() else { return };
+        let (knobs, routes) = if self.channel {
+            let Some((_, _, pg)) = layout::channel_page(self, &doc.borrow()) else { return };
+            (pg.slots, pg.routes)
+        } else {
+            let Some(pg) = self.slot.and_then(|i| layout::slot_page(self, doc.borrow().project(), i)) else { return };
+            (pg.knobs, pg.routes)
+        };
+        let Some(Some((_, _, value, Some(edit)))) = knobs.get(pos).cloned() else { return };
+        let k = pos.min(7);
+        self.knob_turned[k] = Some(std::time::Instant::now());
+        self.knob_acc[k] = 0.0;
+
+        let act = match edit {
+            Edit::Route(cur) => {
+                let Some((_, _, sets)) = routes.iter().find(|(i, ..)| *i == pos) else { return };
+                if sets.is_empty() {
+                    return;
+                }
+                let to = match cur {
+                    usize::MAX => 0,
+                    c if steps > 0 => (c + steps as usize).min(sets.len() - 1),
+                    c => c.saturating_sub((-steps) as usize),
+                };
+                if to == cur {
+                    return;
+                }
+                Act::SetRoute(sets[to].clone())
+            }
+            Edit::Toggle(..) => {
+                let cur = i64::from(value >= 0.5);
+                let to = (cur + steps).clamp(0, 1);
+                if to == cur {
+                    return;
+                }
+                edit.to_act(to as f32)
+            }
+            Edit::Choice(_, _, options, cur, _) => {
+                let max = options.len().saturating_sub(1) as i64;
+                let to = (cur as i64 + steps).clamp(0, max) as usize;
+                if to == cur {
+                    return;
+                }
+                edit.to_act(to as f32 / (options.len().max(2) - 1) as f32)
+            }
+            Edit::Int(_, _, lo, hi, _) => {
+                let cur = (lo + f64::from(value) * (hi - lo)).round();
+                let to = (cur + steps as f64).clamp(lo, hi);
+                edit.to_act(((to - lo) / (hi - lo).max(1.0)) as f32)
+            }
+            Edit::PluginChoice(slot, id, count, cur, _) => {
+                let zhora_out = {
+                    let d = doc.borrow();
+                    self.zhora_offered(d.project(), id, cur)
+                };
+                let to = match zhora_out {
+                    Some(channels) => zhora_ui::step_choice(cur, steps, &channels),
+                    None => (cur as i64 + steps).clamp(0, count as i64) as usize,
+                };
+                if to == cur {
+                    return;
+                }
+                Act::PluginParam(slot, id, to as f64 / count.max(1) as f64)
+            }
+            Edit::MidiInputParam(_, _, _, _, count, _) if count >= 2 => {
+                let cur = (f64::from(value) * (count - 1) as f64).round() as i64;
+                let to = (cur + steps).clamp(0, (count - 1) as i64);
+                edit.to_act(to as f32 / (count - 1) as f32)
+            }
+            Edit::Param(t, f, lo, hi, _) if (f.starts_with("sequence_") || f == "base_key") && hi - lo >= 2.0 => {
+                let span = hi - lo;
+                let per_step = if fine || span < 20.0 { 1.0 } else { 5.0 };
+                let cur = (lo + f64::from(value) * span).round();
+                let to = (cur + steps as f64 * per_step).clamp(lo, hi).round();
+                Act::SetParam(t, f, to)
+            }
+            _ => {
+                let delta = steps as f64 * if fine { 0.01 } else { 0.05 };
+                edit.to_act((f64::from(value) + delta).clamp(0.0, 1.0) as f32)
+            }
+        };
+        layout::apply_acts(self, vec![act]);
+    }
+
     /// Tell the controller scripts about focus changes made with the mouse.
     fn sync_controller(&mut self) {
         let (group, scene, section, ideas) = ((self.group, self.sound), self.scene, self.section, !self.song_view);
@@ -7291,6 +8428,63 @@ impl App {
         }
     }
 
+    /// The key the Sampling page's PLAY plays: the focused zone's root (an Audio plug-in's
+    /// take: as its page shows it).
+    fn audition_key(&self) -> Option<i64> {
+        let doc = self.doc.as_ref()?.borrow();
+        layout::sampling::edited(doc.project(), (self.group, self.sound, self.zone)).map(|e| e.1.root_key)
+    }
+
+    /// The Sampling page's PLAY / STOP: the focused sound's note on `pitch` held until
+    /// the next press, which ends it and whatever of the sound still rings (a one-shot
+    /// doesn't end with its note). The song, if it plays, plays on.
+    pub(crate) fn audition_toggle(&mut self, pitch: i64) {
+        let (g, s) = (self.group, self.sound);
+        // Slice Motion would play another slice than the one shown: this one is heard by
+        // itself (as its pad on SLICE plays it).
+        let in_motion = self.doc.as_ref().is_some_and(|d| {
+            let d = d.borrow();
+            d.project().groups.get(g).and_then(|x| x.sounds.get(s)).is_some_and(|x| {
+                x.new_sampler.is_some_and(|n| n.motion != Default::default()) && x.sampler.as_ref().is_some_and(|z| z.zones.len() > 1)
+            })
+        });
+        if in_motion {
+            if self.prehear_from.take().is_some() {
+                if let Some(Ok(out)) = &self.output {
+                    out.prehear(None, 0.0);
+                }
+                return;
+            }
+            let selection = self.sampling.selection.take();
+            let range = self.edit_range();
+            self.sampling.selection = selection;
+            if let Some((a, b)) = range {
+                self.sampling_call(deckard_lua_host::state::SamplingCall::Prehear(a, b));
+            }
+            return;
+        }
+        let sounding = self.sampling.playhead.is_some();
+        if let Some((ag, asnd, ap)) = self.audition.take()
+            && let Some(Ok(out)) = &self.output
+        {
+            out.live(deckard_engine::Live::NoteRelease { group: ag, sound: asnd, pitch: ap });
+            out.live(deckard_engine::Live::ChokeSound { group: ag, sound: asnd });
+            if sounding {
+                return;
+            }
+        } else if sounding {
+            if let Some(Ok(out)) = &self.output {
+                out.live(deckard_engine::Live::ChokeSound { group: g, sound: s });
+            }
+            return;
+        }
+        let before = self.held.take();
+        self.hold_pitch(g, s, pitch);
+        // Not the mouse's: it stays down when the button comes up.
+        self.audition = self.held.take();
+        self.held = before;
+    }
+
     /// Start a note that sounds while the mouse button is held (a piano-roll key, or
     /// a note pressed in the pattern editor); `frame` ends it on release.
     pub fn hold_pitch(&mut self, group: usize, sound: usize, pitch: i64) {
@@ -7339,6 +8533,9 @@ impl App {
             }
             if let Some(j) = &self.jam {
                 j.set_output(out.sender());
+            }
+            if let Some(m) = &self.mikro {
+                m.set_output(out.sender());
             }
             self.midi_wired = true;
         }
@@ -7734,6 +8931,7 @@ impl App {
     fn undo(&mut self) {
         self.lock_end_morph();
         let Some(doc) = self.doc.clone() else { return };
+        self.forget_replaced_presets(doc.borrow().undo_label());
         let ok = doc.borrow_mut().undo();
         if !ok && !self.back_to_replaced() {
             self.status = "nothing to undo".into();
@@ -7743,7 +8941,8 @@ impl App {
 
     fn redo(&mut self) {
         self.lock_end_morph();
-        if let Some(doc) = &self.doc {
+        if let Some(doc) = self.doc.clone() {
+            self.forget_replaced_presets(doc.borrow().redo_label());
             let ok = doc.borrow_mut().redo();
             if !ok {
                 self.status = "nothing to redo".into();
@@ -7872,6 +9071,8 @@ impl App {
     fn update_sampling(&mut self) {
         self.open_saved_zone();
         self.poll_stems();
+        self.follow_analysis();
+        self.follow_renders();
         self.update_loop_peaks();
         // The focused Audio plug-in take's frames and rate (its tempo shows on its page).
         let take_key = self.doc.as_ref().and_then(|doc| {
@@ -7902,7 +9103,11 @@ impl App {
         // Sampling page), before recording too.
         let hw_record = matches!(&self.controller, Some(Ok(c)) if c.sampling() && c.host.state.borrow().sampling_tab == 0)
             || (self.mk3.is_some() && self.surface.page() == "sampling" && self.sampling.tab == 0);
-        let listen = self.meter_inputs && ((self.sampling_open && self.sampling.tab == 0) || hw_record);
+        // A session recording holds the master tap, so internal Sampling metering must not
+        // grab it at the same time (mutual exclusion).
+        let listen = self.meter_inputs
+            && ((self.sampling_open && self.sampling.tab == 0) || hw_record)
+            && !(self.session.active() && self.recorder.view.source == 2);
         self.recorder.meter(
             listen,
             recorder::StartWith {
@@ -7919,17 +9124,37 @@ impl App {
         if let Some(rec) = self.recorder.poll(output, clock) {
             self.finish_recording(rec);
         }
+        // The session recorder takes up its tap and keeps the file's length true to
+        // wall-clock time; it releases the tap itself on an auto-stop. (Re-borrow the
+        // output: `finish_recording` above needed `self` mutably.)
+        let output = match &self.output {
+            Some(Ok(o)) => Some(o),
+            _ => None,
+        };
+        self.session.poll(output);
         self.silence_while_recording();
         self.sync_sampling_page();
         self.sync_browse_page();
         self.sync_arp();
         self.sync_auto_write();
         self.tick_mod_take(self.playhead().map(|h| (h.mode, h.position)), std::time::Instant::now());
+        // What was asked of, or picked on, another sound is dropped with the focus.
+        let at = (self.group, self.sound);
+        if self.sampler_ask.is_some_and(|(of, _)| of != at) {
+            self.sampler_ask = None;
+        }
+        if self.take_shown.is_some_and(|of| of != at) {
+            self.take_shown = None;
+        }
         if !self.sampling_open {
             return;
         }
         let Some(doc) = self.doc.clone() else { return };
         let focused = self.focused_sample();
+        // A take on no layer: RECORD and EDIT only.
+        if self.shown_take().is_some() && self.sampling.tab > 1 {
+            self.sampling.tab = 1;
+        }
         // An Audio plug-in's take: RECORD and EDIT only.
         if focused.as_ref().is_some_and(|f| f.2.is_some()) && self.sampling.tab > 1 {
             self.sampling.tab = 1;
@@ -7940,6 +9165,8 @@ impl App {
             Some((zi, sref)) => {
                 let key = (self.group, self.sound, zi, sref.path.clone());
                 if self.sampling.sample_key.as_ref() != Some(&key) {
+                    // (A slice's pad was playing the sample before: not this one.)
+                    self.prehear_from = None;
                     match self.samples.sample(&sref, path.as_deref()) {
                         Some(s) => {
                             let frames = s.frames.len();
@@ -7951,10 +9178,16 @@ impl App {
                                 let z = z.and_then(|x| x.sampler.as_ref()).and_then(|x| x.zones.get(zi));
                                 self.sampling.selection = z.and_then(|z| layout::sampling::first_selection(z, frames));
                             }
+                            // Zoomed in elsewhere in the file: the zone's own part of it comes into view.
+                            let range = layout::sampling::edited(doc.borrow().project(), (self.group, self.sound, zi))
+                                .filter(|_| zi != usize::MAX)
+                                .map(|e| e.1.play_range);
+                            if let Some((lo, hi)) = range.filter(|r| r.1 > r.0) {
+                                self.sampling.reveal(lo as f64, hi as f64 + 1.0);
+                            }
                         }
                         None => {
-                            self.sampling.sample = None;
-                            self.sampling.sample_key = None;
+                            self.sampling.clear_sample();
                         }
                     }
                 }
@@ -7962,12 +9195,63 @@ impl App {
                     Some(Ok(out)) => out.zone_position(self.group, self.sound, zi),
                     _ => None,
                 };
+                // A slice's pad plays it: where that is by now.
+                if self.sampling.playhead.is_none()
+                    && let Some((start, a, b)) = self.prehear_from
+                {
+                    let rate = self.sampling.sample.as_ref().map_or(0, |s| s.rate);
+                    self.sampling.playhead = chop::heard(start, std::time::Instant::now(), (a, b), rate);
+                    if self.sampling.playhead.is_none() {
+                        self.prehear_from = None;
+                    }
+                }
+                // Its stem lanes' waveforms.
+                let files: [Option<String>; deckard_model::new_sampler::LANES] = {
+                    let d = doc.borrow();
+                    let z = layout::sampling::edited(d.project(), (self.group, self.sound, self.zone)).filter(|e| !e.3 && zi != usize::MAX);
+                    let stems = z.and_then(|(_, z, ..)| z.meta).map(|m| m.stems).unwrap_or_default();
+                    stems.map(|l| l.map(|l| l.file))
+                };
+                let samples = &mut self.samples;
+                self.sampling.set_lanes(files, |file| {
+                    samples.sample(&deckard_model::SampleRef { kind: 0, path: file.to_string(), ..Default::default() }, path.as_deref())
+                });
             }
             None => {
-                self.sampling.sample = None;
-                self.sampling.sample_key = None;
-                if self.sampling.tab != 0 {
+                self.sampling.clear_sample();
+                // (An empty New Sampler has its LAYERS.)
+                let layers = self.sampling.tab == 4 && layers::can_layer(doc.borrow().project(), self.group, self.sound);
+                if self.sampling.tab != 0 && !layers {
                     self.sampling.tab = 0;
+                }
+            }
+        }
+        // LAYERS: every layer's waveform, where each plays, where the morph is.
+        if self.sampling.tab == 4 {
+            let files: Vec<(usize, String)> = {
+                let d = doc.borrow();
+                let p = d.project();
+                let zones =
+                    p.groups.get(self.group).and_then(|g| g.sounds.get(self.sound)).and_then(|s| s.sampler.as_ref()).map(|x| &x.zones);
+                layers::layers_in(p, self.group, self.sound)
+                    .iter()
+                    .filter_map(|&(zi, _)| Some((zi, zones?.get(zi)?.sample.clone())))
+                    .map(|(zi, sref)| (zi, sref.path))
+                    .collect()
+            };
+            let samples = &mut self.samples;
+            self.sampling.set_layers(files.iter().map(|f| f.1.clone()).collect(), |file| {
+                samples.sample(&deckard_model::SampleRef { kind: 0, path: file.to_string(), ..Default::default() }, path.as_deref())
+            });
+            let (g, s) = (self.group, self.sound);
+            match &self.output {
+                Some(Ok(out)) => {
+                    self.sampling.layer_heads = files.iter().map(|&(zi, _)| out.zone_position(g, s, zi)).collect();
+                    self.sampling.morph_at = out.morph_position(g, s);
+                }
+                _ => {
+                    self.sampling.layer_heads.clear();
+                    self.sampling.morph_at = None;
                 }
             }
         }
@@ -8071,15 +9355,32 @@ impl App {
         }
     }
 
+    /// Whether STEMS puts the focused zone's stems on its lanes: an analysed zone of a
+    /// Sampler Preview in Advanced (the lanes are that mode's).
+    pub(crate) fn stems_onto_lanes(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| {
+            let d = d.borrow();
+            let p = d.project();
+            layers::mode_of(p, self.group, self.sound) == Some(deckard_model::new_sampler::SamplerMode::Advanced)
+                && p.groups[self.group].sounds[self.sound]
+                    .sampler
+                    .as_ref()
+                    .and_then(|x| x.zones.get(self.zone))
+                    .is_some_and(|z| z.meta.is_some())
+        })
+    }
+
     /// STEMS: separate the focused zone's sample in the background.
-    fn start_stems(&mut self) {
+    fn start_stems(&mut self, to_group: bool) {
         let (Some(sample), Some(dir)) = (self.sampling.sample.clone(), menu::settings_dir()) else { return };
+        let into_lanes = !to_group && self.stems_onto_lanes();
         let Some((_, sref, beats)) = self.focused_sample() else { return };
         let file = sref.path.rsplit(['/', '\\']).next().unwrap_or("Sample");
         let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem).to_string();
         self.status = format!("separating {name} into stems…");
         let mut job = stems::Job::start(sample, name, (self.group, self.sound, self.zone), dir);
         job.beats = beats;
+        job.into_lanes = into_lanes;
         self.stems = Some(job);
     }
 
@@ -8087,6 +9388,11 @@ impl App {
     /// or its Audio plug-in's focused take's (with the take's length in beats); and
     /// which zone or take it is.
     fn focused_sample(&self) -> Option<(usize, deckard_model::SampleRef, Option<f64>)> {
+        // (In Layers, a take picked that is on no layer: no zone's, so no zone index.)
+        if let Some((_, file)) = self.shown_take() {
+            let sample = deckard_model::SampleRef { kind: 0, path: file.to_string_lossy().into(), ..Default::default() };
+            return Some((usize::MAX, sample, None));
+        }
         let doc = self.doc.as_ref()?.borrow();
         let snd = doc.project().groups.get(self.group)?.sounds.get(self.sound)?;
         if let Some(a) = snd.audio.as_ref().filter(|_| snd.instrument == "AudioModule") {
@@ -8099,14 +9405,247 @@ impl App {
         Some((k, smp.zones[k].sample.clone(), None))
     }
 
+    /// Analyse the New Sampler's zones that aren't yet, and keep what's found in each
+    /// zone still holding that file (no undo step).
+    fn follow_analysis(&mut self) {
+        let Some(doc) = self.doc.clone() else { return };
+        let done = self.analysis.poll();
+        if !done.is_empty() {
+            let mut targets = Vec::new();
+            {
+                let d = doc.borrow();
+                for (g, grp) in d.project().groups.iter().enumerate() {
+                    for (s, snd) in grp.sounds.iter().enumerate() {
+                        // (Not in Original: it knows of its zones what a Sampler does.)
+                        let Some(smp) = snd.sampler.as_ref().filter(|_| layers::own(d.project(), g, s)) else { continue };
+                        for (z, zone) in smp.zones.iter().enumerate() {
+                            if let Some(job) = done.iter().find(|j| zone.meta.is_none() && j.file == zone.sample.path) {
+                                let name = analysis::file_name_of(&zone.sample.path);
+                                targets.push((g, s, z, analysis::meta_from(&job.analysis, &job.file, &name)));
+                            }
+                        }
+                    }
+                }
+            }
+            for (g, s, z, meta) in targets {
+                let _ = doc.borrow_mut().note_zone_meta(g, s, z, &meta);
+            }
+        }
+        let revision = doc.borrow().revision();
+        if self.analysis_revision == Some(revision) {
+            return;
+        }
+        self.analysis_revision = Some(revision);
+        let mut wanted = Vec::new();
+        {
+            let d = doc.borrow();
+            let own =
+                |s: &&deckard_model::Sound| s.new_sampler.is_some_and(|n| n.mode != deckard_model::new_sampler::SamplerMode::Original);
+            for snd in d.project().groups.iter().flat_map(|g| &g.sounds).filter(own) {
+                for zone in snd.sampler.iter().flat_map(|x| &x.zones).filter(|z| z.meta.is_none() && !z.sample.path.is_empty()) {
+                    wanted.push(zone.sample.clone());
+                }
+            }
+        }
+        for sample in wanted {
+            if let Some(audio) = self.samples.sample(&sample, self.path.as_deref()) {
+                self.analysis.want(&sample.path, &analysis::file_name_of(&sample.path), audio);
+            }
+        }
+    }
+
+    /// The Sync and Keys renders engines asked for go to the render thread; those made
+    /// go to the samples, and playback is built again to play them (its voices carry on
+    /// where the music is).
+    fn follow_renders(&mut self) {
+        for job in self.samples.wanted_renders() {
+            self.renders.want(job);
+        }
+        let made = self.renders.poll();
+        if made.is_empty() {
+            return;
+        }
+        for (job, r) in made {
+            self.samples.add_render(&job, r);
+        }
+        // Built in full: the sounds' zones change, not the document.
+        self.built = None;
+        self.seen_revision = u64::MAX;
+    }
+
     /// A finished (or failed, or cancelled) stem separation.
     fn poll_stems(&mut self) {
         let Some(result) = self.stems.as_ref().and_then(stems::Job::poll) else { return };
         let job = self.stems.take().expect("the job polled");
         match result {
+            Ok(stems) if job.into_lanes => self.finish_stem_lanes(&job.name, job.rate, stems, job.source),
             Ok(stems) => self.finish_stems(&job.name, job.rate, stems, job.beats),
             Err(_) if job.cancelled() => self.status = "stem separation cancelled".into(),
             Err(e) => self.status = format!("stem separation failed: {e}"),
+        }
+    }
+
+    /// The stems as the zone's lanes (roadmap 2b): each saved as a sample ("<name>
+    /// Drums", …) and put on zone `at` (still playing the sample they came from), all
+    /// on. One undo step.
+    fn finish_stem_lanes(&mut self, name: &str, rate: u32, stems: Vec<deckard_stems::Stem>, at: (usize, usize, usize)) {
+        use deckard_model::new_sampler::StemLane;
+        use deckard_stems::Kind;
+        let Some(doc) = self.doc.clone() else { return };
+        let meta = doc
+            .borrow()
+            .project()
+            .groups
+            .get(at.0)
+            .and_then(|g| g.sounds.get(at.1))
+            .and_then(|x| x.sampler.as_ref())
+            .and_then(|x| x.zones.get(at.2))
+            .and_then(|z| z.meta.clone());
+        let Some(mut meta) = meta else {
+            self.status = "the zone changed while its stems were made: they weren't kept".into();
+            return;
+        };
+        // A root analysis wasn't sure of (none, or a guess) is heard again now there's a
+        // bass to hear: the stems together are the sample.
+        if !meta.root_locked
+            && (meta.root.is_none() || meta.root_guess)
+            && let Some(bass) = stems.iter().find(|s| s.kind == Kind::Bass)
+        {
+            let mut mix = vec![[0f32; 2]; bass.frames.len()];
+            for s in &stems {
+                for (m, f) in mix.iter_mut().zip(&s.frames) {
+                    (m[0], m[1]) = (m[0] + f[0], m[1] + f[1]);
+                }
+            }
+            if let Some(r) = deckard_analysis::root_by_bass(&mix, rate, Some(&bass.frames)) {
+                (meta.root, meta.cents, meta.root_guess, meta.key_minor) = (Some(r.note), r.cents, r.guess, r.minor);
+            }
+        }
+        let dir = self.sample_dir("Stems");
+        for s in stems {
+            let lane = match s.kind {
+                Kind::Drums => 0,
+                Kind::Vocals => 1,
+                Kind::Bass => 2,
+                Kind::Other => 3,
+            };
+            let path = dir.join(format!("{name} {}.wav", s.kind.name()).replace(['/', ':'], "-"));
+            if let Err(e) = deckard_engine::edit::write_wav_channels(&path, &deckard_engine::sample::Sample { rate, frames: s.frames }, 2) {
+                self.status = format!("can't save the stems: {e}");
+                return;
+            }
+            meta.stems[lane] = Some(StemLane::new(path.to_string_lossy().into()));
+        }
+        meta.stems_only = false;
+        match doc.borrow_mut().set_zone_meta(at.0, at.1, at.2, &meta, "Stems") {
+            Ok(()) => self.status = format!("{name}: stems on its lanes (M and S on each)"),
+            Err(e) => self.status = format!("can't put the stems on the zone: {e}"),
+        }
+    }
+
+    /// Stems of your own on the focused New Sampler zone's lanes: up to four files at
+    /// the sample's rate, each on the lane its name says (drums, vocals, bass; else
+    /// Leads, or the next free). One shorter than the sample is padded with silence (a
+    /// copy, in Stems); one longer is refused. One undo step.
+    fn load_stems(&mut self, files: &[PathBuf]) {
+        use deckard_model::new_sampler::StemLane;
+        let Some(doc) = self.doc.clone() else { return };
+        let Some((zi, zone, _, false)) = layout::sampling::edited(doc.borrow().project(), (self.group, self.sound, self.zone)) else {
+            return;
+        };
+        let (Some(mut meta), Some(sample)) = (zone.meta.filter(|_| self.stems_onto_lanes()), self.sampling.sample.clone()) else {
+            self.status = "stems go on a zone of a Sampler Preview in Advanced (once it's analysed)".into();
+            return;
+        };
+        let mut taken: [bool; 4] = std::array::from_fn(|k| meta.stems[k].is_some());
+        let mut left_out = Vec::new();
+        for f in files {
+            let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let stem = match deckard_engine::sample::Sample::load(f) {
+                Ok(s) if s.rate != sample.rate => {
+                    left_out.push(format!("{name} ({} Hz, the sample is {})", s.rate, sample.rate));
+                    continue;
+                }
+                Ok(s) if s.frames.len() > sample.frames.len() => {
+                    left_out.push(format!("{name} (longer than the sample)"));
+                    continue;
+                }
+                Ok(s) => s,
+                Err(e) => {
+                    left_out.push(format!("{name} ({e})"));
+                    continue;
+                }
+            };
+            let Some(lane) = beat::lane_for(&name, &taken) else {
+                left_out.push(format!("{name} (four lanes at most)"));
+                continue;
+            };
+            let mut path = f.clone();
+            if stem.frames.len() < sample.frames.len() {
+                let mut frames = stem.frames;
+                frames.resize(sample.frames.len(), [0.0; 2]);
+                path = deckard_engine::edit::edited_path(&self.sample_dir("Stems"), f);
+                if let Err(e) =
+                    deckard_engine::edit::write_wav_channels(&path, &deckard_engine::sample::Sample { rate: stem.rate, frames }, 2)
+                {
+                    left_out.push(format!("{name} ({e})"));
+                    continue;
+                }
+            }
+            taken[lane] = true;
+            meta.stems[lane] = Some(StemLane::new(path.to_string_lossy().into()));
+        }
+        if let Err(e) = doc.borrow_mut().set_zone_meta(self.group, self.sound, zi, &meta, "Load Stems") {
+            self.status = format!("can't put the stems on the zone: {e}");
+        } else if !left_out.is_empty() {
+            self.status = format!("left out: {}", left_out.join(", "));
+        }
+    }
+
+    /// A stem lane of the focused zone muted, soloed, set to a gain, or all removed.
+    fn lane_act(&mut self, lane: usize, act: layout::sampling::LaneAct) {
+        use layout::sampling::LaneAct as L;
+        let Some(doc) = self.doc.clone() else { return };
+        let Some((zi, zone, _, false)) = layout::sampling::edited(doc.borrow().project(), (self.group, self.sound, self.zone)) else {
+            return;
+        };
+        let Some(mut meta) = zone.meta else { return };
+        let label = match act {
+            L::Clear => {
+                meta.stems = Default::default();
+                meta.stems_only = false;
+                "Remove Stems"
+            }
+            L::Delete => {
+                if meta.stems.get(lane).is_none_or(Option::is_none) {
+                    return;
+                }
+                meta.stems[lane] = None;
+                // What's left is all that plays; with none left, the sample again.
+                meta.stems_only = meta.has_stems();
+                "Delete Stem"
+            }
+            _ => {
+                let Some(l) = meta.stems.get_mut(lane).and_then(Option::as_mut) else { return };
+                match act {
+                    L::Mute => {
+                        l.mute = !l.mute;
+                        "Stem Mute"
+                    }
+                    L::Solo => {
+                        l.solo = !l.solo;
+                        "Stem Solo"
+                    }
+                    L::Gain(g) => {
+                        l.gain = g.clamp(0.0, 2.0);
+                        "Stem Gain"
+                    }
+                    L::Clear | L::Delete => return,
+                }
+            }
+        };
+        if let Err(e) = doc.borrow_mut().set_zone_meta(self.group, self.sound, zi, &meta, label) {
+            self.status = format!("can't change the stems: {e}");
         }
     }
 
@@ -8186,6 +9725,10 @@ impl App {
         if let Some(sel) = self.sampling.selection {
             return Some(sel);
         }
+        // (A take on no layer: all of it.)
+        if self.shown_take().is_some() {
+            return Some((0, self.sampling.len()));
+        }
         let doc = self.doc.as_ref()?.borrow();
         // The focused zone's play range, or an Audio plug-in's take's.
         let (_, z, ..) = layout::sampling::edited(doc.project(), (self.group, self.sound, self.zone))?;
@@ -8202,18 +9745,115 @@ impl App {
         }
     }
 
+    /// A New Sampler zone's meta after an edit of its sample: its stem lanes edited the
+    /// same way by `lane` (each written as a new file), so the zone stays four waveforms
+    /// cut alike; its tempo and grid follow (`stretched`: the tempo changes with the
+    /// length, else the beats do; `shift`: frames taken off the front). `None`: the zone
+    /// has no lanes, or one can't be carried (the edit then leaves the zone without).
+    fn carry_lanes(
+        &mut self,
+        key: &(usize, usize, usize, String),
+        new_len: usize,
+        lane: &dyn Fn(&deckard_engine::sample::Sample) -> deckard_engine::sample::Sample,
+        (shift, stretched): (usize, bool),
+    ) -> Option<deckard_model::new_sampler::ZoneMeta> {
+        let doc = self.doc.clone()?;
+        let mut meta = {
+            let d = doc.borrow();
+            let snd = d.project().groups.get(key.0)?.sounds.get(key.1)?;
+            snd.new_sampler.as_ref()?;
+            snd.sampler.as_ref()?.zones.get(key.2)?.meta.clone().filter(|m| m.has_stems())?
+        };
+        let old_len = self.sampling.len();
+        let rate = self.sampling.sample.as_ref()?.rate;
+        let dir = self.sample_dir("Stems");
+        let project = self.path.clone();
+        for k in 0..deckard_model::new_sampler::LANES {
+            let Some(l) = meta.stems[k].as_mut() else { continue };
+            let sref = deckard_model::SampleRef { kind: 0, path: l.file.clone(), ..Default::default() };
+            let src = self.samples.sample(&sref, project.as_deref()).filter(|x| x.frames.len() == old_len)?;
+            let out = lane(&src);
+            if out.frames.len() != new_len {
+                return None;
+            }
+            let path = deckard_engine::edit::edited_path(&dir, Path::new(&l.file));
+            deckard_engine::edit::write_wav(&path, &out).ok()?;
+            l.file = path.to_string_lossy().into();
+        }
+        resized(&mut meta, old_len, new_len, rate, (shift, stretched));
+        Some(meta)
+    }
+
+    /// A layer's meta for its edited file, `new_len` frames long: what it was, its tempo
+    /// and beats following the new length. None: the zone isn't a layer.
+    fn layer_meta_after(
+        &self,
+        key: &(usize, usize, usize, String),
+        new_len: usize,
+        how: (usize, bool),
+    ) -> Option<deckard_model::new_sampler::ZoneMeta> {
+        let doc = self.doc.clone()?;
+        let d = doc.borrow();
+        if !layers::can_layer(d.project(), key.0, key.1) {
+            return None;
+        }
+        let mut meta =
+            d.project().groups[key.0].sounds[key.1].sampler.as_ref()?.zones.get(key.2)?.meta.clone().filter(|m| m.layer.is_some())?;
+        meta.stems = Default::default();
+        meta.stems_only = false;
+        let rate = self.sampling.sample.as_ref().map_or(0, |x| x.rate);
+        resized(&mut meta, self.sampling.len(), new_len, rate, how);
+        Some(meta)
+    }
+
     /// Write `sample` as an edited copy of the focused zone's file and point the zone at
-    /// it (one undo step).
-    fn store_edit(&mut self, sample: deckard_engine::sample::Sample, label: &str) {
+    /// it (one undo step). `lanes`: how the edit goes for a stem lane (see
+    /// [`Self::carry_lanes`]); without it the zone's lanes don't follow. `meta`: what the
+    /// zone knows of the new file (its tempo, say) and zone parameters to set on it (its
+    /// play range, else all of the file), kept in the same step; else the file is looked
+    /// at afresh.
+    pub(crate) fn store_edit(
+        &mut self,
+        sample: deckard_engine::sample::Sample,
+        label: &str,
+        lanes: Option<(&dyn Fn(&deckard_engine::sample::Sample) -> deckard_engine::sample::Sample, (usize, bool))>,
+        meta: Option<(deckard_model::new_sampler::ZoneMeta, [(&'static str, i64); 4])>,
+    ) {
         let Some(doc) = self.doc.clone() else { return };
         let Some(key) = self.sampling.sample_key.clone() else { return };
         let original = PathBuf::from(&key.3);
+        // A take on no layer: the take list has the edited copy (the project isn't
+        // changed: the list isn't part of it), the original staying in Recordings.
+        if let Some((i, take)) = self.shown_take() {
+            let target = deckard_engine::edit::edited_path(&self.sample_dir("Recordings"), &take);
+            match deckard_engine::edit::write_wav(&target, &sample) {
+                Ok(()) => {
+                    let v = &mut self.recorder.view;
+                    v.take_waves.insert(target.clone(), recorder::mini_wave(&sample.frames));
+                    v.takes[i] = target.clone();
+                    self.status = format!("{label}: {}", target.display());
+                    self.sampling.selection = None;
+                }
+                Err(e) => self.status = format!("can't write the edited take: {e}"),
+            }
+            return;
+        }
         let target = deckard_engine::edit::edited_path(&self.sample_dir("Samples"), &original);
         if let Err(e) = deckard_engine::edit::write_wav(&target, &sample) {
             self.status = format!("can't write the edited sample: {e}");
             return;
         }
         let frames = sample.frames.len();
+        let carried = lanes.and_then(|(lane, how)| self.carry_lanes(&key, frames, lane, how));
+        // (The lanes are those carried: ones that couldn't be are left behind.)
+        // A layer stays one: its settings go with it to the new file.
+        let carried = carried.or_else(|| self.layer_meta_after(&key, frames, lanes.map_or((0, false), |l| l.1)));
+        let (meta, params) = meta.unzip();
+        let carried = match (meta, carried) {
+            (Some(m), Some(c)) => Some(deckard_model::new_sampler::ZoneMeta { stems: c.stems, stems_only: c.stems_only, ..m }),
+            (Some(m), None) => Some(deckard_model::new_sampler::ZoneMeta { stems: Default::default(), stems_only: false, ..m }),
+            (None, c) => c,
+        };
         // An Audio plug-in's take (its tempo kept), else a Sampler's zone.
         let audio = doc
             .borrow()
@@ -8225,13 +9865,32 @@ impl App {
         let done = if audio {
             doc.borrow_mut().set_take_sample(key.0, key.1, key.2, &target, frames, label)
         } else {
-            doc.borrow_mut().set_zone_sample(key.0, key.1, key.2, &target, frames, label)
+            doc.borrow_mut().transaction(label, |d| {
+                d.set_zone_sample(key.0, key.1, key.2, &target, frames, label)?;
+                // Its lanes, cut alike, on the new file.
+                if let Some(mut meta) = carried {
+                    meta.file = d.project().groups[key.0].sounds[key.1]
+                        .sampler
+                        .as_ref()
+                        .map_or_else(String::new, |x| x.zones[key.2].sample.path.clone());
+                    d.set_zone_meta(key.0, key.1, key.2, &meta, label)?;
+                }
+                for (field, v) in params.into_iter().flatten() {
+                    d.set(label, deckard_doc::Target::Zone(key.0, key.1, key.2), field, mxprj::decode::Value::Int(v))?;
+                }
+                Ok(())
+            })
         };
         match done {
             Ok(()) => {
                 self.status = format!("{label}: {}", target.display());
                 self.sampling.selection = None;
-                self.sampling.view = None;
+                // The take it was recorded as is this file now, in the list too.
+                let v = &mut self.recorder.view;
+                if let Some(t) = v.takes.iter_mut().find(|t| t.file_name() == original.file_name()) {
+                    v.take_waves.insert(target.clone(), recorder::mini_wave(&sample.frames));
+                    *t = target.clone();
+                }
             }
             Err(e) => self.status = format!("can't edit: {e}"),
         }
@@ -8241,32 +9900,114 @@ impl App {
     fn sampling_act(&mut self, a: layout::sampling::SamplingAct) {
         use deckard_engine::edit;
         use layout::sampling::{EditOp, RecordAct, SamplingAct as S};
+        // A take on no layer has no zone: only what works on its file, the recorder and
+        // the layers.
+        if self.shown_take().is_some() {
+            let file_edit = match &a {
+                S::Edit(op) => !matches!(op, EditOp::Stems | EditOp::AutoLoop | EditOp::Munge),
+                S::Open(_) | S::Tab(_) | S::Stereo | S::View(_) | S::Select(_) => true,
+                S::StretchOpen(_) | S::SetStretch(_) | S::StretchApply => true,
+                S::Record(_) | S::Layer(..) | S::Morph(_) | S::Sampler(_) | S::SamplerAnswer(_) => true,
+                _ => false,
+            };
+            if !file_edit {
+                self.status = "give the take a layer first (RECORD: LAYER, then APPLY)".into();
+                return;
+            }
+        }
+        // A layer has no play mode, tempo or Motion of its own: those are Advanced's.
+        if matches!(a, S::Meta(_) | S::PlayMode(_) | S::Tap(_) | S::ToProject(_) | S::Motion(_))
+            && self.doc.as_ref().is_some_and(|d| layers::can_layer(d.borrow().project(), self.group, self.sound))
+        {
+            return;
+        }
+        // LAYERS (and any tab but RECORD and EDIT) leaves a take on no layer.
+        if matches!(a, S::Tab(t) if t > 1) {
+            self.take_shown = None;
+        }
         match a {
-            S::Open(on) => self.sampling_open = on,
+            S::Sampler(mode) => self.ask_sampler_mode(mode, false),
+            S::SamplerAnswer(ok) => self.answer_sampler_mode(ok),
+            S::Open(on) => {
+                self.sampling_open = on;
+                // (The question is the open page's.)
+                if !on {
+                    self.sampler_ask = None;
+                }
+            }
             S::Tab(i) => {
                 self.sampling.tab = i;
                 if i == 2 && self.sampling.slices.is_empty() {
-                    self.compute_slices();
+                    // A sample already sliced shows its slices (Manual keeps them).
+                    match self.chops() {
+                        Some((_, starts, _)) => {
+                            self.sampling.slices = starts;
+                            self.sampling.slice_mode = 3;
+                            self.sampling.kept.clear();
+                        }
+                        None => self.compute_slices(),
+                    }
                 }
             }
             S::Stereo => self.sampling.stereo = !self.sampling.stereo,
+            S::Audition(pitch) => self.audition_toggle(pitch),
             S::View(v) => self.sampling.view = v,
-            S::Select(s) => self.sampling.selection = s,
+            S::Select(s) => {
+                self.sampling.selected = s.is_some() && self.sampling.tab == 1;
+                self.sampling.selection = s;
+            }
             S::Edit(EditOp::AutoLoop) => self.auto_loop(),
             S::Edit(EditOp::Stems) => match &self.stems {
                 Some(job) => job.cancel(),
-                None => self.start_stems(),
+                None => self.start_stems(false),
             },
+            S::StemsToGroup => {
+                if self.stems.is_none() {
+                    self.start_stems(true);
+                }
+            }
+            S::LoadStems => {
+                if let Some(files) = rfd::FileDialog::new().add_filter("Audio", &deckard_engine::sample::EXTENSIONS).pick_files() {
+                    self.load_stems(&files);
+                }
+            }
+            S::Layer(lane, act) => self.layer_act(lane, act),
+            S::Morph(act) => self.morph_act(act),
+            S::Lane(k, act) => self.lane_act(k, act),
+            S::LanesMix(on) => self.sampling.lanes_mix = on,
+            S::DragOut(lane, whole) => self.drag_out(lane, whole),
+            S::LaneHear(lane, root, tempo) => self.hear_lane(lane, root, tempo),
             S::Edit(op) => {
                 let (Some(s), Some(r)) = (self.sampling.sample.clone(), self.edit_range()) else { return };
-                let (out, label) = match op {
-                    EditOp::Truncate => (edit::truncate(&s, r), "Truncate"),
-                    EditOp::Normalize => (edit::normalize(&s, r), "Normalize"),
-                    EditOp::Reverse => (edit::reverse(&s, r), "Reverse"),
-                    EditOp::FadeIn => (edit::fade(&s, r, true), "Fade In"),
-                    EditOp::FadeOut => (edit::fade(&s, r, false), "Fade Out"),
-                    EditOp::Dc => (edit::remove_dc(&s, r), "DC Correction"),
-                    EditOp::Silence => (edit::silence(&s, r), "Silence"),
+                type Lane = Box<dyn Fn(&deckard_engine::sample::Sample) -> deckard_engine::sample::Sample>;
+                // The edit, and the same for a stem lane (`None`: the lanes can't follow).
+                let (out, label, lane): (_, _, Option<Lane>) = match op {
+                    EditOp::Truncate => (edit::truncate(&s, r), "Truncate", Some(Box::new(move |l| edit::truncate(l, r)))),
+                    EditOp::Normalize => {
+                        let out = edit::normalize(&s, r);
+                        // The lanes by as much as the sample was (each to its own peak would
+                        // change their balance).
+                        let peak = |x: &deckard_engine::sample::Sample| {
+                            x.frames
+                                .get(r.0..r.1.min(x.frames.len()))
+                                .map_or(0.0, |f| f.iter().flat_map(|f| [f[0].abs(), f[1].abs()]).fold(0.0, f32::max))
+                        };
+                        let gain = if peak(&s) > 0.0 { peak(&out) / peak(&s) } else { 1.0 };
+                        let lane: Lane = Box::new(move |l| {
+                            let mut l = l.clone();
+                            let end = r.1.min(l.frames.len());
+                            for f in l.frames.get_mut(r.0..end).into_iter().flatten() {
+                                *f = [f[0] * gain, f[1] * gain];
+                            }
+                            l
+                        });
+                        (out, "Normalize", Some(lane))
+                    }
+                    EditOp::Reverse => (edit::reverse(&s, r), "Reverse", Some(Box::new(move |l| edit::reverse(l, r)))),
+                    EditOp::FadeIn => (edit::fade(&s, r, true), "Fade In", Some(Box::new(move |l| edit::fade(l, r, true)))),
+                    EditOp::FadeOut => (edit::fade(&s, r, false), "Fade Out", Some(Box::new(move |l| edit::fade(l, r, false)))),
+                    EditOp::Dc => (edit::remove_dc(&s, r), "DC Correction", Some(Box::new(|l| l.clone()))),
+                    EditOp::Silence => (edit::silence(&s, r), "Silence", Some(Box::new(move |l| edit::silence(l, r)))),
                     EditOp::Copy => {
                         self.sampling.clipboard = Some(edit::copy(&s, r));
                         self.status = "copied".into();
@@ -8275,18 +10016,28 @@ impl App {
                     EditOp::Cut => {
                         let (rest, clip) = edit::cut(&s, r);
                         self.sampling.clipboard = Some(clip);
-                        (rest, "Cut")
+                        (rest, "Cut", Some(Box::new(move |l| edit::cut(l, r).0)))
                     }
                     EditOp::Paste => {
                         let Some(clip) = self.sampling.clipboard.clone() else { return };
-                        (edit::paste(&s, r.0, &clip), "Paste")
+                        // What's pasted has no stems of its own.
+                        (edit::paste(&s, r.0, &clip), "Paste", None)
                     }
-                    EditOp::Duplicate => (edit::duplicate(&s, r), "Duplicate"),
-                    EditOp::Stretch | EditOp::AutoLoop | EditOp::Stems => return,
+                    EditOp::Duplicate => (edit::duplicate(&s, r), "Duplicate", Some(Box::new(move |l| edit::duplicate(l, r)))),
+                    EditOp::Stretch | EditOp::Munge | EditOp::AutoLoop | EditOp::Stems => return,
                 };
-                self.store_edit(out, label);
+                let shift = if op == EditOp::Truncate { r.0 } else { 0 };
+                self.store_edit(out, label, lane.as_deref().map(|l| (l, (shift, false))), None);
             }
+            S::MungeOpen(on) => {
+                self.sampling.munge = on.then(Default::default);
+                self.sampling.stretch = None;
+            }
+            S::SetMunge(m) => self.sampling.munge = Some(m),
+            S::MungeApply => self.munge_apply(),
+            S::MungeHear => self.munge_hear(),
             S::StretchOpen(on) => {
+                self.sampling.munge = None;
                 let tempo = self.doc.as_ref().map_or(120.0, |d| d.borrow().project().tempo);
                 self.sampling.stretch =
                     on.then_some(layout::sampling::Stretch { beat: true, tune: 0.0, src_bpm: tempo, new_bpm: tempo, speed: 100.0 });
@@ -8297,16 +10048,42 @@ impl App {
                 self.status = "stretching…".into();
                 let out = edit::stretch(&s, r, sx.factor(), sx.tune);
                 self.sampling.stretch = None;
-                self.store_edit(out, "Stretch");
+                let (factor, tune) = (sx.factor(), sx.tune);
+                let lane = move |l: &deckard_engine::sample::Sample| edit::stretch(l, r, factor, tune);
+                self.store_edit(out, "Stretch", Some((&lane, (0, true))), None);
             }
             S::SliceMode(m) => {
+                let fresh_manual = m == 3 && self.sampling.slice_mode != 3;
+                if fresh_manual {
+                    // Manual chopping starts a fresh pass. Its markers are deliberately
+                    // transient until Apply, so do not inherit automatic/persisted cuts.
+                    self.sampling.slices.clear();
+                    self.sampling.kept.clear();
+                }
                 self.sampling.slice_mode = m;
+                // Manual starts with only the range start as its required first boundary;
+                // all inherited automatic/user markers have been cleared above.
                 self.compute_slices();
             }
             S::SplitCount(i) => {
                 self.sampling.split = i;
                 self.compute_slices();
             }
+            S::FindCount(i) => {
+                self.sampling.find = i.min(layout::sampling::FIND_COUNTS.len() - 1);
+                self.compute_slices();
+            }
+            S::RandomCount(i) => {
+                self.sampling.random = i.min(layout::sampling::FIND_COUNTS.len() - 1);
+                self.compute_slices();
+            }
+            S::Reroll => {
+                self.sampling.seed = self.sampling.seed.wrapping_add(1);
+                self.compute_slices();
+            }
+            S::KeepSlice(i) => self.keep_slice(i),
+            S::Catch(free) => self.catch_slice(free),
+            S::KeyShift(i) => self.key_shift(i),
             S::GridDiv(i) => {
                 self.sampling.grid = i;
                 self.compute_slices();
@@ -8326,10 +10103,24 @@ impl App {
                     self.sampling.slices.sort_unstable();
                 }
             }
+            S::PlaySliceAt(f) => {
+                // To the next slice, or the end of what is being sliced.
+                let s = &self.sampling.slices;
+                if let Some(i) = s.iter().rposition(|&a| a <= f) {
+                    let selection = self.sampling.selection.take();
+                    let end = self.edit_range().map_or(self.sampling.len(), |r| r.1);
+                    self.sampling.selection = selection;
+                    let (a, b) = (s[i], s.get(i + 1).copied().unwrap_or(end));
+                    if b > a {
+                        self.sampling_call(deckard_lua_host::state::SamplingCall::Prehear(a, b));
+                    }
+                }
+            }
             S::RemoveSliceAt(f) => {
                 // The slice containing `f` joins the previous one.
                 if let Some(i) = self.sampling.slices.iter().rposition(|&s| s <= f).filter(|&i| i > 0) {
-                    self.sampling.slices.remove(i);
+                    let gone = self.sampling.slices.remove(i);
+                    self.sampling.kept.retain(|k| *k != gone);
                 }
             }
             S::MoveSlice(i, f) => {
@@ -8337,16 +10128,78 @@ impl App {
                 if i > 0 && i < s.len() {
                     let lo = s[i - 1] + 1;
                     let hi = s.get(i + 1).map_or(usize::MAX, |n| n - 1);
-                    s[i] = f.clamp(lo, hi);
+                    let was = std::mem::replace(&mut s[i], f.clamp(lo, hi));
+                    // (Kept, it stays kept where it goes.)
+                    let now = s[i];
+                    if let Some(k) = self.sampling.kept.iter_mut().find(|k| **k == was) {
+                        *k = now;
+                    }
                 }
             }
-            S::ClearSlices => self.sampling.slices.clear(),
+            S::ClearSlices => {
+                self.sampling.slices.clear();
+                self.sampling.kept.clear();
+            }
             S::PatternMode(m) => self.sampling.pattern_mode = m,
+            S::ApplyTo(k) => self.sampling.apply_to = k.min(1),
+            S::NoteOrder(on) => self.sampling.shuffle = on,
+            S::ExportSlices => self.export_slices(),
+            S::SliceToEnd(on) => self.sampling.slice_to_end = Some(on),
             S::ApplySlices => self.apply_slices(),
             S::FocusZone(i) => self.zone = i,
             S::ZoneMap(on) => self.sampling.zone_map = on,
             S::ZoneList(on) => self.sampling.zone_list = on,
             S::AddZones => self.add_zones(),
+            S::Meta(meta) => {
+                let Some(doc) = self.doc.clone() else { return };
+                let p = doc.borrow().project().clone();
+                let Some((zi, _, _, false)) = layout::sampling::edited(&p, (self.group, self.sound, self.zone)) else { return };
+                if let Err(e) = doc.borrow_mut().set_zone_meta(self.group, self.sound, zi, &meta, "Zone Tempo") {
+                    self.status = format!("can't change the zone: {e}");
+                }
+            }
+            S::Tap(t) => {
+                let taps = &mut self.sampling.taps;
+                if taps.last().is_some_and(|l| t - l > beat::TAP_GAP || t < *l) {
+                    taps.clear();
+                }
+                taps.push(t);
+                let Some(bpm) = beat::tap_bpm(taps) else { return };
+                let Some(doc) = self.doc.clone() else { return };
+                let p = doc.borrow().project().clone();
+                let Some((zi, zone, _, false)) = layout::sampling::edited(&p, (self.group, self.sound, self.zone)) else { return };
+                let (Some(meta), Some(s)) = (zone.meta, self.sampling.sample.as_ref()) else { return };
+                let meta = beat::with_bpm(&meta, bpm, s.frames.len() as f64 / s.rate.max(1) as f64);
+                // The taps of one count are one undo step.
+                let label = "Tap Tempo";
+                let mut d = doc.borrow_mut();
+                if self.sampling.taps.len() > 2 && d.undo_label() == Some(label) {
+                    d.undo();
+                }
+                if let Err(e) = d.set_zone_meta(self.group, self.sound, zi, &meta, label) {
+                    self.status = format!("can't change the zone: {e}");
+                }
+            }
+            S::Warp(w) => self.warp_act(w),
+            S::Reanalyze => self.reanalyze(),
+            S::ToProject(bpm) => {
+                let Some(doc) = self.doc.clone() else { return };
+                if let Err(e) = doc.borrow_mut().set_tempo(bpm) {
+                    self.status = format!("can't set the tempo: {e}");
+                }
+            }
+            S::PlayMode(mode) => {
+                let Some(doc) = self.doc.clone() else { return };
+                let p = doc.borrow().project().clone();
+                let Some((zi, zone, _, false)) = layout::sampling::edited(&p, (self.group, self.sound, self.zone)) else { return };
+                let Some(meta) = zone.meta else { return };
+                let meta = deckard_model::new_sampler::ZoneMeta { mode, ..meta };
+                if let Err(e) = doc.borrow_mut().set_zone_meta(self.group, self.sound, zi, &meta, "Play Mode") {
+                    self.status = format!("can't change how the zone plays: {e}");
+                }
+            }
+            S::Plays(plays) => self.set_plays(plays),
+            S::Motion(motion) => self.set_motion(motion),
             S::RemoveZone(i) => {
                 let Some(doc) = self.doc.clone() else { return };
                 let n = doc.borrow().project().groups[self.group].sounds[self.sound].sampler.as_ref().map_or(0, |s| s.zones.len());
@@ -8383,7 +10236,14 @@ impl App {
                 }
             }
             S::Record(r) => match r {
-                RecordAct::Start => self.start_recording(),
+                RecordAct::Start => {
+                    if self.session.active() && self.recorder.view.source == 2 {
+                        self.recorder.view.error =
+                            Some("Can't record from an internal source while a session recording is running. Stop it first.".into());
+                    } else {
+                        self.start_recording();
+                    }
+                }
                 RecordAct::Stop => {
                     let clock = self.record_clock();
                     let output = match &self.output {
@@ -8402,6 +10262,9 @@ impl App {
                     self.recorder.cancel(output);
                 }
                 // Parameters stay as they are while armed or recording.
+                RecordAct::Set(layout::sampling::RecParam::Layer, v) if !self.recorder.busy() => {
+                    self.recorder.view.choose_layer((self.group, self.sound), v)
+                }
                 RecordAct::Set(p, v) if !self.recorder.busy() => self.recorder.view.set(p, v),
                 RecordAct::Threshold(t) if !self.recorder.busy() => self.recorder.view.threshold = t.clamp(-60.0, 0.0),
                 RecordAct::MidiTo(m) if !self.recorder.busy() => self.recorder.view.auto.midi_to = m,
@@ -8409,9 +10272,34 @@ impl App {
                 RecordAct::Set(..) | RecordAct::Threshold(_) | RecordAct::MidiTo(_) => {}
                 RecordAct::FocusTake(i) => {
                     self.recorder.view.focused = Some(i);
+                    self.recorder.view.layer_choice = None;
+                    let (g, s) = (self.group, self.sound);
+                    // In Layers the take picked is what EDIT works on: its layer, if it
+                    // is on one; else the take itself, until it has one.
+                    let on = self.doc.as_ref().and_then(|d| {
+                        let d = d.borrow();
+                        let take = self.recorder.view.takes.get(i)?;
+                        layers::can_layer(d.project(), g, s).then(|| layers::take_layer(d.project(), g, s, take))
+                    });
+                    match on {
+                        Some(Some(lane)) => (self.zone, self.take_shown) = (lane, None),
+                        Some(None) => self.take_shown = Some((g, s)),
+                        None => self.take_shown = None,
+                    }
+                    // A Sampler Preview with a sample keeps it: a take clicked is only
+                    // focused, and its menu puts it on a layer. [DECKARD's choice]
+                    let kept = self.doc.as_ref().is_some_and(|d| !layers::layers_in(d.borrow().project(), g, s).is_empty());
+                    if let Some(p) = self.recorder.view.takes.get(i).cloned().filter(|_| !kept) {
+                        self.place_take(g, s, &p);
+                    }
+                }
+                RecordAct::ApplyLayer => self.apply_take_layer(),
+                RecordAct::TakeToLayer(i, lane) => {
+                    self.recorder.view.focused = Some(i);
+                    self.recorder.view.layer_choice = None;
                     if let Some(p) = self.recorder.view.takes.get(i).cloned() {
                         let (g, s) = (self.group, self.sound);
-                        self.place_take(g, s, &p);
+                        self.take_to_layer(g, s, &p, lane);
                     }
                 }
                 RecordAct::DeleteTake(i) => {
@@ -8421,25 +10309,170 @@ impl App {
                         self.unload_take(&path);
                     }
                     self.recorder.view.focused = None;
+                    self.recorder.view.layer_choice = None;
                 }
             },
+        }
+    }
+
+    /// The focused New Sampler zone's tempo and root again, heard in the part selected
+    /// (else the part it plays): a stretch of a song may have a tempo and a key of its
+    /// own. Its root stays if set by hand; its warp markers go (they were the old tempo's).
+    fn reanalyze(&mut self) {
+        let Some(doc) = self.doc.clone() else { return };
+        let Some(s) = self.sampling.sample.clone() else { return };
+        let p = doc.borrow().project().clone();
+        let Some((zi, zone, _, false)) = layout::sampling::edited(&p, (self.group, self.sound, self.zone)) else { return };
+        let Some(meta) = zone.meta else { return };
+        let (a, b) = self.sampling.selection.or_else(|| self.play_range_of_focused()).unwrap_or((0, s.frames.len()));
+        let (a, b) = (a.min(s.frames.len()), b.min(s.frames.len()));
+        if b <= a || s.rate == 0 {
+            return;
+        }
+        let mut found = deckard_analysis::analyse(&s.frames[a..b], s.rate, "");
+        // Its bass lane, if it has one, settles a key that's a close call.
+        if let Some(l) = self.sampling.lanes[BASS_LANE].as_ref().filter(|l| l.sample.frames.len() >= b) {
+            found.root = deckard_analysis::root_by_bass(&s.frames[a..b], s.rate, Some(&l.sample.frames[a..b]));
+        }
+        let seconds = s.frames.len() as f64 / f64::from(s.rate);
+        let mut m = meta.clone();
+        if let Some(t) = found.tempo {
+            m = deckard_model::new_sampler::ZoneMeta {
+                bpm_source: deckard_model::new_sampler::BpmSource::Audio,
+                grid_offset: (a + t.offset) as u64,
+                warps: Vec::new(),
+                ..beat::with_bpm(&m, t.bpm, seconds)
+            };
+        }
+        if let Some(r) = found.root.filter(|_| !m.root_locked) {
+            (m.root, m.cents, m.root_guess, m.key_minor) = (Some(r.note), r.cents, r.guess, r.minor);
+        }
+        self.status = match (found.tempo, found.root) {
+            (None, None) => "Reanalyze: no tempo or root heard there".into(),
+            (t, r) => format!(
+                "Reanalyze: {}{}",
+                t.map_or("no tempo".into(), |t| format!("{:.2} BPM", t.bpm)),
+                r.map_or(String::new(), |r| format!(", root {}{}", analysis::note_name(r.note), if r.guess { "?" } else { "" }))
+            ),
+        };
+        if m != meta
+            && let Err(e) = doc.borrow_mut().set_zone_meta(self.group, self.sound, zi, &m, "Reanalyze")
+        {
+            self.status = format!("can't change the zone: {e}");
+        }
+    }
+
+    /// The focused zone's root and/or tempo as stem lane `lane` alone has them (the part
+    /// selected, else the part the zone plays): a root set by hand stays. One undo step.
+    fn hear_lane(&mut self, lane: usize, root: bool, tempo: bool) {
+        let Some(doc) = self.doc.clone() else { return };
+        let name = deckard_model::new_sampler::LANE_NAMES.get(lane).copied().unwrap_or("stem");
+        let Some(l) = self.sampling.lanes.get(lane).and_then(Option::as_ref).map(|l| l.sample.clone()) else {
+            self.status = format!("no {name} stem here");
+            return;
+        };
+        let p = doc.borrow().project().clone();
+        let Some((zi, zone, _, false)) = layout::sampling::edited(&p, (self.group, self.sound, self.zone)) else { return };
+        let Some(meta) = zone.meta else { return };
+        let (a, b) = self.sampling.selection.or_else(|| self.play_range_of_focused()).unwrap_or((0, l.frames.len()));
+        let (a, b) = (a.min(l.frames.len()), b.min(l.frames.len()));
+        if b <= a || l.rate == 0 {
+            return;
+        }
+        let part = &l.frames[a..b];
+        let mut m = meta.clone();
+        let mut said = Vec::new();
+        if tempo {
+            match deckard_analysis::tempo(part, l.rate, None) {
+                Some(t) => {
+                    let seconds = l.frames.len() as f64 / f64::from(l.rate);
+                    m = deckard_model::new_sampler::ZoneMeta {
+                        bpm_source: deckard_model::new_sampler::BpmSource::Audio,
+                        grid_offset: (a + t.offset) as u64,
+                        warps: Vec::new(),
+                        ..beat::with_bpm(&m, t.bpm, seconds)
+                    };
+                    said.push(format!("{:.2} BPM", t.bpm));
+                }
+                None => said.push("no tempo heard".into()),
+            }
+        }
+        if root {
+            match deckard_analysis::root(part, l.rate) {
+                Some(_) if m.root_locked => said.push("the root is set by hand: it stays".into()),
+                Some(r) => {
+                    (m.root, m.cents, m.root_guess, m.key_minor) = (Some(r.note), r.cents, r.guess, r.minor);
+                    said.push(format!("root {}{}", analysis::note_name(r.note), if r.guess { "?" } else { "" }));
+                }
+                None => said.push("no root heard".into()),
+            }
+        }
+        self.status = format!("From the {name} stem: {}", said.join(", "));
+        if m != meta
+            && let Err(e) = doc.borrow_mut().set_zone_meta(self.group, self.sound, zi, &m, "Analyse Stem")
+        {
+            self.status = format!("can't change the zone: {e}");
         }
     }
 
     /// Slice positions for the current mode (Manual keeps the ones set by hand).
     fn compute_slices(&mut self) {
         use deckard_engine::edit;
-        use layout::sampling::{GRID_DIVS, SPLIT_COUNTS};
+        use layout::sampling::{FIND_COUNTS, GRID_DIVS, SPLIT_COUNTS};
         let Some(s) = self.sampling.sample.clone() else { return };
-        let r = self.play_range_of_focused().unwrap_or((0, s.frames.len()));
-        let st = &mut self.sampling;
-        st.slices = match st.slice_mode {
-            0 => edit::split_positions(r, SPLIT_COUNTS[st.split]),
+        let r = self.slice_range().unwrap_or((0, s.frames.len()));
+        // Kept slices are Find's and Random's, and only where slicing still reaches.
+        if !matches!(self.sampling.slice_mode, 4 | 5) {
+            self.sampling.kept.clear();
+        }
+        self.sampling.kept.retain(|k| (r.0..r.1).contains(k));
+        // Split and Grid go from the playhead on while the sample plays, or from where a
+        // selection starts (a sliced sample's is its focused slice: not that).
+        let selection = self.sampling.selection.filter(|_| self.sampling.selected && self.chops().is_none());
+        // (PLAY's playhead: not a slice pad's, nor the song's notes.)
+        let playhead = self.sampling.playhead.filter(|_| self.audition.is_some());
+        let from = chop::slicer_range(r, playhead, selection);
+        let st = &self.sampling;
+        let slices = match st.slice_mode {
+            0 => edit::split_positions(from, SPLIT_COUNTS[st.split]),
             1 => {
-                let tempo = self.doc.as_ref().map_or(120.0, |d| d.borrow().project().tempo);
-                edit::grid_positions(s.rate, r, tempo, GRID_DIVS[st.grid].0)
+                // A New Sampler zone with a tempo: on its own beats. Else at the song's.
+                let map = self.doc.as_ref().and_then(|d| {
+                    let d = d.borrow();
+                    let snd = d.project().groups.get(self.group)?.sounds.get(self.sound)?;
+                    snd.new_sampler?;
+                    let m = snd.sampler.as_ref()?.zones.get(self.zone)?.meta.as_ref()?;
+                    deckard_model::new_sampler::BeatMap::of(m, s.rate)
+                });
+                match map {
+                    Some(map) => beat::grid_slices(&map, from, GRID_DIVS[st.grid].0),
+                    None => {
+                        let tempo = self.doc.as_ref().map_or(120.0, |d| d.borrow().project().tempo);
+                        edit::grid_positions(s.rate, from, tempo, GRID_DIVS[st.grid].0)
+                    }
+                }
             }
             2 => edit::detect_positions(&s, r, st.sensitivity, st.zero_x),
+            4 => {
+                // Where things start: on the sample's own bars (or beats, of a short one)
+                // when the zone has a tempo, else on its hits.
+                let count = FIND_COUNTS[st.find.min(FIND_COUNTS.len() - 1)];
+                let lines = self.find_lines(s.rate, r, count);
+                let mut found = deckard_analysis::find_samples_keeping(&s.frames, s.rate, r, &lines, count, &st.kept);
+                if found.is_empty() {
+                    found.push(r.0);
+                }
+                found
+            }
+            5 => {
+                // Any of the places Find weighs, the kept ones staying.
+                let count = FIND_COUNTS[st.random.min(FIND_COUNTS.len() - 1)];
+                let mut picked = chop::random_picks(&self.slice_candidates(&s, r, count), &st.kept, count, st.seed, s.rate as usize / 25);
+                if picked.is_empty() {
+                    picked.push(r.0);
+                }
+                picked
+            }
             _ => {
                 if st.slices.is_empty() {
                     vec![r.0]
@@ -8448,6 +10481,35 @@ impl App {
                 }
             }
         };
+        self.sampling.slices = slices;
+    }
+
+    /// The focused sound's zones of the focused zone's file, when there's more than one
+    /// (the sample was sliced): the frames they play between them, their starts in
+    /// order, and each start's zone.
+    fn chops(&self) -> Option<((usize, usize), Vec<usize>, Vec<usize>)> {
+        let doc = self.doc.as_ref()?.borrow();
+        let zones = &doc.project().groups.get(self.group)?.sounds.get(self.sound)?.sampler.as_ref()?.zones;
+        let file = &zones.get(self.zone)?.sample;
+        let len = self.sampling.len();
+        let mut of: Vec<(usize, usize, usize)> = zones
+            .iter()
+            .enumerate()
+            .filter(|(_, z)| &z.sample == file && z.play_range.1 > z.play_range.0)
+            .map(|(i, z)| (z.play_range.0.max(0) as usize, (z.play_range.1 as usize + 1).min(len), i))
+            .collect();
+        of.sort_unstable();
+        of.dedup_by_key(|z| z.0);
+        (of.len() > 1).then(|| {
+            let span = (of[0].0, of.iter().map(|z| z.1).max().unwrap_or(len));
+            (span, of.iter().map(|z| z.0).collect(), of.iter().map(|z| z.2).collect())
+        })
+    }
+
+    /// The frames slicing works on: all a sliced sample's slices play, else the focused
+    /// zone's play range.
+    fn slice_range(&self) -> Option<(usize, usize)> {
+        self.chops().map(|c| c.0).or_else(|| self.play_range_of_focused())
     }
 
     fn play_range_of_focused(&self) -> Option<(usize, usize)> {
@@ -8457,24 +10519,107 @@ impl App {
         Some(if z.play_range.1 > z.play_range.0 { (z.play_range.0 as usize, (z.play_range.1 as usize + 1).min(len)) } else { (0, len) })
     }
 
-    /// APPLY: one zone per slice on the same sample, keys from C1 (MIDI 36); with
+    /// What a note does with the focused New Sampler slice. A one-shot that would play on
+    /// to the sample's end stops at the next slice instead (its E marker moves from there);
+    /// a loop with no frame of its own takes the slice (its start to the next one's); held
+    /// again, a slice cut short at the next one plays on to the end as it did.
+    fn set_plays(&mut self, plays: deckard_model::new_sampler::Plays) {
+        use deckard_model::new_sampler::{Plays, ZoneMeta};
+        use mxprj::decode::Value;
+        let Some(doc) = self.doc.clone() else { return };
+        let p = doc.borrow().project().clone();
+        let (g, s) = (self.group, self.sound);
+        let Some((zi, zone, _, false)) = layout::sampling::edited(&p, (g, s, self.zone)) else { return };
+        let Some(meta) = zone.meta.clone() else { return };
+        let Some(zones) = p.groups.get(g).and_then(|x| x.sounds.get(s)).and_then(|x| x.sampler.as_ref()).map(|x| &x.zones) else { return };
+        let len = self.sampling.len() as i64;
+        if len < 2 {
+            return;
+        }
+        let (lo, hi) = zone.play_range;
+        let (a, b) = if hi > lo { (lo.max(0), hi.min(len - 1)) } else { (0, len - 1) };
+        // Where this slice ends: the next one's start, or the sample's end.
+        let next = zones
+            .iter()
+            .filter(|z| z.sample == zone.sample && z.play_range.1 > z.play_range.0)
+            .map(|z| z.play_range.0)
+            .filter(|&x| x > a)
+            .min();
+        let slice_end = next.map_or(len - 1, |n| n - 1).max(a + 1);
+        let mut set: Vec<(&str, f64)> = Vec::new();
+        // No longer a one-shot, it plays on past the next slice again.
+        let mut b = b;
+        if plays != Plays::Once && meta.once && b == slice_end {
+            b = len - 1;
+            set.push(("play_range/high", b as f64));
+        }
+        match plays {
+            Plays::Held => set.push(("loop_active", 0.0)),
+            Plays::Once => {
+                set.push(("loop_active", 0.0));
+                if b >= len - 1 {
+                    set.push(("play_range/high", slice_end as f64));
+                }
+            }
+            Plays::Loop => {
+                let (la, lb) = zone.loop_range;
+                // A frame of its own: inside what it plays, and not the whole sample's.
+                let own = lb > la && la >= a && lb <= b && !(la <= 0 && lb >= len - 1 && slice_end < len - 1);
+                if !own {
+                    set.push(("loop_range/low", a as f64));
+                    set.push(("loop_range/high", slice_end.min(b) as f64));
+                }
+                set.push(("loop_active", 1.0));
+            }
+        }
+        let meta = ZoneMeta { once: plays == Plays::Once, ..meta };
+        let label = "Slice Plays";
+        let done = doc.borrow_mut().transaction(label, |d| {
+            for (field, v) in &set {
+                d.set(label, deckard_doc::Target::Zone(g, s, zi), field, Value::Float(*v))?;
+            }
+            d.set_zone_meta(g, s, zi, &meta, label)
+        });
+        if let Err(e) = done {
+            self.status = format!("can't change how the slice plays: {e}");
+        }
+    }
+
+    /// APPLY: one zone per slice on the same sample, keys from C3 (`SLICE_KEY`, where a pad plays); with
     /// "Create/Replace Pattern", a note per slice at its time in the focused pattern.
     fn apply_slices(&mut self) {
+        /// The first slice's key: C3, the key a pad plays.
+        const SLICE_KEY: usize = 60;
         let Some(doc) = self.doc.clone() else { return };
         let Some(s) = self.sampling.sample.clone() else { return };
-        let end = self.play_range_of_focused().map_or(s.frames.len(), |r| r.1);
+        let end = self.slice_range().map_or(s.frames.len(), |r| r.1);
         let slices = deckard_engine::edit::slices_from(&self.sampling.slices, end);
         if slices.len() < 2 {
             return;
         }
+        if self.sampling.apply_to == 1 {
+            return self.apply_slices_to_pads(&s, &slices, end);
+        }
         let zi = self.zone;
+        // Sliced before: a slice still where it was keeps its zone's settings (its lanes'
+        // mutes, its tune), a new or moved one takes the focused zone's.
+        let was = self.chops().map(|c| (c.1, c.2)).unwrap_or_default();
+        let zone_of = |a: usize| was.0.iter().position(|&s| s == a).map_or(zi, |k| was.1[k]);
+        let (g, snd) = (self.group, self.sound);
+        // Start points: each slice plays on to the end, for as long as its pad is held.
+        let new_sampler = layers::own(doc.borrow().project(), g, snd);
+        let to_end = self.sampling.slices_to_end(new_sampler);
+        // (Before the zones change: a Sync zone's notes go by its own tempo.)
+        let ticks_per_frame = self.slice_ticks_per_frame(doc.borrow().project(), s.rate);
+        let shuffle_seed = self.shuffle_seed();
         let specs: Vec<deckard_doc::ZoneSpec> = slices
             .iter()
             .enumerate()
             .map(|(i, &(a, b))| {
-                let key = (36 + i).min(127) as f64;
+                let b = if to_end { end } else { b };
+                let key = (SLICE_KEY + i).min(127) as f64;
                 deckard_doc::ZoneSpec {
-                    from: deckard_doc::ZoneFrom::Zone(zi),
+                    from: deckard_doc::ZoneFrom::Zone(zone_of(a)),
                     file: None,
                     set: vec![
                         ("play_range/low", a as f64),
@@ -8489,13 +10634,23 @@ impl App {
                 }
             })
             .collect();
-        let (g, snd) = (self.group, self.sound);
-        if let Err(e) = doc.borrow_mut().set_zones(g, snd, &specs, "Apply Slices") {
+        let done = doc.borrow_mut().transaction("Apply Slices", |d| {
+            d.set_zones(g, snd, &specs, "Apply Slices")?;
+            // A one-shot would play on to the end whatever the pad does: the notes end it.
+            let one_shot = d.project().groups[g].sounds[snd].sampler.as_ref().is_some_and(|x| x.envelope_type == 0);
+            if to_end && one_shot {
+                d.set("Apply Slices", deckard_doc::Target::Sampler(g, snd), "envelope_type", mxprj::decode::Value::Float(2.0))?;
+                d.set("Apply Slices", deckard_doc::Target::Sampler(g, snd), "volume_envelope/release", mxprj::decode::Value::Float(0.1))?;
+            }
+            Ok(())
+        });
+        if let Err(e) = done {
             self.status = format!("can't apply the slices: {e}");
             return;
         }
         self.zone = 0;
         self.sampling.slices.clear();
+        self.sampling.kept.clear();
         self.sampling.tab = 3;
         if self.sampling.pattern_mode < 2 {
             // A note per slice, at the slice's time at the song tempo.
@@ -8503,18 +10658,19 @@ impl App {
             let p = d.project().clone();
             let pi = self.pattern;
             let Some(pat) = p.groups.get(g).and_then(|gr| gr.patterns.get(pi)) else { return };
-            let ticks_per_frame = p.tempo / 60.0 * deckard_model::PPQ as f64 / s.rate.max(1) as f64;
             let a0 = slices[0].0;
+            // (Shuffled: a note's time is its own, the slice it plays another's.)
+            let order = chop::note_order(slices.len(), self.sampling.shuffle, shuffle_seed);
             let add: Vec<Note> = slices
                 .iter()
-                .enumerate()
-                .map(|(i, &(a, b))| Note {
+                .zip(&order)
+                .map(|(&(a, _), &k)| Note {
                     ratchet: Default::default(),
                     expr: None,
                     sound: snd,
                     position: pat.start + ((a - a0) as f64 * ticks_per_frame) as i64,
-                    length: (((b - a) as f64 * ticks_per_frame) as i64).max(1),
-                    pitch: (36 + i).min(127) as i64,
+                    length: (((slices[k].1 - slices[k].0) as f64 * ticks_per_frame) as i64).max(1),
+                    pitch: (SLICE_KEY + k).min(127) as i64,
                     velocity: 100,
                     probability: 100,
                 })
@@ -8530,7 +10686,12 @@ impl App {
     /// Zone list "+": load samples as new zones (each over all keys and velocities).
     fn add_zones(&mut self) {
         let Some(doc) = self.doc.clone() else { return };
-        let Some(files) = rfd::FileDialog::new().add_filter("Audio", &["wav", "aif", "aiff", "aifc"]).pick_files() else { return };
+        let Some(files) = rfd::FileDialog::new().add_filter("Audio", &deckard_engine::sample::EXTENSIONS).pick_files() else { return };
+        // (In Layers what comes in is a layer.)
+        if layers::can_layer(doc.borrow().project(), self.group, self.sound) {
+            let at = layers::layers_in(doc.borrow().project(), self.group, self.sound).len();
+            return self.layer_files(at, &files);
+        }
         let n = doc.borrow().project().groups[self.group].sounds[self.sound].sampler.as_ref().map_or(0, |s| s.zones.len());
         let mut specs: Vec<deckard_doc::ZoneSpec> =
             (0..n).map(|k| deckard_doc::ZoneSpec { from: deckard_doc::ZoneFrom::Zone(k), file: None, set: Vec::new() }).collect();
@@ -8651,48 +10812,63 @@ impl App {
         let mut open = true;
         let mut edits: Vec<(String, f64)> = Vec::new();
         let (mut on, mut lock) = (self.repeat_soft, self.arp_locked);
-        egui::Window::new("Note Repeat / Arp").open(&mut open).resizable(false).show(ctx, |ui| {
-            crate::layout::dialog_style(ui);
-            ui.horizontal(|ui| {
-                ui.toggle_value(&mut on, "On").on_hover_text("Held pads (and ⌘K's keys) repeat; the Arp with the pads in keyboard mode");
-                ui.toggle_value(&mut lock, "Lock").on_hover_text("Stays on outside the MK3's NOTE REPEAT page");
-                ui.separator();
-                let shown = view.knobs.iter().find(|k| k.key == "arp/preset").map_or(0, |k| k.value as usize);
-                // Presets 1–4 (item 0 is none).
-                for (i, name) in
-                    view.lists.iter().find(|(k, _)| k == "arp/preset").map(|x| x.1.clone()).unwrap_or_default().iter().enumerate().skip(1)
-                {
-                    if ui.selectable_label(shown == i, name).clicked() {
-                        edits.push(("arp/preset".into(), i as f64));
-                    }
-                }
-            });
-            ui.separator();
-            egui::Grid::new("arp-settings").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
-                for k in view.knobs.iter().filter(|k| k.key != "arp/preset") {
-                    ui.label(&k.name);
-                    match view.lists.iter().find(|(key, _)| *key == k.key) {
-                        Some((_, list)) => {
-                            crate::layout::combo(&k.key).selected_text(&k.text).show_ui(ui, |ui| {
-                                for (i, name) in list.iter().enumerate() {
-                                    if ui.selectable_label(k.value.round() as usize == i, name).clicked() {
-                                        edits.push((k.key.clone(), i as f64));
-                                    }
-                                }
-                            });
+        egui::Window::new("Note Repeat / Arp")
+            .open(&mut open)
+            .resizable(false)
+            .max_height(crate::layout::dialog_max_height(ctx))
+            .max_width(crate::layout::dialog_max_width(ctx))
+            .vscroll(true)
+            .show(ctx, |ui| {
+                crate::layout::dialog_style(ui);
+                ui.horizontal(|ui| {
+                    ui.toggle_value(&mut on, "On")
+                        .on_hover_text("Held pads (and ⌘K's keys) repeat; the Arp with the pads in keyboard mode");
+                    ui.toggle_value(&mut lock, "Lock").on_hover_text("Stays on outside the MK3's NOTE REPEAT page");
+                    ui.separator();
+                    let shown = view.knobs.iter().find(|k| k.key == "arp/preset").map_or(0, |k| k.value as usize);
+                    // Presets 1–4 (item 0 is none).
+                    for (i, name) in view
+                        .lists
+                        .iter()
+                        .find(|(k, _)| k == "arp/preset")
+                        .map(|x| x.1.clone())
+                        .unwrap_or_default()
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                    {
+                        if ui.selectable_label(shown == i, name).clicked() {
+                            edits.push(("arp/preset".into(), i as f64));
                         }
-                        None => {
-                            let mut v = k.value;
-                            let slider = egui::Slider::new(&mut v, k.min..=k.max).step_by(k.step).custom_formatter(|_, _| k.text.clone());
-                            if ui.add(slider).changed() {
-                                edits.push((k.key.clone(), v));
+                    }
+                });
+                ui.separator();
+                egui::Grid::new("arp-settings").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
+                    for k in view.knobs.iter().filter(|k| k.key != "arp/preset") {
+                        ui.label(&k.name);
+                        match view.lists.iter().find(|(key, _)| *key == k.key) {
+                            Some((_, list)) => {
+                                crate::layout::combo(&k.key).selected_text(&k.text).show_ui(ui, |ui| {
+                                    for (i, name) in list.iter().enumerate() {
+                                        if ui.selectable_label(k.value.round() as usize == i, name).clicked() {
+                                            edits.push((k.key.clone(), i as f64));
+                                        }
+                                    }
+                                });
+                            }
+                            None => {
+                                let mut v = k.value;
+                                let slider =
+                                    egui::Slider::new(&mut v, k.min..=k.max).step_by(k.step).custom_formatter(|_, _| k.text.clone());
+                                if ui.add(slider).changed() {
+                                    edits.push((k.key.clone(), v));
+                                }
                             }
                         }
+                        ui.end_row();
                     }
-                    ui.end_row();
-                }
+                });
             });
-        });
         self.repeat_panel = open;
         self.repeat_soft = on;
         if lock != self.arp_locked {
@@ -8820,18 +10996,20 @@ impl App {
         }
         // The tab: whichever side changed it since they last agreed (at first, the app's).
         let mut tab = None;
+        // (Maschine's scripts have no LAYERS: they show ZONE for it.)
+        let app_tab = self.sampling.tab.min(3);
         if self.hw_sampling_tab.is_some_and(|t| t != hw_tab) {
             self.sampling_act(layout::sampling::SamplingAct::Tab(hw_tab));
-        } else if self.sampling.tab != hw_tab {
-            tab = Some(self.sampling.tab);
+        } else if app_tab != hw_tab {
+            tab = Some(app_tab);
         }
-        self.hw_sampling_tab = Some(self.sampling.tab);
+        self.hw_sampling_tab = Some(self.sampling.tab.min(3));
         let at = (self.group, self.sound, self.zone);
         let pages = self.doc.as_ref().map(|d| {
             let d = d.borrow();
-            let record = record_knobs::knobs(&self.recorder.view, &self.settings, d.project());
+            let record = record_knobs::knobs(&self.recorder.view, &self.settings, d.project(), (self.group, self.sound), false, None);
             (
-                sampling_hw::pages(record, &self.sampling, d.project(), at),
+                sampling_hw::pages(record, &self.sampling, d.project(), at, false),
                 sampling_hw::sample_view(&self.sampling, d.project(), at, focus_slice),
             )
         });
@@ -8851,7 +11029,7 @@ impl App {
         st.stems = self.stems.as_ref().map(|j| deckard_lua_host::state::StemsRun { focused: j.source == at, progress: j.progress() });
         if let Some((k, sample)) = pages {
             st.sample = sample;
-            for (t, pages) in k.tabs.into_iter().enumerate() {
+            for (t, pages) in k.tabs.into_iter().take(4).enumerate() {
                 st.sampling_page[t] = st.sampling_page[t].min(pages.len().saturating_sub(1));
                 st.sampling_pages[t] = pages;
             }
@@ -8868,6 +11046,10 @@ impl App {
         let act = match self.record_apply.get(key).cloned() {
             Some(Apply::Record(a)) => {
                 use record_knobs::Apply as R;
+                if a == R::Sampler {
+                    let mode = deckard_model::new_sampler::SamplerMode::ALL[at.min(2)];
+                    return self.ask_sampler_mode(mode, true);
+                }
                 SamplingAct::Record(match a {
                     R::Param(p, None) => RecordAct::Set(p, value.round() as i64),
                     R::Param(p, Some(values)) => match values.get(at) {
@@ -8879,6 +11061,7 @@ impl App {
                         Some(p) => RecordAct::MidiTo(p.clone()),
                         None => return,
                     },
+                    R::Sampler => return,
                 })
             }
             Some(Apply::Zone(path)) => {
@@ -8893,17 +11076,132 @@ impl App {
             }
             Some(Apply::Selection(end)) => {
                 let len = self.sampling.len();
-                let (a, b) = self.sampling.selection.unwrap_or_else(|| self.play_range_of_focused().unwrap_or((0, len)));
+                // (A take on no layer: all of it, not the layer's range behind it.)
+                let whole = self.shown_take().map(|_| (0, len));
+                let (a, b) = self.sampling.selection.or(whole).unwrap_or_else(|| self.play_range_of_focused().unwrap_or((0, len)));
                 let v = value.round().max(0.0) as usize;
                 let (a, b) = if end { (a, v.max(a + 1)) } else { (v.min(b.saturating_sub(1)), b) };
                 SamplingAct::Select(Some((a, b.min(len))))
             }
             Some(Apply::SliceMode) => SamplingAct::SliceMode(sampling_hw::app_slice_mode(value)),
             Some(Apply::SplitCount) => SamplingAct::SplitCount(at),
+            Some(Apply::FindCount) => SamplingAct::FindCount(at),
+            Some(Apply::RandomCount) => SamplingAct::RandomCount(at),
             Some(Apply::GridDiv) => SamplingAct::GridDiv(at),
             Some(Apply::Sensitivity) => SamplingAct::Sensitivity(value.clamp(0.0, 1.0)),
             Some(Apply::ZeroX) => SamplingAct::ZeroX(value >= 0.5),
             Some(Apply::PatternMode) => SamplingAct::PatternMode(at),
+            Some(Apply::ApplyTo) => SamplingAct::ApplyTo(at),
+            Some(Apply::NoteOrder) => SamplingAct::NoteOrder(value >= 0.5),
+            Some(Apply::LaneGain(k)) => {
+                let gain = if value <= -60.0 { 0.0 } else { 10f64.powf(value.min(6.0) / 20.0) };
+                SamplingAct::Lane(k, layout::sampling::LaneAct::Gain(gain))
+            }
+            Some(Apply::Layer(k)) => {
+                use layout::sampling::LayerAct as L;
+                use sampling_hw::{LayerKnob as K, time_at};
+                let lane = self.zone;
+                SamplingAct::Layer(
+                    lane,
+                    match k {
+                        K::Pan => L::Pan(value),
+                        K::Tune => L::Tune(value),
+                        K::Root => L::Root(value.round() as i64),
+                        K::Attack => L::Attack(time_at(at)),
+                        K::Decay => L::Decay(time_at(at)),
+                        K::Sustain => L::Sustain(value),
+                        K::Release => L::Release(time_at(at)),
+                        K::Window(point) => L::Window(point, value),
+                    },
+                )
+            }
+            Some(Apply::Morph(k)) => {
+                use deckard_model::layers::{Fade, Shape};
+                use layout::sampling::MorphAct as M;
+                use sampling_hw::MorphKnob as K;
+                SamplingAct::Morph(match k {
+                    K::On => M::On(value >= 0.5),
+                    K::Position => M::Position(value),
+                    K::Rate => match sampling_hw::rate_at(at) {
+                        (true, bars) => M::Bars(bars),
+                        (false, seconds) => M::Seconds(seconds),
+                    },
+                    K::Shape => M::Shape(if value >= 0.5 { Shape::Back } else { Shape::Round }),
+                    K::Depth => M::Depth(value),
+                    K::Reset => M::Reset(value >= 0.5),
+                    K::Fade => M::Fade(if value >= 0.5 { Fade::Power } else { Fade::Linear }),
+                })
+            }
+            Some(Apply::WarpGrid) => SamplingAct::Warp(layout::sampling::WarpAct::Grid(at)),
+            Some(Apply::WarpStrength) => SamplingAct::Warp(layout::sampling::WarpAct::Strength(value.clamp(0.0, 1.0))),
+            Some(Apply::LoopLength) => {
+                let Some(doc) = self.doc.clone() else { return };
+                let Some((_, z, t, false)) = layout::sampling::edited(doc.borrow().project(), (self.group, self.sound, self.zone)) else {
+                    return;
+                };
+                let Some(rate) = self.sampling.sample.as_ref().map(|s| s.rate) else { return };
+                let (unit, step, _) = sampling_hw::loop_unit(z.meta.as_ref().and_then(|m| m.bpm), rate);
+                // On the step's lines: a loop of an odd length takes the nearest.
+                let n = ((value / step).round().max(1.0) * step * unit).round() as i64;
+                let last = if z.play_range.1 > z.play_range.0 { z.play_range.1 } else { self.sampling.len() as i64 - 1 };
+                let end = (z.loop_range.0 + n - 1).clamp(z.loop_range.0 + 1, last.max(z.loop_range.0 + 1));
+                layout::apply_acts(self, vec![layout::Act::SetParam(t, "loop_range/high", end as f64)]);
+                return;
+            }
+            Some(Apply::Plays) => SamplingAct::Plays(deckard_model::new_sampler::Plays::ALL[at.min(2)]),
+            Some(Apply::Motion) => SamplingAct::Motion(deckard_model::new_sampler::Motion::ALL[at.min(2)]),
+            Some(
+                a @ (Apply::PlayMode
+                | Apply::Bpm
+                | Apply::Beats
+                | Apply::Root
+                | Apply::PlaysAt
+                | Apply::StartGrid
+                | Apply::Speed
+                | Apply::Reverse
+                | Apply::Tail),
+            ) => {
+                use deckard_model::new_sampler::PlayMode;
+                let Some(doc) = self.doc.clone() else { return };
+                let Some((_, z, t, false)) = layout::sampling::edited(doc.borrow().project(), (self.group, self.sound, self.zone)) else {
+                    return;
+                };
+                let Some(m) = z.meta else { return };
+                let seconds = self.sampling.sample.as_ref().map_or(0.0, |s| s.frames.len() as f64 / s.rate.max(1) as f64);
+                match a {
+                    Apply::PlayMode => {
+                        let mode = [PlayMode::Repitch, PlayMode::Sync, PlayMode::Keys][at.min(2)];
+                        if mode != PlayMode::Repitch && m.bpm.is_none() {
+                            return;
+                        }
+                        SamplingAct::PlayMode(mode)
+                    }
+                    Apply::Bpm => SamplingAct::Meta(beat::with_bpm(&m, value, seconds)),
+                    Apply::Beats => match beat::with_beats(&m, sampling_hw::beats_turned(m.beats, value), seconds) {
+                        Some(m) => SamplingAct::Meta(m),
+                        None => return,
+                    },
+                    Apply::Root => SamplingAct::Meta(beat::with_root(&m, at.min(127) as u8)),
+                    Apply::Speed => {
+                        SamplingAct::Meta(deckard_model::new_sampler::ZoneMeta { speed: (value.round() / 100.0).clamp(0.25, 4.0), ..m })
+                    }
+                    Apply::Reverse => SamplingAct::Meta(deckard_model::new_sampler::ZoneMeta { reverse: value >= 0.5, ..m }),
+                    Apply::Tail => {
+                        use deckard_model::new_sampler::{TAIL_MAX, ZoneMeta};
+                        SamplingAct::Meta(ZoneMeta { tail: ((value / 10.0).round() * 10.0).clamp(0.0, TAIL_MAX), ..m })
+                    }
+                    Apply::StartGrid => {
+                        use deckard_model::new_sampler::{StartGrid, ZoneMeta};
+                        SamplingAct::Meta(ZoneMeta { start: StartGrid::ALL[at.min(StartGrid::ALL.len() - 1)], ..m })
+                    }
+                    _ => {
+                        let Some(r) = m.root else { return };
+                        let tune = beat::tune_for(r, m.cents, at.min(127) as i64).clamp(-36.0, 36.0);
+                        layout::apply_acts(self, vec![layout::Act::SetParam(t, "tune", tune)]);
+                        return;
+                    }
+                }
+            }
             Some(Apply::None) | None => return,
         };
         self.sampling_act(act);
@@ -8944,6 +11242,7 @@ impl App {
                 if end > a + 1 {
                     s.insert(i + 1, (a + end) / 2);
                     self.sampling.slice_mode = 3;
+                    self.sampling.kept.clear();
                 }
                 return;
             }
@@ -8951,26 +11250,196 @@ impl App {
                 if i > 0 && i < self.sampling.slices.len() {
                     self.sampling.slices.remove(i);
                     self.sampling.slice_mode = 3;
+                    self.sampling.kept.clear();
                 }
                 return;
             }
             C::ClearSlices => S::ClearSlices,
+            C::CatchSlice(free) => S::Catch(free),
+            C::KeepSlice(i) => S::KeepSlice(i),
+            C::KeyShift(i) => S::KeyShift(i),
+            C::Reroll => S::Reroll,
             C::MoveSlice(i, f) => S::MoveSlice(i, f),
             C::ApplySlices => S::ApplySlices,
             C::RemoveZone(i) => S::RemoveZone(i),
             C::FocusZone(i) => S::FocusZone(i),
+            C::FocusLayer(k) => S::Layer(k, layout::sampling::LayerAct::Focus),
+            C::LayerMute(k) => S::Layer(k, layout::sampling::LayerAct::Mute),
+            C::LayerSolo(k) => S::Layer(k, layout::sampling::LayerAct::Solo),
+            C::RemoveLayer(k) => S::Layer(k, layout::sampling::LayerAct::Remove),
+            C::ApplyTakeLayer => S::Record(layout::sampling::RecordAct::ApplyLayer),
+            C::SamplerMode(m) => S::Sampler(deckard_model::new_sampler::SamplerMode::ALL[usize::from(m).min(2)]),
+            C::SamplerAnswer(ok) => S::SamplerAnswer(ok),
+            C::LayerLevel(v) => S::Layer(self.zone, layout::sampling::LayerAct::Level(v)),
+            C::SpreadLayers => S::Morph(layout::sampling::MorphAct::Spread),
+            C::LaneMute(k) => S::Lane(k, layout::sampling::LaneAct::Mute),
+            C::LaneSolo(k) => S::Lane(k, layout::sampling::LaneAct::Solo),
+            C::Warp(k) => {
+                use layout::sampling::WarpAct as W;
+                S::Warp([W::Detect, W::Quantize, W::Clear][k.min(2)])
+            }
+            C::Convert => {
+                let Some(doc) = self.doc.clone() else { return };
+                let to_new = doc
+                    .borrow()
+                    .project()
+                    .groups
+                    .get(self.group)
+                    .and_then(|x| x.sounds.get(self.sound))
+                    .is_some_and(|x| x.new_sampler.is_none());
+                self.convert_instrument(to_new);
+                return;
+            }
+            C::Reanalyze => {
+                self.reanalyze();
+                return;
+            }
+            C::LaneHear(lane, root, tempo) => {
+                self.hear_lane(lane, root, tempo);
+                return;
+            }
+            C::MatchKey => {
+                let Some(doc) = self.doc.clone() else { return };
+                let Some((_, z, t, false)) = layout::sampling::edited(doc.borrow().project(), (self.group, self.sound, self.zone)) else {
+                    return;
+                };
+                let Some((r, cents)) = z.meta.and_then(|m| Some((m.root?, m.cents))) else { return };
+                let tune = beat::match_tune(r, cents, self.scale.0).clamp(-36.0, 36.0);
+                layout::apply_acts(self, vec![layout::Act::SetParam(t, "tune", tune)]);
+                return;
+            }
+            C::ScaleBpm(_) | C::ToProject => {
+                let Some(doc) = self.doc.clone() else { return };
+                let Some((_, z, _, false)) = layout::sampling::edited(doc.borrow().project(), (self.group, self.sound, self.zone)) else {
+                    return;
+                };
+                let Some((m, bpm)) = z.meta.and_then(|m| Some((m.clone(), m.bpm?))) else { return };
+                match c {
+                    C::ScaleBpm(up) => {
+                        let seconds = self.sampling.sample.as_ref().map_or(0.0, |s| s.frames.len() as f64 / s.rate.max(1) as f64);
+                        S::Meta(beat::with_bpm(&m, if up { bpm * 2.0 } else { bpm / 2.0 }, seconds))
+                    }
+                    _ => S::ToProject(bpm),
+                }
+            }
             // A slice's pad: hear the slice (C63).
             C::Prehear(a, b) => {
                 if let Some(part) = self.sampling_part(a, b) {
                     self.ensure_engine();
+                    // As loud as the sound is in the mix: its level, its group's, the master's
+                    // (the prehear itself goes round all three).
+                    let gain = self.doc.as_ref().map_or(1.0, |d| {
+                        let d = d.borrow();
+                        let p = d.project();
+                        let g = p.groups.get(self.group);
+                        let s = g.and_then(|g| g.sounds.get(self.sound));
+                        deckard_model::level_gain(p.master_level) * g.map_or(1.0, |g| g.level) * s.map_or(1.0, |s| s.level)
+                    });
                     if let Some(Ok(out)) = &self.output {
-                        out.prehear(Some(std::sync::Arc::new(part)), 1.0);
+                        out.prehear(Some(std::sync::Arc::new(part)), gain as f32);
+                        self.prehear_from = Some((std::time::Instant::now(), a, b.min(self.sampling.len())));
                     }
                 }
                 return;
             }
         };
         self.sampling_act(act);
+    }
+
+    /// Arm a session recording of the master output (pick the file and open the Recorder
+    /// window, metering but not yet writing — Play begins it), or stop/cancel a live one.
+    /// Refuses when the Sampling recorder already holds the engine tap (mutual exclusion).
+    fn toggle_session_record(&mut self) {
+        if self.session.active() {
+            self.stop_session_record();
+            return;
+        }
+        let Some(rate) = self.session_record_rate() else { return };
+        let project = self.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned());
+        let default = session_record::session_filename(project.as_deref(), &session_record::session_stamp());
+        let mut dialog = rfd::FileDialog::new().add_filter("WAV", &["wav"]).set_file_name(default);
+        if let Some(dir) = &self.settings.session_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return };
+        self.arm_session_record(path, rate);
+    }
+
+    /// The rate a session recording would be made at, if one can start now: not while
+    /// Sampling records an internal source (it holds the engine's one tap), and only with
+    /// an engine to tap. Says why not.
+    fn session_record_rate(&mut self) -> Option<u32> {
+        if self.recorder.busy() && self.recorder.is_internal_active() {
+            self.error = Some("Can't start a session recording while Sampling is recording from an internal source. Stop it first.".into());
+            return None;
+        }
+        // The tap is the engine's: without one (nothing played yet) it would be dropped, and
+        // the whole recording would be silence.
+        self.ensure_engine();
+        match &self.output {
+            Some(Ok(o)) if o.has_engine() => Some(o.rate),
+            Some(Ok(_)) => {
+                self.error = Some("Nothing to record a session from: open a project first.".into());
+                None
+            }
+            _ => {
+                self.error = Some("No audio output to record from.".into());
+                None
+            }
+        }
+    }
+
+    /// Arm a session recording to `path`, at the output's `rate`.
+    fn arm_session_record(&mut self, path: PathBuf, rate: u32) {
+        let reserve = self.settings.session_reserve_mb as u64 * 1024 * 1024;
+        let free = session_record::free_bytes(path.parent().unwrap_or(&path)).unwrap_or(u64::MAX);
+        if !session_record::can_start(free, reserve) {
+            self.error = Some("Not enough free disk space to start a session recording.".into());
+            return;
+        }
+        let output = match &self.output {
+            Some(Ok(o)) => Some(o),
+            _ => None,
+        };
+        // Sampling only metering an internal source makes way: its meter lets the tap go,
+        // and takes it up again when the session ends.
+        if self.recorder.is_internal_active() {
+            self.recorder.cancel(output);
+        }
+        // Arm: attach the master tap now so the window meters live, but write nothing until Play.
+        let buffer = self.session.attach_tap();
+        self.session.arm(path.clone(), rate, reserve);
+        if let Some(o) = output {
+            o.set_tap(Some(deckard_engine::Tap { source: deckard_engine::TapSource::Master, buffer }));
+        }
+        self.settings.session_dir = path.parent().map(Path::to_path_buf);
+        self.settings.save();
+        self.session_window_open = true;
+        // Surface the time-available estimate once (the OS save dialog can't carry it); the
+        // window then shows it live once recording starts.
+        let left = session_record::seconds_available(free, reserve, rate);
+        self.status = format!("Session armed — press Play ({})", session_window::format_time_left(left));
+    }
+
+    /// Resume/begin recording, or pause it, from the window's Play/Pause control.
+    fn toggle_session_play(&mut self) {
+        match self.session.phase() {
+            session_record::SessionPhase::Armed | session_record::SessionPhase::Paused => {
+                self.session.play(session_record::started_label());
+            }
+            session_record::SessionPhase::Recording => self.session.pause(),
+            session_record::SessionPhase::Idle => {}
+        }
+    }
+
+    /// Stop and finalize a session recording (or cancel an armed one), releasing the tap and
+    /// closing the window.
+    fn stop_session_record(&mut self) {
+        self.session.stop();
+        if let Some(Ok(o)) = &self.output {
+            o.set_tap(None);
+        }
+        self.session_window_open = false;
     }
 
     fn start_recording(&mut self) {
@@ -9020,6 +11489,7 @@ impl App {
                 self.recorder.view.take_waves.insert(path.clone(), recorder::mini_wave(&sample.frames));
                 self.recorder.view.takes.push(path.clone());
                 self.recorder.view.focused = Some(self.recorder.view.takes.len() - 1);
+                self.recorder.view.layer_choice = None;
                 if mode == 2 {
                     self.finish_loop(&path, sample.frames.len(), sample.rate, ticks, focus);
                 } else {
@@ -9031,7 +11501,16 @@ impl App {
                         let ticks = if mode == 0 { (ticks / sixteenth).round().max(1.0) * sixteenth } else { ticks };
                         self.put_audio_take(g, s, &path, sample.frames.len(), sample.rate, ticks, 0, true, "Record");
                     } else {
-                        self.load_take(g, s, &path, sample.frames.len());
+                        self.take_into(g, s, &path, sample.frames.len());
+                        // In Layers, a take that waits for its layer is what EDIT works
+                        // on meanwhile (as one picked in the list).
+                        let waits = self.doc.as_ref().is_some_and(|d| {
+                            let d = d.borrow();
+                            layers::can_layer(d.project(), g, s) && layers::take_layer(d.project(), g, s, &path).is_none()
+                        });
+                        if waits && (g, s) == (self.group, self.sound) {
+                            self.take_shown = Some((g, s));
+                        }
                     }
                 }
                 if let Some(doc) = &self.doc
@@ -9361,7 +11840,9 @@ impl App {
     fn finish_auto(&mut self, done: Vec<recorder::AutoTake>, focus: (usize, usize)) {
         let Some(doc) = self.doc.clone() else { return };
         let (g, from) = focus;
-        let has_sampler = doc.borrow().project().groups.get(g).and_then(|x| x.sounds.get(from)).is_some_and(|x| x.sampler.is_some());
+        // (A sound in Layers has no key-mapped zones: the notes go to the next free sound.)
+        let has_sampler = doc.borrow().project().groups.get(g).and_then(|x| x.sounds.get(from)).is_some_and(|x| x.sampler.is_some())
+            && !layers::can_layer(doc.borrow().project(), g, from);
         let s = if has_sampler { from } else { self.next_free_sound(g, from, false) };
         if !self.ensure_sampler(g, s) {
             return;
@@ -9510,16 +11991,48 @@ impl App {
         roots
     }
 
+    fn forget_group_presets(&mut self, g: usize) {
+        use deckard_doc::FileItem;
+        self.saved.retain(|item, _| !matches!(item, FileItem::Group(group) | FileItem::Sound(group, _) if *group == g));
+    }
+
+    // Loads and resets retain the document slot's ID. Undo or redo can
+    // change which preset occupies that ID.
+    fn forget_replaced_presets(&mut self, label: Option<&str>) {
+        use deckard_doc::FileItem;
+        match label {
+            Some("Load Group" | "Paste Group" | "Clear Group" | "Clear rig group") => {
+                self.saved.retain(|item, _| !matches!(item, FileItem::Group(_) | FileItem::Sound(..)));
+            }
+            Some("Load Sound" | "Cut Sound" | "Paste Sound" | "Paste Sounds" | "Reset Sound" | "Reset Sounds") => {
+                self.saved.retain(|item, _| !matches!(item, FileItem::Sound(..)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Remember an editable preset only after its load succeeds.
+    fn remember_preset_source(
+        &mut self,
+        what: deckard_doc::FileItem,
+        item: &deckard_library::Item,
+        info: Option<mxprj::sound_info::SoundInfo>,
+    ) {
+        self.saved.remove(&what);
+        let Some(info) = info else { return };
+        let id = self.doc.as_ref().and_then(|d| d.borrow().file_item_id(what));
+        if id.is_some() {
+            self.saved.insert(what, Saved { id, path: item.path.clone(), info, samples: false, preview: false });
+        }
+    }
+
     /// Save a sound, group or preset: again where it was (Save), or through the dialog.
     fn save_item(&mut self, what: deckard_doc::FileItem, mode: SaveMode) {
         use deckard_doc::FileItem;
-        let id = self.doc.as_ref().and_then(|d| d.borrow().file_item_id(what));
         if mode == SaveMode::Save
-            && let Some(s) = self.saved.get(&what).cloned()
-            && s.id.is_some()
-            && s.id == id
+            && let Some((file, s)) = self.save_again(what)
         {
-            self.write_item(what, s);
+            self.write_item(file, s);
             return;
         }
         let Some(doc) = self.doc.clone() else { return };
@@ -9548,7 +12061,9 @@ impl App {
                 None => self.user_dir().join(folder),
             },
             samples: mode == SaveMode::WithSamples,
+            preview: !self.preview_declined,
             confirm_overwrite: false,
+            error: None,
         });
     }
 
@@ -9593,13 +12108,36 @@ impl App {
             section: if i == 0 && section.is_empty() { page.to_string() } else { section.to_string() },
         };
         match self.plugin_views.get(&(chain, k)) {
-            Some(v) => {
-                v.pages.iter().map(|pg| pg.knobs.iter().enumerate().map(|(i, (p, l, s))| knob(i, p.id, l, s, &pg.name)).collect()).collect()
-            }
+            Some(v) => v
+                .pages
+                .iter()
+                .map(|pg| {
+                    pg.knobs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, slot)| match slot {
+                            Some((p, l, s)) => knob(i, p.id, l, s, &pg.name),
+                            None => Knob { id: None, name: String::new(), section: String::new() },
+                        })
+                        .collect()
+                })
+                .collect(),
             None => plugin
                 .pages
                 .iter()
-                .map(|pg| pg.params.iter().enumerate().map(|(i, p)| knob(i, p.id, &p.name, &p.section, &pg.name)).collect())
+                .map(|pg| {
+                    pg.params
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            if p.id == u32::MAX {
+                                Knob { id: None, name: String::new(), section: String::new() }
+                            } else {
+                                knob(i, p.id, &p.name, &p.section, &pg.name)
+                            }
+                        })
+                        .collect()
+                })
                 .collect(),
         }
     }
@@ -9670,6 +12208,7 @@ impl App {
         let name = dlg.name.trim().replace(['/', '\\', ':'], "-");
         if name.is_empty() {
             self.status = "a name, to save it".into();
+            dlg.error = Some("It needs a name.".into());
             return;
         }
         let path = dlg.folder.join(format!("{name}.{ext}"));
@@ -9699,9 +12238,15 @@ impl App {
         }
         let what = dlg.what;
         let id = doc.borrow().file_item_id(what);
-        let saved = Saved { id, path, info, samples: dlg.samples };
+        let saved = Saved { id, path, info, samples: dlg.samples, preview: dlg.preview };
+        if matches!(what, deckard_doc::FileItem::Sound(..)) {
+            self.preview_declined = !saved.preview;
+        }
         if self.write_item(what, saved) {
             self.save_dialog = None;
+        } else if let Some(d) = &mut self.save_dialog {
+            // The status line is easy to miss behind the dialog.
+            d.error = Some(self.status.clone());
         }
     }
 
@@ -9719,6 +12264,11 @@ impl App {
             Ok(()) => {
                 self.status = format!("saved {}", s.path.display());
                 self.browser.add_saved(&s.path);
+                if s.preview
+                    && let deckard_doc::FileItem::Sound(g, n) = what
+                {
+                    self.start_preview(g, n, &s.path);
+                }
                 self.saved.insert(what, s);
                 true
             }
@@ -9727,6 +12277,24 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Render sound (`g`, `n`)'s audio preview beside its saved file `file`, for the
+    /// browser to prehear; the engine is built on the main thread (so plug-ins can load)
+    /// and rendered on a worker thread so saving doesn't wait for it.
+    fn start_preview(&mut self, g: usize, n: usize, file: &Path) {
+        self.store_plugin_states();
+        let Some(doc) = &self.doc else { return };
+        let (p, path, rate) = (doc.borrow().project().clone(), self.path.clone(), self.render_rate());
+        let mut cache = SampleCache::default();
+        cache.library_dirs = self.samples.library_dirs.clone();
+        let engine = deckard_engine::export::preview_engine(&p, path.as_deref(), (g, n), rate, &mut cache);
+        let out = browser::preview_path(file);
+        // Nobody waits for it: the file appearing is the result.
+        drop(export::Offline::start("Preview", move |_, cancel| {
+            let audio = deckard_engine::export::render_preview_engine(engine, rate, cancel).ok_or("cancelled")?;
+            browser::write_preview(&out, &audio, rate)
+        }));
     }
 
     /// Open…: a sound, group or preset file chosen in a dialog, loaded into `what`.
@@ -9766,6 +12334,26 @@ impl App {
         if let Err(e) = r {
             self.status = e;
         }
+    }
+
+    /// The controller's magnifier: the library on the focused sound's sample (its Sampler's
+    /// focused zone), else its preset by name, with that result focused and the filters
+    /// set to its own (user or factory, product, top-level type).
+    /// Whether it had something to look for.
+    fn browse_locate(&mut self) -> bool {
+        let Some(doc) = self.doc.clone() else { return false };
+        let target = {
+            let d = doc.borrow();
+            d.project().groups.get(self.group).and_then(|g| g.sounds.get(self.sound)).and_then(|snd| browser::locate_target(snd, self.zone))
+        };
+        let Some((kind, name)) = target else { return false };
+        if !self.browser.started() {
+            self.browse(browser::BrowseAct::Toggle);
+            self.browse(browser::BrowseAct::Toggle);
+        }
+        self.browser.touch();
+        self.browser.locate_item(kind, name);
+        true
     }
 
     /// What the browser asks for.
@@ -9837,6 +12425,8 @@ impl App {
             B::Load(i, target) => {
                 let Some(item) = b.results.items.get(i).cloned() else { return };
                 b.selected = Some(i);
+                // (For Quick Browse to recall.)
+                b.searches.remember(&item, &b.query);
                 self.stop_prehear();
                 let result = if item.kind == deckard_library::Kind::Group {
                     self.queue_group_load(&item, target.map_or(self.group, |t| t.0))
@@ -9850,8 +12440,8 @@ impl App {
             }
             B::Favorite(i, on) => {
                 if let Some(item) = b.results.items.get(i) {
-                    let p = item.path.clone();
-                    b.set_favorite(&p, on);
+                    let key = item.favorite_key();
+                    b.set_favorite(&key, on);
                 }
                 return;
             }
@@ -9909,6 +12499,17 @@ impl App {
                 }
                 return;
             }
+            B::StopPrehear => {
+                self.stop_prehear();
+                return;
+            }
+            B::PrehearFile(path) => {
+                b.file_selected = Some(path.clone());
+                if let Some(item) = browser::item_of(&path) {
+                    self.prehear_item(&item);
+                }
+                return;
+            }
             B::Rescan => return,
             B::LibraryFolder(dir, on) => {
                 let folders = &mut self.settings.library_folders;
@@ -9950,15 +12551,43 @@ impl App {
     }
 
     /// Stop whatever the browser is prehearing.
-    fn stop_prehear(&self) {
+    fn stop_prehear(&mut self) {
+        self.prehear_generation = self.prehear_generation.wrapping_add(1);
+        self.prehear_task = None;
         if let Some(Ok(out)) = &self.output {
             out.prehear(None, 0.0);
         }
     }
 
-    /// The MK3 left its Browse page: what it was prehearing stops.
+    fn poll_prehear(&mut self) {
+        let Some((generation, receiver)) = self.prehear_task.take() else { return };
+        match receiver.try_recv() {
+            Ok(result) if generation == self.prehear_generation => match result {
+                Ok(sample) => {
+                    self.open_output_now();
+                    self.ensure_engine();
+                    if let Some(Ok(out)) = &self.output {
+                        out.prehear(Some(std::sync::Arc::new(sample)), self.browser.prehear_gain);
+                    }
+                }
+                Err(e) => self.status = e,
+            },
+            Ok(_) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.prehear_task = Some((generation, receiver));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    /// The MK3 left its Browse page, or Quick Browse's list closed: what it was
+    /// prehearing stops. The list closes with the Control page, or when another sound is
+    /// focused.
     fn stop_prehear_after_browse(&mut self) {
-        let browsing = self.surface.page() == "browse";
+        if self.quick_browse.is_some_and(|at| at != (self.group, self.sound) || self.surface.page() != "control") {
+            self.quick_browse = None;
+        }
+        let browsing = self.surface.page() == "browse" || self.quick_browse.is_some();
         if self.surface_was_browsing && !browsing {
             self.stop_prehear();
         }
@@ -9966,19 +12595,32 @@ impl App {
     }
 
     pub(crate) fn prehear_item(&mut self, item: &deckard_library::Item) {
-        let Some(file) = browser::prehear_file(item) else {
+        self.prehear_from = None;
+        let file = browser::prehear_file(item).or_else(|| {
+            if item.kind != deckard_library::Kind::Sound {
+                return None;
+            }
+            let doc = self.doc.as_ref()?.borrow();
+            let bytes = std::fs::read(&item.path).ok()?;
+            let refs = doc.sound_sample_refs(&bytes)?;
+            let mut r = deckard_engine::library::Resolver::new(Some(&item.path));
+            r.set_extra(&self.samples.library_dirs);
+            refs.iter().find_map(|sr| r.resolve(sr))
+        });
+        let Some(file) = file else {
             self.stop_prehear();
             return;
         };
-        let gain = self.browser.prehear_gain;
-        match deckard_engine::sample::Sample::load(&file) {
-            Ok(s) => {
-                if let Some(Ok(out)) = &self.output {
-                    out.prehear(Some(std::sync::Arc::new(s)), gain);
-                }
-            }
-            Err(e) => self.status = format!("can't prehear {}: {e}", file.display()),
-        }
+        self.stop_prehear();
+        self.open_output_now();
+        self.ensure_engine();
+        let generation = self.prehear_generation;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = deckard_engine::sample::Sample::load(&file).map_err(|e| format!("can't prehear {}: {e}", file.display()));
+            let _ = sender.send(result);
+        });
+        self.prehear_task = Some((generation, receiver));
     }
 
     /// Load a library item: a project opens; a group replaces the focused group; a
@@ -10001,11 +12643,14 @@ impl App {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             if matches!(ext.as_str(), "nksf" | "nksfx") {
                 let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                return self.load_nks_preset(&item.name, (g, s), &bytes);
+                return self
+                    .load_nks_preset(&item.name, (g, s), &bytes)
+                    .map(|()| self.remember_slot_preset(item, (g, s), self.slot, &bytes));
             }
             if !matches!(ext.as_str(), "mxinst" | "mxfx") {
-                let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                if let Some(res) = deckard_plugins::nks::native_preset(&ext, &bytes, &self.catalog.entries) {
+                if let Some(res) =
+                    deckard_plugins::nks::native_preset_file(path, item.uuid.as_deref(), item.kind == Kind::Effect, &self.catalog.entries)
+                {
                     let plugin = res.map_err(|e| format!("{}: {e}", item.name))?;
                     return self.load_resolved_preset(&item.name, (g, s), plugin);
                 }
@@ -10044,7 +12689,13 @@ impl App {
                     }
                 };
                 drop(d);
+                self.remember_slot_preset(item, (g, s), slot, &bytes);
+                if matches!(item.kind, Kind::Sound) {
+                    self.remember_preset_source(deckard_doc::FileItem::Sound(g, s), item, preset_load::editable_preset_info(item, &bytes));
+                }
                 if matches!(item.kind, Kind::Group) {
+                    self.forget_group_presets(g);
+                    self.remember_preset_source(deckard_doc::FileItem::Group(g), item, preset_load::editable_preset_info(item, &bytes));
                     self.editors
                         .retain(|&(c, ..)| !matches!(c, deckard_doc::Chain::Group(cg) | deckard_doc::Chain::Sound(cg, _) if cg == g));
                     self.slot_of = None;
@@ -10085,6 +12736,10 @@ impl App {
                         if has { deckard_doc::ZoneFrom::Zone(0) } else { deckard_doc::ZoneFrom::Template },
                     );
                     d.set_zones(g, s, &[spec], "Load Sample")?;
+                    // (In Layers what comes in is a layer.)
+                    if layers::can_layer(d.project(), g, s) {
+                        layers::make_layered(d, g, s, "Load Sample")?;
+                    }
                     if let Some(stem) = path.file_stem() {
                         d.rename(deckard_doc::Target::Sound(g, s), &stem.to_string_lossy())?;
                     }
@@ -10118,6 +12773,7 @@ impl App {
         let pages: Vec<deckard_doc::PluginPageSpec> = plugin
             .pages
             .iter()
+            .filter(|pg| pg.iter().any(|k| k.id.is_some()))
             .map(|pg| deckard_doc::PluginPageSpec {
                 name: String::new(),
                 knobs: pg.iter().map(|k| (k.id.unwrap_or(u32::MAX), k.section.clone())).collect(),
@@ -10193,6 +12849,13 @@ impl App {
         };
         if g != self.group {
             self.focus_group(g);
+        }
+        // A sound in Layers takes them as layers more.
+        let layers = layers::layers_in(doc.borrow().project(), g, s).len();
+        if layers::can_layer(doc.borrow().project(), g, s) {
+            self.sound = s;
+            self.layer_files(layers, files);
+            return;
         }
         let mut loaded = Vec::new();
         for (k, file) in files.iter().enumerate() {
@@ -10354,7 +13017,11 @@ impl App {
                 }
             }
             (0 | 1, _) => self.put_audio_take(g, s, path, smp.frames.len(), smp.rate, ticks, 0, true, "Place Take"),
-            (2, _) => self.load_take(g, s, path, smp.frames.len()),
+            // A sound with layers keeps them: the take is one more.
+            (2, _) => match self.doc.as_ref().map_or(0, |d| layers::layers_in(d.borrow().project(), g, s).len()) {
+                0 => self.take_into(g, s, path, smp.frames.len()),
+                have => self.take_to_layer(g, s, path, have),
+            },
             _ => self.status = "a take goes on an empty sound, an Audio plug-in or a Sampler".into(),
         }
     }
@@ -10501,10 +13168,12 @@ impl App {
         // plug-ins); the others go once not seen for a while.
         let drawn = std::mem::take(&mut *self.plugin_drawn.borrow_mut());
         let mut wanted = Vec::new();
+        let mut kept_shown: std::collections::HashMap<(deckard_doc::Chain, usize), usize> = std::collections::HashMap::new();
         {
             let d = doc.borrow();
-            let id = |k: &(deckard_doc::Chain, usize)| Some(d.chain_slots(k.0)?.get(k.1)?.plugin.as_ref()?.id.as_str());
-            let holds = |k: &(deckard_doc::Chain, usize)| id(k).is_some();
+            let rev = d.revision();
+            let plugin_of = |k: &(deckard_doc::Chain, usize)| d.chain_slots(k.0)?.get(k.1)?.plugin.as_ref();
+            let holds = |k: &(deckard_doc::Chain, usize)| plugin_of(k).is_some();
             for k in focused.into_iter().chain(drawn) {
                 if !wanted.contains(&k) && holds(&k) {
                     wanted.push(k);
@@ -10515,8 +13184,22 @@ impl App {
                     v.seen = now;
                 }
             }
-            // (Another plug-in in the slot, an undo's say: its own view, made again.)
-            self.plugin_views.retain(|k, v| id(k) == Some(v.plugin_id.as_str()) && now.duration_since(v.seen) < VIEW_KEEP);
+            // Drop views whose plug-in changed, timed out, or whose saved parameter pages
+            // changed (edit, undo, redo); remember the page shown when rebuilding for page edits.
+            self.plugin_views.retain(|k, v| {
+                let Some(pr) = plugin_of(k) else { return false };
+                if pr.id != v.plugin_id || now.duration_since(v.seen) >= VIEW_KEEP {
+                    return false;
+                }
+                if v.pages_rev != rev {
+                    if pr.pages != v.saved_pages {
+                        kept_shown.insert(*k, v.shown);
+                        return false;
+                    }
+                    v.pages_rev = rev;
+                }
+                true
+            });
         }
         // New ones: the focused slot's at once (as the controller wants it), the others
         // a few at a time.
@@ -10525,7 +13208,10 @@ impl App {
             if self.plugin_views.contains_key(&k) || (Some(k) != focused && built >= VIEW_READS) {
                 continue;
             }
-            if let Some(v) = self.build_view(k, Some(k) == focused, now) {
+            if let Some(mut v) = self.build_view(k, Some(k) == focused, now) {
+                if let Some(s) = kept_shown.get(&k) {
+                    v.shown = (*s).min(v.pages.len().saturating_sub(1));
+                }
                 self.plugin_views.insert(k, v);
                 built += 1;
             }
@@ -10580,9 +13266,17 @@ impl App {
             layout::ChainTab::Group => "group",
             layout::ChainTab::Sound => "sound",
         };
+        let (loop_start, loop_end) = self.song_loop.unwrap_or((0, 0));
         let mut t = format!(
-            "song {}\ntab {tab}\nmixer {}\nmixer_sounds {}\npiano_roll {}\nprops {}\n",
-            self.song_view as u8, self.mixer as u8, self.mixer_sounds as u8, self.piano_roll as u8, self.prop_set
+            "song {}\ntab {tab}\nmixer {}\nmixer_sounds {}\npiano_roll {}\nprops {}\nsong_loop {} {} {}\n",
+            self.song_view as u8,
+            self.mixer as u8,
+            self.mixer_sounds as u8,
+            self.piano_roll as u8,
+            self.prop_set,
+            self.looping as u8,
+            loop_start,
+            loop_end,
         );
         let mut chains: Vec<_> = self.chain_pages.iter().collect();
         chains.sort_by_key(|(c, _)| format!("{c:?}"));
@@ -10609,6 +13303,15 @@ impl App {
             let flag = |i: usize| w.get(i).map(|v| *v == "1");
             match w.first().copied() {
                 Some("song") => self.song_view = flag(1).unwrap_or(self.song_view),
+                Some("song_loop") => {
+                    self.looping = flag(1).unwrap_or(false);
+                    if let (Some(start), Some(end)) =
+                        (w.get(2).and_then(|v| v.parse::<i64>().ok()), w.get(3).and_then(|v| v.parse::<i64>().ok()))
+                        && end > start
+                    {
+                        self.song_loop = Some((start.max(0), end));
+                    }
+                }
                 Some("mixer") => self.mixer = flag(1).unwrap_or(self.mixer),
                 Some("mixer_sounds") => self.mixer_sounds = flag(1).unwrap_or(self.mixer_sounds),
                 Some("piano_roll") => self.piano_roll = flag(1).unwrap_or(self.piano_roll),
@@ -10702,7 +13405,10 @@ impl App {
     /// it; else only an instance already running, and none while the audio thread holds
     /// it (again next time): drawing a panel never loads a plug-in.
     fn build_view(&mut self, key: (deckard_doc::Chain, usize), focused: bool, now: std::time::Instant) -> Option<PluginView> {
-        let pr = self.doc.as_ref()?.borrow().chain_slots(key.0)?.get(key.1)?.plugin.clone()?;
+        let (pr, pages_rev) = {
+            let d = self.doc.as_ref()?.borrow();
+            (d.chain_slots(key.0)?.get(key.1)?.plugin.clone()?, d.revision())
+        };
         // No pages saved: a hosted plug-in's default NKS preset's.
         let default_nks = if pr.pages.is_empty() && !pr.id.starts_with(deckard_plugins::native::VENDOR) {
             self.default_nks_preset(&pr.name)
@@ -10713,6 +13419,7 @@ impl App {
             Some(nks) => nks
                 .pages
                 .iter()
+                .filter(|pg| pg.iter().any(|k| k.id.is_some()))
                 .map(|pg| deckard_model::PluginPage {
                     name: String::new(),
                     params: pg
@@ -10729,6 +13436,7 @@ impl App {
         };
         // (The master's plug-ins take no side-chain.)
         let sidechain = |g: &deckard_plugins::Plugin| !matches!(key.0, deckard_doc::Chain::Master) && g.has_sidechain();
+        let saved_pages = pr.pages.clone();
         let view = |pages, sidechain, instance, error| PluginView {
             key,
             pages,
@@ -10739,6 +13447,8 @@ impl App {
             refreshed: now,
             seen: now,
             plugin_id: pr.id.clone(),
+            pages_rev,
+            saved_pages: saved_pages.clone(),
             instance,
             error,
             sent: Vec::new(),
@@ -10748,7 +13458,7 @@ impl App {
             let cid = deckard_plugins::state::PluginId::parse(&pr.id, &pr.name).map(|i| i.cid);
             let (pages, sc) = match p.try_lock() {
                 // (Still the slot's old plug-in: once it's replaced.)
-                Ok(g) if Some(g.id.cid) == cid => (view_pages(&g, &saved), sidechain(&g)),
+                Ok(g) if Some(g.id.cid) == cid => (view_pages(&g, &saved, self.surface.mapping_pages(&g.name).as_deref()), sidechain(&g)),
                 Ok(_) | Err(std::sync::TryLockError::WouldBlock) => return None,
                 Err(_) => (Vec::new(), false),
             };
@@ -10767,7 +13477,7 @@ impl App {
                             let _ = g.load_chunk(&nks.chunk);
                             g.mark_saved(Vec::new());
                         }
-                        (view_pages(&g, &saved), sidechain(&g))
+                        (view_pages(&g, &saved, self.surface.mapping_pages(&g.name).as_deref()), sidechain(&g))
                     })
                     .unwrap_or_default();
                 Some(view(pages, sc, std::sync::Arc::downgrade(&p), None))
@@ -10815,27 +13525,40 @@ impl App {
         }
         let v = self.plugin_views.get_mut(&key).unwrap();
         let page = v.shown;
-        let ids: Vec<u32> = v.pages.get(page).map_or(Vec::new(), |pg| pg.knobs.iter().map(|(i, ..)| i.id).collect());
+        let ids: Vec<Option<u32>> =
+            v.pages.get(page).map_or(Vec::new(), |pg| pg.knobs.iter().map(|k| k.as_ref().map(|(i, ..)| i.id)).collect());
         // A VST3's values come from its controller without holding the instance
         // (the audio thread would wait); DECKARD's own read instantly under it.
         let sent = &mut v.sent;
         let values = p.try_lock().ok().map(|g| match g.params() {
             Some(h) => {
                 drop(g);
-                let mut values: Vec<_> = ids.iter().map(|&id| (h.value(id), h.text(id, h.value(id)))).collect();
+                let mut values: Vec<_> = ids
+                    .iter()
+                    .map(|id| match id {
+                        Some(id) => (h.value(*id), h.text(*id, h.value(*id))),
+                        None => (0.0, String::new()),
+                    })
+                    .collect();
                 hold_sent(&mut values, &ids, sent, now, |id, v| h.text(id, v));
                 (values, Vec::new())
             }
             None => {
-                let mut values: Vec<_> = ids.iter().map(|&id| (g.param_value(id), g.param_text(id, g.param_value(id)))).collect();
+                let mut values: Vec<_> = ids
+                    .iter()
+                    .map(|id| match id {
+                        Some(id) => (g.param_value(*id), g.param_text(*id, g.param_value(*id))),
+                        None => (0.0, String::new()),
+                    })
+                    .collect();
                 hold_sent(&mut values, &ids, sent, now, |id, v| g.param_text(id, v));
-                (values, ids.iter().map(|&id| g.param_label(id)).collect())
+                (values, ids.iter().map(|id| id.and_then(|id| g.param_label(id))).collect())
             }
         });
         let Some((values, labels)) = values else { return false };
         if let Some(pg) = v.pages.get_mut(page).filter(|pg| pg.own) {
-            for ((_, label, _), new) in pg.knobs.iter_mut().zip(labels) {
-                if let Some(new) = new {
+            for (slot, new) in pg.knobs.iter_mut().zip(labels) {
+                if let (Some((_, label, _)), Some(new)) = (slot, new) {
                     *label = new;
                 }
             }
@@ -10848,7 +13571,7 @@ impl App {
 
     /// Add a module or plug-in at the end of the focused sound's chain, and show it.
     /// The MIDI input plug-in on `group`, as the audio output has it.
-    pub(crate) fn midi_input(&self, group: usize) -> Option<deckard_engine::midi_input::Info> {
+    pub(crate) fn midi_input(&self, group: usize) -> Option<std::sync::Arc<deckard_engine::midi_input::Info>> {
         match &self.output {
             Some(Ok(out)) => out.midi_input(group),
             _ => None,
@@ -10876,9 +13599,29 @@ impl App {
     /// Make a routing choice from the channel properties.
     fn set_route(&mut self, r: layout::RouteSet) {
         let Some(doc) = self.doc.clone() else { return };
+        let count = doc.borrow().project().groups.get(self.group).map_or(0, |gr| gr.sounds.len());
         let mut d = doc.borrow_mut();
         let done = match r {
-            layout::RouteSet::Sound(g, s, route) => d.set_sound_route(g, s, route),
+            layout::RouteSet::Sound(g, s, route) => {
+                if let Some(sounds) = self.selected_sounds_for(g, s, count) {
+                    d.transaction("Sound Routing", |d| {
+                        for &si in &sounds {
+                            let self_route = matches!(
+                                &route,
+                                deckard_doc::SoundRoute::Output(deckard_model::AudioDest::Sound(dg, ds))
+                                    | deckard_doc::SoundRoute::Aux(_, deckard_model::AudioDest::Sound(dg, ds))
+                                    if (*dg, *ds) == (g, si)
+                            );
+                            if !self_route {
+                                d.set_sound_route(g, si, route.clone())?;
+                            }
+                        }
+                        Ok(())
+                    })
+                } else {
+                    d.set_sound_route(g, s, route)
+                }
+            }
             layout::RouteSet::Group(g, aux, dest) => d.set_group_route(g, aux, dest),
             layout::RouteSet::GroupMidiInput(g, name) => {
                 drop(d);
@@ -11091,7 +13834,10 @@ impl App {
         if !ctx.egui_wants_keyboard_input() && self.renaming.is_none() && self.remote_keys(ctx) {
             return;
         }
-        if ctx.egui_wants_keyboard_input() || self.renaming.is_some() || matches!(self.key_focus, KeyFocus::Events | KeyFocus::Macros) {
+        if ctx.egui_wants_keyboard_input()
+            || self.renaming.is_some()
+            || matches!(self.key_focus, KeyFocus::Events | KeyFocus::Macros | KeyFocus::PluginPages)
+        {
             return;
         }
         let (g, s) = (self.group, self.sound);
@@ -11105,6 +13851,28 @@ impl App {
             }));
         }
         if self.key_focus == KeyFocus::Sounds {
+            if cmd(egui::Key::A) {
+                self.select_all_sounds();
+            }
+            if !self.sound_selection.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.select_no_sounds();
+            }
+            let arrow = |m: egui::Modifiers, k: egui::Key| ctx.input_mut(|i| i.consume_key(m, k));
+            if arrow(egui::Modifiers::SHIFT, egui::Key::ArrowUp) {
+                if s > 0 {
+                    acts.push(Act::ClickSound { sound: s - 1, shift: true, toggle: false });
+                }
+            } else if arrow(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                if s > 0 {
+                    acts.push(Act::ClickSound { sound: s - 1, shift: false, toggle: false });
+                }
+            } else if arrow(egui::Modifiers::SHIFT, egui::Key::ArrowDown) {
+                if s + 1 < self.group_len() {
+                    acts.push(Act::ClickSound { sound: s + 1, shift: true, toggle: false });
+                }
+            } else if arrow(egui::Modifiers::NONE, egui::Key::ArrowDown) && s + 1 < self.group_len() {
+                acts.push(Act::ClickSound { sound: s + 1, shift: false, toggle: false });
+            }
             if cmd(egui::Key::X) || ev(|e| matches!(e, egui::Event::Cut)) {
                 acts.push(Act::CutSound(g, s));
             }
@@ -11314,6 +14082,37 @@ impl App {
         &self.midi_ports
     }
 
+    fn copy_plugin(&mut self, chain: deckard_doc::Chain, at: usize) {
+        let Some(doc) = self.doc.clone() else { return };
+        let key = self.plugin_slot_key(chain, at);
+        self.store_plugin_states_of(|slot| *slot == key);
+        match doc.borrow().copy_slot(chain, at) {
+            Ok(copy) => {
+                self.plugin_clipboard = Some(copy);
+                self.status = "Copied plug-in".into();
+            }
+            Err(e) => self.status = format!("Can't copy plug-in: {e}"),
+        }
+    }
+
+    fn paste_plugin(&mut self, chain: deckard_doc::Chain, over: Option<usize>) {
+        let Some(doc) = self.doc.clone() else { return };
+        self.store_plugin_states();
+        let Some(copy) = &self.plugin_clipboard else { return };
+        let pasted = match over {
+            Some(at) => doc.borrow_mut().paste_over_instrument(chain, at, copy).map(|()| at),
+            None => doc.borrow_mut().paste_slot(chain, copy),
+        };
+        match pasted {
+            Ok(at) => {
+                self.editors.retain(|(c, ..)| *c != chain);
+                self.plugin_views.clear();
+                layout::apply_acts(self, vec![layout::Act::FocusChainSlot(chain, at)]);
+            }
+            Err(e) => self.status = format!("Can't paste plug-in: {e}"),
+        }
+    }
+
     /// Move slot `from` of the focused chain to `to`; it stays shown.
     fn move_slot(&mut self, from: usize, to: usize) {
         self.move_slot_in(self.chain(), from, to);
@@ -11369,7 +14168,11 @@ impl App {
             (PluginEntry { name: name.to_string(), instrument, format: PluginFormat::Internal, vendor: "Native Instruments".into() }, what)
         };
         let native = |instrument: bool| deckard_plugins::native::CLASSES.iter().filter(move |c| c.instrument == instrument);
-        let mut out = vec![internal("Sampler", true, AddWhat::Sampler), internal("Audio", true, AddWhat::Audio)];
+        let mut out = vec![
+            internal("Sampler", true, AddWhat::Sampler),
+            internal("Sampler Preview", true, AddWhat::NewSampler),
+            internal("Audio", true, AddWhat::Audio),
+        ];
         for class in deckard_model::INTERNAL_INSTRUMENTS {
             out.push(internal(deckard_model::module_label(class), true, AddWhat::Instrument(class)));
         }
@@ -11418,6 +14221,9 @@ impl App {
             self.status = "a sound has one instrument, in its first slot".into();
             return;
         }
+        if self.change_keeping_samples(i, &what) {
+            return;
+        }
         let c = self.chain();
         let removed_key = self.plugin_slot_key(c, i);
         // The removal and the addition undo as one step.
@@ -11432,9 +14238,125 @@ impl App {
         doc.borrow_mut().end_take();
     }
 
+    /// The focused New Sampler zone's warp markers (roadmap 1e): one undo step each.
+    fn warp_act(&mut self, w: layout::sampling::WarpAct) {
+        use deckard_model::new_sampler::{Warp, quantize, warps_at};
+        use layout::sampling::WarpAct as W;
+        match w {
+            W::Strength(v) => return self.sampling.warp_strength = v,
+            W::Grid(k) => return self.sampling.warp_grid = k.min(beat::WARP_GRIDS.len() - 1),
+            _ => {}
+        }
+        let Some(doc) = self.doc.clone() else { return };
+        let Some((zi, zone, _, false)) = layout::sampling::edited(doc.borrow().project(), (self.group, self.sound, self.zone)) else {
+            return;
+        };
+        let (Some(meta), Some(sample)) = (zone.meta.clone(), self.sampling.sample.clone()) else { return };
+        let mut warps = meta.warps.clone();
+        let label = match w {
+            W::Detect => {
+                let len = sample.frames.len();
+                let (lo, hi) = if zone.play_range.1 > zone.play_range.0 {
+                    (zone.play_range.0 as usize, zone.play_range.1 as usize + 1)
+                } else {
+                    (0, len)
+                };
+                // Every hit (detection merges those closer than 50 ms).
+                let hits = deckard_engine::edit::detect_positions(&sample, (lo, hi.min(len)), 1.0, false);
+                warps = warps_at(&meta, sample.rate, &hits);
+                "Warp Markers"
+            }
+            W::Quantize => {
+                let (div, _) = beat::WARP_GRIDS[self.sampling.warp_grid.min(beat::WARP_GRIDS.len() - 1)];
+                warps = quantize(&warps, div, self.sampling.warp_strength);
+                "Quantize Audio"
+            }
+            W::Clear => {
+                warps.clear();
+                "Clear Warp Markers"
+            }
+            W::Add(frame) => {
+                let Some(map) = deckard_model::new_sampler::BeatMap::of(&meta, sample.rate) else { return };
+                let at = warps.partition_point(|x| x.frame < frame as u64);
+                if warps.get(at).is_some_and(|x| x.frame == frame as u64) {
+                    return;
+                }
+                warps.insert(at, Warp { frame: frame as u64, beat: map.beat_at(frame as f64) });
+                "Add Warp Marker"
+            }
+            W::Remove(i) => {
+                if i >= warps.len() {
+                    return;
+                }
+                warps.remove(i);
+                "Remove Warp Marker"
+            }
+            W::Move(i, beat) => {
+                // Between its neighbours' beats.
+                let lo = i.checked_sub(1).and_then(|k| warps.get(k)).map_or(f64::MIN, |x| x.beat + 1e-3);
+                let hi = warps.get(i + 1).map_or(f64::MAX, |x| x.beat - 1e-3);
+                let Some(x) = warps.get_mut(i) else { return };
+                x.beat = beat.clamp(lo, hi.max(lo));
+                "Move Warp Marker"
+            }
+            W::Strength(_) | W::Grid(_) => return,
+        };
+        let meta = deckard_model::new_sampler::ZoneMeta { warps, ..meta };
+        if let Err(e) = doc.borrow_mut().set_zone_meta(self.group, self.sound, zi, &meta, label) {
+            self.status = format!("can't change the warp markers: {e}");
+        }
+    }
+
+    /// The focused sound's instrument made a New Sampler (`to_new`: a Sampler keeps its
+    /// zones; an Audio plug-in's takes become zones in Sync at their tempos), or a New
+    /// Sampler made a plain Sampler (roadmap 1f). One undo step.
+    fn convert_instrument(&mut self, to_new: bool) {
+        let Some(doc) = self.doc.clone() else { return };
+        let (g, s) = (self.group, self.sound);
+        let Some(snd) = doc.borrow().project().groups.get(g).and_then(|x| x.sounds.get(s)).cloned() else { return };
+        let result = if !to_new {
+            let synced = snd
+                .sampler
+                .iter()
+                .flat_map(|x| &x.zones)
+                .any(|z| z.meta.as_ref().is_some_and(|m| m.mode != deckard_model::new_sampler::PlayMode::Repitch));
+            let r = doc.borrow_mut().new_sampler_to_sampler(g, s);
+            if r.is_ok() && synced {
+                self.status = "converted to a Sampler: its loops play at their own speed now (no Sync or Keys)".into();
+            }
+            r
+        } else if let Some(a) = snd.audio.as_ref().filter(|_| snd.instrument == "AudioModule") {
+            let mut takes = Vec::new();
+            for t in &a.takes {
+                let Some(file) = self.samples.path_of(&t.sample, self.path.as_deref()) else {
+                    self.status = format!("can't convert: {} is missing", t.sample.path);
+                    return;
+                };
+                let audio = self.samples.sample(&t.sample, self.path.as_deref());
+                let play = (t.play_range.1 > t.play_range.0).then_some(t.play_range);
+                let bpm = audio.filter(|_| t.beats > 0.0).map(|x| {
+                    let frames = play.map_or(x.frames.len(), |(lo, hi)| (hi - lo).max(1) as usize);
+                    t.tempo(frames, x.rate)
+                });
+                takes.push(deckard_doc::TakeZone { file, play, bpm, beats: (t.beats > 0.0).then_some(t.beats) });
+            }
+            doc.borrow_mut().audio_to_new_sampler(g, s, &takes, a.tune, a.mode == deckard_model::AudioMode::Gate)
+        } else if snd.sampler.is_some() && snd.new_sampler.is_none() {
+            // (In Original: it plays as it did.)
+            let n =
+                deckard_model::new_sampler::NewSampler { mode: deckard_model::new_sampler::SamplerMode::Original, ..Default::default() };
+            doc.borrow_mut().transaction("Convert to Sampler Preview", |d| d.set_new_sampler(g, s, Some(&n)))
+        } else {
+            return;
+        };
+        if let Err(e) = result {
+            self.status = format!("can't convert it: {e}");
+        }
+    }
+
     fn is_instrument(what: &layout::AddWhat) -> bool {
         match what {
-            layout::AddWhat::Sampler | layout::AddWhat::Audio | layout::AddWhat::Instrument(_) => true,
+            layout::AddWhat::Sampler | layout::AddWhat::NewSampler | layout::AddWhat::Audio | layout::AddWhat::Instrument(_) => true,
             layout::AddWhat::Plugin(e) => e.instrument,
             layout::AddWhat::Effect(_) | layout::AddWhat::PerformFx(_) => false,
         }
@@ -11459,7 +14381,7 @@ impl App {
             return;
         }
         let module = match &what {
-            layout::AddWhat::Sampler => deckard_doc::NewModule::Sampler,
+            layout::AddWhat::Sampler | layout::AddWhat::NewSampler => deckard_doc::NewModule::Sampler,
             layout::AddWhat::Audio => deckard_doc::NewModule::Audio,
             layout::AddWhat::Effect(class) => deckard_doc::NewModule::Effect(class),
             layout::AddWhat::PerformFx(_) => return,
@@ -11498,8 +14420,12 @@ impl App {
             deckard_doc::NewModule::Effect(_) => "Load Effect",
             _ => "Load Module",
         };
+        let label = if matches!(what, layout::AddWhat::NewSampler) { "Add Sampler Preview" } else { label };
         let added = doc.borrow_mut().transaction(label, |d| {
             d.add_slot_in(c, at, &module)?;
+            if let (layout::AddWhat::NewSampler, deckard_doc::Chain::Sound(g, s)) = (&what, c) {
+                d.set_new_sampler(g, s, Some(&deckard_model::new_sampler::NewSampler::default()))?;
+            }
             if let deckard_doc::Chain::Sound(g, s) = c
                 && at == 0
                 && instrument
@@ -11576,11 +14502,37 @@ impl App {
         if failed.is_empty() { format!("{n} plug-ins loaded ({secs:.1} s)") } else { format!("plug-ins failed: {}", failed.join(", ")) }
     }
 
+    /// Ensure a stopped live engine is running on the audio output so plug-ins, buses,
+    /// worker threads and direct controller-thread pad hits are warm before the first Play.
+    pub(crate) fn ensure_idle_engine(&mut self) {
+        if self.screenshot.is_some() || self.playing.is_some() {
+            return;
+        }
+        let Some(doc) = self.doc.clone() else { return };
+        #[cfg(not(test))]
+        if self.output.is_none() {
+            self.output = Some(open_output(&self.settings, &mut self.output_fallback));
+        }
+        let Some(Ok(out)) = &self.output else { return };
+        if out.has_engine() {
+            return;
+        }
+        self.remember_libraries();
+        let d = doc.borrow();
+        let Some(Ok(out)) = &self.output else { return };
+        let (mut engine, report) = Engine::new(d.project(), self.path.as_deref(), out.rate, Mode::Arrangement, &mut self.samples);
+        engine.sequencing = false;
+        out.play(engine);
+        self.seen_revision = d.revision();
+        self.built = Some((out.plays(), d.project().clone(), report.chains));
+    }
+
     /// Load every plug-in instrument of the project (at the output's rate), so playing
     /// and editing never wait for one.
     fn load_plugins(&mut self) {
         let wanted = self.wanted_plugins();
         if wanted.is_empty() {
+            self.ensure_idle_engine();
             return;
         }
         let rate = match self.output.get_or_insert_with(|| open_output(&self.settings, &mut self.output_fallback)) {
@@ -11595,6 +14547,7 @@ impl App {
             }
         }
         self.status = Self::plugins_loaded_status(wanted.len(), t.elapsed().as_secs_f64(), &failed);
+        self.ensure_idle_engine();
     }
 
     /// Write the state of plug-ins edited in their windows into the document.
@@ -11602,8 +14555,8 @@ impl App {
         self.store_plugin_states_of(|_| true);
     }
 
-    /// [`App::store_plugin_states`] for the instances `which` picks (saving a
-    /// plug-in's state holds it, and the audio thread waits for it).
+    /// [`App::store_plugin_states`] for the instances `which` picks. Saving a
+    /// plug-in's state can make that instance skip audio until the lock is released.
     pub(crate) fn store_plugin_states_of(&mut self, which: impl Fn(&deckard_plugins::Slot) -> bool) {
         let Some(doc) = self.doc.clone() else { return };
         let mut stored = Vec::new();
@@ -11854,8 +14807,21 @@ impl App {
     fn sync_notes_played(&mut self) {
         let played = self.notes_played();
         self.lit = played.iter().map(|&(g, s, _)| (g, s)).collect();
+        self.hits.clone_from(&played);
+        self.loop_lit.clear();
+        self.held_pitches.clear();
         if let Some(Ok(out)) = &self.output {
             self.lit.extend(out.played_sounds());
+            self.hits.extend(out.played_notes());
+            self.held_pitches = out.held_pitches();
+            for (g, mask) in out.loop_playing().into_iter().enumerate() {
+                let mut m = mask;
+                while m != 0 {
+                    let s = m.trailing_zeros() as usize;
+                    self.loop_lit.insert((g, s));
+                    m &= m - 1;
+                }
+            }
         }
         if !matches!(self.controller, Some(Ok(_))) {
             return;
@@ -11923,6 +14889,7 @@ impl App {
 
     /// What [`App::logic`] does while the window is covered or minimized.
     fn background(&mut self, ctx: &egui::Context) {
+        self.poll_prehear();
         self.watch_tunes(ctx);
         self.share_tempo();
         self.follow_engine(ctx, undrawn(ctx, BACKGROUND_PACE));
@@ -11938,8 +14905,11 @@ impl App {
             c.tick(&mut requests);
             ctx.request_repaint_after(undrawn(ctx, c.interval()));
         }
+        self.frame_surface_view = None;
         self.mk3_sync(ctx, &mut requests, true);
         self.jam_sync(ctx, true);
+        self.mikro_sync(ctx, true);
+        self.frame_surface_view = None;
         self.handle(requests);
         self.sync_selection();
         self.sync_audio_settings();
@@ -12009,13 +14979,19 @@ impl eframe::App for App {
     /// Leave the MK3 dark, as it was before DECKARD started.
     fn on_exit(&mut self) {
         self.end_session();
+        // A session recording is finalized here (the app leaves without running destructors,
+        // and the file would be short of what was written since its last flush).
+        self.session.stop();
         self.midi_port_watch = None;
         self.midi_devices.close_all();
         if let Some(m) = &self.mk3 {
-            m.shut_down(goodbye::picture());
+            m.shut_down();
         }
         if let Some(j) = &self.jam {
             j.shut_down();
+        }
+        if let Some(m) = &self.mikro {
+            m.shut_down();
         }
         // The app leaves without running destructors: an ASIO driver is let go of here.
         if deckard_engine::devices::driver() == deckard_engine::devices::AudioDriver::Asio {
@@ -12043,6 +15019,28 @@ impl eframe::App for App {
     /// `--input FILE`: feed scripted pointer input to the running app, for reproducing
     /// what a user does with plug-ins loaded (which tests can't, off the main thread).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if std::mem::take(&mut self.drag_release)
+            && let Some(pos) = ctx.input(|i| i.pointer.latest_pos())
+        {
+            let button = egui::PointerButton::Primary;
+            raw.events.push(egui::Event::PointerButton { pos, button, pressed: false, modifiers: Default::default() });
+        }
+        #[cfg(not(test))]
+        {
+            static VSYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            static ACCESSKIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if !*VSYNC.get_or_init(|| std::env::var_os("DECKARD_VSYNC").is_some()) {
+                // With AutoNoVsync, present() does not block for 16.67 ms; egui's default
+                // predicted_dt (1/60s) would subtract 16.67 ms from request_repaint_after(16ms)
+                // and spin the UI thread without pacing.
+                raw.predicted_dt = 0.002;
+            }
+            if !*ACCESSKIT.get_or_init(|| std::env::var_os("DECKARD_ACCESSKIT").is_some()) {
+                // Remote-desktop / shell WM_GETOBJECT probes otherwise enable full AccessKit
+                // widget-tree building and diffing on every 60 Hz frame.
+                ctx.disable_accesskit();
+            }
+        }
         let t = self.started.elapsed().as_secs_f32();
         while let Some(&(at, ev)) = self.input_script.first()
             && at <= t
@@ -12116,9 +15114,11 @@ impl App {
         if self.stems.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
-        // The recorder takes up its audio every frame while armed, recording, or metering.
-        if self.recorder.busy() || self.recorder.is_metering() {
-            ctx.request_repaint();
+        // The recorder takes up its audio while armed, recording, or metering (buffer holds ~340 ms);
+        // a session recording must keep rendering too, or its silence-pad grows between
+        // polls and the meters freeze.
+        if self.recorder.busy() || self.recorder.is_metering() || self.session.active() {
+            ctx.request_repaint_after(BACKGROUND_PACE);
         }
         self.update_slot_view();
         if self.catalog.poll() {
@@ -12149,6 +15149,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         ctx.data_mut(|d| d.remove::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS)));
+        ctx.data_mut(|d| d.remove::<Vec<egui::Rect>>(egui::Id::new(layout::sampling::layers::LANE_RECTS)));
         self.dropped_samples = samples;
         if let Some(path) = other.into_iter().next() {
             self.open_file(path);
@@ -12192,9 +15193,14 @@ impl App {
             self.launch_scene(scene);
         }
 
-        self.follow_engine(ctx, std::time::Duration::ZERO);
+        self.follow_engine(ctx, BACKGROUND_PACE);
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            self.toggle_play();
+            // SHIFT+Space on the Sampling page: its sample's PLAY / STOP.
+            let zone_key = (self.sampling_open && ctx.input(|i| i.modifiers.shift)).then(|| self.audition_key()).flatten();
+            match zone_key {
+                Some(pitch) => self.audition_toggle(pitch),
+                None => self.toggle_play(),
+            }
         }
         // The mouse modes' keys (not while the keys play notes).
         if !ctx.egui_wants_keyboard_input() && !self.keys.on && ctx.input(|i| i.modifiers.is_none()) {
@@ -12210,7 +15216,7 @@ impl App {
         if self.lock_morph.is_some() {
             let tick = self.playhead().map(|h| h.position);
             self.lock_tick(lock::clock(), tick);
-            ctx.request_repaint();
+            ctx.request_repaint_after(BACKGROUND_PACE);
         }
         self.menu_frame(ctx);
         if self.finish_quit(ctx) {
@@ -12244,13 +15250,18 @@ impl App {
         // Hardware controllers and MIDI run before plug-in editor timers and UI panels so
         // mutes, pattern switches and transport commands reach the audio thread at once.
         self.sync_notes_played();
-        if !self.lit.is_empty() {
+        if !self.lit.is_empty() || !self.hits.is_empty() {
             // Unlight the flashed numbers on time.
             ui.ctx().request_repaint_after(deckard_engine::output::FLASH);
+        } else if !self.loop_lit.is_empty() {
+            ui.ctx().request_repaint_after(BACKGROUND_PACE);
         }
         let mut hw_requests = Vec::new();
+        self.frame_surface_view = None;
         self.mk3_sync(ui.ctx(), &mut hw_requests, false);
         self.jam_sync(ui.ctx(), false);
+        self.mikro_sync(ui.ctx(), false);
+        self.frame_surface_view = None;
         if !hw_requests.is_empty() {
             self.handle(hw_requests);
         }
@@ -12272,6 +15283,7 @@ impl App {
             // On Linux the editors' timers run from these ticks: keep them coming.
             ctx.request_repaint_after(std::time::Duration::from_millis(if cfg!(target_os = "linux") { 16 } else { 250 }));
         }
+        self.poll_plugin_param_learn(ctx);
         self.follow_edits();
         self.keep_session_soon();
         if self.session_due.is_some() {
@@ -12281,7 +15293,11 @@ impl App {
         if let Some(Ok(out)) = &self.output {
             out.set_focus(Some(self.group));
         }
-        self.update_meters(ctx, std::time::Duration::ZERO);
+        self.update_meters(ctx, BACKGROUND_PACE);
+        self.poll_prehear();
+        if self.prehear_task.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
 
         layout::header(self, ui);
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F4)) {
@@ -12456,9 +15472,21 @@ impl App {
         self.follow_edits();
         if !self.dropped_samples.is_empty() {
             let files = std::mem::take(&mut self.dropped_samples);
-            let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
-            let at = self.file_drag.and_then(|p| rows.iter().find(|(r, _)| r.contains(p)).map(|&(_, gs)| gs));
-            self.drop_samples(at.unwrap_or((self.group, self.sound)), &files);
+            // On a lane of the LAYERS tab: a layer there.
+            let lanes =
+                ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new(layout::sampling::layers::LANE_RECTS))).unwrap_or_default();
+            let lane = self
+                .file_drag
+                .filter(|_| self.sampling_open && self.sampling.tab == 4)
+                .and_then(|p| lanes.iter().position(|r| r.contains(p)));
+            if let Some(lane) = lane {
+                self.layer_files(lane, &files);
+            } else {
+                let rows =
+                    ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
+                let at = self.file_drag.and_then(|p| rows.iter().find(|(r, _)| r.contains(p)).map(|&(_, gs)| gs));
+                self.drop_samples(at.unwrap_or((self.group, self.sound)), &files);
+            }
             self.file_drag = None;
         }
         // A browser result dropped on a sound's row loads there.
@@ -12522,6 +15550,15 @@ impl App {
         if self.export.open {
             self.export_window(ctx);
         }
+        if self.session_window_open {
+            match session_window::show(ctx, &self.session.view, self.session_window_pin.on()) {
+                session_window::WindowAction::TogglePlay => self.toggle_session_play(),
+                session_window::WindowAction::Stop => self.stop_session_record(),
+                session_window::WindowAction::Hide => self.session_window_open = false,
+                session_window::WindowAction::TogglePin => self.session_window_pin = self.session_window_pin.toggled(),
+                session_window::WindowAction::None => {}
+            }
+        }
         if (self.group, self.sound, self.scene, self.section, self.song_view) != before {
             self.sync_controller();
         }
@@ -12541,6620 +15578,7 @@ fn preset_sound_name(name: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
-    //! The window driven with simulated mouse input (egui_kittest).
-    use super::*;
-    use deckard_model::Dim;
-    use deckard_model::Note;
-    use egui::{Event, PointerButton, Pos2};
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-
-    const PROJECT: &str = "/Users/Shared/Velvet Lounge Library/Projects/Cloud 9 Vibes.mxprj";
-
-    /// Soloing a plug-in's extra-output strip mutes the other groups and their strips,
-    /// and its owner (its main pair; the plug-in keeps playing for the strip, the engine's
-    /// part), as one step; again, unsolo. Soloing the owner leaves its strips heard.
-    #[test]
-    fn soloing_a_strip_mutes_the_rest_but_not_its_plugin() {
-        use deckard_model::AudioDest;
-        use deckard_model::extra_out::{ExtraOut, Owner};
-        let mut app = App { settings: settings::Settings::default(), ..App::default() };
-        app.new_project();
-        let doc = app.doc.clone().unwrap();
-        while doc.borrow().project().groups.len() < 3 {
-            doc.borrow_mut().add_group().unwrap();
-        }
-        // Real plug-ins in the strips' slots (undo drops strips whose plug-in isn't there).
-        const FX: &str = "T:VST3:FX:p";
-        const INSTR: &str = "T:VST3:INSTR:p";
-        let plugin = |id: &str| deckard_doc::NewModule::Plugin { id: id.into(), name: "P".into(), chunk: Vec::new() };
-        for c in [deckard_doc::Chain::Group(0), deckard_doc::Chain::Group(1), deckard_doc::Chain::Master] {
-            doc.borrow_mut().add_slot_in(c, 0, &plugin(FX)).unwrap();
-        }
-        doc.borrow_mut().add_slot(2, 0, 0, &plugin(INSTR)).unwrap();
-        let x = |owner: Owner, bus: usize| ExtraOut {
-            owner,
-            bus,
-            plugin: (if matches!(owner, Owner::Sound(..)) { INSTR } else { FX }).into(),
-            name: "Bus".into(),
-            level: 1.0,
-            pan: 0.0,
-            muted: false,
-            dest: AudioDest::Ext(1),
-            channels: Default::default(),
-        };
-        doc.borrow_mut()
-            .set_extra_outs(vec![x(Owner::Group(0, 0), 1), x(Owner::Group(0, 0), 2), x(Owner::Group(1, 0), 1), x(Owner::Sound(2, 0), 1)])
-            .unwrap();
-        let state = |app: &App| {
-            let d = app.doc.as_ref().unwrap().borrow();
-            let p = d.project();
-            (p.groups.iter().map(|g| g.muted).collect::<Vec<_>>(), p.extra_outs.iter().map(|x| x.muted).collect::<Vec<_>>())
-        };
-        let sound_20 = |app: &App| app.doc.as_ref().unwrap().borrow().project().groups[2].sounds[0].muted;
-        app.solo(layout::Channel::Extra(0));
-        assert_eq!(
-            state(&app),
-            (vec![true, true, true], vec![false, true, true, true]),
-            "the owner's main pair and every other strip, a sound's in another group too"
-        );
-        doc.borrow_mut().undo();
-        assert_eq!(state(&app), (vec![false; 3], vec![false; 4]), "one step");
-        app.solo(layout::Channel::Extra(0));
-        app.solo(layout::Channel::Extra(0));
-        assert_eq!(state(&app), (vec![false; 3], vec![false; 4]), "again: unsolo");
-        // A group soloed: the other groups' strips go quiet, its sounds' strips in other
-        // groups too (they play whatever their group's mute); its own stay heard.
-        app.solo(layout::Channel::Group(0));
-        assert_eq!(state(&app), (vec![false, true, true], vec![false, false, true, true]), "the owner's strips stay heard");
-        app.solo(layout::Channel::Group(0));
-        app.solo(layout::Channel::Group(2));
-        assert_eq!(state(&app), (vec![true, true, false], vec![true, true, true, false]), "its sounds' strips stay heard");
-        app.solo(layout::Channel::Group(2));
-        // A sound's strip soloed: the other groups and that group's sounds (its own too)
-        // muted, the group it plays into heard.
-        app.solo(layout::Channel::Extra(3));
-        assert_eq!(state(&app), (vec![true, true, false], vec![true, true, true, false]));
-        assert!(sound_20(&app), "its sound's main pair");
-        app.solo(layout::Channel::Extra(3));
-        assert_eq!(state(&app), (vec![false; 3], vec![false; 4]));
-        assert!(!sound_20(&app));
-        // A master's plug-in's strip: its plug-in hears the mix, so no group is muted;
-        // only the other strips are.
-        let mut outs = doc.borrow().project().extra_outs.clone();
-        outs.push(x(Owner::Master(0), 1));
-        doc.borrow_mut().set_extra_outs(outs).unwrap();
-        app.solo(layout::Channel::Extra(4));
-        assert_eq!(state(&app), (vec![false; 3], vec![true, true, true, true, false]), "the groups feed the master");
-        app.solo(layout::Channel::Extra(4));
-        assert_eq!(state(&app), (vec![false; 3], vec![false; 5]), "unsolo");
-    }
-
-    /// The extra outputs' meters, peaks and headroom are held by place in the list: a
-    /// strip added at the end keeps the others', one taken away starts them all again.
-    #[test]
-    fn extra_meters_start_again_when_the_strips_change() {
-        use deckard_model::AudioDest;
-        use deckard_model::extra_out::{ExtraOut, Owner};
-        let mut app = App { settings: settings::Settings::default(), ..App::default() };
-        app.new_project();
-        let doc = app.doc.clone().unwrap();
-        let x = |bus| ExtraOut {
-            owner: Owner::Group(0, 0),
-            bus,
-            plugin: "p".into(),
-            name: String::new(),
-            level: 1.0,
-            pan: 0.0,
-            muted: false,
-            dest: AudioDest::Ext(1),
-            channels: Default::default(),
-        };
-        doc.borrow_mut().set_extra_outs(vec![x(1), x(2)]).unwrap();
-        app.sync_extra_meters();
-        let now = std::time::Instant::now();
-        app.extra_meters = vec![(0.5, 0.5), (0.25, 0.25)];
-        for i in 0..2 {
-            app.peaks.insert(layout::Channel::Extra(i), [(0.5, now); 2]);
-            app.headroom.insert(layout::Channel::Extra(i), 0.5);
-        }
-        app.headroom.insert(layout::Channel::Master, 0.7);
-        doc.borrow_mut().set_extra_outs(vec![x(1), x(2), x(3)]).unwrap();
-        app.sync_extra_meters();
-        assert_eq!(app.extra_meters, vec![(0.5, 0.5), (0.25, 0.25), (0.0, 0.0)], "added at the end");
-        assert_eq!(app.headroom.len(), 3);
-        doc.borrow_mut().set_extra_outs(vec![x(2), x(3)]).unwrap();
-        app.sync_extra_meters();
-        assert_eq!(app.extra_meters, vec![(0.0, 0.0); 2]);
-        assert!(!app.peaks.keys().any(|c| matches!(c, layout::Channel::Extra(_))));
-        assert_eq!(app.headroom.keys().collect::<Vec<_>>(), vec![&layout::Channel::Master], "the channels' are kept");
-    }
-
-    /// How long a test on the real audio output waits for what it's waiting for. It goes
-    /// on as soon as that happens, so this only has to outlast a busy machine, where the
-    /// song can take seconds to get going.
-    const AUDIO_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
-
-    /// Wait for what the audio thread publishes to catch up with what was sent to it:
-    /// until then, the playhead is still the last engine's.
-    fn published(app: &App) {
-        let wait = std::time::Instant::now();
-        while !matches!(&app.output, Some(Ok(out)) if out.is_current()) && wait.elapsed() < AUDIO_PATIENCE {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-
-    /// A value sent to a plug-in shows until its controller reports it (JUCE's take it
-    /// in at the next block), or for SENT_HOLD; then what the plug-in says again.
-    #[test]
-    fn a_sent_plugin_value_shows_until_the_plugin_reports_it() {
-        let t0 = std::time::Instant::now();
-        let text = |id: u32, v: f64| format!("{id}:{v:.1}");
-        let mut sent = vec![(7, 0.9, t0)];
-        let mut read = vec![(0.5, "old".to_string()), (0.2, "other".to_string())];
-        hold_sent(&mut read, &[7, 8], &mut sent, t0, text);
-        assert_eq!(read[0], (0.9, "7:0.9".to_string()), "the stale read gives way");
-        assert_eq!(read[1].1, "other");
-        assert_eq!(sent.len(), 1);
-        // The plug-in has it: the hold ends.
-        let mut read = vec![(0.9, "new".to_string()), (0.2, "other".to_string())];
-        hold_sent(&mut read, &[7, 8], &mut sent, t0, text);
-        assert_eq!(read[0].1, "new");
-        assert!(sent.is_empty());
-        // One it never takes shows what it says after the hold.
-        let mut sent = vec![(7, 0.9, t0)];
-        let mut read = vec![(0.5, "old".to_string())];
-        hold_sent(&mut read, &[7], &mut sent, t0 + SENT_HOLD * 2, text);
-        assert_eq!(read[0].1, "old");
-        assert!(sent.is_empty());
-    }
-
-    pub(super) fn harness(scripts: bool, song_view: bool) -> Option<Harness<'static, App>> {
-        let path = std::env::var("DECKARD_TEST_PROJECT").unwrap_or_else(|_| PROJECT.into());
-        if !Path::new(&path).exists() {
-            eprintln!("{path} not found; skipping");
-            return None;
-        }
-        let scripts = scripts.then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/ni-res")).filter(|p| p.exists());
-        let mut app =
-            App { scripts, model: "M3".into(), show_controller: true, follow: true, grid: PPQ / 4, prop_set: 1, ..Default::default() };
-        // (Maschine's scripts when asked for: a new install runs DECKARD's own layer.)
-        if app.scripts.is_some() {
-            app.settings.controller = settings::ControllerChoice::Automatic;
-        }
-        app.open(Path::new(&path));
-        Some(harness_of(app, song_view))
-    }
-
-    /// The Jam's VARIATION page's Apply reaches the app: the sound's pattern gains notes
-    /// where it had none, which is what the rig found missing (work-item 35).
-    #[test]
-    fn the_jams_apply_variation_reaches_the_app() {
-        let mut h = blank_harness(false);
-        let doc = h.state().doc.clone().expect("a project");
-        {
-            let mut d = doc.borrow_mut();
-            d.add_pattern(0, 0, "P").expect("a pattern");
-            let notes: Vec<deckard_model::Note> = (0..4)
-                .map(|i| deckard_model::Note {
-                    ratchet: Default::default(),
-                    expr: None,
-                    sound: 0,
-                    position: i * 960,
-                    length: 240,
-                    pitch: 60,
-                    velocity: 100,
-                    probability: 100,
-                })
-                .collect();
-            d.edit_notes("Seed", 0, 0, &[], &notes).expect("seeded");
-            for (field, value) in [("mode", 1.0), ("probability", 100.0)] {
-                d.set_groove_setting(0, 0, &format!("sequence_variation/{field}"), value).expect("the page's setting");
-            }
-        }
-        let count = |d: &deckard_doc::Document| d.project().groups[0].patterns[0].notes.iter().filter(|n| n.sound == 0).count();
-        assert_eq!(count(&doc.borrow()), 4, "four to the bar");
-        h.state_mut().surface_act(deckard_surface::Action::ApplyVariation);
-        h.run_steps(2);
-        let after = count(&doc.borrow());
-        assert!(after > 4, "the empty steps fill: {after} notes, status {:?}", h.state().status);
-    }
-
-    /// [`harness`] on a new project (one group of 16 empty sounds, one scene), so the
-    /// test runs anywhere, CI included: no library project needed.
-    pub(super) fn blank_harness(song_view: bool) -> Harness<'static, App> {
-        let mut app = App {
-            settings: settings::Settings::default(),
-            model: "M3".into(),
-            show_controller: true,
-            follow: true,
-            grid: PPQ / 4,
-            prop_set: 1,
-            ..Default::default()
-        };
-        app.new_project();
-        harness_of(app, song_view)
-    }
-
-    fn harness_of(mut app: App, song_view: bool) -> Harness<'static, App> {
-        app.song_view = song_view;
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1500.0 + layout::CONTROLLER_WIDTH, 930.0))
-            .with_step_dt(1.0 / 60.0)
-            .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
-        h.run_steps(3);
-        h
-    }
-
-    /// [`harness`] for a test of Maschine's own controller scripts: `None` (skipped) without
-    /// the extract from the user's install in `out/ni-res`, which is never committed.
-    pub(super) fn scripted_harness(song_view: bool) -> Option<Harness<'static, App>> {
-        let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/ni-res");
-        if !scripts.exists() {
-            eprintln!("{} not found; skipping", scripts.display());
-            return None;
-        }
-        harness(true, song_view)
-    }
-
-    fn click(h: &mut Harness<'static, App>, pos: Pos2) {
-        h.hover_at(pos);
-        h.step();
-        for pressed in [true, false] {
-            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() });
-            h.step();
-        }
-        h.run_steps(3);
-    }
-
-    /// Centre of scene tab `s` in the Ideas view (header 33, panel margin 3, strip 32 + 1).
-    fn scene_tab(s: usize) -> Pos2 {
-        Pos2::new(3.0 + 33.0 + s as f32 * 99.0 + 50.0, 33.0 + 3.0 + 16.0)
-    }
-
-    #[test]
-    fn clicking_a_scene_tab_focuses_it() {
-        let Some(mut h) = harness(false, false) else { return };
-        click(&mut h, scene_tab(3));
-        assert_eq!(h.state().scene, 3);
-        click(&mut h, scene_tab(1));
-        assert_eq!(h.state().scene, 1);
-    }
-
-    #[test]
-    fn clicking_a_scene_tab_with_the_controller_focuses_it() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        assert!(matches!(h.state().controller, Some(Ok(_))), "controller scripts should load");
-        click(&mut h, scene_tab(3));
-        assert_eq!(h.state().scene, 3);
-        h.run_steps(10);
-        assert_eq!(h.state().scene, 3, "the selection sticks");
-    }
-
-    #[test]
-    fn a_scene_clicked_while_playing_is_queued_then_plays() {
-        let Some(mut h) = harness(true, false) else { return };
-        h.state_mut().transport_play();
-        if !matches!(h.state().output, Some(Ok(_))) {
-            eprintln!("no audio output; skipping");
-            return;
-        }
-        assert_eq!(h.state().playing, Some(Mode::Scene(0)));
-        click(&mut h, scene_tab(3));
-        assert_eq!(h.state().scene, 3);
-        // The playhead is what the audio thread published after its next block.
-        let wait = std::time::Instant::now();
-        let mut head = h.state().playhead();
-        while head.as_ref().is_none_or(|p| p.queued.is_none()) && wait.elapsed() < AUDIO_PATIENCE {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            head = h.state().playhead();
-        }
-        let head = head.expect("playing");
-        assert_eq!((head.mode, head.queued), (Mode::Scene(0), Some(Mode::Scene(3))));
-        h.run_steps(10);
-        assert_eq!(h.state().scene, 3, "the selection sticks while the old scene finishes");
-        h.state_mut().stop();
-    }
-
-    /// A plug-in chosen with nothing playing reaches the engine played next, its parameter
-    /// moved on the way, and a new project takes it out.
-    #[test]
-    fn a_midi_plug_in_chosen_while_stopped_plays_and_goes_with_the_project() {
-        let mut app = App::default();
-        app.new_project();
-        app.set_route(layout::RouteSet::GroupMidiInput(0, Some(deckard_engine::note_echo::NAME)));
-        let Some(Ok(out)) = &app.output else {
-            eprintln!("no audio output; skipping");
-            return;
-        };
-        let info = out.midi_input(0).expect("on the group");
-        assert_eq!(info.name, deckard_engine::note_echo::NAME);
-        assert_eq!(out.set_midi_input_param(0, 2, 99.0), Some(8.0), "fitted to its range");
-        assert_eq!(out.midi_input(0).unwrap().params[1].value, 8.0);
-        assert_eq!(out.set_midi_input_param(0, 99, 1.0), None);
-
-        app.transport_play();
-        let Some(Ok(out)) = &app.output else { unreachable!() };
-        assert_eq!(out.call(|e| e.has_midi_input(0)), Some(true));
-
-        app.new_project();
-        let Some(Ok(out)) = &app.output else { unreachable!() };
-        assert!(out.midi_input(0).is_none());
-    }
-
-    /// #14: with the window covered (eframe runs only `logic`), an edit from the MK3
-    /// (TEMPO and the jog wheel) still reaches the song playing.
-    #[test]
-    fn edits_reach_the_song_while_the_window_is_covered() {
-        let mut app = App::default();
-        app.new_project();
-        app.transport_play();
-        if !matches!(app.output, Some(Ok(_))) {
-            eprintln!("no audio output; skipping");
-            return;
-        }
-        app.surface_act(deckard_surface::Action::Tempo(171.0));
-        let ctx = egui::Context::default();
-        let wait = std::time::Instant::now();
-        let mut tempo = 0.0;
-        while tempo != 171.0 && wait.elapsed() < AUDIO_PATIENCE {
-            app.background(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            tempo = app.output.as_ref().unwrap().as_ref().unwrap().telemetry(|t| t.tempo);
-        }
-        app.stop();
-        assert_eq!(tempo, 171.0);
-    }
-
-    /// #33: STOP leaves the song where it was (shown there), PLAY goes on from there,
-    /// RESTART goes back to the start.
-    #[test]
-    fn stop_keeps_the_position_and_play_continues() {
-        let mut app = App::default();
-        app.new_project();
-        app.transport_play();
-        if !matches!(app.output, Some(Ok(_))) {
-            eprintln!("no audio output; skipping");
-            return;
-        }
-        let ctx = egui::Context::default();
-        let at = |app: &mut App, within: std::ops::Range<f64>| {
-            published(app);
-            let wait = std::time::Instant::now();
-            let mut pos = 0.0;
-            while !within.contains(&pos) && wait.elapsed() < AUDIO_PATIENCE {
-                app.background(&ctx);
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                pos = app.playhead().map_or(0.0, |h| h.position);
-            }
-            pos
-        };
-        let quarter = deckard_model::PPQ as f64;
-        // Early in the bar: going on from near its end could come round the loop to the
-        // start before the position is looked at.
-        assert!(at(&mut app, quarter + 1.0..2.0 * quarter) > quarter, "playing");
-        app.stop();
-        let parked = app.shown_playhead().expect("shown where it stopped").position;
-        assert!(parked > quarter, "{parked}");
-        // The MK3 (the touch strip's play position) shows it there too.
-        assert_eq!(app.surface_view().position, Some(parked as i64));
-        app.transport_play();
-        let first = at(&mut app, f64::MIN_POSITIVE..f64::MAX);
-        assert!(first >= parked - 1.0, "on from {parked}: {first}");
-        app.stop();
-        app.restart();
-        let first = at(&mut app, f64::MIN_POSITIVE..f64::MAX);
-        app.stop();
-        assert!(first < parked, "RESTART: from the start ({first})");
-    }
-
-    /// SHIFT + REC counts in from the start (of the scene, or the focused section), not
-    /// from where STOP left the song.
-    #[test]
-    fn a_count_in_starts_from_the_beginning() {
-        let mut app = App::default();
-        app.new_project();
-        app.transport_play();
-        if !matches!(app.output, Some(Ok(_))) {
-            eprintln!("no audio output; skipping");
-            return;
-        }
-        let ctx = egui::Context::default();
-        let quarter = deckard_model::PPQ as f64;
-        let wait = std::time::Instant::now();
-        while app.playhead().map_or(0.0, |h| h.position) <= quarter && wait.elapsed() < AUDIO_PATIENCE {
-            app.background(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        app.stop();
-        let parked = app.shown_playhead().expect("shown where it stopped").position;
-        assert!(parked > quarter, "{parked}");
-        app.set_recording(true, true);
-        app.background(&ctx);
-        published(&app);
-        let first = app.playhead().map_or(0.0, |h| h.position);
-        app.set_recording(false, false);
-        app.stop();
-        assert!(first < quarter, "counted in from the start, not {parked}: {first}");
-    }
-
-    #[test]
-    fn finishing_a_grown_take_starts_at_the_first_occupied_bar() {
-        let mut app = App::default();
-        app.new_project();
-        app.settings.pattern_grow = true;
-        app.set_recording(true, false);
-        let doc = app.doc.clone().unwrap();
-        let bar = doc.borrow().project().bar_length();
-        let first = 2 * bar + bar / 4;
-        {
-            let mut d = doc.borrow_mut();
-            d.set_pattern_length(0, 0, 6 * bar).unwrap();
-            d.edit_notes(
-                "Record",
-                0,
-                0,
-                &[],
-                &[
-                    deckard_model::Note {
-                        ratchet: Default::default(),
-                        position: first,
-                        length: bar / 2,
-                        sound: 0,
-                        pitch: 60,
-                        velocity: 100,
-                        probability: 100,
-                        expr: None,
-                    },
-                    deckard_model::Note {
-                        ratchet: Default::default(),
-                        position: 4 * bar,
-                        length: bar,
-                        sound: 1,
-                        pitch: 62,
-                        velocity: 100,
-                        probability: 100,
-                        expr: None,
-                    },
-                ],
-            )
-            .unwrap();
-        }
-        app.set_recording(false, false);
-        let d = doc.borrow();
-        let pat = &d.project().groups[0].patterns[0];
-        assert_eq!((pat.start, pat.length), (2 * bar, 3 * bar));
-        assert_eq!(pat.notes[0].position, first, "events keep their timing; playback span moves");
-    }
-
-    #[test]
-    fn first_fixed_length_recording_skips_empty_bars_and_overdubs_keep_them() {
-        for overdub in [false, true] {
-            let mut app = App::default();
-            app.new_project();
-            app.settings.pattern_grow = false;
-            let doc = app.doc.clone().unwrap();
-            {
-                let mut d = doc.borrow_mut();
-                d.add_pattern(0, 0, "Pattern 1").unwrap();
-                d.assign_pattern(0, 0, Some(0)).unwrap();
-            }
-            let bar = doc.borrow().project().bar_length();
-            let note = deckard_model::Note {
-                ratchet: Default::default(),
-                position: bar + bar / 4,
-                length: bar / 4,
-                sound: 0,
-                pitch: 60,
-                velocity: 100,
-                probability: 100,
-                expr: None,
-            };
-            {
-                let mut d = doc.borrow_mut();
-                d.set_pattern_length(0, 0, 4 * bar).unwrap();
-                d.set_length_auto(0, 0, false);
-                if overdub {
-                    d.edit_notes("seed", 0, 0, &[], &[note]).unwrap();
-                }
-            }
-            app.set_recording(true, false);
-            if !overdub {
-                app.take_in_recorded(vec![deckard_engine::Recorded {
-                    group: 0,
-                    sound: 0,
-                    pitch: 60,
-                    velocity: 100,
-                    length: bar / 4,
-                    tick: (bar + bar / 4) as f64,
-                    played: 0.,
-                    mode: deckard_engine::Mode::Scene(0),
-                    midi: false,
-                    seq: 0,
-                }]);
-            }
-            app.set_recording(false, false);
-            let d = doc.borrow();
-            let pat = &d.project().groups[0].patterns[0];
-            assert_eq!(pat.start, if overdub { 0 } else { bar });
-            assert_eq!(pat.length, if overdub { 4 * bar } else { 3 * bar });
-        }
-    }
-
-    /// Played (with audio): a new Auto-length pattern after a 4-bar one, recorded into
-    /// bar after bar, grows for as long as the take goes on: it isn't caught by the song
-    /// coming round before the new bar reaches the engine.
-    #[test]
-    fn a_new_pattern_grows_past_a_long_one_while_playing() {
-        let mut app = App::default();
-        app.new_project();
-        let doc = app.doc.clone().unwrap();
-        let bar = doc.borrow().project().bar_length();
-        {
-            let mut d = doc.borrow_mut();
-            d.set_tempo(240.0).unwrap();
-            d.add_pattern(0, 0, "Pattern 1").unwrap();
-            d.assign_pattern(0, 0, Some(0)).unwrap();
-            d.set_pattern_length(0, 0, 4 * bar).unwrap();
-            d.set_length_auto(0, 0, false);
-            let n = deckard_model::Note {
-                ratchet: Default::default(),
-                expr: None,
-                sound: 1,
-                position: 0,
-                length: 100,
-                pitch: 60,
-                velocity: 100,
-                probability: 100,
-            };
-            d.edit_notes("t", 0, 0, &[], &[n]).unwrap();
-        }
-        (app.group, app.pattern, app.scene, app.sound) = (0, 0, 0, 0);
-        layout::apply_acts(&mut app, vec![layout::Act::NewPattern(0, 0)]);
-        app.set_recording(true, false);
-        app.transport_play();
-        if !matches!(app.output, Some(Ok(_))) {
-            eprintln!("no audio output; skipping");
-            return;
-        }
-        let ctx = egui::Context::default();
-        let len = |app: &App| app.doc.as_ref().unwrap().borrow().project().groups[0].patterns[1].length;
-        // A note every beat (240 BPM: a bar is a second) for 7 bars' time. The pattern
-        // grows a bar ahead when a poll sees the song in its last bar, so the polls (one a
-        // beat here; one a frame in the app) have to come round within that bar; the
-        // longest gap between them is measured, for a CI runner that oversleeps.
-        let beat = std::time::Duration::from_millis(250);
-        let wait = std::time::Instant::now();
-        let (mut polled, mut gap) = (std::time::Instant::now(), std::time::Duration::ZERO);
-        while wait.elapsed() < beat * 4 * 7 {
-            if let Some(Ok(out)) = &app.output {
-                out.live(deckard_engine::Live::NoteIn { group: 0, sound: 0, pitch: 60, velocity: 100, thru: false });
-            }
-            std::thread::sleep(beat / 2);
-            if let Some(Ok(out)) = &app.output {
-                out.live(deckard_engine::Live::NoteRelease { group: 0, sound: 0, pitch: 60 });
-            }
-            std::thread::sleep(beat / 2);
-            app.background(&ctx);
-            app.poll_recorded();
-            gap = gap.max(polled.elapsed());
-            polled = std::time::Instant::now();
-        }
-        app.set_recording(false, false);
-        app.stop();
-        if gap > beat * 2 {
-            eprintln!("this machine oversleeps ({gap:?} between polls, for a bar of {:?}); skipping", beat * 4);
-            return;
-        }
-        // About 7 bars played (less what starting takes): kept, past the other's 4.
-        assert!(len(&app) >= 6 * bar, "{} bars ({}; longest gap between polls {gap:?})", len(&app) as f64 / bar as f64, app.status);
-    }
-
-    /// BUGS #6: a project reopens where it was saved: the focused sound and slot, the
-    /// Channel page or the plug-ins, and the controller's page and pad mode.
-    #[test]
-    fn a_project_reopens_where_it_was_saved() {
-        let mut app = App::default();
-        app.new_project();
-        layout::apply_acts(&mut app, vec![layout::Act::AddScene]);
-        app.doc.as_ref().unwrap().borrow_mut().add_slot(0, 3, 0, &deckard_doc::NewModule::Sampler).unwrap();
-        (app.sound, app.slot, app.channel) = (3, Some(0), true);
-        app.focus_scene(1);
-        let view = app.surface_view();
-        for a in app.surface.restore("mixer", "keyboard", &view, std::time::Instant::now()) {
-            app.surface_act(a);
-        }
-        app.store_screen();
-        let bytes = app.doc.as_ref().unwrap().borrow().to_bytes().unwrap();
-        let mut again = App::default();
-        again.show_document(Document::from_bytes(bytes, None));
-        assert_eq!((again.sound, again.slot, again.channel, again.scene), (3, Some(0), true, 1));
-        assert_eq!(again.surface.screen(), Some(("mixer".to_string(), "keyboard".to_string())));
-    }
-
-    /// Two effects on sound 1, the second focused on its second page, and the Groove
-    /// set on its last page; sound 2 left on the Groove set's second page.
-    fn chains_left_somewhere() -> App {
-        let mut app = App::default();
-        app.new_project();
-        {
-            let doc = app.doc.clone().unwrap();
-            let mut d = doc.borrow_mut();
-            d.add_slot(0, 0, 0, &deckard_doc::NewModule::Effect("Compressor")).unwrap();
-            d.add_slot(0, 0, 1, &deckard_doc::NewModule::Effect("Compressor")).unwrap();
-        }
-        app.update_slot_view();
-        layout::apply_acts(&mut app, vec![layout::Act::SelectSlot(Some(1)), layout::Act::PluginPage(1)]);
-        app.update_slot_view();
-        layout::apply_acts(&mut app, vec![layout::Act::PropSet(1), layout::Act::PropPage(2)]);
-        app.update_slot_view();
-        app.sound = 1;
-        app.update_slot_view();
-        layout::apply_acts(&mut app, vec![layout::Act::PropPage(1)]);
-        app.update_slot_view();
-        app
-    }
-
-    /// Each chain shows where it was left: its slot and that slot's page, and each
-    /// property set's page, whatever was shown in between.
-    #[test]
-    fn each_chain_comes_back_where_it_was_left() {
-        let mut app = chains_left_somewhere();
-        assert_eq!((app.slot, app.prop_page), (None, 1));
-        (app.group, app.sound) = (1, 0);
-        app.update_slot_view();
-        assert_eq!(app.prop_page, 0);
-        (app.group, app.sound) = (0, 0);
-        app.update_slot_view();
-        assert_eq!((app.slot, app.plugin_page, app.prop_set, app.prop_page), (Some(1), 1, 1, 2));
-        // Another set and back: still on its page.
-        layout::apply_acts(&mut app, vec![layout::Act::PropSet(0)]);
-        app.update_slot_view();
-        assert_eq!(app.prop_page, 0);
-        layout::apply_acts(&mut app, vec![layout::Act::PropSet(1)]);
-        assert_eq!(app.prop_page, 2);
-        // The other slot and back: still on its page.
-        layout::apply_acts(&mut app, vec![layout::Act::SelectSlot(Some(0))]);
-        app.update_slot_view();
-        assert_eq!(app.plugin_page, 0);
-        layout::apply_acts(&mut app, vec![layout::Act::SelectSlot(Some(1))]);
-        app.update_slot_view();
-        assert_eq!(app.plugin_page, 1);
-        app.sound = 1;
-        app.update_slot_view();
-        assert_eq!(app.prop_page, 1);
-    }
-
-    /// A saved project reopens on the app's view (Ideas or Song, the Mixer, the chain
-    /// tab) and with each chain where it was left.
-    #[test]
-    fn a_project_reopens_on_its_view_and_where_each_chain_was_left() {
-        let mut app = chains_left_somewhere();
-        (app.song_view, app.mixer, app.chain_tab) = (true, true, layout::ChainTab::Sound);
-        app.store_screen();
-        let bytes = app.doc.as_ref().unwrap().borrow().to_bytes().unwrap();
-        let mut again = App::default();
-        again.show_document(Document::from_bytes(bytes, None));
-        again.update_slot_view();
-        assert_eq!((again.song_view, again.mixer, again.sound, again.prop_set, again.prop_page), (true, true, 1, 1, 1));
-        again.sound = 0;
-        again.update_slot_view();
-        assert_eq!((again.slot, again.plugin_page, again.prop_page), (Some(1), 1, 2));
-    }
-
-    /// C46: on DECKARD's layer the MK3 keeps a clock of its own, as the scripts' timer
-    /// does, so a covered window still comes back to it: faster while the song plays.
-    #[test]
-    fn deckards_layer_keeps_the_mk3_ticking() {
-        let mut app = App::default();
-        app.new_project();
-        assert_eq!(app.mk3_wake(), Some(controller::tick_every(false)));
-        app.playing = Some(Mode::Scene(0));
-        assert_eq!(app.mk3_wake(), Some(controller::tick_every(true)));
-        app.surface.set_theme("palenight");
-        assert_eq!(app.mk3_wake(), Some(controller::tick_every(true)));
-        app.playing = None;
-        assert_eq!(app.mk3_wake(), Some(std::time::Duration::from_millis(30)));
-    }
-
-    /// C46: with the window covered, the focus still follows the scene playing (the MK3's
-    /// screens show it).
-    #[test]
-    fn scenes_are_followed_while_the_window_is_covered() {
-        let mut app = App::default();
-        app.new_project();
-        layout::apply_acts(&mut app, vec![layout::Act::AddScene]);
-        app.focus_scene(0);
-        app.transport_play();
-        let Some(Ok(out)) = &app.output else {
-            eprintln!("no audio output; skipping");
-            return;
-        };
-        out.queue(app.doc.as_ref().unwrap().borrow().project(), Mode::Scene(1));
-        let ctx = egui::Context::default();
-        let wait = std::time::Instant::now();
-        while app.scene != 1 && wait.elapsed() < AUDIO_PATIENCE {
-            app.background(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        app.stop();
-        assert_eq!(app.scene, 1);
-    }
-
-    /// C46: while covered and playing, the background asks to come back at its pace, never
-    /// at once (with nothing drawn to wait on, that would spin a core).
-    #[test]
-    fn the_background_comes_back_at_its_pace() {
-        let mut app = App::default();
-        app.new_project();
-        app.metronome = true;
-        app.transport_play();
-        if !matches!(app.output, Some(Ok(_))) {
-            eprintln!("no audio output; skipping");
-            return;
-        }
-        let ctx = egui::Context::default();
-        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log = asked.clone();
-        ctx.set_request_repaint_callback(move |info| log.lock().unwrap().push(info.delay));
-        let wait = std::time::Instant::now();
-        while app.master_meter == (0.0, 0.0) && wait.elapsed() < AUDIO_PATIENCE {
-            app.background(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        app.stop();
-        let asked = asked.lock().unwrap();
-        assert!(!asked.is_empty(), "it asks to come back");
-        assert!(asked.iter().all(|d| *d >= BACKGROUND_PACE), "{asked:?}");
-    }
-
-    /// #15: with the window covered, the meters (the MK3's Mixer shows them) still move.
-    #[test]
-    fn meters_move_while_the_window_is_covered() {
-        let mut app = App::default();
-        app.new_project();
-        app.metronome = true;
-        app.transport_play();
-        if !matches!(app.output, Some(Ok(_))) {
-            eprintln!("no audio output; skipping");
-            return;
-        }
-        let ctx = egui::Context::default();
-        let wait = std::time::Instant::now();
-        while app.master_meter == (0.0, 0.0) && wait.elapsed() < AUDIO_PATIENCE {
-            app.background(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        app.stop();
-        assert_ne!(app.master_meter, (0.0, 0.0), "the click metered");
-    }
-
-    const WIDTH: f32 = 1500.0 + layout::CONTROLLER_WIDTH;
-
-    /// Centre of section `i`'s header in the Song view (same layout maths as the view).
-    fn section_header(h: &Harness<'static, App>, i: usize) -> Pos2 {
-        let d = h.state().doc.as_ref().unwrap().borrow();
-        let p = d.project();
-        let left = 3.0 + 33.0 + 163.0 + 1.0;
-        let right = if h.state().controller.is_some() { WIDTH - layout::CONTROLLER_WIDTH } else { WIDTH };
-        let width = right - 3.0 - left;
-        let bar = p.bar_length() as f32;
-        let total = p.arrangement_length() as f32 / bar;
-        let ppb = ((width - 40.0) / total.max(16.0)).max(12.0);
-        let x0 = left + p.section_start(i) as f32 / bar * ppb;
-        let x1 = left + (p.section_start(i) + p.sections[i].length) as f32 / bar * ppb;
-        Pos2::new((x0 + x1) / 2.0, 33.0 + 3.0 + 16.0)
-    }
-
-    fn play(h: &mut Harness<'static, App>) -> bool {
-        h.state_mut().transport_play();
-        h.state_mut().sync_transport();
-        h.run_steps(2);
-        matches!(h.state().output, Some(Ok(_)))
-    }
-
-    /// Click the widget labelled `label`: a button if there is one (the last, when a
-    /// screen button shares the hardware button's name), else any widget.
-    fn press(h: &mut Harness<'static, App>, label: &str) {
-        let buttons: Vec<_> = h.query_all_by_role_and_label(egui::accesskit::Role::Button, label).collect();
-        match buttons.last() {
-            Some(b) => b.click(),
-            None => h.get_by_label(label).click(),
-        }
-        h.run_steps(3);
-    }
-
-    #[test]
-    fn song_view_section_click_sets_the_start_and_queues_a_jump() {
-        let Some(mut h) = harness(false, true) else { return };
-        if h.state().doc.as_ref().unwrap().borrow().project().sections.len() < 4 {
-            return;
-        }
-        let pos = section_header(&h, 2);
-        click(&mut h, pos);
-        assert_eq!(h.state().section, Some(2));
-        if !play(&mut h) {
-            return;
-        }
-        let start = h.state().doc.as_ref().unwrap().borrow().project().section_start(2) as f64;
-        let head = h.state().playhead().unwrap();
-        assert!((head.position - start).abs() < 960.0, "plays from the picked section ({} vs {start})", head.position);
-        let pos = section_header(&h, 3);
-        click(&mut h, pos);
-        assert_eq!(h.state().section, Some(3));
-        assert_eq!(h.state().queued_section(), Some(3), "jumps when section 3 (index 2) ends");
-        h.state_mut().stop();
-    }
-
-    /// RESTART (the header's or the controller's) plays the song from its first bar,
-    /// even with a later section picked; Loop switches in both and carries over.
-    #[test]
-    fn restart_plays_the_song_from_the_beginning_and_loop_carries_over() {
-        let Some(mut h) = scripted_harness(true) else { return };
-        let later = h.state().doc.as_ref().unwrap().borrow().project().sections.get(2).map(|_| ());
-        if later.is_none() {
-            return;
-        }
-        let start = h.state().doc.as_ref().unwrap().borrow().project().section_start(2) as f64;
-        h.state_mut().section = Some(2);
-        layout::apply_acts(h.state_mut(), vec![layout::Act::Restart]);
-        h.run_steps(2);
-        if !matches!(h.state().output, Some(Ok(_))) {
-            return;
-        }
-        let head = h.state().playhead().unwrap();
-        assert_eq!(head.mode, Mode::Arrangement);
-        assert!(head.position < start / 2.0, "from the beginning ({} vs section 3 at {start})", head.position);
-
-        let hw = |h: &mut Harness<'static, App>, button: &str, down: Option<bool>| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                let _ = match down {
-                    Some(d) => c.host.button(button, d),
-                    None => c.host.press(button),
-                };
-            }
-            h.run_steps(4);
-        };
-        let seek = h.state().doc.as_ref().unwrap().borrow().project().section_start(2);
-        if let Some(Ok(out)) = &h.state().output {
-            out.seek(seek);
-        }
-        h.run_steps(2);
-        hw(&mut h, "BUTTON_TRANSPORT_LOOP", None);
-        let head = h.state().playhead().unwrap();
-        assert!(head.position < start / 2.0, "the controller's RESTART too ({})", head.position);
-
-        assert!(!h.state().looping);
-        layout::apply_acts(h.state_mut(), vec![layout::Act::ToggleLoop]);
-        assert!(h.state().looping);
-        let scripts_loop = |h: &Harness<'static, App>| match &h.state().controller {
-            Some(Ok(c)) => c.host.state.borrow().transport.looping,
-            _ => false,
-        };
-        assert!(scripts_loop(&h), "the controller sees Loop on");
-        hw(&mut h, "BUTTON_SHIFT", Some(true));
-        hw(&mut h, "BUTTON_TRANSPORT_LOOP", None);
-        hw(&mut h, "BUTTON_SHIFT", Some(false));
-        assert!(!h.state().looping, "SHIFT + RESTART switches Loop off in the app");
-        h.state_mut().stop();
-    }
-
-    /// The controller's Song view edits the arrangement's sections (C1).
-    #[test]
-    fn the_surface_sets_the_pad_pages_settings() {
-        use deckard_surface::{Action as A, ColorOf};
-        let Some(mut h) = harness(false, true) else { return };
-        let app = h.state_mut();
-        let p = project_of_app(app);
-        if p.groups.is_empty() || p.groups[0].sounds.is_empty() {
-            return;
-        }
-        (app.group, app.sound) = (0, 0);
-        app.surface_act(A::VelocityValue(77));
-        app.surface_act(A::Scale { root: 62, bank: 0, kind: 2 });
-        app.surface_act(A::PadTouch("curve", 30));
-        app.surface_act(A::PadTouch("mode", 3));
-        app.surface_act(A::Color { of: ColorOf::Sound, color: Some(5) });
-        app.surface_act(A::Color { of: ColorOf::Group, color: None });
-        let v = app.surface_view();
-        assert_eq!((v.velocity, v.scale_bank, v.scale_kind), (77, 0, 2));
-        assert_eq!(app.scale, (62, 0, 2), "the pattern editor's scale too");
-        let snd = &v.groups[0].sounds[0];
-        assert_eq!((snd.touch_mode, snd.touch_curve), (3, 30));
-        assert_eq!((snd.color, snd.default_color), (5, false));
-        assert!(v.groups[0].default_color);
-        app.user_chords = user_chords::UserChords::default();
-        app.surface_act(A::UserChordNote { set: 1, slot: 3, note: 7 });
-        app.surface_act(A::UserChordNote { set: 1, slot: 3, note: 0 });
-        assert_eq!(app.surface_view().user_chords[1][3], [0, 7]);
-        app.surface_act(A::UserChordMove { set: 1, slot: 3, next: false });
-        app.surface_act(A::UserChordDelete { set: 1, slot: 3 });
-        assert_eq!(app.surface_view().user_chords[1][2], [0, 7]);
-    }
-
-    #[test]
-    fn the_file_page_runs_the_file_commands() {
-        use deckard_surface::Action as A;
-        let Some(mut h) = harness(false, true) else { return };
-        let app = h.state_mut();
-        app.recent = vec![PathBuf::from("/tmp/Song A.mxprj"), PathBuf::from("/tmp/Song B.mxprj")];
-        assert_eq!(app.surface_view().recent, ["Song A", "Song B"]);
-        app.menu_commands.clear();
-        for what in ["new", "save", "save_copy", "export_audio"] {
-            app.surface_act(A::File(what, 0));
-        }
-        app.surface_act(A::File("load", 1));
-        assert_eq!(
-            app.menu_commands,
-            [
-                menu::Command::New,
-                menu::Command::Save,
-                menu::Command::SaveCopyAs,
-                menu::Command::ExportAudio,
-                menu::Command::OpenRecent(PathBuf::from("/tmp/Song B.mxprj"))
-            ]
-        );
-        app.menu_commands.clear();
-        app.surface_act(A::File("save_group", 0));
-        assert!(app.save_dialog.is_some(), "a group not saved before: the Save dialog");
-    }
-
-    #[test]
-    fn the_surface_settings_page_steps_the_settings() {
-        use deckard_surface::Action as A;
-        let Some(mut h) = harness(false, true) else { return };
-        let app = h.state_mut();
-        app.settings.count_in_bars = 1;
-        app.settings.link = false;
-        for (name, step) in [
-            ("count_in", 1),
-            ("count_in", 1),
-            ("count_in", 1),
-            ("quantize", 1),
-            ("numerator", -1),
-            ("denominator", 1),
-            ("midi_sync", 1),
-            ("midi_sync", 1),
-            ("clock_offset", -1),
-            ("default_input", 1),
-            ("link_start_stop", 1),
-            ("sensitivity", -1),
-            ("display_brightness", -1),
-        ] {
-            app.surface_act(A::Setting(name, 0, step));
-        }
-        let s = &app.settings;
-        assert_eq!(s.count_in_bars, 4, "Off, 1, 2, 4 bars: no further");
-        assert!(s.input_quantize && s.link_start_stop && !s.sound_midi_focus);
-        assert_eq!(s.midi_sync, settings::MidiSync::Receive);
-        assert_eq!(s.clock_receive_offset_ms, -1);
-        assert_eq!((s.pad_sensitivity, s.display_brightness), (49, 99));
-        let p = app.doc.as_ref().unwrap().borrow().project().clone();
-        assert_eq!((p.numerator, p.denominator), (3, 8));
-        let v = app.settings_view();
-        for (key, shown) in
-            [("count_in", "4 Bars"), ("quantize", "On"), ("midi_sync", "Receive"), ("clock_offset", "-1"), ("default_input", "None")]
-        {
-            assert_eq!(v.values.get(key).map(String::as_str), Some(shown), "{key}");
-        }
-        assert!(v.audio_status[0].starts_with("Device Status: "));
-    }
-
-    #[test]
-    fn the_surface_sets_the_grids_and_follow() {
-        use deckard_surface::Action as A;
-        let Some(mut h) = harness(false, true) else { return };
-        let app = h.state_mut();
-        app.follow = true;
-        app.surface_act(A::Follow(false));
-        assert!(!app.follow);
-        for (name, value) in [("perform", 2), ("arrange", 3), ("arrange_snap", 0), ("quick", 0), ("step_snap", 0), ("nudge", 3)] {
-            app.surface_act(A::Grid(name, value));
-        }
-        app.surface_act(A::Grid("step", 11));
-        let g = app.surface_view().grid;
-        assert_eq!((g.perform, g.arrange, g.arrange_snap, g.quick), (2, 3, false, false));
-        assert_eq!((g.step, g.step_snap, g.nudge), (11, false, 3));
-        assert_eq!(app.grid, PPQ / 3, "the pattern editor's grid: 1/8T");
-        assert_eq!(app.nudge.0, 3);
-    }
-
-    #[test]
-    fn the_surface_edits_sections() {
-        use deckard_surface::Action as A;
-        let Some(mut h) = harness(false, true) else { return };
-        let app = h.state_mut();
-        let p = project_of_app(app);
-        if p.sections.len() < 2 || p.scenes.len() < 2 {
-            return;
-        }
-        let v = app.surface_view();
-        assert!(v.song_view);
-        assert_eq!(v.sections.len(), p.sections.len());
-        assert_eq!(v.section, Some(0), "the first, until one's picked");
-        assert_eq!(v.sections[1].start, p.sections[0].length);
-
-        app.surface_act(A::SectionEdit("create"));
-        let q = project_of_app(app);
-        assert_eq!(q.sections.len(), p.sections.len() + 1);
-        assert_eq!(q.sections[1].scene, p.sections[0].scene, "after the focused, playing its scene");
-        assert_eq!(app.section, Some(1));
-
-        app.surface_act(A::SectionMove(false));
-        assert_eq!(app.section, Some(0));
-        app.surface_act(A::SectionLength(3 * 3840));
-        let q = project_of_app(app);
-        assert_eq!((q.sections[0].length, q.sections[0].auto), (3 * 3840, false));
-        app.surface_act(A::SectionEdit("delete"));
-        assert_eq!(project_of_app(app).sections.len(), p.sections.len());
-
-        app.surface_act(A::SongView(false));
-        assert!(!app.surface_view().song_view);
-    }
-
-    /// DECKARD's own MK3 layer: its actions go through the app's own handlers, and its
-    /// view is the app's.
-    #[test]
-    fn the_surface_plays_and_focuses() {
-        use deckard_surface::Action as A;
-        let Some(mut h) = harness(false, false) else { return };
-        let app = h.state_mut();
-        assert!(app.controller.is_none(), "no scripts: DECKARD's layer runs");
-        let v = app.surface_view();
-        let p = project_of_app(app);
-        assert_eq!(v.groups.len(), p.groups.len());
-        assert_eq!(v.groups[0].sounds.len(), p.groups[0].sounds.len());
-        assert_eq!(v.tempo, p.tempo);
-
-        app.surface_act(A::Tempo(133.0));
-        assert_eq!(project_of_app(app).tempo, 133.0);
-        app.surface_act(A::Volume(0.5));
-        assert_eq!(project_of_app(app).master_level, 0.5);
-        app.surface_act(A::Swing(25.0));
-        assert_eq!(project_of_app(app).swing.amount, 25.0);
-        let muted = project_of_app(app).groups[0].sounds[1].muted;
-        app.surface_act(A::MuteSound(1));
-        assert_eq!(project_of_app(app).groups[0].sounds[1].muted, !muted);
-        app.surface_act(A::FocusSound(2));
-        assert_eq!(app.surface_view().sound, 2);
-        for on in [false, true] {
-            app.surface_act(A::FixedVelocity(on));
-            assert_eq!(app.surface_view().fixed_velocity, on);
-        }
-        if p.groups.len() > 1 {
-            app.surface_act(A::FocusGroup(1));
-            assert_eq!(app.group, 1);
-            app.surface_act(A::FocusGroup(0));
-        }
-
-        // ERASE + pad: the sound's notes leave the focused pattern.
-        let pat = project_of_app(app).groups[0].patterns[app.pattern].clone();
-        if let Some(s) = pat.notes.first().map(|n| n.sound) {
-            app.surface_act(A::EraseSound(s));
-            let left = &project_of_app(app).groups[0].patterns[app.pattern].notes;
-            assert!(left.iter().all(|n| n.sound != s), "sound {s}'s notes erased");
-            assert_eq!(left.len(), pat.notes.iter().filter(|n| n.sound != s).count(), "the others kept");
-        }
-
-        app.surface_act(A::Play);
-        assert!(app.surface_view().playing);
-        app.surface_act(A::Stop);
-        assert!(!app.surface_view().playing);
-
-        // The shipped scripts see this project: its screens draw without an error.
-        let v = app.surface_view();
-        assert!(app.surface.screens(&v).is_some());
-        assert_eq!(app.surface.error(), None);
-    }
-
-    /// Preferences ▸ Hardware ▸ Controller ▸ DECKARD stops the scripts.
-    #[test]
-    fn choosing_deckards_layer_stops_the_scripts() {
-        let Some(mut h) = harness(true, false) else { return };
-        if !matches!(h.state().controller, Some(Ok(_))) {
-            return;
-        }
-        let app = h.state_mut();
-        app.set_controller_choice(settings::ControllerChoice::Deckard);
-        assert!(app.controller.is_none());
-        assert!(app.controller_scripts().is_none());
-        app.set_controller_choice(settings::ControllerChoice::Automatic);
-        assert!(matches!(app.controller, Some(Ok(_))), "the scripts again");
-    }
-
-    #[test]
-    fn theme_names_read_well() {
-        assert_eq!(theme_name("solarized_dark"), "Solarized Dark");
-        assert_eq!(theme_name("maschine"), "Maschine");
-        assert_eq!(theme_name("lcd"), "LCD");
-    }
-
-    /// TAP on the controller sets the song's tempo from the taps; SHIFT + TAP and the
-    /// header's switch turn the metronome on and off in both.
-    #[test]
-    fn tap_tempo_and_the_metronome() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        if let Some(Ok(c)) = &mut h.state_mut().controller {
-            for k in 0..3 {
-                if k > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
-                }
-                let _ = c.host.press("BUTTON_TAP");
-            }
-        }
-        h.run_steps(4);
-        let tempo = h.state().doc.as_ref().unwrap().borrow().project().tempo;
-        assert!((tempo - 150.0).abs() < 8.0, "taps 0.4 s apart: about 150 BPM ({tempo})");
-
-        assert!(!h.state().metronome);
-        let hw = |h: &mut Harness<'static, App>, button: &str, down: bool| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                let _ = c.host.button(button, down);
-            }
-            h.run_steps(4);
-        };
-        hw(&mut h, "BUTTON_SHIFT", true);
-        hw(&mut h, "BUTTON_TAP", true);
-        hw(&mut h, "BUTTON_TAP", false);
-        hw(&mut h, "BUTTON_SHIFT", false);
-        assert!(h.state().metronome, "SHIFT + TAP: the metronome on");
-        layout::apply_acts(h.state_mut(), vec![layout::Act::ToggleMetronome]);
-        assert!(!h.state().metronome);
-        let scripts = match &h.state().controller {
-            Some(Ok(c)) => c.host.state.borrow().transport.metronome,
-            _ => true,
-        };
-        assert!(!scripts, "the controller sees it off");
-    }
-
-    /// A pad hit on the controller focuses its sound in the app too, so the Control
-    /// area (and the controller's Control page) shows that sound's chain: nothing for
-    /// an empty sound, not the last one shown.
-    #[test]
-    fn controller_pads_focus_their_sound_and_its_chain() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        h.state_mut().chain_tab = layout::ChainTab::Sound;
-        let sounds: Vec<usize> = {
-            let d = h.state().doc.as_ref().unwrap().borrow();
-            d.project().groups[0].sounds.iter().map(|s| s.slots.len()).collect()
-        };
-        let (Some(full), Some(empty)) = (sounds.iter().position(|&n| n > 0), sounds.iter().position(|&n| n == 0)) else { return };
-        let hit = |h: &mut Harness<'static, App>, s: usize| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                c.host.pad_event(s as i64 + 1, true, 0.8);
-                c.host.pad_event(s as i64 + 1, false, 0.0);
-            }
-            h.run_steps(4);
-        };
-        let shown = |h: &Harness<'static, App>| match &h.state().controller {
-            Some(Ok(c)) => c.host.state.borrow().control.slots.len(),
-            _ => 0,
-        };
-        hit(&mut h, full);
-        assert_eq!(h.state().sound, full);
-        assert_eq!(shown(&h), sounds[full], "the controller shows the sound's chain");
-        hit(&mut h, empty);
-        assert_eq!(h.state().sound, empty, "the app follows the pad");
-        assert_eq!(shown(&h), 0, "an empty sound shows no chain");
-
-        // And a sound picked in the app is the controller's focused sound.
-        h.state_mut().sound = full;
-        h.state_mut().sync_controller();
-        h.run_steps(4);
-        let focused = match &h.state().controller {
-            Some(Ok(c)) => c.host.state.borrow().focus.sound,
-            _ => full,
-        };
-        assert_eq!(focused, full);
-    }
-
-    /// SAMPLE on the controller makes the focused sound a lone Sampler and shows the
-    /// Sampling view; leaving the page hides it.
-    /// The controller's EDIT, SLICE and ZONE screens show the focused zone's sample and
-    /// work it: EDIT's knob 1 moves the play range's start, the tabs follow each other,
-    /// SLICE shows the app's slices.
-    /// AUTO LOOP loops a steady tone inside the zone's play range and switches the loop
-    /// on, as one undo step.
-    /// A file dropped from the desktop.
-    #[derive(Debug)]
-    struct Dropped(PathBuf);
-
-    impl egui::DroppedFile for Dropped {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            std::fs::read(&self.0).map_err(|e| e.to_string())
-        }
-    }
-
-    /// WAVs dragged from the desktop onto a sound row (lit while over it): on an empty
-    /// sound, an Audio plug-in playing it in time (its tempo from its name), on in the
-    /// focused pattern, which holds it all; on a sound with a Sampler, a zone more of it.
-    /// One undo step each. Two files on empty sounds: a loop each.
-    #[test]
-    fn samples_dropped_on_sounds_load_as_loops_or_zones() {
-        let Some(mut h) = harness(false, false) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_path_buf();
-        let wav = |name: &str, frames: usize| {
-            let path = dir.join(name);
-            let spec = hound::WavSpec { channels: 2, sample_rate: 44_100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-            let mut w = hound::WavWriter::create(&path, spec).unwrap();
-            for i in 0..frames {
-                let v = ((i as f32 * 0.05).sin() * 8000.0) as i16;
-                w.write_sample(v).unwrap();
-                w.write_sample(v).unwrap();
-            }
-            w.finalize().unwrap();
-            path
-        };
-        // 8 beats at 94 BPM; a one-shot.
-        let (lp, hit, a, b) =
-            (wav("Groove[94].wav", 225_186), wav("Hit.wav", 4410), wav("Pad A[120].wav", 88_200), wav("Pad B[120].wav", 88_200));
-        let row = |h: &Harness<'static, App>, s: usize| -> egui::Rect {
-            let rows: Vec<(egui::Rect, (usize, usize))> = h.ctx.data(|d| d.get_temp(egui::Id::new(layout::DROP_ROWS))).expect("sound rows");
-            rows.iter().find(|(_, gs)| *gs == (h.state().group, s)).expect("the sound's row").0
-        };
-        let drop = |h: &mut Harness<'static, App>, s: usize, files: &[&PathBuf]| {
-            let at = row(h, s).center();
-            h.hover_at(at);
-            h.input_mut().hovered_files =
-                files.iter().map(|f| egui::HoveredFile { path: Some((*f).clone()), ..Default::default() }).collect();
-            h.step();
-            assert!(h.state().file_drag.is_some_and(|p| row(h, s).contains(p)), "the row is lit");
-            h.input_mut().hovered_files.clear();
-            h.input_mut().dropped_files =
-                files.iter().map(|f| std::sync::Arc::new(Dropped((*f).clone())) as egui::DroppedFileHandle).collect();
-            h.step();
-            h.input_mut().dropped_files.clear();
-            h.step();
-        };
-        let g = h.state().group;
-        let sound = |h: &Harness<'static, App>, s: usize| project_of(h).groups[g].sounds[s].clone();
-        // The rows shown: an empty sound and one with a Sampler.
-        let shown: Vec<usize> = (0..7).collect();
-        let empty: Vec<usize> = shown.iter().copied().filter(|&s| sound(&h, s).slots.is_empty()).collect();
-        let Some(&e) = empty.first() else { return };
-        let undo_steps = h.state().doc.as_ref().unwrap().borrow().undo_labels().len();
-        drop(&mut h, e, &[&lp]);
-        let snd = sound(&h, e);
-        let a_loop = snd.audio.clone().expect("an Audio plug-in");
-        assert_eq!(snd.instrument, "AudioModule");
-        assert_eq!(a_loop.takes.len(), 1);
-        assert_eq!(Path::new(&a_loop.takes[0].sample.path), lp.as_path());
-        assert!((a_loop.takes[0].beats - 8.0).abs() < 0.01, "8 beats at 94: {}", a_loop.takes[0].beats);
-        let pi = h.state().pattern;
-        let pat = project_of(&h).groups[g].patterns[pi].clone();
-        assert!(pat.audio.iter().any(|c| c.sound == e && c.take == 0), "on in the focused pattern");
-        assert!(pat.length >= 8 * PPQ, "the pattern holds it");
-        assert_eq!(h.state().doc.as_ref().unwrap().borrow().undo_labels().len(), undo_steps + 1, "one undo step");
-        // On a Sampler: one zone more.
-        if let Some(&with) = shown.iter().find(|&&s| sound(&h, s).sampler.as_ref().is_some_and(|x| !x.zones.is_empty())) {
-            let before = sound(&h, with).sampler.unwrap().zones.len();
-            drop(&mut h, with, &[&hit]);
-            let zones = sound(&h, with).sampler.unwrap().zones;
-            assert_eq!(zones.len(), before + 1, "added to the Sampler");
-            assert_eq!(Path::new(&zones[before].sample.path), hit.as_path());
-            assert!(sound(&h, with).audio.is_none());
-        }
-        // Two on empty sounds: a loop each.
-        if let Some(w) = empty.windows(2).find(|w| w[1] == w[0] + 1).map(|w| w[0]) {
-            drop(&mut h, w, &[&a, &b]);
-            let paths: Vec<String> = [w, w + 1].iter().map(|&s| sound(&h, s).audio.unwrap().takes[0].sample.path.clone()).collect();
-            assert_eq!(paths, [a.display().to_string(), b.display().to_string()]);
-        }
-    }
-
-    /// Finished stems become a new group, as Maschine makes it: named after the sample,
-    /// its first four sounds playing them (saved as "<name> Drums", …) — here Audio
-    /// plug-ins, in time with the song, on in its pattern, which plays in the scene — as
-    /// one undo step.
-    /// STEMS from the controller, with the model installed (`DECKARD_STEMS_MODEL`: its
-    /// folder): EDIT ▸ STEMS ▸ APPLY separates the focused zone's sample in the
-    /// background, the controller shows it running, and the stems arrive as a new group.
-    #[test]
-    fn controller_stems_separate_the_sample_into_a_new_group() {
-        let Some(model) = std::env::var_os("DECKARD_STEMS_MODEL") else { return };
-        let Some(mut h) = harness(true, false) else { return };
-        let has_zone = project_of(&h).groups[0].sounds[0].sampler.as_ref().is_some_and(|s| !s.zones.is_empty());
-        if !has_zone {
-            return;
-        }
-        // The model where the app reads it (the tests' own settings folder), the stems
-        // next to a temporary project.
-        let settings = menu::settings_dir().unwrap();
-        std::fs::create_dir_all(settings.join("models")).unwrap();
-        std::fs::copy(Path::new(&model).join(deckard_stems::MODEL_FILE), settings.join("models").join(deckard_stems::MODEL_FILE)).unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_path_buf();
-        let groups = project_of(&h).groups.len();
-        {
-            let app = h.state_mut();
-            app.path = Some(dir.join("x.mxprj"));
-            (app.group, app.sound) = (0, 0);
-            app.sync_controller();
-        }
-        h.run_steps(2);
-        let press = |h: &mut Harness<'static, App>, b: &str| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                let _ = c.host.press(b);
-                c.host.tick();
-            }
-            h.run_steps(2);
-        };
-        press(&mut h, "BUTTON_SAMPLE");
-        press(&mut h, "BUTTON_SCREEN_2");
-        press(&mut h, "BUTTON_SCREEN_5");
-        press(&mut h, "BUTTON_SCREEN_5");
-        press(&mut h, "BUTTON_SCREEN_8");
-        assert!(h.state().stems.is_some(), "separating: {}", h.state().status);
-        let running = match &h.state().controller {
-            Some(Ok(c)) => c.host.state.borrow().stems.is_some_and(|r| r.focused),
-            _ => false,
-        };
-        assert!(running, "the controller shows it");
-        let t = std::time::Instant::now();
-        while h.state().stems.is_some() && t.elapsed() < std::time::Duration::from_secs(300) {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            h.run_steps(1);
-        }
-        let p = project_of(&h);
-        assert_eq!(p.groups.len(), groups + 1, "{}", h.state().status);
-        let names: Vec<String> = p.groups[groups].sounds[..4].iter().map(|s| s.name.clone()).collect();
-        assert!(names[0].ends_with(" Drums") && names[3].ends_with(" Vocal"), "{names:?}");
-        let _ = std::fs::remove_dir_all(settings);
-    }
-
-    #[test]
-    fn stems_make_a_new_group_of_audio_loops() {
-        let Some(mut h) = harness(false, false) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_path_buf();
-        let groups = project_of(&h).groups.len();
-        let app = h.state_mut();
-        app.path = Some(dir.join("x.mxprj"));
-        let stems = deckard_stems::Kind::ALL
-            .iter()
-            .enumerate()
-            .map(|(k, &kind)| deckard_stems::Stem { kind, frames: vec![[0.1 * (k + 1) as f32; 2]; 4410] })
-            .collect();
-        app.finish_stems("Song", 44_100, stems, Some(4.0));
-        let p = project_of(&h);
-        assert_eq!(p.groups.len(), groups + 1, "{}", h.state().status);
-        let g = &p.groups[groups];
-        assert_eq!(g.name, "Song");
-        let names: Vec<&str> = g.sounds[..4].iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["Song Drums", "Song Bass", "Song Other", "Song Vocal"]);
-        for (k, s) in g.sounds[..4].iter().enumerate() {
-            let a = s.audio.as_ref().expect("an Audio plug-in");
-            assert_eq!(a.takes.len(), 1);
-            assert_eq!(a.takes[0].beats, 4.0, "the source's beats");
-            assert!(std::path::Path::new(&a.takes[0].sample.path).exists(), "{}", a.takes[0].sample.path);
-            assert!(g.patterns[0].audio.iter().any(|c| c.sound == k), "on in its pattern");
-        }
-        assert!(p.scenes[h.state().scene].patterns.iter().any(|&(sg, _)| sg == groups), "playing in the scene");
-        assert_eq!(h.state().group, groups, "the new group in focus");
-        h.state_mut().undo();
-        assert_eq!(project_of(&h).groups.len(), groups, "one undo step");
-    }
-
-    #[test]
-    fn auto_loop_finds_a_loop_in_the_play_range() {
-        let Some(mut h) = harness(false, false) else { return };
-        let has_zone = project_of(&h).groups[0].sounds[0].sampler.as_ref().is_some_and(|s| !s.zones.is_empty());
-        if !has_zone {
-            return;
-        }
-        let rate = 44_100;
-        let tone = deckard_engine::sample::Sample {
-            rate,
-            frames: (0..rate as usize).map(|i| [(i as f32 * 220.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5; 2]).collect(),
-        };
-        let app = h.state_mut();
-        (app.group, app.sound, app.zone) = (0, 0, 0);
-        app.sampling.sample = Some(std::sync::Arc::new(tone));
-        let t = deckard_doc::Target::Zone(0, 0, 0);
-        layout::apply_acts(
-            app,
-            vec![layout::Act::SetParam(t, "play_range/low", 0.0), layout::Act::SetParam(t, "play_range/high", 44_099.0)],
-        );
-        layout::apply_acts(app, vec![layout::Act::SetParam(t, "loop_active", 0.0)]);
-        app.sampling_act(layout::sampling::SamplingAct::Edit(layout::sampling::EditOp::AutoLoop));
-        let z = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].clone();
-        assert!(z.loop_active, "{}", h.state().status);
-        assert!(z.loop_range.0 < z.loop_range.1 && z.loop_range.1 <= 44_100, "{:?}", z.loop_range);
-        h.state_mut().undo();
-        let z = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].clone();
-        assert!(!z.loop_active, "one undo step");
-    }
-
-    #[test]
-    fn controller_sampling_tabs_show_and_edit_the_sample() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        {
-            let app = h.state_mut();
-            (app.group, app.sound) = (0, 0);
-            app.sync_controller();
-        }
-        h.run_steps(2);
-        let has_zone = project_of(&h).groups[0].sounds[0].sampler.as_ref().is_some_and(|s| !s.zones.is_empty());
-        if !has_zone {
-            return;
-        }
-        let press = |h: &mut Harness<'static, App>, b: &str| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                let _ = c.host.press(b);
-                c.host.tick();
-            }
-            h.run_steps(3);
-        };
-        press(&mut h, "BUTTON_SAMPLE");
-        press(&mut h, "BUTTON_SCREEN_2");
-        assert_eq!(h.state().sampling.tab, 1, "the app's Sampling view on EDIT too");
-        h.run_steps(2);
-        let frames = match &h.state().controller {
-            Some(Ok(c)) => c.host.state.borrow().sample.as_ref().map(|s| (s.frames, s.overview.len())),
-            _ => None,
-        };
-        let (frames, cols) = frames.expect("the controller has the sample");
-        assert!(frames > 0 && cols == 480);
-        let before = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].play_range.0;
-        if let Some(Ok(c)) = &mut h.state_mut().controller {
-            let _ = c.host.encoder("ENCODER_SCREEN_1", 0.05);
-        }
-        h.run_steps(2);
-        let after = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].play_range.0;
-        assert!(after > before, "knob 1 moved the start: {before} -> {after}");
-        press(&mut h, "BUTTON_SCREEN_3");
-        assert_eq!(h.state().sampling.tab, 2, "SLICE");
-        h.run_steps(2);
-        let slices = match &h.state().controller {
-            Some(Ok(c)) => c.host.state.borrow().sample.as_ref().map_or(0, |s| s.slices.len()),
-            _ => 0,
-        };
-        assert_eq!(slices, h.state().sampling.slices.len().max(1), "the app's slices");
-        // The app's tab shows on the controller too.
-        h.state_mut().sampling_act(layout::sampling::SamplingAct::Tab(3));
-        h.run_steps(2);
-        let hw_tab = match &h.state().controller {
-            Some(Ok(c)) => c.host.state.borrow().sampling_tab,
-            _ => -1,
-        };
-        assert_eq!(hw_tab, 3, "ZONE on the controller");
-    }
-
-    #[test]
-    fn controller_sample_button_shows_sampling_and_takes_make_a_sampler() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        let effect = deckard_model::INTERNAL_EFFECTS[0].0;
-        {
-            let app = h.state_mut();
-            let s = app.doc.as_ref().unwrap().borrow().project().groups[0].sounds.iter().position(|x| x.slots.is_empty());
-            let Some(s) = s else { return };
-            app.sound = s;
-            app.sync_controller();
-            app.doc.as_ref().unwrap().borrow_mut().add_slot(0, s, 0, &deckard_doc::NewModule::Effect(effect)).unwrap();
-        }
-        h.run_steps(2);
-        let press = |h: &mut Harness<'static, App>| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                let _ = c.host.press("BUTTON_SAMPLE");
-            }
-            h.run_steps(4);
-        };
-        // The Sampling page's tabs (SLICE among them) show for a sound with a Sampler
-        // (they hide for a sound without one).
-        let tabs_shown = |h: &Harness<'static, App>| {
-            use deckard_lua_host::state::Prop;
-            let Some(Ok(c)) = &h.state().controller else { return false };
-            let st = c.host.state.borrow();
-            let all = &st.widgets.all;
-            let shown = |i: usize| !matches!(all[i].props.get("Visible"), Some(Prop::Bool(false)));
-            let Some(page) = all.iter().position(|w| w.name == "SamplingPageStudio") else { return false };
-            // Down the page's shown widgets to a SLICE button.
-            let mut todo = vec![page];
-            while let Some(i) = todo.pop() {
-                if matches!(all[i].props.get("Text").or(all[i].props.get("style")), Some(Prop::Str(t)) if t == "SLICE") {
-                    return true;
-                }
-                todo.extend(all[i].children.iter().copied().filter(|&c| shown(c)));
-            }
-            false
-        };
-        press(&mut h);
-        let s = h.state().sound;
-        let chain = |h: &Harness<'static, App>| -> Vec<String> {
-            h.state().doc.as_ref().unwrap().borrow().project().groups[0].sounds[s].slots.iter().map(|x| x.module.clone()).collect()
-        };
-        assert_eq!(chain(&h), [effect], "SAMPLE keeps the chain");
-        assert!(h.state().sampling_open, "the Sampling view shows");
-        assert_eq!(h.state().sampling.tab, 0, "on RECORD, with nothing sampled yet");
-        assert!(!tabs_shown(&h), "no Sampler: RECORD alone");
-        // The controller's RECORD screen meters what the recorder hears.
-        h.state_mut().recorder.view.meter = (0.5, 0.25);
-        h.run_steps(1);
-        // (The scripts' timer: they update the screen on their ticks.)
-        if let Some(Ok(c)) = &mut h.state_mut().controller {
-            for _ in 0..3 {
-                c.host.tick();
-            }
-        }
-        let levels = match &h.state().controller {
-            Some(Ok(c)) => {
-                let st = c.host.state.borrow();
-                st.widgets.all.iter().find(|w| w.kind == "MasterLevelMeter").map(|w| {
-                    let n = |k: &str| match w.props.get(k) {
-                        Some(deckard_lua_host::state::Prop::Num(n)) => *n,
-                        _ => 0.0,
-                    };
-                    (n("Levels"), n("Levels2"))
-                })
-            }
-            _ => None,
-        };
-        let (l, r) = levels.expect("the Sampling page's meter");
-        assert!(l > 0.05 && r > 0.02 && l > r, "the meter shows the input ({l}, {r})");
-        // The RECORD screen's knobs set the recorder: knob 1 the MODE (RECORDING page),
-        // and after RIGHT the SOURCE (INPUT page).
-        let turn = |h: &mut Harness<'static, App>, b: &str, inc: f64| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                let _ = c.host.encoder(b, inc);
-            }
-            h.run_steps(2);
-        };
-        assert_eq!(h.state().recorder.view.mode, 0);
-        turn(&mut h, "ENCODER_SCREEN_1", 0.04);
-        assert_eq!(h.state().recorder.view.mode, 1, "Sync");
-        turn(&mut h, "ENCODER_SCREEN_1", -0.04);
-        assert_eq!(h.state().recorder.view.mode, 0, "Detect again");
-        if let Some(Ok(c)) = &mut h.state_mut().controller {
-            let _ = c.host.press("BUTTON_RIGHT");
-            // (The scripts' timer shows the page's knobs.)
-            c.host.tick();
-        }
-        h.run_steps(2);
-        let source = h.state().recorder.view.source;
-        turn(&mut h, "ENCODER_SCREEN_1", if source == 2 { -0.04 } else { 0.04 });
-        assert_ne!(h.state().recorder.view.source, source, "SOURCE");
-        // START (button 5) arms the app's recorder (here recording what plays), STOP
-        // ends it; START then CANCEL (button 6) throws it away. Without an audio output
-        // (no device) there's nothing to record from, and the recorder says so.
-        h.state_mut().recorder.view.source = 2;
-        let screen_button = |h: &mut Harness<'static, App>, b: &str| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                let _ = c.host.press(b);
-            }
-            h.run_steps(2);
-        };
-        screen_button(&mut h, "BUTTON_SCREEN_5");
-        if h.state().recorder.busy() {
-            let waiting = matches!(&h.state().controller, Some(Ok(c)) if c.host.state.borrow().record.waiting);
-            assert!(waiting, "the RECORD screen shows it waiting for sound");
-            screen_button(&mut h, "BUTTON_SCREEN_5");
-            assert!(!h.state().recorder.busy(), "STOP");
-            screen_button(&mut h, "BUTTON_SCREEN_5");
-            assert!(h.state().recorder.busy(), "START again");
-            screen_button(&mut h, "BUTTON_SCREEN_6");
-            assert!(!h.state().recorder.busy(), "CANCEL");
-        } else {
-            assert_eq!(h.state().recorder.view.error.as_deref(), Some("no audio output to record from"));
-        }
-        // A recorded take makes a sound without a Sampler one (its modules go); a sound
-        // with a Sampler keeps its chain.
-        let take = std::env::temp_dir().join("deckard-take-test.wav");
-        h.state_mut().load_take(0, s, &take, 4800);
-        assert_eq!(chain(&h), ["Sampler"], "the take replaced the chain");
-        h.state().doc.as_ref().unwrap().borrow_mut().add_slot(0, s, 1, &deckard_doc::NewModule::Effect(effect)).unwrap();
-        h.state_mut().load_take(0, s, &take, 9600);
-        assert_eq!(chain(&h), ["Sampler", effect], "a Sampler's chain stays");
-        h.run_steps(4);
-        assert!(tabs_shown(&h), "the page's tabs show for a Sampler");
-        press(&mut h);
-        assert!(!h.state().sampling_open, "SAMPLE again: back to the pattern editor");
-    }
-
-    #[test]
-    fn controller_scene_button_and_pads_pick_scenes_in_the_ideas_view() {
-        let Some(mut h) = scripted_harness(true) else { return };
-        // Switch to the Ideas view with the strip button, as a user would.
-        click(&mut h, Pos2::new(3.0 + 16.0, 33.0 + 3.0 + 6.0 + 12.0));
-        assert!(!h.state().song_view);
-        if !play(&mut h) {
-            return;
-        }
-        press(&mut h, "SCENE");
-        press(&mut h, "4");
-        assert_eq!(h.state().scene, 3);
-        let head = h.state().playhead().unwrap();
-        assert_eq!(head.queued, Some(Mode::Scene(3)));
-        press(&mut h, "SCENE");
-        h.state_mut().stop();
-    }
-
-    /// Closing the window after the controller changed the project asks about saving
-    /// first, and doesn't close.
-    #[test]
-    fn closing_after_a_controller_edit_asks_to_save() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        h.run_steps(2);
-        assert!(!h.state().dirty(), "nothing changed yet");
-        {
-            let app = h.state_mut();
-            let c = app.controller.as_mut().unwrap().as_mut().unwrap();
-            for (b, down) in [("BUTTON_PATTERN", true), ("BUTTON_SCREEN_5", true), ("BUTTON_SCREEN_5", false), ("BUTTON_PATTERN", false)] {
-                c.host.button(b, down).unwrap();
-                c.host.tick();
-            }
-        }
-        h.run_steps(2);
-        assert!(h.state().dirty(), "CREATE changed the project");
-        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-        h.run_steps(1);
-        assert!(matches!(h.state().confirm, Some(Pending::Quit)), "asks about saving");
-        assert!(!h.state().quitting);
-    }
-
-    /// The controller's Control page works the Control area: knob 1 turns the focused
-    /// effect's first knob, and screen buttons 5/6 move between slots.
-    #[test]
-    fn controller_knobs_and_screen_buttons_work_the_control_area() {
-        let Some(mut h) = scripted_harness(true) else { return };
-        h.state_mut().menu_commands.push(menu::Command::New);
-        h.run_steps(3);
-        if h.state().confirm.is_some() {
-            h.get_by_label("Don't Save").click();
-            h.run_steps(3);
-        }
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (0, 0, layout::ChainTab::Sound);
-        h.state_mut().add_slot(layout::AddWhat::Instrument("BassSynth"));
-        h.state_mut().add_slot(layout::AddWhat::Effect("Chorus"));
-        h.run_steps(4);
-        assert_eq!(h.state().slot, Some(1), "{}", h.state().status);
-        let rate = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[0].slots[1].param("rate").unwrap();
-        let before = rate(&h);
-        {
-            let app = h.state_mut();
-            let c = app.controller.as_mut().unwrap().as_mut().unwrap();
-            let mut req = Vec::new();
-            c.encoder("ENCODER_SCREEN_1", 0.2, &mut req);
-            let knobs = c.host.state.borrow().control.knobs.clone();
-            assert_eq!(knobs[0].as_ref().map(|k| k.name.as_str()), Some("RATE"), "{knobs:?}");
-        }
-        h.run_steps(3);
-        assert!((rate(&h) - (before + 0.2)).abs() < 1e-3, "knob 1 turned the Chorus's Rate: {before} → {}", rate(&h));
-        // Screen button 5: the slot before (the Bass Synth).
-        {
-            let app = h.state_mut();
-            let c = app.controller.as_mut().unwrap().as_mut().unwrap();
-            c.press("BUTTON_SCREEN_5", &mut Vec::new());
-        }
-        h.run_steps(3);
-        assert_eq!(h.state().slot, Some(0), "screen button 5 focused the previous slot");
-        let knobs = h.state().controller.as_ref().unwrap().as_ref().unwrap().host.state.borrow().control.knobs.clone();
-        assert_eq!(knobs[0].as_ref().map(|k| k.name.as_str()), Some("SHAPE"), "{knobs:?}");
-    }
-
-    /// PLUG-IN on an empty sound: the "+" is focused; the 4-D encoder opens the plug-in
-    /// browser, turns to a module and loads it (pressed). Then on to the "+" again, TYPE to
-    /// Effect, and an effect after it.
-    #[test]
-    fn controller_plugin_browser_loads_modules() {
-        let Some(mut h) = scripted_harness(true) else { return };
-        h.state_mut().menu_commands.push(menu::Command::New);
-        h.run_steps(3);
-        if h.state().confirm.is_some() {
-            h.get_by_label("Don't Save").click();
-            h.run_steps(3);
-        }
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (0, 0, layout::ChainTab::Sound);
-        h.run_steps(3);
-        let slots =
-            |h: &Harness<'static, App>| project_of(h).groups[0].sounds[0].slots.iter().map(|x| x.module.clone()).collect::<Vec<_>>();
-        assert!(slots(&h).is_empty());
-        let with = |h: &mut Harness<'static, App>, f: &dyn Fn(&mut controller::Controller)| {
-            let c = h.state_mut().controller.as_mut().unwrap().as_mut().unwrap();
-            f(c);
-            h.run_steps(3);
-        };
-        with(&mut h, &|c| c.press("BUTTON_PLUGIN", &mut Vec::new()));
-        let focus = h.state().controller.as_ref().unwrap().as_ref().unwrap().host.state.borrow().control.focus_slot;
-        assert_eq!(focus, None, "the + is focused");
-        with(&mut h, &|c| c.press("BUTTON_WHEEL", &mut Vec::new()));
-        // (none), Sampler, Audio, Kick: a step at a time.
-        for _ in 0..3 {
-            with(&mut h, &|c| c.wheel(1, &mut Vec::new()));
-        }
-        with(&mut h, &|c| c.press("BUTTON_WHEEL", &mut Vec::new()));
-        assert_eq!(slots(&h), ["Kick"], "{}", h.state().status);
-        // The right display's logo follows: the Kick's, then (removed) none.
-        let logo = |h: &mut Harness<'static, App>| {
-            // The controller's next timers (every 50 ms of real time in the app) see the
-            // new chain.
-            for _ in 0..3 {
-                h.state_mut().controller.as_mut().unwrap().as_mut().unwrap().host.tick();
-                h.run_steps(1);
-            }
-            let st = h.state().controller.as_ref().unwrap().as_ref().unwrap().host.state.borrow();
-            let bg = st.widgets.all.iter().find(|w| w.name == "PluginBG").expect("the logo's bar");
-            match bg.props.get("PictureUrl") {
-                Some(deckard_lua_host::state::Prop::Str(p)) => p.clone(),
-                _ => String::new(),
-            }
-        };
-        let shown = logo(&mut h);
-        assert!(shown.to_lowercase().contains("kick"), "{shown}");
-        with(&mut h, &|c| c.press("BUTTON_WHEEL", &mut Vec::new()));
-        for _ in 0..3 {
-            with(&mut h, &|c| c.wheel(-1, &mut Vec::new()));
-        }
-        with(&mut h, &|c| c.press("BUTTON_WHEEL", &mut Vec::new()));
-        assert!(slots(&h).is_empty(), "(none) removed it");
-        assert_eq!(logo(&mut h), "", "no logo left behind");
-        with(&mut h, &|c| c.press("BUTTON_WHEEL", &mut Vec::new()));
-        for _ in 0..3 {
-            with(&mut h, &|c| c.wheel(1, &mut Vec::new()));
-        }
-        with(&mut h, &|c| c.press("BUTTON_WHEEL", &mut Vec::new()));
-        assert_eq!(slots(&h), ["Kick"], "{}", h.state().status);
-        let shown = logo(&mut h);
-        assert!(shown.to_lowercase().contains("kick"), "{shown}");
-
-        with(&mut h, &|c| c.press("BUTTON_WHEEL_RIGHT", &mut Vec::new()));
-        assert_eq!(h.state().slot, None, "past the last slot: the +");
-        with(&mut h, &|c| c.press("BUTTON_WHEEL", &mut Vec::new()));
-        with(&mut h, &|c| c.encoder("ENCODER_SCREEN_1", 0.3, &mut Vec::new()));
-        with(&mut h, &|c| c.wheel(1, &mut Vec::new()));
-        with(&mut h, &|c| c.press("BUTTON_WHEEL", &mut Vec::new()));
-        assert_eq!(slots(&h), ["Kick", deckard_model::INTERNAL_EFFECTS[0].0], "{}", h.state().status);
-    }
-
-    /// The controller's buttons switch the app's views: KEYBOARD shows the pattern
-    /// editor as a piano roll and PAD MODE back as the drum grid; the Arranger page's
-    /// SHIFT + IDEAS / SONG switch the song panel, and LEFT / RIGHT there pick the
-    /// section the app shows.
-    /// The "+" after the groups adds an empty group at the end and focuses it.
-    #[test]
-    fn plus_after_the_groups_adds_one() {
-        let Some(mut h) = harness(false, false) else { return };
-        let n = h.state().doc.as_ref().unwrap().borrow().project().groups.len();
-        layout::apply_acts(h.state_mut(), vec![layout::Act::AddGroup]);
-        h.run_steps(2);
-        let d = h.state().doc.as_ref().unwrap().clone();
-        assert_eq!(d.borrow().project().groups.len(), n + 1);
-        assert_eq!(h.state().group, n);
-        assert_eq!(d.borrow().project().groups[n].sounds.len(), 16);
-    }
-
-    #[test]
-    fn controller_buttons_switch_the_apps_views() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        let hw = |h: &mut Harness<'static, App>, button: &str, down: Option<bool>| {
-            if let Some(Ok(c)) = &mut h.state_mut().controller {
-                match down {
-                    Some(d) => {
-                        let _ = c.host.button(button, d);
-                    }
-                    None => {
-                        let _ = c.host.press(button);
-                    }
-                }
-            }
-            h.run_steps(4);
-        };
-        assert!(!h.state().piano_roll);
-        hw(&mut h, "BUTTON_KEYBOARD", None);
-        assert!(h.state().piano_roll, "Keyboard mode: a piano roll");
-        hw(&mut h, "BUTTON_PAD_MODE", None);
-        assert!(!h.state().piano_roll, "Pad mode: the drum grid");
-
-        if h.state().doc.as_ref().unwrap().borrow().project().sections.len() < 2 {
-            return;
-        }
-        assert!(!h.state().song_view);
-        hw(&mut h, "BUTTON_ARRANGE", None);
-        hw(&mut h, "BUTTON_SHIFT", Some(true));
-        hw(&mut h, "BUTTON_SCREEN_2", None);
-        hw(&mut h, "BUTTON_SHIFT", Some(false));
-        assert!(h.state().song_view, "SONG: the Song view");
-        hw(&mut h, "BUTTON_RIGHT", None);
-        assert_eq!(h.state().section, Some(1));
-        hw(&mut h, "BUTTON_SHIFT", Some(true));
-        hw(&mut h, "BUTTON_SCREEN_1", None);
-        hw(&mut h, "BUTTON_SHIFT", Some(false));
-        assert!(!h.state().song_view, "IDEAS: the Ideas view");
-    }
-
-    #[test]
-    fn controller_scene_button_and_pads_pick_sections_in_the_song_view() {
-        let Some(mut h) = scripted_harness(true) else { return };
-        assert!(h.state().song_view);
-        if h.state().doc.as_ref().unwrap().borrow().project().sections.len() < 4 {
-            return;
-        }
-        if !play(&mut h) {
-            return;
-        }
-        press(&mut h, "SCENE");
-        press(&mut h, "4");
-        assert_eq!(h.state().section, Some(3));
-        assert_eq!(h.state().queued_section(), Some(3));
-        press(&mut h, "SCENE");
-        h.state_mut().stop();
-    }
-
-    #[test]
-    fn the_pattern_editor_shows_the_scene_pattern_and_follows_playback() {
-        let Some(mut h) = harness(false, true) else { return };
-        let (first, later) = {
-            let d = h.state().doc.as_ref().unwrap().borrow();
-            let p = d.project();
-            let pat = |s: usize| p.scenes[s].patterns.iter().find(|(g, _)| *g == 0).map(|&(_, pi)| pi);
-            // a later section whose scene plays a different pattern on group A
-            let later = (0..p.sections.len()).find(|&i| p.sections[i].scene.and_then(pat) != pat(0) && p.sections[i].scene.is_some());
-            (pat(0), later.map(|i| (i, p.section_start(i), p.sections[i].scene.unwrap(), p.sections[i].scene.and_then(pat))))
-        };
-        assert_eq!(Some(h.state().pattern), first, "opening focuses scene 1's pattern");
-        let Some((_, start, scene, pattern)) = later else { return };
-        if !play(&mut h) {
-            return;
-        }
-        // Follow on: jump playback into the later section; the focus follows.
-        if let Some(Ok(out)) = &h.state().output {
-            out.seek(start + 10);
-        }
-        h.run_steps(3);
-        assert_eq!(h.state().scene, scene);
-        assert_eq!(Some(h.state().pattern), pattern);
-        // Follow off: it stays.
-        h.state_mut().follow = false;
-        if let Some(Ok(out)) = &h.state().output {
-            out.seek(10);
-        }
-        h.run_steps(3);
-        assert_eq!(h.state().scene, scene);
-        h.state_mut().stop();
-    }
-
-    fn right_click(h: &mut Harness<'static, App>, pos: Pos2) {
-        h.hover_at(pos);
-        h.step();
-        for pressed in [true, false] {
-            h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Default::default() });
-            h.step();
-        }
-        h.run_steps(3);
-    }
-
-    fn project_of(h: &Harness<'static, App>) -> deckard_model::Project {
-        h.state().doc.as_ref().unwrap().borrow().project().clone()
-    }
-
-    /// Centre of pattern cell (group, pattern) in the Ideas view.
-    fn cell(g: usize, pi: usize) -> Pos2 {
-        Pos2::new(3.0 + 33.0 + g as f32 * 99.0 + 49.0, 33.0 + 3.0 + 32.0 + 4.0 + 4.0 + pi as f32 * 24.0 + 12.0)
-    }
-
-    #[test]
-    fn ideas_view_edits_scenes() {
-        let Some(mut h) = harness(false, false) else { return };
-        let p = project_of(&h);
-        let scene = h.state().scene;
-        // A pattern not in the focused scene (within the first 8 columns, visible).
-        let Some((g, pi)) = (0..p.groups.len().min(8))
-            .flat_map(|g| (0..p.groups[g].patterns.len().min(4)).map(move |pi| (g, pi)))
-            .find(|gp| !p.scenes[scene].patterns.contains(gp))
-        else {
-            return;
-        };
-        click(&mut h, cell(g, pi));
-        assert!(project_of(&h).scenes[scene].patterns.contains(&(g, pi)), "clicking a pattern puts it in the scene");
-        assert_eq!((h.state().group, h.state().pattern), (g, pi));
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).scenes[scene].patterns, p.scenes[scene].patterns, "⌘Z undoes it");
-
-        // "+" after the last scene tab.
-        let n = p.scenes.len();
-        click(&mut h, Pos2::new(3.0 + 33.0 + n as f32 * 99.0 + 13.0, 33.0 + 3.0 + 16.0));
-        assert_eq!(project_of(&h).scenes.len(), n + 1);
-        assert_eq!(h.state().scene, n);
-
-        // Right-click the first scene tab, Duplicate.
-        right_click(&mut h, scene_tab(0));
-        press(&mut h, "Duplicate");
-        let after = project_of(&h);
-        assert_eq!(after.scenes.len(), n + 2);
-        assert_eq!(after.scenes[1].name, format!("{} (1)", p.scenes[0].name));
-        assert_eq!(h.state().scene, 1);
-    }
-
-    /// A pattern put in a scene past the last (a project saved with no scenes: the Ideas
-    /// view's click asks for scene 0 then) makes that scene with it in, one undo step.
-    #[test]
-    fn a_pattern_into_a_scene_past_the_last_makes_one() {
-        let Some(mut h) = harness(false, false) else { return };
-        let doc = h.state().doc.clone().unwrap();
-        let n = doc.borrow().project().scenes.len();
-        let steps = doc.borrow().undo_labels().len();
-        h.state_mut().arrange(layout::Act::AssignPattern(n, 1, Some(0)));
-        let p = project_of(&h);
-        assert_eq!(p.scenes.len(), n + 1, "a scene made");
-        assert_eq!(p.scenes[n].patterns, vec![(1, 0)], "with the pattern in");
-        assert_eq!(doc.borrow().undo_labels().len(), steps + 1, "one undo step");
-        assert_eq!(h.state().scene, n, "and focused");
-    }
-
-    /// Ideas view: a click shows a pattern (and puts it in the scene), a double-click on
-    /// a pattern in the scene takes it out, and a double-click below a group's patterns
-    /// makes a new one there, in the scene.
-    #[test]
-    fn ideas_view_double_clicks() {
-        let Some(mut h) = harness(false, false) else { return };
-        let p = project_of(&h);
-        let scene = h.state().scene;
-        let Some(&(g, pi)) = p.scenes[scene].patterns.iter().find(|&&(g, pi)| g < 8 && pi < 4 && p.groups[g].patterns.len() < 6) else {
-            return;
-        };
-        click(&mut h, cell(g, pi));
-        assert!(project_of(&h).scenes[scene].patterns.contains(&(g, pi)), "a click leaves it in the scene");
-        assert_eq!((h.state().group, h.state().pattern), (g, pi), "and shows it");
-        double_click(&mut h, cell(g, pi));
-        assert!(!project_of(&h).scenes[scene].patterns.iter().any(|x| x.0 == g), "a double-click takes it out");
-        double_click(&mut h, cell(g, pi));
-        assert!(project_of(&h).scenes[scene].patterns.contains(&(g, pi)), "double-clicking one that wasn't in leaves it in");
-        let n = p.groups[g].patterns.len();
-        double_click(&mut h, cell(g, n));
-        let q = project_of(&h);
-        assert_eq!(q.groups[g].patterns.len(), n + 1, "{}", h.state().status);
-        assert_eq!(q.groups[g].patterns[n].name, format!("Pattern {}", n + 1));
-        assert!(q.scenes[scene].patterns.contains(&(g, n)), "the new pattern is in the scene");
-        assert_eq!((h.state().group, h.state().pattern), (g, n));
-        assert!(q.groups[g].patterns[n].notes.is_empty());
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[g].patterns.len(), n, "one undo step");
-    }
-
-    #[test]
-    fn song_view_edits_sections() {
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        if p.sections.len() < 2 {
-            return;
-        }
-        let bar = p.bar_length();
-        let pos = section_header(&h, 0);
-        right_click(&mut h, pos);
-        let length_menu = format!("Length ({} bars) ⏵", p.sections[0].length as f64 / bar as f64);
-        press(&mut h, &length_menu);
-        press(&mut h, "8 bars");
-        assert_eq!(project_of(&h).sections[0].length, 8 * bar);
-
-        let pos = section_header(&h, 1);
-        right_click(&mut h, pos);
-        press(&mut h, "Delete");
-        assert_eq!(project_of(&h).sections.len(), p.sections.len() - 1);
-
-        // "+" after the last section adds one playing the focused scene.
-        let q = project_of(&h);
-        let end = section_header(&h, q.sections.len() - 1);
-        let d = h.state().doc.as_ref().unwrap().borrow();
-        let p2 = d.project();
-        let left = 3.0 + 33.0 + 163.0 + 1.0;
-        let width = WIDTH - 3.0 - left;
-        let total = p2.arrangement_length() as f32 / bar as f32;
-        let ppb = ((width - 40.0) / total.max(16.0)).max(12.0);
-        let x = left + total * ppb + 14.0;
-        drop(d);
-        click(&mut h, Pos2::new(x, end.y));
-        let r = project_of(&h);
-        assert_eq!(r.sections.len(), q.sections.len() + 1);
-        assert_eq!(r.sections.last().unwrap().scene, Some(h.state().scene));
-    }
-
-    #[test]
-    fn controller_screen_buttons_edit_scenes() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        // Switch the controller to the Ideas view too.
-        h.state_mut().sync_controller();
-        let n = project_of(&h).scenes.len();
-        press(&mut h, "SCENE");
-        press(&mut h, "DUPLICATE");
-        assert_eq!(project_of(&h).scenes.len(), n + 1);
-        press(&mut h, "SCENE");
-    }
-
-    fn drag(h: &mut Harness<'static, App>, from: Pos2, to: Pos2) {
-        h.hover_at(from);
-        h.step();
-        h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
-        h.step();
-        for k in 1..=6 {
-            let t = k as f32 / 6.0;
-            h.event(Event::PointerMoved(from + (to - from) * t));
-            h.step();
-        }
-        h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
-        h.step();
-        h.run_steps(3);
-    }
-
-    /// The Mix view's plug-in strip: panels for the focused sound's slots; dragging
-    /// the Compressor's Knee or Threshold edits them, its power button bypasses it.
-    #[test]
-    fn plugin_strip_edits_the_compressor() {
-        let Some(mut h) = harness(false, false) else { return };
-        h.state_mut().mixer = true;
-        h.run_steps(3);
-        let slots = project_of(&h).groups[0].sounds[0].slots.clone();
-        let Some(ci) = slots.iter().position(|x| x.module == "Compressor" && x.plugin.is_none()) else { return };
-        let panels: Vec<(usize, egui::Rect)> =
-            h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).expect("the strip draws its panels");
-        assert_eq!(panels.len(), slots.len(), "a panel per slot");
-        let r = panels.iter().find(|p| p.0 == ci).unwrap().1;
-        let param = |h: &Harness<'static, App>, f: &str| project_of(h).groups[0].sounds[0].slots[ci].param(f).unwrap_or(0.0);
-        // Knee: the first knob, right of the meters.
-        let (inner_l, inner_t) = (r.left() + 4.0, r.top() + 26.0);
-        let knee = Pos2::new(inner_l + 152.0, inner_t + 50.0);
-        let before = param(&h, "knee");
-        drag(&mut h, knee, knee - egui::vec2(0.0, 40.0));
-        assert!(param(&h, "knee") > before + 0.1, "knee {before} -> {}", param(&h, "knee"));
-        // Threshold: its handle, dragged down (lower dB, a larger value).
-        let thr = param(&h, "threshold") as f32;
-        let bar_h = r.height() - 26.0 - 82.0;
-        let handle = Pos2::new(inner_l + 10.0 + 30.0 + 13.0 + 6.0, inner_t + 46.0 + thr * bar_h);
-        drag(&mut h, handle, handle + egui::vec2(0.0, 30.0));
-        assert!(param(&h, "threshold") > thr as f64 + 0.05, "threshold {thr} -> {}", param(&h, "threshold"));
-        // Bypass.
-        click(&mut h, Pos2::new(r.left() + 12.0, r.top() + 11.0));
-        assert!(!project_of(&h).groups[0].sounds[0].slots[ci].active);
-        click(&mut h, Pos2::new(r.left() + 12.0, r.top() + 11.0));
-        assert!(project_of(&h).groups[0].sounds[0].slots[ci].active);
-    }
-
-    /// The drum synths' strip panels: MAIN (Tune, the engine, Velocity, Decay) and
-    /// MODULATION (the engine's own controls) edit the module; `$DECKARD_RENDER_DIR` gets
-    /// a picture of both tabs of each.
-    #[test]
-    fn drum_strip_panels_edit() {
-        let Some(mut h) = harness(false, false) else { return };
-        layout::style(&h.ctx);
-        let empty: Vec<usize> = (0..16).filter(|&s| project_of(&h).groups[0].sounds.get(s).is_some_and(|x| x.slots.is_empty())).collect();
-        let dir = render_dir();
-        for (n, drum) in crate::drum_ui::DRUMS.iter().enumerate() {
-            let Some(&sound) = empty.get(n) else { return };
-            h.state_mut().mixer = false;
-            h.state_mut().sound = sound;
-            h.run_steps(2);
-            h.state_mut().add_slot(layout::AddWhat::Instrument(drum));
-            h.state_mut().mixer = true;
-            h.run_steps(5);
-            let slots = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[sound].slots.clone();
-            let si = slots(&h).iter().position(|x| x.module == *drum).expect("added");
-            let panels: Vec<(usize, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).unwrap();
-            let r = panels.iter().find(|p| p.0 == si).unwrap().1;
-            if let Some(d) = &dir {
-                h.render().unwrap().save(d.join(format!("strip-{}-main.png", drum.to_lowercase()))).unwrap();
-            }
-            // The body under the header bar, in the QML's 632×216.
-            let body = egui::Rect::from_min_max(Pos2::new(r.left() + 4.0, r.top() + 26.0), Pos2::new(r.right() - 4.0, r.bottom()));
-            let k = body.height() / 216.0;
-            let at = |x: f32, y: f32| body.min + egui::vec2(x, y) * k;
-            let param = |h: &Harness<'static, App>, f: &str| slots(h)[si].param(f);
-            if *drum == "Snare" {
-                // The engine's right arrow: Volt → Bit.
-                click(&mut h, at(233.0 + 82.0, 47.0) + egui::vec2(147.0 * k / 2.0 + 6.0, 0.0));
-                assert_eq!(param(&h, "mode"), Some(1.0), "the engine steps");
-                click(&mut h, at(233.0 + 82.0, 47.0) - egui::vec2(147.0 * k / 2.0 + 6.0, 0.0));
-                // Tune: drag up.
-                let tune = at(31.0 + 62.0, 43.0 + 40.0);
-                drag(&mut h, tune, tune - egui::vec2(0.0, 60.0));
-                assert!(param(&h, "tune").unwrap() > 0.55, "tune {:?}", param(&h, "tune"));
-            }
-            // MODULATION.
-            let tabs = Pos2::new(body.right() - 40.0, body.top() + 18.0);
-            click(&mut h, tabs);
-            if let Some(d) = &dir {
-                h.render().unwrap().save(d.join(format!("strip-{}-modulation.png", drum.to_lowercase()))).unwrap();
-            }
-            if *drum == "Snare" {
-                // Volt's Color knob (NOISE).
-                let spots = layout::strip::editor::knob_spots(&slots(&h)[si], (0, sound, si));
-                let (at, field) = spots.iter().find(|(_, f)| f == "noise_color").expect("Color shows for Volt");
-                let c = r.min + *at;
-                let before = param(&h, field).unwrap_or(0.5);
-                drag(&mut h, c, c - egui::vec2(0.0, 40.0));
-                assert!(param(&h, field).unwrap() > before, "Color turns");
-            }
-        }
-    }
-
-    /// A sound takes one instrument, in its first slot: a second is refused, effects
-    /// still go after it.
-    #[test]
-    fn one_instrument_per_sound() {
-        let Some(mut h) = harness(false, false) else { return };
-        let Some(sound) = (0..16).find(|&s| project_of(&h).groups[0].sounds.get(s).is_some_and(|x| x.slots.is_empty())) else { return };
-        h.state_mut().sound = sound;
-        h.state_mut().add_slot(layout::AddWhat::Instrument("Kick"));
-        h.state_mut().add_slot(layout::AddWhat::Instrument("Snare"));
-        h.state_mut().add_slot(layout::AddWhat::Sampler);
-        h.state_mut().add_slot(layout::AddWhat::Effect("Chorus"));
-        h.run_steps(2);
-        let modules: Vec<String> = project_of(&h).groups[0].sounds[sound].slots.iter().map(|x| x.module.clone()).collect();
-        assert_eq!(modules, ["Kick", "Chorus"]);
-    }
-
-    /// The Poly Synth's strip panel: four tabs (Osc A, Osc B, LFO, Mod) laid out as
-    /// Maschine's; its switches and knobs edit the synth. `$DECKARD_RENDER_DIR` gets a
-    /// picture of each tab.
-    /// A double-click on a knob types its value, as it's shown; ⌘-click sets its default.
-    #[test]
-    fn poly_synth_knob_takes_a_typed_value() {
-        let Some(mut h) = harness(false, false) else { return };
-        layout::style(&h.ctx);
-        let Some(sound) = (0..16).find(|&s| project_of(&h).groups[0].sounds.get(s).is_some_and(|x| x.slots.is_empty())) else { return };
-        h.state_mut().sound = sound;
-        h.run_steps(2);
-        h.state_mut().add_slot(layout::AddWhat::Instrument("PolySynth"));
-        h.state_mut().mixer = true;
-        h.run_steps(5);
-        let panels: Vec<(usize, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).unwrap();
-        let r = panels.iter().find(|p| p.0 == 0).unwrap().1;
-        let body = egui::Rect::from_min_max(Pos2::new(r.left() + 4.0, r.top() + 26.0), Pos2::new(r.right() - 4.0, r.bottom()));
-        let k = body.height() / 216.0;
-        let tabs = h.ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new("deckard-poly-tabs"))).unwrap();
-        click(&mut h, tabs[1].center());
-        h.run_steps(3);
-        let c = body.min + egui::vec2(506.0 + 20.5, 76.0 + 20.5) * k;
-        let cutoff = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[sound].slots[0].param("filter_cutoff").unwrap();
-        let double = |h: &mut Harness<'static, App>, modifiers: egui::Modifiers, times: usize| {
-            // (Long enough after the last click not to count with it.)
-            h.run_steps(40);
-            h.hover_at(c);
-            h.step();
-            for _ in 0..times {
-                for pressed in [true, false] {
-                    h.event(Event::PointerButton { pos: c, button: PointerButton::Primary, pressed, modifiers });
-                    h.step();
-                }
-            }
-            h.run_steps(2);
-        };
-        double(&mut h, Default::default(), 2);
-        assert_eq!(cutoff(&h), 1.0, "opening the box changes nothing");
-        // Esc leaves it.
-        h.event(Event::Text("10".into()));
-        h.step();
-        h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-        h.run_steps(3);
-        assert_eq!(cutoff(&h), 1.0, "Esc cancels");
-        // Enter keeps it, read as the knob shows it (a percentage).
-        double(&mut h, Default::default(), 2);
-        h.event(Event::Text("25".into()));
-        h.step();
-        h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-        h.run_steps(3);
-        assert!((cutoff(&h) - 0.25).abs() < 0.002, "typed 25 %: {}", cutoff(&h));
-        // ⌘-click: its default.
-        h.event(Event::ModifiersChanged(egui::Modifiers::COMMAND));
-        double(&mut h, egui::Modifiers::COMMAND, 1);
-        h.event(Event::ModifiersChanged(Default::default()));
-        assert_eq!(cutoff(&h), 1.0, "its default");
-    }
-
-    #[test]
-    fn poly_synth_strip_panel_edits() {
-        let Some(mut h) = harness(false, false) else { return };
-        layout::style(&h.ctx);
-        let Some(sound) = (0..16).find(|&s| project_of(&h).groups[0].sounds.get(s).is_some_and(|x| x.slots.is_empty())) else { return };
-        h.state_mut().sound = sound;
-        h.run_steps(2);
-        h.state_mut().add_slot(layout::AddWhat::Instrument("PolySynth"));
-        h.state_mut().mixer = true;
-        h.run_steps(5);
-        let slot = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[sound].slots[0].clone();
-        assert_eq!(slot(&h).module, "PolySynth");
-        let panels: Vec<(usize, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).unwrap();
-        let r = panels.iter().find(|p| p.0 == 0).unwrap().1;
-        let body = egui::Rect::from_min_max(Pos2::new(r.left() + 4.0, r.top() + 26.0), Pos2::new(r.right() - 4.0, r.bottom()));
-        let k = body.height() / 216.0;
-        let at = |x: f32, y: f32| body.min + egui::vec2(x, y) * k;
-        // Osc A: Saw (on) off; then Tune up.
-        assert_eq!(slot(&h).param("osc_a_saw").unwrap_or(1.0), 1.0);
-        click(&mut h, at(179.0 + 9.0, 126.0 + 19.0));
-        assert_eq!(slot(&h).param("osc_a_saw"), Some(0.0), "Saw switches off");
-        let tune = at(38.0 + 20.5, 118.0 + 20.5);
-        drag(&mut h, tune, tune - egui::vec2(0.0, 40.0));
-        assert!(slot(&h).param("osc_a_tune").unwrap_or(0.0) >= 1.0, "Tune goes up in semitones");
-        let dir = render_dir();
-        let tabs = h.ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new("deckard-poly-tabs")));
-        for (n, name) in ["osc-a", "osc-b", "lfo", "mod"].iter().enumerate() {
-            if let Some(t) = tabs.as_ref().and_then(|t| t.get(n)) {
-                click(&mut h, t.center());
-            }
-            if let Some(d) = &dir {
-                h.render().unwrap().save(d.join(format!("strip-polysynth-{name}.png"))).unwrap();
-            }
-        }
-        assert!(tabs.is_some_and(|t| t.len() == 4), "four tabs");
-    }
-
-    /// The Sampler's strip panel: drag S to move the play start; the FX page's filter
-    /// handle sets cutoff and resonance, the envelope's attack handle the attack.
-    /// `$DECKARD_RENDER_DIR` gets a picture of each page.
-    #[test]
-    fn sampler_strip_panel_edits() {
-        let Some(mut h) = harness(false, false) else { return };
-        layout::style(&h.ctx);
-        h.state_mut().mixer = true;
-        h.run_steps(5);
-        let sound = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[0].clone();
-        let Some(si) = sound(&h).slots.iter().position(|x| x.module == "Sampler" && x.plugin.is_none()) else { return };
-        let panels: Vec<(usize, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).unwrap();
-        let r = panels.iter().find(|p| p.0 == si).unwrap().1;
-        let dir = std::env::var_os("DECKARD_RENDER_DIR").map(PathBuf::from);
-        let shot = |h: &mut Harness<'static, App>, name: &str| {
-            if let Some(dir) = &dir {
-                h.render().unwrap().save(dir.join(name)).unwrap();
-            }
-        };
-        let body_top = r.top() + 26.0;
-        let area = egui::Rect::from_min_max(Pos2::new(r.left() + 16.0, body_top + 36.0), Pos2::new(r.right() - 16.0, r.bottom() - 6.0));
-        // Main: drag S right.
-        assert!(h.state().waveform.is_some(), "the zone's waveform loads");
-        shot(&mut h, "strip-sampler-main.png");
-        let lo = sound(&h).sampler.unwrap().zones[0].play_range.0;
-        let wave_bottom = area.top() + (area.height() - 43.0);
-        let s_marker = Pos2::new(area.left() + 1.0, wave_bottom - 9.0);
-        drag(&mut h, s_marker, s_marker + egui::vec2(120.0, 0.0));
-        let moved = sound(&h).sampler.unwrap().zones[0].play_range.0;
-        assert!(moved > lo, "play start {lo} -> {moved}");
-        // FX: the tab, then LP2 and ADSR.
-        click(&mut h, Pos2::new(r.right() - 24.0, body_top + 17.0));
-        let smp = |h: &Harness<'static, App>| sound(h).sampler.unwrap();
-        let top = area.top();
-        let fx = area.left() + 334.0;
-        let right_arrow = |center_x: f32| Pos2::new(center_x + 34.0, top + 6.0);
-        let left_arrow = |center_x: f32| Pos2::new(center_x - 34.0, top + 6.0);
-        for _ in 0..4 {
-            click(&mut h, left_arrow(fx + 180.0));
-        }
-        assert_eq!(smp(&h).get("filter"), 0.0, "the filter cycler steps down to Off");
-        click(&mut h, right_arrow(fx + 180.0));
-        assert_eq!(smp(&h).get("filter"), 1.0, "LP2");
-        let disp = egui::Rect::from_min_size(Pos2::new(fx + 12.0, top + 20.0), egui::vec2(206.0, 70.0));
-        let to = Pos2::new(disp.left() + disp.width() * 0.3, disp.bottom() - disp.height() * 0.6);
-        drag(&mut h, disp.center(), to);
-        let (c, q) = (smp(&h).get("cutoff"), smp(&h).get("resonance"));
-        assert!((c - 0.3).abs() < 0.03 && (q - 0.6).abs() < 0.03, "cutoff {c} resonance {q}");
-        let env_x = fx + 230.0;
-        let w = area.right() - env_x;
-        for _ in 0..2 {
-            click(&mut h, right_arrow(env_x + w - 56.0));
-        }
-        assert_eq!(smp(&h).get("envelope_type"), 2.0, "ADSR");
-        let inner = egui::Rect::from_min_size(Pos2::new(env_x + 12.0, top + 20.0), egui::vec2(w - 33.0, 70.0)).shrink(10.0);
-        let a = smp(&h).get("volume_envelope/attack") as f32;
-        let attack = Pos2::new(inner.left() + inner.width() * a / 4.0, inner.top());
-        drag(&mut h, attack, Pos2::new(inner.left() + inner.width() * 0.125, inner.top()));
-        let a2 = smp(&h).get("volume_envelope/attack");
-        assert!((a2 - 0.5).abs() < 0.05, "attack {a} -> {a2}");
-        shot(&mut h, "strip-sampler-fx.png");
-    }
-
-    /// Where the pattern editor puts tick `t` (from the pattern start) of row `row`,
-    /// with the panel sizes of a 930-high window and no controller panel.
-    fn grid_pos(h: &Harness<'static, App>, row: usize, t: i64) -> Pos2 {
-        let p = project_of(h);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let start = p.groups[g].patterns.get(pi).map_or(0, |pt| pt.start);
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        let (from, scale): (f64, f32) = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid-time"))).expect("time axis drawn");
-        Pos2::new(grid.left() + ((start + t) as f64 - from) as f32 * scale, grid.top() + row as f32 * 24.0 + 12.0)
-    }
-
-    /// SCALE (next to QUANTIZE) sets the controller's scale, and the piano roll marks
-    /// the keys outside it.
-    #[test]
-    fn scale_menu_sets_the_scale_and_marks_the_piano_roll() {
-        let Some(mut h) = scripted_harness(false) else { return };
-        h.state_mut().piano_roll = true;
-        h.run_steps(3);
-        h.get_by_label("SCALE").click();
-        h.run_steps(2);
-        h.get_by_label_contains("Main").hover();
-        h.run_steps(2);
-        h.get_by_label("Blues").click();
-        h.run_steps(3);
-        let (root, bank, kind) = h.state().scale;
-        assert_eq!((root.rem_euclid(12), bank, kind), (0, 0, 6), "C Blues");
-        let c = h.state().controller.as_ref().unwrap().as_ref().unwrap();
-        assert_eq!(c.host.scale(), h.state().scale, "the controller's scale");
-        h.get_by_label("C Blues").hover();
-        let tmp = tempfile::tempdir().unwrap();
-        let d = tmp.path().to_path_buf();
-        h.render().unwrap().save(d.join("scale.png")).unwrap();
-    }
-
-    /// PAD TOUCH (next to SCALE) sets the focused sound's Pad Touch, as the MK3's
-    /// Keyboard page does, and shows the mode it's in.
-    #[test]
-    fn pad_touch_menu_sets_the_focused_sounds_pad_touch() {
-        use deckard_model::pad_touch::TouchMode;
-        let Some(mut h) = harness(false, false) else { return };
-        h.run_steps(3);
-        let (g, s) = (h.state().group, h.state().sound);
-        let touch = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().borrow().project().groups[g].sounds[s].pad_touch;
-        h.get_by_label("PAD TOUCH").click();
-        h.run_steps(2);
-        h.get_by_label("Poly AT").click();
-        h.run_steps(3);
-        assert_eq!(touch(&h).mode, TouchMode::PolyAt);
-        // The menu stays open for more changes (a click outside closes it).
-        h.get_by_label("CC").click();
-        h.run_steps(3);
-        assert_eq!(touch(&h).mode, TouchMode::Cc);
-        assert!(h.query_by_label("PAD: CC 1 Mod").is_some(), "the CC shows");
-        let tmp = tempfile::tempdir().unwrap();
-        let d = tmp.path().to_path_buf();
-        h.render().unwrap().save(d.join("pad-touch.png")).unwrap();
-        // Min turned above Max takes Max with it; Max below Min, Min.
-        let at = |t| layout::Act::PadTouch(g, s, t);
-        let t = touch(&h);
-        layout::apply_acts(h.state_mut(), vec![at(deckard_model::pad_touch::PadTouch { min: 40, max: 30, ..t })]);
-        assert_eq!((touch(&h).min, touch(&h).max), (40, 40));
-        h.state_mut().doc.as_ref().unwrap().borrow_mut().undo();
-        assert_eq!((touch(&h).mode, touch(&h).min, touch(&h).max), (TouchMode::Cc, 0, 100), "one undo step back");
-    }
-
-    /// The Pattern Editor's horizontal zooming scroll bar (as the manual has it): drag it
-    /// up to zoom in round where it was grabbed, along to scroll, double-click it to see
-    /// the whole pattern; ⌘ + scroll zooms too.
-    #[test]
-    fn zoom_bar_zooms_and_scrolls_the_pattern_editor() {
-        let Some(mut h) = harness(false, false) else { return };
-        h.run_steps(3);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let key = egui::Id::new(("pattern-hzoom", g, pi));
-        let window = |h: &Harness<'static, App>| h.ctx.data(|d| d.get_temp::<(f32, f32)>(key)).expect("zoom kept");
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        let lane: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-lane"))).expect("lane drawn");
-        let bar_y = lane.bottom() + 1.0 + 6.0;
-        assert_eq!(window(&h), (0.0, 1.0), "the whole pattern");
-        // Up from the middle: zoomed in, still round the middle.
-        let mid = Pos2::new(grid.center().x, bar_y);
-        drag(&mut h, mid, mid - egui::vec2(0.0, 60.0));
-        let (from, len) = window(&h);
-        assert!(len < 0.6, "zoomed in: {len}");
-        assert!((from + len / 2.0 - 0.5).abs() < 0.05, "round the middle: {from} {len}");
-        // Along: scrolled right.
-        let thumb = Pos2::new(grid.left() + (from + len / 2.0) * grid.width(), bar_y);
-        drag(&mut h, thumb, thumb + egui::vec2(40.0, 0.0));
-        assert!(window(&h).0 > from, "scrolled");
-        // Double-click: all of it again.
-        let thumb = Pos2::new(grid.left() + (window(&h).0 + window(&h).1 / 2.0) * grid.width(), bar_y);
-        for _ in 0..2 {
-            click(&mut h, thumb);
-        }
-        h.run_steps(2);
-        assert_eq!(window(&h), (0.0, 1.0), "reset");
-        // ⌘ + scroll over the notes zooms in.
-        h.hover_at(grid.center());
-        h.step();
-        h.event(egui::Event::Zoom(2.0));
-        h.run_steps(2);
-        assert!((window(&h).1 - 0.5).abs() < 0.01, "{:?}", window(&h));
-    }
-
-    /// Dragging on the pattern editor's timeline: the right end sets the length, the
-    /// left end the start (the end stays), the span between them moves both.
-    #[test]
-    fn timeline_drags_set_pattern_start_and_length() {
-        let Some(mut h) = harness(false, false) else { return };
-        h.run_steps(3);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let span = |h: &Harness<'static, App>| {
-            let p = project_of(h);
-            let pat = &p.groups[g].patterns[pi];
-            (pat.start, if pat.length > 0 { pat.length } else { p.bar_length() })
-        };
-        let bar = project_of(&h).bar_length();
-        // The timeline is the strip just above the grid; t is from the pattern's start.
-        let at = |h: &Harness<'static, App>, t: i64| {
-            let p = grid_pos(h, 0, t);
-            let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-            Pos2::new(p.x, grid.top() - 9.0)
-        };
-        let px_per_bar = |h: &Harness<'static, App>| at(h, bar).x - at(h, 0).x;
-        let (s0, l0) = span(&h);
-        assert_eq!(s0, 0);
-        // Right end, one bar further: a bar longer.
-        let (from, d) = (at(&h, l0), px_per_bar(&h));
-        drag(&mut h, from, from + egui::vec2(d, 0.0));
-        assert_eq!(span(&h), (0, l0 + bar), "LENGTH");
-        // Left end, one bar in: the start moves, the end stays.
-        let (from, d) = (at(&h, 0), px_per_bar(&h));
-        drag(&mut h, from + egui::vec2(1.0, 0.0), from + egui::vec2(1.0 + d, 0.0));
-        assert_eq!(span(&h), (bar, l0), "START");
-        // The middle, one bar on: both move.
-        let (from, d) = (at(&h, l0 / 2), px_per_bar(&h));
-        drag(&mut h, from, from + egui::vec2(d, 0.0));
-        assert_eq!(span(&h), (2 * bar, l0), "POSITION");
-        // One undo step each.
-        let labels: Vec<String> =
-            h.state().doc.as_ref().unwrap().borrow().undo_labels().iter().rev().take(3).map(|s| s.to_string()).collect();
-        assert_eq!(labels, ["Pattern Start"; 3]);
-    }
-
-    /// #22: the end dragged two bars past it (past where the grid ended) makes the
-    /// pattern two bars longer; the editor shows two bars past the end to drag into.
-    #[test]
-    fn the_pattern_end_drags_past_the_grid() {
-        let Some(mut h) = harness(false, false) else { return };
-        h.run_steps(3);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let length = |h: &Harness<'static, App>| {
-            let p = project_of(h);
-            let pat = &p.groups[g].patterns[pi];
-            if pat.length > 0 { pat.length } else { p.bar_length() }
-        };
-        let bar = project_of(&h).bar_length();
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        let at = |h: &Harness<'static, App>, t: i64| Pos2::new(grid_pos(h, 0, t).x, grid.top() - 9.0);
-        let l0 = length(&h);
-        let end = at(&h, l0);
-        let two = at(&h, l0 + 2 * bar);
-        assert!(two.x < grid.right(), "two bars past the end shown: {} < {}", two.x, grid.right());
-        drag(&mut h, end, two);
-        assert_eq!(length(&h), l0 + 2 * bar);
-    }
-
-    /// A note of a sound with none, a beat long at the pattern's start, focused: (its
-    /// sound, the note).
-    fn lone_note(h: &mut Harness<'static, App>) -> Option<(usize, Note)> {
-        let p = project_of(h);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let before = &p.groups[g].patterns[pi].notes;
-        let sound = (0..p.groups[g].sounds.len().min(8)).find(|s| before.iter().all(|n| n.sound != *s))?;
-        let start = p.groups[g].patterns[pi].start;
-        let n = Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound,
-            position: start,
-            length: 960,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        h.state().doc.as_ref().unwrap().borrow_mut().edit_notes("t", g, pi, &[], &[n]).unwrap();
-        h.state_mut().sound = sound;
-        h.run_steps(3);
-        Some((sound, n))
-    }
-
-    fn expression_of(h: &Harness<'static, App>, sound: usize) -> Option<deckard_model::Expression> {
-        let n = notes_of(h).into_iter().find(|n| n.sound == sound)?;
-        h.state().doc.as_ref().unwrap().borrow().expression(n.expr?).cloned()
-    }
-
-    /// Pick Expression lane `l` in the "+" dialog (a sound without expression doesn't list
-    /// them yet).
-    fn pick_expression_lane(h: &mut Harness<'static, App>, l: layout::Lane) {
-        assert!(!lane_list(h).iter().any(|(x, _)| *x == l), "not listed before the sound has expression");
-        let plus = lane_list(h).last().unwrap().1;
-        click(h, plus.center());
-        assert!(h.state().lanes_dialog);
-        let name = l.name();
-        h.get_by_label(&name).click();
-        h.run_steps(3);
-        assert_eq!(h.state().lane, l);
-        assert!(!h.state().lanes_dialog);
-    }
-
-    /// The Expression editor (part 3): a click in the Pressure lane inside a note adds a
-    /// point to its curve there; a drag moves it; undo takes the edits back.
-    #[test]
-    fn the_pressure_lane_adds_a_point() {
-        let Some(mut h) = harness(false, true) else { return };
-        let Some((sound, _)) = lone_note(&mut h) else { return };
-        pick_expression_lane(&mut h, layout::Lane::Expr(Dim::Pressure));
-        let (bottom, lane_h) = lane(&h);
-        let x = grid_pos(&h, 0, 480).x;
-        click(&mut h, Pos2::new(x, bottom - lane_h * 0.75));
-        let e = expression_of(&h, sound).expect("the note has expression now");
-        let pts = e.pressure.expect("a pressure curve").points;
-        assert_eq!(pts.len(), 1, "{pts:?}");
-        assert!((pts[0].at - 480).abs() <= 30 && (pts[0].value - 0.75).abs() < 0.05, "{pts:?}");
-        let listed: Vec<layout::Lane> = lane_list(&h).iter().map(|(l, _)| *l).collect();
-        // Listed now, alone of the expression lanes (BUGS #18: only what the notes have).
-        let expr: Vec<layout::Lane> =
-            listed.iter().copied().filter(|l| matches!(l, layout::Lane::Expr(_) | layout::Lane::Release)).collect();
-        assert_eq!(expr, [layout::Lane::Expr(Dim::Pressure)], "listed now: {listed:?}");
-        // Drag the point down to a quarter.
-        let from = Pos2::new(grid_pos(&h, 0, pts[0].at).x, bottom - lane_h * pts[0].value);
-        drag(&mut h, from, Pos2::new(from.x, bottom - lane_h * 0.25));
-        let pts = expression_of(&h, sound).unwrap().pressure.unwrap().points;
-        assert!(pts.len() == 1 && (pts[0].value - 0.25).abs() < 0.05, "moved: {pts:?}");
-        let doc = h.state().doc.clone().unwrap();
-        assert_eq!(doc.borrow().undo_label(), Some("Edit Expression"));
-        while doc.borrow().undo_label() == Some("Edit Expression") {
-            doc.borrow_mut().undo();
-        }
-        h.run_steps(2);
-        assert_eq!(expression_of(&h, sound), None, "undone");
-    }
-
-    /// The Release lane: a click on a note's bar sets its release velocity.
-    #[test]
-    fn the_release_lane_sets_release_velocity() {
-        let Some(mut h) = harness(false, true) else { return };
-        let Some((sound, _)) = lone_note(&mut h) else { return };
-        pick_expression_lane(&mut h, layout::Lane::Release);
-        let (bottom, lane_h) = lane(&h);
-        let x = grid_pos(&h, 0, 0).x + 1.5;
-        click(&mut h, Pos2::new(x, bottom - lane_h * 0.5));
-        let rv = expression_of(&h, sound).and_then(|e| e.release_velocity).expect("a release velocity");
-        assert!((54..=74).contains(&rv), "about half: {rv}");
-    }
-
-    /// The lane under the note area: (inner bottom, inner height).
-    fn lane(h: &Harness<'static, App>) -> (f32, f32) {
-        let lane: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-lane"))).expect("lane drawn");
-        (lane.bottom() - 7.0, lane.height() - 14.0)
-    }
-
-    /// The rows of the lane list (the last is "+").
-    fn lane_list(h: &Harness<'static, App>) -> Vec<(layout::Lane, egui::Rect)> {
-        h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-lane-list"))).expect("lane list drawn")
-    }
-
-    /// Show `lane` by clicking it in the list.
-    fn pick_lane(h: &mut Harness<'static, App>, lane: layout::Lane) {
-        let r = lane_list(h).into_iter().find(|(l, _)| *l == lane).expect("lane listed").1;
-        click(h, r.center());
-        assert_eq!(h.state().lane, lane);
-    }
-
-    fn notes_of(h: &Harness<'static, App>) -> Vec<Note> {
-        let (g, pi) = (h.state().group, h.state().pattern);
-        project_of(h).groups[g].patterns[pi].notes.clone()
-    }
-
-    #[test]
-    fn draw_mode_edits_notes_and_lanes() {
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let before = notes_of(&h);
-        let start = p.groups[g].patterns[pi].start;
-        let Some(sound) = (0..p.groups[g].sounds.len().min(8)).find(|s| before.iter().all(|n| n.sound != *s)) else { return };
-        // The pencil, third button of the group panel's left strip.
-        let panel_top = 33.0 + 3.0 + 343.0 + 2.0 + 140.0 + 2.0;
-        click(&mut h, Pos2::new(3.0 + 16.0, panel_top + 7.0 + 2.0 * 28.0 + 12.0));
-        assert!(h.state().draw_mode(), "the pencil turns draw mode on");
-
-        // Click an empty step: a note.
-        let pos = grid_pos(&h, sound, 2 * 240 + 120);
-        click(&mut h, pos);
-        let added = Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound,
-            position: start + 480,
-            length: 240,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        assert!(notes_of(&h).contains(&added), "click adds a note");
-        assert_eq!(h.state().sound, sound, "and focuses its sound");
-
-        // Drag it one beat right.
-        // (Grabbed just inside its start: its right end resizes.)
-        let grab = egui::vec2(3.0, 0.0);
-        let (from, to) = (grid_pos(&h, sound, 480) + grab, grid_pos(&h, sound, 480 + 960) + grab);
-        drag(&mut h, from, to);
-        let moved = Note { position: start + 1440, ..added };
-        assert!(notes_of(&h).contains(&moved), "drag moves it: {:?}", notes_of(&h));
-
-        // Draw its velocity and probability down to about half.
-        let (bottom, lane_h) = lane(&h);
-        let x = grid_pos(&h, 0, 1440).x + 1.5;
-        drag(&mut h, Pos2::new(x - 6.0, bottom - lane_h * 0.5), Pos2::new(x + 6.0, bottom - lane_h * 0.5));
-        pick_lane(&mut h, layout::Lane::Probability);
-        drag(&mut h, Pos2::new(x - 6.0, bottom - lane_h * 0.5), Pos2::new(x + 6.0, bottom - lane_h * 0.5));
-        pick_lane(&mut h, layout::Lane::Velocity);
-        let n = notes_of(&h).into_iter().find(|n| n.sound == sound).unwrap();
-        assert!((50..=78).contains(&n.velocity), "velocity drawn to about half: {n:?}");
-        assert!((40..=60).contains(&n.probability), "probability drawn to about half: {n:?}");
-
-        // Click the note: gone. Then paint four notes in one drag.
-        let pos = grid_pos(&h, sound, 1440 + 60);
-        click(&mut h, pos);
-        assert!(notes_of(&h).iter().all(|n| n.sound != sound), "click on a note deletes it");
-        let (a, b) = (grid_pos(&h, sound, 120), grid_pos(&h, sound, 3 * 240 + 120));
-        drag(&mut h, a, b);
-        let painted: Vec<i64> = notes_of(&h).iter().filter(|n| n.sound == sound).map(|n| n.position - start).collect();
-        assert_eq!(painted, [0, 240, 480, 720], "dragging paints a note per step");
-        assert_eq!(h.state().doc.as_ref().unwrap().borrow().undo_label(), Some("Draw Notes"));
-
-        // Undo back to the start.
-        while notes_of(&h) != before {
-            assert!(h.state().doc.as_ref().unwrap().borrow().undo_label().is_some(), "undo history ran out");
-            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-            h.run_steps(2);
-        }
-    }
-
-    /// E / X / Y / Z switch Draw, Split, Join and Mute on and off (not while the
-    /// computer keyboard plays notes); Split cuts a note at the step under the mouse,
-    /// Join puts it back together, Mute mutes and unmutes it.
-    #[test]
-    fn mouse_modes_split_join_and_mute() {
-        use layout::MouseMode as M;
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let start = p.groups[g].patterns[pi].start;
-        let Some(sound) = (0..p.groups[g].sounds.len().min(8)).find(|s| notes_of(&h).iter().all(|n| n.sound != *s)) else { return };
-        let key = |h: &mut Harness<'static, App>, k: egui::Key| {
-            h.key_press(k);
-            h.run_steps(2);
-        };
-        for (k, m) in [(egui::Key::E, M::Draw), (egui::Key::X, M::Split), (egui::Key::Y, M::Join), (egui::Key::Z, M::Mute)] {
-            key(&mut h, k);
-            assert_eq!(h.state().mouse, m, "{k:?}");
-        }
-        key(&mut h, egui::Key::Z);
-        assert_eq!(h.state().mouse, M::Select, "the same key again: Select");
-        h.state_mut().keys.on = true;
-        key(&mut h, egui::Key::Z);
-        assert_eq!(h.state().mouse, M::Select, "not while Keys plays notes");
-        h.state_mut().keys.on = false;
-
-        let note = Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound,
-            position: start,
-            length: 960,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        h.state().doc.as_ref().unwrap().borrow_mut().add_note(g, pi, note).unwrap();
-        h.run_steps(2);
-        let mine = |h: &Harness<'static, App>| notes_of(h).into_iter().filter(|n| n.sound == sound).collect::<Vec<_>>();
-        key(&mut h, egui::Key::X);
-        let pos = grid_pos(&h, sound, 480 + 40);
-        click(&mut h, pos);
-        assert_eq!(
-            mine(&h),
-            [Note { length: 480, ..note }, Note { position: start + 480, length: 480, ..note }],
-            "split at the step under the mouse"
-        );
-        key(&mut h, egui::Key::Y);
-        let pos = grid_pos(&h, sound, 120);
-        click(&mut h, pos);
-        assert_eq!(mine(&h), [note], "joined again");
-        assert_eq!(h.state().doc.as_ref().unwrap().borrow().undo_label(), Some("Join note events"));
-        key(&mut h, egui::Key::Z);
-        click(&mut h, pos);
-        assert_eq!(mine(&h), [Note { probability: 0, ..note }], "muted");
-        click(&mut h, pos);
-        assert_eq!(mine(&h), [note], "unmuted");
-    }
-
-    /// ⌥← / ⌥→ nudge by the Nudge Grid (Step/2 by default): the selection, or every
-    /// note shown when none is selected, coming round at the pattern's ends.
-    #[test]
-    fn alt_arrows_nudge_by_the_nudge_grid() {
-        let Some(mut h) = harness(false, true) else { return };
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let p = project_of(&h);
-        let (start, len) = (p.groups[g].patterns[pi].start, p.groups[g].patterns[pi].length);
-        assert_eq!(h.state().nudge.ticks(h.state().grid), h.state().grid / 2, "Step/2");
-        let before = notes_of(&h);
-        let one = before[0];
-        h.state_mut().selected = vec![one];
-        h.run_steps(1);
-        h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowRight);
-        h.run_steps(2);
-        let half = h.state().grid / 2;
-        let moved = Note { position: start + (one.position + half - start).rem_euclid(len), ..one };
-        assert!(notes_of(&h).contains(&moved), "the selected note, half a step right");
-        assert_eq!(notes_of(&h).len(), before.len());
-        // None selected: all of them, back left (round the start if they must).
-        h.state_mut().selected = Vec::new();
-        h.state_mut().nudge = layout::NudgeGrid(0);
-        h.run_steps(1);
-        let now = notes_of(&h);
-        h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
-        h.run_steps(2);
-        let step = h.state().grid;
-        let mut want: Vec<i64> = now.iter().map(|n| start + (n.position - step - start).rem_euclid(len)).collect();
-        let mut got: Vec<i64> = notes_of(&h).iter().map(|n| n.position).collect();
-        want.sort();
-        got.sort();
-        assert_eq!(got, want, "every note a step left");
-    }
-
-    /// ⌘C / ⌘V: a copy pastes after itself; ⌘X cuts. The event area's right-click
-    /// menu: Paste at the mouse, the mouse modes, the Nudge Grid, Delete.
-    /// The note menu's Ratchet items change every selected note's ratchet, an undo
-    /// step each.
-    #[test]
-    fn the_ratchet_menu_sets_the_selected_notes_ratchets() {
-        use deckard_model::ratchet::{Ratchet, Shape};
-        let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
-        app.output = Some(Err("no audio in this test".into()));
-        app.new_project();
-        let note = |position| Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound: 0,
-            position,
-            length: 240,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        let (a, b, other) = (note(0), note(480), note(960));
-        layout::apply_acts(&mut app, vec![layout::Act::EditNotes { g: 0, p: 0, label: "t", remove: Vec::new(), add: vec![a, b, other] }]);
-        app.selected = vec![a, b];
-        let notes = |app: &App| app.doc.as_ref().unwrap().borrow().project().groups[0].patterns[app.pattern].notes.clone();
-        let changes: [fn(Ratchet) -> Ratchet; 3] =
-            [|r| Ratchet { repeats: 4, ..r }, |r| Ratchet { shape: Shape::Down, ..r }, |r| Ratchet { floor: 30, ..r }];
-        for change in changes {
-            let act = layout::ratchet_edit(&app, change).expect("a change");
-            layout::apply_acts(&mut app, vec![act]);
-        }
-        let want = Ratchet { repeats: 4, shape: Shape::Down, floor: 30, ceiling: 127 };
-        assert_eq!(notes(&app).iter().map(|n| n.ratchet).collect::<Vec<_>>(), [want, want, Ratchet::default()]);
-        assert!(app.selected.iter().all(|n| n.ratchet == want) && app.selected.len() == 2, "the selection follows");
-        assert!(layout::ratchet_edit(&app, |r| r).is_none(), "nothing to change, no edit");
-        for _ in 0..3 {
-            app.undo();
-        }
-        assert_eq!(notes(&app), [a, b, other]);
-    }
-
-    /// The note menu stays open while its Ratchet numbers are clicked, dragged and
-    /// typed into; choosing a shape closes it.
-    #[test]
-    fn the_ratchet_menu_stays_open_for_its_numbers() {
-        use deckard_model::ratchet::Shape;
-        let mut h = blank_harness(false);
-        let note = Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound: 0,
-            position: 0,
-            length: 960,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        layout::apply_acts(h.state_mut(), vec![layout::Act::EditNotes { g: 0, p: 0, label: "t", remove: Vec::new(), add: vec![note] }]);
-        h.state_mut().selected = vec![note];
-        h.run_steps(2);
-        let pos = grid_pos(&h, 0, 60);
-        right_click(&mut h, pos);
-        h.get_by_label("Ratchet ⏵").hover();
-        h.run_steps(3);
-        // A drag on Repeats' number sets the repeats, once, when it ends.
-        let at = h.get_by_label("Repeats").rect().right_center() + egui::vec2(20.0, 0.0);
-        let button = |h: &mut Harness<'static, App>, pos: Pos2, pressed: bool| {
-            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() });
-            h.step();
-        };
-        h.hover_at(at);
-        h.step();
-        button(&mut h, at, true);
-        for dx in [10.0, 20.0, 30.0] {
-            h.hover_at(at + egui::vec2(dx, 0.0));
-            h.step();
-            assert_eq!(notes_of(&h)[0].ratchet.repeats, 1, "nothing changes until the drag ends");
-        }
-        button(&mut h, at + egui::vec2(30.0, 0.0), false);
-        h.run_steps(3);
-        let repeats = notes_of(&h)[0].ratchet.repeats;
-        assert!(repeats > 1, "the drag set the repeats: {repeats}");
-        assert!(h.query_by_label("Repeats").is_some(), "still open after the drag");
-        // A click on it makes it a text field: type a number, Enter sets it.
-        h.hover_at(at);
-        h.step();
-        button(&mut h, at, true);
-        button(&mut h, at, false);
-        h.run_steps(3);
-        assert!(h.query_by_label("Repeats").is_some(), "still open after a click on the number");
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.step();
-        h.event(Event::Text("7".into()));
-        h.step();
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(notes_of(&h)[0].ratchet.repeats, 7, "typed");
-        assert!(h.query_by_label("Repeats").is_some(), "still open after typing");
-        h.get_by_label("Down").click();
-        h.run_steps(3);
-        assert_eq!(notes_of(&h)[0].ratchet.shape, Shape::Down);
-        assert!(h.query_by_label("Repeats").is_none(), "a shape closes the menu");
-    }
-
-    #[test]
-    fn copy_paste_and_the_event_menu() {
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let start = p.groups[g].patterns[pi].start;
-        let Some(sound) = (0..p.groups[g].sounds.len().min(8)).find(|s| notes_of(&h).iter().all(|n| n.sound != *s)) else { return };
-        let note = Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound,
-            position: start,
-            length: 240,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        h.state().doc.as_ref().unwrap().borrow_mut().add_note(g, pi, note).unwrap();
-        h.state_mut().sound = sound;
-        h.state_mut().selected = vec![note];
-        h.run_steps(2);
-        let mine = |h: &Harness<'static, App>| notes_of(h).into_iter().filter(|n| n.sound == sound).collect::<Vec<_>>();
-        let cmd = |h: &mut Harness<'static, App>, k: egui::Key| {
-            h.key_press_modifiers(egui::Modifiers::COMMAND, k);
-            h.run_steps(2);
-        };
-        cmd(&mut h, egui::Key::C);
-        cmd(&mut h, egui::Key::V);
-        let after = Note { position: start + 240, ..note };
-        assert_eq!(mine(&h), [note, after], "pasted on the next step");
-        assert_eq!(h.state().selected, [after], "the pasted notes selected");
-        cmd(&mut h, egui::Key::X);
-        assert_eq!(mine(&h), [note], "cut");
-
-        // Right-click a step: Paste puts the cut note there.
-        let pos = grid_pos(&h, sound, 960 + 20);
-        right_click(&mut h, pos);
-        h.get_by_label("Paste").click();
-        h.run_steps(3);
-        assert_eq!(mine(&h), [note, Note { position: start + 960, ..note }], "pasted at the mouse");
-        let pos = grid_pos(&h, sound, 1920 + 20);
-        right_click(&mut h, pos);
-        h.get_by_label("Split").click();
-        h.run_steps(2);
-        assert_eq!(h.state().mouse, layout::MouseMode::Split);
-        h.state_mut().mouse = layout::MouseMode::Select;
-        right_click(&mut h, pos);
-        h.get_by_label("Nudge Grid ⏵").hover();
-        h.run_steps(3);
-        h.get_by_label("Step/4").click();
-        h.run_steps(2);
-        assert_eq!(h.state().nudge, layout::NudgeGrid(2));
-        // Right-click a note: Delete removes it.
-        let pos = grid_pos(&h, sound, 960 + 60);
-        right_click(&mut h, pos);
-        h.get_by_label("Delete").click();
-        h.run_steps(3);
-        assert_eq!(mine(&h), [note]);
-    }
-
-    #[test]
-    fn select_mode_selects_moves_and_deletes() {
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let before = notes_of(&h);
-        let start = p.groups[g].patterns[pi].start;
-        let Some(sound) = (0..p.groups[g].sounds.len().min(8)).find(|s| before.iter().all(|n| n.sound != *s)) else { return };
-        assert!(!h.state().draw_mode());
-        // A single click on an empty step only clears the selection; double-click adds.
-        let pos = grid_pos(&h, sound, 120);
-        click(&mut h, pos);
-        assert_eq!(notes_of(&h), before);
-        for at in [120, 960 + 120] {
-            // A pause, so the next two clicks are a double-click, not a triple.
-            h.run_steps(40);
-            let pos = grid_pos(&h, sound, at);
-            h.hover_at(pos);
-            h.step();
-            for _ in 0..2 {
-                for pressed in [true, false] {
-                    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() });
-                    h.step();
-                }
-            }
-            h.run_steps(3);
-        }
-        let two: Vec<Note> = notes_of(&h).into_iter().filter(|n| n.sound == sound).collect();
-        assert_eq!(two.len(), 2, "double-clicks add notes");
-        // Box-select both, drag one: both move.
-        let (a, b) = (grid_pos(&h, sound, 3840) + egui::vec2(0.0, -10.0), grid_pos(&h, sound, 0) + egui::vec2(-4.0, 8.0));
-        drag(&mut h, a, b);
-        assert_eq!(h.state().selected.len(), 2, "box selection: {:?}", h.state().selected);
-        let grab = egui::vec2(3.0, 0.0);
-        let (a, b) = (grid_pos(&h, sound, 0) + grab, grid_pos(&h, sound, 240) + grab);
-        drag(&mut h, a, b);
-        let moved: Vec<i64> = notes_of(&h).iter().filter(|n| n.sound == sound).map(|n| n.position - start).collect();
-        assert_eq!(moved, [240, 1200], "the selection moves together");
-        // Delete removes the selection.
-        h.key_press(egui::Key::Delete);
-        h.run_steps(3);
-        assert_eq!(notes_of(&h), before);
-    }
-
-    #[test]
-    fn grid_length_time_signature_quantize_and_nudge() {
-        let Some(mut h) = harness(false, true) else { return };
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let p = project_of(&h);
-        let bar = p.bar_length();
-        let start = p.groups[g].patterns[pi].start;
-
-        // Time signature: 4 / 4 -> 3 / 4.
-        press(&mut h, "4 / 4  SIG");
-        press(&mut h, "3 / 4");
-        assert_eq!((project_of(&h).numerator, project_of(&h).denominator), (3, 4));
-        let bar3 = project_of(&h).bar_length();
-        assert_eq!(bar3, 3 * 960);
-
-        // Pattern length: 2 bars (of 3/4).
-        let len = project_of(&h).groups[g].patterns[pi].length;
-        let text = format!("{}:{}:{}", len / bar3, len % bar3 / 960, len % 960 / 240);
-        press(&mut h, &text);
-        press(&mut h, "2 bars");
-        assert_eq!(project_of(&h).groups[g].patterns[pi].length, 2 * bar3);
-
-        // Grid 1/8: drawn notes are an eighth long and snap to eighths.
-        press(&mut h, "1/16");
-        press(&mut h, "1/8");
-        assert_eq!(h.state().grid, 480);
-        h.state_mut().mouse = layout::MouseMode::Draw;
-        let Some(sound) = (0..8).find(|s| notes_of(&h).iter().all(|n| n.sound != *s)) else { return };
-        let pos = grid_pos(&h, sound, 480 + 300);
-        click(&mut h, pos);
-        let drawn = notes_of(&h).into_iter().find(|n| n.sound == sound).expect("a note");
-        assert_eq!((drawn.position - start, drawn.length), (480, 480));
-
-        // Quantize: move it off the grid, select it, quantize 100 % to eighths.
-        let off = Note { position: drawn.position + 100, ..drawn };
-        h.state().doc.as_ref().unwrap().borrow_mut().change_note(g, pi, drawn, off).unwrap();
-        h.state_mut().mouse = layout::MouseMode::Select;
-        h.state_mut().selected = vec![off];
-        h.run_steps(2);
-        press(&mut h, "QUANTIZE");
-        press(&mut h, "100 %");
-        assert!(
-            notes_of(&h).contains(&drawn),
-            "quantized back onto the grid: {:?}",
-            notes_of(&h).iter().filter(|n| n.sound == sound).collect::<Vec<_>>()
-        );
-
-        // Nudge: select it, arrow right moves it one grid step.
-        h.state_mut().selected = vec![drawn];
-        h.run_steps(1);
-        h.key_press(egui::Key::ArrowRight);
-        h.run_steps(3);
-        assert!(notes_of(&h).contains(&Note { position: drawn.position + 480, ..drawn }));
-        let _ = bar;
-    }
-
-    /// Notes drawn on a 1/32 grid, then quantized on a 1/4 grid (as a user did).
-    #[test]
-    fn quantize_after_changing_the_grid() {
-        let Some(mut h) = harness(false, true) else { return };
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let start = project_of(&h).groups[g].patterns[pi].start;
-        let Some(sound) = (0..8).find(|s| notes_of(&h).iter().all(|n| n.sound != *s)) else { return };
-        press(&mut h, "1/16");
-        press(&mut h, "1/32");
-        assert_eq!(h.state().grid, 120);
-        // Pencil, then paint a few 1/32 notes.
-        let panel_top = 33.0 + 3.0 + 343.0 + 2.0 + 140.0 + 2.0;
-        click(&mut h, Pos2::new(3.0 + 16.0, panel_top + 7.0 + 2.0 * 28.0 + 12.0));
-        for t in [120 + 60, 600 + 60, 1320 + 60] {
-            let pos = grid_pos(&h, sound, t);
-            click(&mut h, pos);
-        }
-        let mine = |h: &Harness<'static, App>| -> Vec<i64> {
-            notes_of(h).iter().filter(|n| n.sound == sound).map(|n| n.position - start).collect()
-        };
-        assert_eq!(mine(&h), [120, 600, 1320]);
-        press(&mut h, "1/32");
-        press(&mut h, "1/4");
-        assert_eq!(h.state().grid, 960);
-        press(&mut h, "QUANTIZE");
-        press(&mut h, "100 %");
-        eprintln!("status: {:?}, selected: {:?}", h.state().status, h.state().selected);
-        assert_eq!(mine(&h), [0, 960, 960], "quantized to quarters");
-    }
-
-    /// In select mode: notes added by double-click aren't selected, so QUANTIZE
-    /// snaps all of them.
-    #[test]
-    fn quantize_after_double_click_adds() {
-        let Some(mut h) = harness(false, true) else { return };
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let start = project_of(&h).groups[g].patterns[pi].start;
-        let Some(sound) = (0..8).find(|s| notes_of(&h).iter().all(|n| n.sound != *s)) else { return };
-        press(&mut h, "1/16");
-        press(&mut h, "1/32");
-        for t in [120 + 60, 600 + 60, 1320 + 60] {
-            h.run_steps(40);
-            let pos = grid_pos(&h, sound, t);
-            h.hover_at(pos);
-            h.step();
-            for _ in 0..2 {
-                for pressed in [true, false] {
-                    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() });
-                    h.step();
-                }
-            }
-            h.run_steps(3);
-        }
-        let mine = |h: &Harness<'static, App>| -> Vec<i64> {
-            notes_of(h).iter().filter(|n| n.sound == sound).map(|n| n.position - start).collect()
-        };
-        assert_eq!(mine(&h), [120, 600, 1320]);
-        assert!(h.state().selected.is_empty(), "added notes are not selected");
-        press(&mut h, "1/32");
-        press(&mut h, "1/4");
-        press(&mut h, "QUANTIZE");
-        press(&mut h, "100 %");
-        assert_eq!(mine(&h), [0, 960, 960]);
-    }
-
-    /// Double-clicking a note deletes it (and only it).
-    #[test]
-    fn double_click_deletes_a_note() {
-        let Some(mut h) = harness(false, true) else { return };
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let start = project_of(&h).groups[g].patterns[pi].start;
-        let Some(sound) = (0..8).find(|s| notes_of(&h).iter().all(|n| n.sound != *s)) else { return };
-        let mine = |h: &Harness<'static, App>| -> Vec<i64> {
-            notes_of(h).iter().filter(|n| n.sound == sound).map(|n| n.position - start).collect()
-        };
-        let others = notes_of(&h).len();
-        for t in [0, 960] {
-            h.run_steps(40);
-            let pos = grid_pos(&h, sound, t + 60);
-            double_click(&mut h, pos);
-            h.run_steps(3);
-        }
-        assert_eq!(mine(&h), [0, 960]);
-        h.run_steps(40);
-        let pos = grid_pos(&h, sound, 60);
-        double_click(&mut h, pos);
-        h.run_steps(3);
-        assert_eq!(mine(&h), [960]);
-        assert_eq!(notes_of(&h).len(), others + 1);
-    }
-
-    /// A swing change made while the song plays reaches the running engine.
-    #[test]
-    fn swing_reaches_playback() {
-        let Some(mut h) = harness(false, true) else { return };
-        if !play(&mut h) {
-            return;
-        }
-        let ticks = |h: &Harness<'static, App>, g: usize| -> Vec<i64> {
-            let Some(Ok(out)) = &h.state().output else { return Vec::new() };
-            out.call(move |e| e.timeline().events.iter().filter(|x| x.group == g && x.midi.is_none()).map(|x| x.tick).collect())
-                .unwrap_or_default()
-        };
-        // The group whose notes swing moves most (off-beat 16ths).
-        let g = (0..project_of(&h).groups.len()).max_by_key(|&g| ticks(&h, g).iter().filter(|t| *t % 480 == 240).count()).unwrap();
-        let before = ticks(&h, g);
-        h.state_mut()
-            .arrange(layout::Act::SetSwing(deckard_doc::Target::Group(g), deckard_model::Swing { amount: 60.0, cycle: 0, invert: false }));
-        h.run_steps(3);
-        let after = ticks(&h, g);
-        let moved = before.iter().zip(&after).filter(|(a, b)| a != b).count();
-        assert!(moved > 0, "swing moved none of group {g}'s {} notes in the playing engine", before.len());
-        // Off-beat sixteenths are late now; on-beat ones stay.
-        for (a, b) in before.iter().zip(&after) {
-            match a % 480 {
-                0 => assert_eq!(a, b),
-                240 => assert!(b > a, "{a} -> {b}"),
-                _ => {}
-            }
-        }
-        h.state_mut().stop();
-    }
-
-    #[test]
-    fn select_all_and_escape() {
-        let Some(mut h) = harness(false, true) else { return };
-        // #31: the focused sound's notes only.
-        let sound = notes_of(&h)[0].sound;
-        h.state_mut().sound = sound;
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let other = Note { sound: (sound + 1) % 16, ..notes_of(&h)[0] };
-        h.state().doc.as_ref().unwrap().borrow_mut().edit_notes("t", g, pi, &[], &[other]).unwrap();
-        h.run_steps(2);
-        let n = notes_of(&h).iter().filter(|n| n.sound == sound).count();
-        assert!(n > 0 && n < notes_of(&h).len(), "other sounds have notes too");
-        // Focus the grid area first (keys go to the editor when nothing else has focus).
-        let pos = grid_pos(&h, 15, 60);
-        click(&mut h, pos);
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.run_steps(3);
-        assert_eq!(h.state().selected.len(), n, "⌘A selects the focused sound's notes");
-        assert!(h.state().selected.iter().all(|n| n.sound == sound));
-        h.state_mut().selected.clear();
-        h.state_mut().menu_commands.push(menu::Command::SelectAll);
-        h.run_steps(3);
-        assert_eq!(h.state().selected.len(), n, "Edit ▸ Select All Notes too");
-        h.key_press(egui::Key::Escape);
-        h.run_steps(3);
-        assert!(h.state().selected.is_empty(), "Esc clears");
-    }
-
-    /// BUGS #17: the Erase tool erases what it's dragged over in a CC lane; a span
-    /// selected there goes with Delete.
-    #[test]
-    fn a_cc_lane_erases_a_span() {
-        use deckard_model::{MidiEvent, MidiKind};
-        use layout::Lane;
-        let Some(mut h) = harness(false, true) else { return };
-        let (g, pi, sound) = (h.state().group, h.state().pattern, h.state().sound);
-        let start = project_of(&h).groups[g].patterns[pi].start;
-        let cc = |t| MidiEvent { sound, position: start + t, kind: MidiKind::Controller { number: 1, value: 64 } };
-        let events: Vec<MidiEvent> = (0..8).map(|i| cc(i * 240)).collect();
-        h.state().doc.as_ref().unwrap().borrow_mut().edit_midi("t", g, pi, &[], &events).unwrap();
-        h.state_mut().lane = Lane::Controller(1);
-        h.run_steps(3);
-        let left = |h: &Harness<'static, App>| -> Vec<i64> {
-            project_of(h).groups[g].patterns[pi]
-                .midi
-                .iter()
-                .filter(|m| m.sound == sound && Lane::of(&m.kind) == Lane::Controller(1))
-                .map(|m| m.position - start)
-                .collect()
-        };
-        let (bottom, lane_h) = lane(&h);
-        let y = bottom - lane_h * 0.5;
-        h.state_mut().mouse = layout::MouseMode::Erase;
-        let (a, b) = (grid_pos(&h, 0, 240 + 20).x, grid_pos(&h, 0, 480 + 20).x);
-        drag(&mut h, Pos2::new(a, y), Pos2::new(b, y));
-        assert_eq!(left(&h), [0, 720, 960, 1200, 1440, 1680], "the steps dragged over");
-        h.state_mut().mouse = layout::MouseMode::Select;
-        (h.state_mut().lane_span, h.state_mut().key_focus) =
-            (Some((Lane::Controller(1), start + 960, start + 1440)), layout::KeyFocus::Events);
-        h.run_steps(2);
-        h.key_press(egui::Key::Delete);
-        h.run_steps(3);
-        assert_eq!(left(&h), [0, 720, 1440, 1680], "the span selected");
-        assert_eq!(h.state().lane_span, None);
-    }
-
-    /// The lane list: velocity, probability and the sound's MIDI controllers (the
-    /// "Keys" pattern's sustain pedal); "+" adds a lane, which can be drawn into,
-    /// erased, and removed again.
-    #[test]
-    fn midi_lanes_list_draw_and_remove() {
-        use deckard_model::MidiKind;
-        use layout::Lane;
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let Some((g, pi, sound)) = p
-            .groups
-            .iter()
-            .enumerate()
-            .find_map(|(g, gr)| gr.patterns.iter().enumerate().find_map(|(pi, pt)| pt.midi.first().map(|m| (g, pi, m.sound))))
-        else {
-            return;
-        };
-        (h.state_mut().group, h.state_mut().pattern, h.state_mut().sound) = (g, pi, sound);
-        h.run_steps(3);
-        let listed: Vec<Lane> = lane_list(&h).iter().map(|(l, _)| *l).collect();
-        assert_eq!(listed[..4], [Lane::Velocity, Lane::Probability, Lane::Ratchet, Lane::Controller(64)], "{listed:?}");
-        pick_lane(&mut h, Lane::Controller(64));
-
-        // "+" opens the dialog; add the mod wheel.
-        let plus = lane_list(&h).last().unwrap().1;
-        click(&mut h, plus.center());
-        assert!(h.state().lanes_dialog);
-        h.get_by_label("Mod Wheel (CC 1)").click();
-        h.run_steps(3);
-        assert_eq!(h.state().lane, Lane::Controller(1), "the new lane is shown");
-        let saved = |h: &Harness<'static, App>| project_of(h).groups[g].sounds[sound].lanes.clone();
-        assert!(saved(&h).contains(&deckard_model::LaneRef { kind: 4, number: 1 }), "and saved with the sound");
-        h.state_mut().lanes_dialog = false;
-        h.run_steps(3);
-
-        // Draw half-way values across the first beat: one event per 16th.
-        let start = p.groups[g].patterns[pi].start;
-        let cc1 = |h: &Harness<'static, App>| -> Vec<(i64, u8)> {
-            project_of(h).groups[g].patterns[pi]
-                .midi
-                .iter()
-                .filter_map(|m| match m.kind {
-                    MidiKind::Controller { number: 1, value } if m.sound == sound => Some((m.position - start, value)),
-                    _ => None,
-                })
-                .collect()
-        };
-        let (bottom, lane_h) = lane(&h);
-        let y = bottom - lane_h * 0.5;
-        let (a, b) = (grid_pos(&h, 0, 20).x, grid_pos(&h, 0, 960 - 20).x);
-        drag(&mut h, Pos2::new(a, y), Pos2::new(b, y));
-        let drawn = cc1(&h);
-        assert_eq!(drawn.iter().map(|(t, _)| *t).collect::<Vec<_>>(), [0, 240, 480, 720], "{drawn:?}");
-        assert!(drawn.iter().all(|(_, v)| (58..=69).contains(v)), "{drawn:?}");
-        // A click sets one step.
-        let top = Pos2::new(grid_pos(&h, 0, 240 + 100).x, bottom - lane_h);
-        click(&mut h, top);
-        assert_eq!(cc1(&h)[1], (240, 127));
-        // A right-click erases one.
-        let pos = Pos2::new(grid_pos(&h, 0, 480 + 100).x, y);
-        h.hover_at(pos);
-        h.step();
-        for pressed in [true, false] {
-            h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Default::default() });
-            h.step();
-        }
-        h.run_steps(3);
-        assert_eq!(cc1(&h).iter().map(|(t, _)| *t).collect::<Vec<_>>(), [0, 240, 720]);
-        // The pedal is untouched.
-        let pedal = |h: &Harness<'static, App>| {
-            project_of(h).groups[g].patterns[pi].midi.iter().filter(|m| Lane::of(&m.kind) == Lane::Controller(64)).count()
-        };
-        assert_eq!(pedal(&h), pedal_before(&p, g, pi));
-
-        // Remove the lane: its events go too (one undo step).
-        h.state_mut().lanes_dialog = true;
-        h.run_steps(3);
-        h.get_by_label("Remove (3 events)").click();
-        h.run_steps(3);
-        assert!(cc1(&h).is_empty());
-        assert!(!lane_list(&h).iter().any(|(l, _)| *l == Lane::Controller(1)));
-        assert!(!saved(&h).iter().any(|l| l.kind == 4 && l.number == 1));
-        assert_eq!(h.state().lane, Lane::Velocity);
-        h.state_mut().undo();
-        assert_eq!(cc1(&h).len(), 3, "undo brings the events back");
-        assert!(saved(&h).iter().any(|l| l.kind == 4 && l.number == 1), "and the lane");
-    }
-
-    /// Right-clicking a modulated knob in the Control area (anywhere on it, not only its
-    /// thin ring) offers Remove Modulation, which removes it.
-    #[test]
-    fn right_clicking_a_knobs_ring_removes_its_modulation() {
-        let Some(mut h) = harness(false, false) else { return };
-        let doc = h.state().doc.clone().unwrap();
-        let (g, s) = (h.state().group, h.state().sound);
-        let n = doc.borrow().project().groups[g].sounds[s].slots.len();
-        doc.borrow_mut().add_slot(g, s, n, &deckard_doc::NewModule::Effect("Filter")).unwrap();
-        h.state_mut().channel = false;
-        h.state_mut().chain_tab = layout::ChainTab::Sound;
-        h.state_mut().slot = Some(n);
-        h.run_steps(3);
-        let rects: Vec<Option<egui::Rect>> = h.ctx.data(|d| d.get_temp(egui::Id::new("knob-rects"))).expect("knobs shown");
-        // The first knob that can be modulated, given modulation.
-        let slot = doc.borrow().project().groups[g].sounds[s].slots[n].clone();
-        let pg = module_ui::page_for(&slot, deckard_doc::Target::Module(g, s, n), h.state().plugin_page);
-        let (k, edit) = pg
-            .slots
-            .iter()
-            .enumerate()
-            .find_map(|(k, x)| x.as_ref().and_then(|x| x.3).filter(|e| modulation::mod_target(*e).is_some()).map(|e| (k, e)))
-            .expect("a modulatable knob");
-        modulation::register();
-        let (c, t) = modulation::mod_target(edit).unwrap();
-        let pi = doc.borrow().project().scenes[h.state().scene].patterns.iter().find(|x| x.0 == g).map(|x| x.1).unwrap_or(0);
-        doc.borrow_mut().set_modulation(c, &t, pi, (0, 0), &[(100, 0.3), (900, -0.2)]).unwrap();
-        let count = |d: &deckard_doc::Document| d.project().groups[g].patterns.iter().map(|p| p.mods.len()).sum::<usize>();
-        let before = count(&doc.borrow());
-        assert!(before >= 2);
-        h.run_steps(2);
-        let r = rects[k].expect("its rect");
-        // Anywhere on the knob (its centre is r.top() + 40): a menu.
-        right_click(&mut h, Pos2::new(r.center().x, r.top() + 40.0));
-        h.get_by_label("Remove Modulation").click();
-        h.run_steps(3);
-        assert_eq!(count(&doc.borrow()), before - 2, "removed; status {:?}", h.state().status);
-    }
-
-    /// The header with Auto-write off and on (the bullseye) to PNGs in
-    /// `$DECKARD_RENDER_DIR` (run with `--ignored`; needs a GPU).
-    #[test]
-    #[ignore]
-    fn render_auto_write() {
-        let Some(dir) = std::env::var_os("DECKARD_RENDER_DIR").map(PathBuf::from) else { return };
-        let Some(mut h) = harness(false, true) else { return };
-        layout::style(&h.ctx);
-        for (on, name) in [(false, "auto-off.png"), (true, "auto-on.png")] {
-            h.state_mut().auto_write = on;
-            h.run_steps(3);
-            h.render().unwrap().save(dir.join(name)).unwrap();
-        }
-    }
-
-    /// Renders the lane list, a MIDI lane and the "+" dialog to PNGs in
-    /// The Expression editor's lanes over a chord with curves, in the piano roll, to
-    /// `$DECKARD_RENDER_DIR` (run with `--ignored`; needs a GPU).
-    #[test]
-    #[ignore]
-    fn render_expression_lanes() {
-        use deckard_model::{Curve, Expression, Point};
-        let Some(dir) = std::env::var_os("DECKARD_RENDER_DIR").map(PathBuf::from) else { return };
-        let Some(mut h) = harness(false, true) else { return };
-        layout::style(&h.ctx);
-        let Some((sound, n)) = lone_note(&mut h) else { return };
-        let pt = |at: i64, value: f32, curve: f32| Point { at, value, curve };
-        let e = Expression {
-            pitch: Some(Curve { points: vec![pt(0, 0.0, 0.6), pt(480, 1.0, 0.0), pt(960, 0.5, 0.0)] }),
-            pressure: Some(Curve { points: vec![pt(0, 0.1, 0.8), pt(600, 0.9, -0.5), pt(960, 0.3, 0.0)] }),
-            release_velocity: Some(80),
-            ..Expression::default()
-        };
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let doc = h.state().doc.clone().unwrap();
-        let now = doc.borrow_mut().set_expressions(g, pi, &[(n, e)]).unwrap();
-        let other = Note { pitch: 64, expr: None, ..n };
-        doc.borrow_mut().edit_notes("t", g, pi, &[], &[other]).unwrap();
-        h.state_mut().selected = now.clone();
-        h.state_mut().piano_roll = true;
-        h.state_mut().sound = sound;
-        for (l, name) in [
-            (layout::Lane::Expr(Dim::Pressure), "expr-pressure.png"),
-            (layout::Lane::Expr(Dim::Pitch), "expr-pitch.png"),
-            (layout::Lane::Release, "expr-release.png"),
-        ] {
-            h.state_mut().lane = l;
-            h.run_steps(3);
-            h.render().unwrap().save(dir.join(name)).unwrap();
-        }
-        h.state_mut().lanes_dialog = true;
-        h.run_steps(3);
-        h.render().unwrap().save(dir.join("expr-dialog.png")).unwrap();
-    }
-
-    /// `$DECKARD_RENDER_DIR` (run with `--ignored`; needs a GPU).
-    #[test]
-    #[ignore]
-    fn render_midi_lanes() {
-        let Some(dir) = std::env::var_os("DECKARD_RENDER_DIR").map(PathBuf::from) else { return };
-        let Some(mut h) = harness(false, true) else { return };
-        layout::style(&h.ctx);
-        let p = project_of(&h);
-        let (g, pi, sound) = p
-            .groups
-            .iter()
-            .enumerate()
-            .find_map(|(g, gr)| gr.patterns.iter().enumerate().find_map(|(pi, pt)| pt.midi.first().map(|m| (g, pi, m.sound))))
-            .unwrap();
-        (h.state_mut().group, h.state_mut().pattern, h.state_mut().sound) = (g, pi, sound);
-        h.state_mut().lane = layout::Lane::Controller(64);
-        h.run_steps(3);
-        h.render().unwrap().save(dir.join("lane-cc64.png")).unwrap();
-        h.state_mut().lanes_dialog = true;
-        h.run_steps(3);
-        h.render().unwrap().save(dir.join("lane-dialog.png")).unwrap();
-        h.state_mut().lanes_dialog = false;
-        h.run_steps(3);
-        // The MASCHINE menu, with Edit open.
-        click(&mut h, Pos2::new(40.0, 16.0));
-        h.get_by_label("Edit ⏵").hover();
-        h.run_steps(5);
-        h.render().unwrap().save(dir.join("menu-edit.png")).unwrap();
-        h.get_by_label("View ⏵").hover();
-        h.run_steps(30);
-        h.render().unwrap().save(dir.join("menu-view.png")).unwrap();
-        // The Sampler's pages for the kick (group 0, sound 0).
-        h.key_press(egui::Key::Escape);
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (0, 0, layout::ChainTab::Sound);
-        for page in 0..sampler_ui::PAGES.len() {
-            h.state_mut().sampler_page = page;
-            h.run_steps(4);
-            h.render().unwrap().save(dir.join(format!("sampler-page{}.png", page + 1))).unwrap();
-        }
-        // The waveform's playhead while the kick plays, then the waveform hidden.
-        h.state_mut().sampler_page = 0;
-        h.state_mut().play_pitch(0, 0, 60);
-        for _ in 0..20 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            h.step();
-            if h.state().zone_playhead.is_some_and(|f| f > 0) {
-                break;
-            }
-        }
-        assert!(h.state().zone_playhead.is_some(), "the kick's zone plays");
-        h.render().unwrap().save(dir.join("sampler-playhead.png")).unwrap();
-        h.state_mut().settings.show_waveform = false;
-        h.run_steps(3);
-        h.render().unwrap().save(dir.join("sampler-no-waveform.png")).unwrap();
-        h.state_mut().settings.show_waveform = true;
-        // A click on a choice's value lists the choices; picking one sets it.
-        h.state_mut().sampler_page = 0;
-        h.run_steps(4);
-        let knobs: Vec<(String, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-knobs"))).unwrap();
-        let mode = knobs.iter().find(|(n, _)| n == "MODE").unwrap().1;
-        click(&mut h, Pos2::new(mode.center().x, mode.top() + 42.0));
-        h.render().unwrap().save(dir.join("sampler-mode-list.png")).unwrap();
-        click(&mut h, Pos2::new(mode.center().x, mode.top() + 42.0 + 8.0 + 21.0 * 1.5));
-        h.render().unwrap().save(dir.join("sampler-mode-picked.png")).unwrap();
-        let p = project_of(&h);
-        let smp = p.groups[0].sounds[0].sampler.as_ref().unwrap();
-        eprintln!("sampler mode after picking: {}", smp.get("mode"));
-        // The Mixer, at group and sound level.
-        h.state_mut().mixer = true;
-        h.state_mut().mixer_sounds = false;
-        h.run_steps(4);
-        h.render().unwrap().save(dir.join("mixer-groups.png")).unwrap();
-        h.state_mut().mixer_sounds = true;
-        h.state_mut().mixer_sections.io = true;
-        h.state_mut().mixer_sections.aux = true;
-        h.run_steps(4);
-        h.render().unwrap().save(dir.join("mixer-sounds.png")).unwrap();
-        // Sampling, each tab, on the kick.
-        h.state_mut().mixer = false;
-        (h.state_mut().group, h.state_mut().sound) = (0, 0);
-        h.state_mut().sampling_open = true;
-        for tab in 0..4 {
-            h.state_mut().sampling.tab = tab;
-            if tab == 2 {
-                h.state_mut().arrange_act(layout::Act::Sampling(layout::sampling::SamplingAct::Tab(2)));
-            }
-            if tab == 0 {
-                // A hot input: peaks past full scale must stay inside the waveform.
-                h.state_mut().recorder.view.preview = (0..400).map(|i| (-(i as f32 / 100.0), i as f32 / 100.0)).collect();
-            }
-
-            if tab == 1 {
-                h.state_mut().sampling.selection = Some((2000, 5000));
-            }
-            h.run_steps(4);
-            h.render().unwrap().save(dir.join(format!("sampling-{tab}.png"))).unwrap();
-            if tab == 0 {
-                // Each mode's and source's footer.
-                use layout::sampling::RecParam;
-                for (name, mode, source) in
-                    [("loop", 2, 0), ("auto-ext", 3, 0), ("auto-int", 3, 2), ("internal", 1, 2), ("detect-mono", 0, 1)]
-                {
-                    let v = &mut h.state_mut().recorder.view;
-                    v.set(RecParam::Mode, mode);
-                    v.set(RecParam::Source, source);
-                    if name == "auto-ext" {
-                        v.midi_outs = vec!["IAC Driver Bus 1".into(), "Prophet Rev2".into()];
-                        v.auto.midi_to = Some("Prophet Rev2".into());
-                        v.set(RecParam::KeyHi, 84);
-                        v.set(RecParam::KeyLo, 36);
-                        v.set(RecParam::KeyStride, 6);
-                    }
-                    h.run_steps(3);
-                    h.render().unwrap().save(dir.join(format!("sampling-0-{name}.png"))).unwrap();
-                }
-                let v = &mut h.state_mut().recorder.view;
-                v.set(RecParam::Mode, 1);
-                v.set(RecParam::Source, 0);
-                h.run_steps(3);
-                // The MODE list.
-                click(&mut h, Pos2::new(240.0, 895.0));
-                h.render().unwrap().save(dir.join("sampling-0-mode.png")).unwrap();
-                click(&mut h, Pos2::new(1200.0, 640.0));
-            }
-        }
-        // Preferences ▸ Audio.
-        h.state_mut().prefs = Some(2);
-        h.state_mut().inputs = Some(vec![("Apollo Twin X".into(), 10), ("MacBook Pro Microphone".into(), 1)]);
-        h.state_mut().settings.input_device = Some("Apollo Twin X".into());
-        h.run_steps(4);
-        h.render().unwrap().save(dir.join("prefs-audio.png")).unwrap();
-        h.state_mut().prefs = None;
-        h.state_mut().settings.input_device = None;
-        // Zoomed in to a few hundred frames: the signal as a curve through the frames.
-        h.state_mut().sampling.tab = 1;
-        h.state_mut().sampling.selection = None;
-        h.state_mut().sampling.view = Some((1000.0, 1300.0));
-        h.run_steps(4);
-        h.render().unwrap().save(dir.join("sampling-zoom.png")).unwrap();
-        // A long sample, all of it: the envelope.
-        let key = h.state().sampling.sample_key.clone().unwrap();
-        let frames: Vec<[f32; 2]> = (0..48_000 * 20)
-            .map(|i| {
-                let t = i as f32 / 48_000.0;
-                let v = (t * 220.0 * std::f32::consts::TAU).sin() * (0.2 + 0.7 * (t * 0.7).sin().abs()) * (-(t % 1.0) * 3.0).exp();
-                [v, v * 0.8]
-            })
-            .collect();
-        h.state_mut().sampling.set_sample(key, std::sync::Arc::new(deckard_engine::sample::Sample { rate: 48_000, frames }));
-        h.state_mut().sampling.view = None;
-        h.run_steps(1);
-        h.render().unwrap().save(dir.join("sampling-long.png")).unwrap();
-    }
-
-    /// The MASCHINE menu: the undo history undoes several steps at once; Open Recent
-    /// asks about unsaved changes first.
-    #[test]
-    fn menus_undo_history_and_open_recent() {
-        let Some(mut h) = harness(false, true) else { return };
-        let doc = h.state().doc.clone().unwrap();
-        let tempo = doc.borrow().project().tempo;
-        for t in [100.0, 101.0, 102.0] {
-            doc.borrow_mut().set_tempo(t).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(1600)); // not merged into one step
-        }
-        h.run_steps(2);
-        let steps = doc.borrow().undo_labels().len();
-        assert!(steps >= 3, "{:?}", doc.borrow().undo_labels());
-        // MASCHINE ▸ Edit ▸ Undo History ▸ the third entry: three steps back.
-        click(&mut h, Pos2::new(40.0, 16.0));
-        h.get_by_label("Edit ⏵").hover();
-        h.run_steps(3);
-        h.get_by_label("Undo History ⏵").hover();
-        h.run_steps(3);
-        let third = doc.borrow().undo_labels()[2].to_string();
-        h.get_all_by_label(&third).nth(2).expect("third history entry").click();
-        h.run_steps(3);
-        assert_eq!(doc.borrow().undo_labels().len(), steps - 3);
-        assert_eq!(doc.borrow().project().tempo, tempo);
-        assert_eq!(doc.borrow().redo_labels().len(), 3);
-        // ⌘Y redoes one.
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
-        h.run_steps(2);
-        assert_eq!(doc.borrow().project().tempo, 100.0);
-
-        // Open Recent with unsaved changes: asked first; Don't Save opens it.
-        let tmp = tempfile::tempdir().unwrap();
-        let other = tmp.path().join("menu.mxprj");
-        std::fs::copy(h.state().path.clone().unwrap(), &other).unwrap();
-        h.state_mut().recent = vec![other.clone()];
-        h.state_mut().menu_commands.push(menu::Command::OpenRecent(other.clone()));
-        h.run_steps(3);
-        assert!(h.state().confirm.is_some(), "asks about the unsaved tempo change");
-        h.get_by_label("Don't Save").click();
-        h.run_steps(3);
-        assert!(h.state().confirm.is_none());
-        assert_eq!(h.state().path.as_deref(), Some(other.as_path()));
-        assert!(!h.state().dirty());
-    }
-
-    /// File › New: an empty project built from scratch, untitled, that takes modules
-    /// (no other project or NI file needed) and asks about unsaved changes first.
-    #[test]
-    fn file_new_builds_an_empty_project() {
-        let Some(mut h) = harness(false, true) else { return };
-        h.state().doc.clone().unwrap().borrow_mut().set_tempo(99.0).unwrap();
-        h.state_mut().menu_commands.push(menu::Command::New);
-        h.run_steps(3);
-        assert!(h.state().confirm.is_some(), "asks about the unsaved tempo change");
-        h.get_by_label("Don't Save").click();
-        h.run_steps(3);
-        assert!(h.state().path.is_none());
-        let doc = h.state().doc.clone().unwrap();
-        assert_eq!(doc.borrow().project().groups[0].sounds.len(), 16);
-        assert_eq!(doc.borrow().project().tempo, 120.0);
-        h.state_mut().add_slot(layout::AddWhat::Sampler);
-        h.state_mut().add_slot(layout::AddWhat::Effect("Reverb"));
-        h.run_steps(2);
-        let names: Vec<String> = doc.borrow().project().groups[0].sounds[0].slots.iter().map(|x| x.module.clone()).collect();
-        assert_eq!(names, ["Sampler", "Reverb"], "{}", h.state().status);
-    }
-
-    /// "+" › Internal › each of Maschine's instruments in a new project: it goes in with
-    /// Maschine's defaults and plays a note.
-    #[test]
-    fn instruments_from_the_add_menu_play() {
-        let Some(mut h) = harness(false, true) else { return };
-        h.state_mut().menu_commands.push(menu::Command::New);
-        h.run_steps(3);
-        if h.state().confirm.is_some() {
-            h.get_by_label("Don't Save").click();
-            h.run_steps(3);
-        }
-        for (s, class) in deckard_model::INTERNAL_INSTRUMENTS.into_iter().enumerate() {
-            (h.state_mut().group, h.state_mut().sound) = (0, s);
-            h.state_mut().add_slot(layout::AddWhat::Instrument(class));
-            h.run_steps(2);
-        }
-        let doc = h.state().doc.clone().unwrap();
-        let project = doc.borrow().project().clone();
-        for (s, class) in deckard_model::INTERNAL_INSTRUMENTS.into_iter().enumerate() {
-            let slot = &project.groups[0].sounds[s].slots[0];
-            assert_eq!(slot.module, class, "{}", h.state().status);
-            let defaults = deckard_engine::synth::defaults(class).unwrap();
-            for (k, v) in defaults {
-                assert_eq!(slot.param(k), Some(v as f32 as f64), "{class} {k}");
-            }
-            let (mut e, _) = Engine::new(&project, None, 48_000, Mode::Arrangement, &mut SampleCache::default());
-            e.note_on(0, s, 60, 100, deckard_model::PPQ);
-            let out = deckard_engine::render(&mut e, 0.5);
-            let peak = out.iter().fold(0f32, |m, x| m.max(x.abs()));
-            assert!(peak > 1e-3, "{class} plays: peak {peak}");
-        }
-        assert_eq!(module_ui::pages("BassSynth").unwrap().len(), 2);
-    }
-
-    /// The Sampler's six pages: knobs change its parameters (undoable), on/off knobs
-    /// switch with a click, slots follow the filter mode, and the waveform's markers move
-    /// the zone's play range.
-    #[test]
-    fn sampler_pages_edit_parameters() {
-        let Some(mut h) = harness(false, true) else { return };
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (0, 0, layout::ChainTab::Sound);
-        h.run_steps(4);
-        assert_eq!(h.state().slot, Some(0), "the Sampler's slot is shown");
-        h.state_mut().sampler_page = 1;
-        h.run_steps(4);
-        let smp = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[0].sampler.clone().unwrap();
-        let knobs = |h: &Harness<'static, App>| -> Vec<(String, egui::Rect)> {
-            h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-knobs"))).expect("knobs drawn")
-        };
-        let knob = |h: &Harness<'static, App>, name: &str| {
-            knobs(h).into_iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no {name} knob")).1
-        };
-        // Pitch / Envelope: TUNE up a little; REVERSE switches with a click.
-        let r = knob(&h, "TUNE");
-        drag(&mut h, r.center(), r.center() - egui::vec2(0.0, 20.0));
-        assert!(smp(&h).get("tune") > 0.05, "{}", smp(&h).get("tune"));
-        assert_eq!(h.state().doc.as_ref().unwrap().borrow().undo_label(), Some("Sampler"));
-        let r = knob(&h, "REVERSE");
-        click(&mut h, r.center());
-        assert!(smp(&h).reverse);
-        // FX / Filter: no cutoff while the filter is off; LP2 brings CUTOFF and RESONANCE.
-        h.state_mut().sampler_page = 2;
-        h.run_steps(4);
-        assert!(!knobs(&h).iter().any(|(n, _)| n == "CUTOFF"));
-        // FILTER is a selector: its down arrow picks the next choice, LP2.
-        let r = knob(&h, "FILTER");
-        click(&mut h, egui::pos2(r.center().x, r.top() + 57.0));
-        assert_eq!(smp(&h).get("filter"), 1.0);
-        click(&mut h, egui::pos2(r.center().x, r.top() + 57.0));
-        assert_eq!(smp(&h).get("filter"), 2.0, "BP2");
-        click(&mut h, egui::pos2(r.center().x, r.top() + 27.0));
-        assert_eq!(smp(&h).get("filter"), 1.0, "the up arrow goes back");
-        let names: Vec<String> = knobs(&h).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, ["COMP", "DRIVE", "SR", "BITS", "FILTER", "CUTOFF", "RESONANCE"]);
-        let r = knob(&h, "CUTOFF");
-        drag(&mut h, r.center(), r.center() + egui::vec2(0.0, 30.0));
-        assert!(smp(&h).get("cutoff") < 0.5);
-        // The waveform: drag the start marker right.
-        let before = smp(&h).zones[0].play_range.0;
-        let wf: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-waveform"))).expect("waveform drawn");
-        let y = wf.center().y;
-        drag(&mut h, egui::pos2(wf.left() + 1.0, y), egui::pos2(wf.left() + 100.0, y));
-        assert!(smp(&h).zones[0].play_range.0 > before + 100, "{}", smp(&h).zones[0].play_range.0);
-        // Undo everything.
-        for _ in 0..8 {
-            h.state_mut().undo();
-        }
-        assert_eq!(smp(&h).get("tune"), 0.0);
-        assert!(!smp(&h).reverse);
-        assert_eq!(smp(&h).get("filter"), 0.0);
-    }
-
-    /// "+" › Internal: each of Maschine's effects DECKARD renders goes in at its
-    /// defaults, survives saving, and runs in the engine.
-    #[test]
-    fn internal_effects_from_the_add_menu() {
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let Some((g, s)) =
-            p.groups.iter().enumerate().find_map(|(g, gr)| gr.sounds.iter().position(|s| s.slots.is_empty()).map(|s| (g, s)))
-        else {
-            return;
-        };
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (g, s, layout::ChainTab::Sound);
-        h.state_mut().add_slot(layout::AddWhat::Sampler);
-        for (class, _) in deckard_model::INTERNAL_EFFECTS {
-            h.state_mut().add_slot(layout::AddWhat::Effect(class));
-            h.run_steps(2);
-            assert_eq!(
-                project_of(&h).groups[g].sounds[s].slots.last().map(|x| x.module.clone()).as_deref(),
-                Some(*class),
-                "{}",
-                h.state().status
-            );
-            assert_eq!(h.state().slot, Some(project_of(&h).groups[g].sounds[s].slots.len() - 1), "the new slot is shown");
-        }
-        let bytes = h.state().doc.as_ref().unwrap().borrow().to_bytes().unwrap();
-        if let Some(dir) = render_dir() {
-            std::fs::write(dir.join("internal-effects.mxprj"), &bytes).unwrap();
-        }
-        let back = deckard_doc::Document::from_bytes(bytes, None).expect("reads back");
-        let slots = &back.project().groups[g].sounds[s].slots;
-        assert_eq!(slots.len(), 1 + deckard_model::INTERNAL_EFFECTS.len());
-        for (slot, (class, defaults)) in slots[1..].iter().zip(deckard_model::INTERNAL_EFFECTS) {
-            assert_eq!(slot.module, *class);
-            for (k, d) in defaults.iter() {
-                if let Some(v) = slot.param(k) {
-                    assert!((v - d).abs() < 1e-6, "{class} {k} = {v}, not the default {d}");
-                }
-            }
-            assert!(deckard_engine::fx::make(&slot.module, &slot.params, 48_000.0).is_some(), "{class} renders");
-        }
-    }
-
-    /// The Mix view's strip draws each of Maschine's effects as its editor lays it out,
-    /// and every knob shown turns its parameter. `$DECKARD_RENDER_DIR` gets pictures.
-    #[test]
-    fn effect_editors_turn_their_knobs() {
-        let Some(mut h) = harness(false, true) else { return };
-        layout::style(&h.ctx);
-        let p = project_of(&h);
-        let Some((g, s)) =
-            p.groups.iter().enumerate().find_map(|(g, gr)| gr.sounds.iter().position(|s| s.slots.is_empty()).map(|s| (g, s)))
-        else {
-            return;
-        };
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (g, s, layout::ChainTab::Sound);
-        h.state_mut().song_view = false;
-        h.state_mut().mixer = true;
-        let with_editor: Vec<&str> =
-            deckard_model::INTERNAL_EFFECTS.iter().map(|(c, _)| *c).filter(|c| layout::strip::editor::editor(c).is_some()).collect();
-        for class in &with_editor {
-            // One effect at a time, so its panel is in view.
-            while !project_of(&h).groups[g].sounds[s].slots.is_empty() {
-                layout::apply_acts(h.state_mut(), vec![layout::Act::RemoveSlot(0)]);
-                h.run_steps(1);
-            }
-            h.state_mut().add_slot(layout::AddWhat::Effect(class));
-            h.run_steps(4);
-            let slot = project_of(&h).groups[g].sounds[s].slots[0].clone();
-            assert_eq!(slot.module, *class);
-            let panels: Vec<(usize, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).unwrap();
-            let r = panels.iter().find(|p| p.0 == 0).expect("its panel").1;
-            if let Some(dir) = render_dir() {
-                h.render().unwrap().save(dir.join(format!("editor-{class}.png"))).unwrap();
-            }
-            let spots = layout::strip::editor::knob_spots(&slot, (g, s, 0));
-            assert!(!spots.is_empty(), "{class} shows knobs");
-            for (at, field) in spots {
-                let before = project_of(&h).groups[g].sounds[s].slots[0].param(&field).unwrap_or(0.0);
-                let c = r.min + at;
-                // Up, or down from the top of the range.
-                let dy = if before >= 0.99 { 40.0 } else { -40.0 };
-                drag(&mut h, c, c + egui::vec2(0.0, dy));
-                let after = project_of(&h).groups[g].sounds[s].slots[0].param(&field).unwrap_or(0.0);
-                assert!((after - before).abs() > 1e-3, "{class} {field}: {before} -> {after}");
-            }
-        }
-    }
-
-    /// "+" › Internal › Replicant: DECKARD's own synth goes in as a plug-in with its
-    /// own pages (choices as selectors), its knobs are saved into the project as they
-    /// turn (undoable), and it plays.
-    #[test]
-    fn native_synth_from_the_add_menu() {
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let Some((g, s)) =
-            p.groups.iter().enumerate().find_map(|(g, gr)| gr.sounds.iter().position(|s| s.slots.is_empty()).map(|s| (g, s)))
-        else {
-            return;
-        };
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (g, s, layout::ChainTab::Sound);
-        let class = deckard_plugins::native::CLASSES[0];
-        h.state_mut().add_slot(layout::AddWhat::Plugin(layout::native_entry(class)));
-        h.run_steps(4);
-        let slot = |h: &Harness<'static, App>| project_of(h).groups[g].sounds[s].slots[0].clone();
-        assert_eq!(slot(&h).plugin.as_ref().map(|p| p.id.clone()), Some(class.plugin_id()), "{}", h.state().status);
-        assert!(slot(&h).is_instrument());
-        let knobs: Vec<(String, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-knobs"))).unwrap();
-        assert_eq!(
-            knobs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
-            ["WAVE 1", "WAVE 2", "PITCH 2", "DETUNE", "MIX", "SUB", "NOISE", "PW"],
-            "the Oscillators page"
-        );
-        let view = h.state().plugin_view().expect("pages shown");
-        assert_eq!(view.pages.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Oscillators", "Filter", "Amp", "Modulation", "Super"]);
-        assert_eq!(view.pages[0].choices[0], ["Saw", "Pulse", "Triangle", "Sine"], "a wave is a choice");
-        if let Some(dir) = render_dir() {
-            h.render().unwrap().save(dir.join("replicant-sound-tab.png")).unwrap();
-            h.state_mut().mixer = true;
-            h.run_steps(4);
-            h.render().unwrap().save(dir.join("replicant-mix.png")).unwrap();
-            h.state_mut().mixer = false;
-            h.run_steps(2);
-        }
-        // Turn the cutoff: stored in the project at once, and undoable.
-        let before = slot(&h).plugin.unwrap().chunk;
-        h.state_mut().plugin_page = 1;
-        h.run_steps(2);
-        let cutoff = view_cutoff(&h);
-        layout::apply_acts(h.state_mut(), vec![layout::Act::PluginParam(0, cutoff, 0.2)]);
-        h.run_steps(2);
-        let after = slot(&h).plugin.unwrap().chunk;
-        assert_ne!(after, before, "the knob went into the project");
-        let inst = h.state_mut().slot_plugin(g, s, 0).unwrap();
-        assert_eq!(inst.lock().unwrap().param_value(cutoff), 0.2);
-        let doc = h.state().doc.clone().unwrap();
-        if let Some(dir) = render_dir() {
-            std::fs::write(dir.join("native-synth-edited.mxprj"), doc.borrow().to_bytes().unwrap()).unwrap();
-        }
-        assert!(doc.borrow_mut().undo());
-        h.run_steps(2);
-        assert_eq!(slot(&h).plugin.unwrap().chunk, before, "undo restores it");
-        let inst = h.state_mut().slot_plugin(g, s, 0).unwrap();
-        assert_eq!(inst.lock().unwrap().param_value(cutoff), 0.6, "and the synth follows");
-        // Saved and read back: the same plug-in and state.
-        let bytes = doc.borrow().to_bytes().unwrap();
-        if let Some(dir) = render_dir() {
-            std::fs::write(dir.join("native-synth.mxprj"), &bytes).unwrap();
-        }
-        let back = deckard_doc::Document::from_bytes(bytes, None).expect("reads back");
-        assert_eq!(back.project().groups[g].sounds[s].slots[0].plugin.as_ref().map(|p| &p.chunk), Some(&before));
-    }
-
-    fn view_cutoff(h: &Harness<'static, App>) -> u32 {
-        let view = h.state().plugin_view().unwrap();
-        view.pages[1].knobs.iter().find(|(i, ..)| i.short == "CUTOFF").unwrap().0.id
-    }
-
-    /// BUGS #24: each slot starts with an instrument or effect icon; a click on it
-    /// bypasses the plug-in, another brings it back.
-    #[test]
-    fn a_slots_icon_bypasses_it() {
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let Some((g, s)) =
-            p.groups.iter().enumerate().find_map(|(g, gr)| gr.sounds.iter().position(|s| s.slots.is_empty()).map(|s| (g, s)))
-        else {
-            return;
-        };
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (g, s, layout::ChainTab::Sound);
-        h.run_steps(4);
-        h.state_mut().add_slot(layout::AddWhat::Sampler);
-        h.run_steps(4);
-        let icons = |h: &Harness<'static, App>| -> Vec<(egui::Rect, bool)> {
-            h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-chain-icons"))).unwrap()
-        };
-        assert_eq!(icons(&h).iter().map(|(_, inst)| *inst).collect::<Vec<_>>(), [true], "the Sampler is an instrument");
-        let active = |h: &Harness<'static, App>| project_of(h).groups[g].sounds[s].slots[0].active;
-        let at = icons(&h)[0].0.center();
-        click(&mut h, at);
-        assert!(!active(&h), "bypassed");
-        let at = icons(&h)[0].0.center();
-        click(&mut h, at);
-        assert!(active(&h), "back");
-    }
-
-    /// The SOUND tab's chain: add a Sampler to an empty sound, show its pages, bypass and
-    /// remove it; the sound's name shows its channel.
-    #[test]
-    fn chain_slots_in_the_sound_tab() {
-        let Some(mut h) = harness(false, true) else { return };
-        let p = project_of(&h);
-        let Some((g, s)) =
-            p.groups.iter().enumerate().find_map(|(g, gr)| gr.sounds.iter().position(|s| s.slots.is_empty()).map(|s| (g, s)))
-        else {
-            return;
-        };
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (g, s, layout::ChainTab::Sound);
-        h.run_steps(4);
-        assert_eq!(h.state().slot, None, "an empty sound shows its channel");
-        h.state_mut().add_slot(layout::AddWhat::Sampler);
-        h.run_steps(4);
-        let slots = |h: &Harness<'static, App>| project_of(h).groups[g].sounds[s].slots.clone();
-        assert_eq!(slots(&h).iter().map(|x| x.module.as_str()).collect::<Vec<_>>(), ["Sampler"]);
-        assert_eq!(h.state().slot, Some(0), "the new slot is shown");
-        let knobs: Vec<(String, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-knobs"))).unwrap();
-        assert_eq!(
-            knobs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
-            ["POLYPHONY", "PITCHBEND", "MODE"],
-            "Voice Settings / Engine"
-        );
-        // The channel icon: its channel properties; the plug-in icon: the chain again.
-        let icon = |h: &Harness<'static, App>, k: usize| -> egui::Rect {
-            h.ctx.data(|d| d.get_temp(egui::Id::new(("deckard-chain-mode", k)))).unwrap()
-        };
-        let channel_icon = icon(&h, 0);
-        click(&mut h, channel_icon.center());
-        assert!(h.state().channel);
-        let plug_icon = icon(&h, 1);
-        click(&mut h, plug_icon.center());
-        assert!(!h.state().channel);
-        let rows: Vec<egui::Rect> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-chain-rows"))).unwrap();
-        click(&mut h, rows[0].center());
-        assert_eq!(h.state().slot, Some(0));
-        h.state_mut().arrange_act(layout::Act::SlotActive(0, false));
-        h.run_steps(2);
-        assert!(!slots(&h)[0].active);
-        h.state_mut().arrange_act(layout::Act::RemoveSlot(0));
-        h.run_steps(4);
-        assert!(slots(&h).is_empty());
-        assert_eq!(h.state().slot, None);
-    }
-
-    /// The Ideas view shows a group's patterns in their places, with the gaps between, and
-    /// a double-click on a gap or below the last makes a pattern there.
-    #[test]
-    fn the_ideas_view_shows_and_fills_gaps() {
-        let mut app = App { show_controller: false, follow: true, grid: PPQ / 4, prop_set: 1, ..Default::default() };
-        app.new_project();
-        {
-            let mut d = app.doc.as_ref().unwrap().borrow_mut();
-            d.add_pattern(0, 0, "One").unwrap();
-            d.add_pattern_in_slot(0, 0, 3, "Four").unwrap();
-        }
-        (app.group, app.pattern, app.scene, app.sound, app.song_view) = (0, 0, 0, 0, false);
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1500.0, 930.0))
-            .with_step_dt(1.0 / 60.0)
-            .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
-        h.run_steps(4);
-        let place = |h: &Harness<'static, App>, slot: usize| -> egui::Rect {
-            h.ctx.data(|d| d.get_temp(layout::header_rect(&format!("pattern place 0 {slot}")))).expect("drawn")
-        };
-        let slots = |h: &Harness<'static, App>| project_of(h).groups[0].patterns.iter().map(|p| p.slot).collect::<Vec<_>>();
-        let (first, fourth) = (place(&h, 0), place(&h, 3));
-        assert!((fourth.top() - first.top() - 3.0 * first.height()).abs() < 0.5, "its own row: {first:?} {fourth:?}");
-        // Clicking the second of the list, in the fourth place, picks it.
-        click(&mut h, fourth.center());
-        assert_eq!(h.state().pattern, 1);
-        // A gap.
-        let gap = place(&h, 1).center();
-        double_click(&mut h, gap);
-        assert_eq!(slots(&h), [0, 1, 3], "{}", h.state().status);
-        assert_eq!(project_of(&h).groups[0].patterns[2].name, "Four", "the rest stay");
-        // Below the last, leaving a gap.
-        let below = place(&h, 6).center();
-        double_click(&mut h, below);
-        assert_eq!(slots(&h), [0, 1, 3, 6]);
-    }
-
-    /// Auto-write on while the song plays: dragging a mixer strip's fader or pan writes
-    /// modulation and leaves them where they are. Otherwise it moves them.
-    #[test]
-    fn dragging_a_mixer_fader_writes_with_auto_write_on() {
-        let mut app = App { show_controller: false, follow: true, grid: PPQ / 4, prop_set: 1, ..Default::default() };
-        app.new_project();
-        {
-            let mut d = app.doc.as_ref().unwrap().borrow_mut();
-            d.add_pattern(0, 0, "Pattern 1").unwrap();
-            d.assign_pattern(0, 0, Some(0)).unwrap();
-        }
-        (app.group, app.pattern, app.scene, app.sound) = (0, 0, 0, 0);
-        (app.mixer, app.mixer_sounds) = (true, false);
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1500.0, 930.0))
-            .with_step_dt(1.0 / 60.0)
-            .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
-        h.run_steps(4);
-        let strips: Vec<(layout::Channel, egui::Rect)> =
-            h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-mixer-strips"))).expect("mixer drawn");
-        let r = strips.iter().find(|(c, _)| *c == layout::Channel::Group(0)).unwrap().1;
-        let x = r.left() + 48.0;
-        let zero_db = r.bottom() - 186.0 + 26.0 + 25.0;
-        let pan = egui::pos2(r.left() + 5.0 + 30.5, r.bottom() - 186.0 + 8.0);
-        let level = |h: &Harness<'static, App>| project_of(h).groups[0].level;
-        let pan_now = |h: &Harness<'static, App>| project_of(h).groups[0].pan;
-        // Stopped: it moves.
-        let before = level(&h);
-        drag(&mut h, egui::pos2(x, zero_db), egui::pos2(x, zero_db + 22.0));
-        assert!(level(&h) < before * 0.8, "about -10 dB: {}", level(&h));
-        // Playing with Auto-write on: written.
-        let before = level(&h);
-        h.state_mut().auto_write = true;
-        h.state_mut().transport_play();
-        if !matches!(h.state().output, Some(Ok(_))) {
-            eprintln!("no audio output; skipping");
-            return;
-        }
-        let wait = std::time::Instant::now();
-        while h.state().playhead().is_none() && wait.elapsed() < std::time::Duration::from_secs(60) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        let at = zero_db + 22.0;
-        drag(&mut h, egui::pos2(x, at), egui::pos2(x, at + 15.0));
-        drag(&mut h, pan, pan + egui::vec2(10.0, 0.0));
-        h.state_mut().stop();
-        h.run_steps(2);
-        let p = project_of(&h);
-        assert_eq!(level(&h), before, "the fader stays");
-        assert_eq!(pan_now(&h), 0.0, "and the pan");
-        let points =
-            |field: &str| p.groups[0].patterns[0].mods.iter().filter(|m| m.sound.is_none() && m.slot.is_none() && m.field == field).count();
-        assert!(points("level") > 0, "the level written");
-        assert!(points("pan") > 0, "the pan written");
-        assert!(p.groups[0].patterns[0].mods.iter().filter(|m| m.field == "level").all(|m| m.value < 0.0), "down from the fader's place");
-    }
-
-    /// The Mixer: a strip per group; the fader sets the level, M mutes, right-click on
-    /// M solos (again: unsolo), the headphones cue; double-clicking a group header's
-    /// background shows its sounds.
-    #[test]
-    fn mixer_strips() {
-        let Some(mut h) = harness(false, true) else { return };
-        h.state_mut().mixer = true;
-        h.state_mut().mixer_sounds = false;
-        h.run_steps(4);
-        let strips = |h: &Harness<'static, App>| -> Vec<(layout::Channel, egui::Rect)> {
-            h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-mixer-strips"))).expect("mixer drawn")
-        };
-        let rect = |h: &Harness<'static, App>, ch| strips(h).into_iter().find(|(c, _)| *c == ch).unwrap().1;
-        let p = |h: &Harness<'static, App>| project_of(h);
-        assert!(strips(&h).iter().any(|(c, _)| *c == layout::Channel::Master), "the master on the right");
-        // Fader: drag group 1's arrow down.
-        let r = rect(&h, layout::Channel::Group(1));
-        let level = p(&h).groups[1].level;
-        let y = r.bottom() - 186.0 + 26.0 + 25.0; // 0 dB line
-        let x = r.left() + 48.0;
-        drag(&mut h, egui::pos2(x, y), egui::pos2(x, y + 22.0));
-        assert!(p(&h).groups[1].level < level * 0.6, "about -10 dB: {}", p(&h).groups[1].level);
-        // Mute, then solo group 2 (right-click M), then unsolo.
-        let m = egui::pos2(r.right() - 23.0, r.bottom() - 186.0 + 153.0);
-        click(&mut h, m);
-        assert!(p(&h).groups[1].muted);
-        click(&mut h, m);
-        assert!(!p(&h).groups[1].muted);
-        let r2 = rect(&h, layout::Channel::Group(2));
-        let m2 = egui::pos2(r2.right() - 23.0, r2.bottom() - 186.0 + 153.0);
-        h.hover_at(m2);
-        h.step();
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: m2, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
-            h.step();
-        }
-        h.run_steps(3);
-        let muted: Vec<bool> = p(&h).groups.iter().map(|g| g.muted).collect();
-        assert!(!muted[2] && muted.iter().enumerate().all(|(i, m)| i == 2 || *m), "solo: {muted:?}");
-        h.hover_at(m2);
-        h.step();
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: m2, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
-            h.step();
-        }
-        h.run_steps(3);
-        assert!(p(&h).groups.iter().all(|g| !g.muted), "unsolo");
-        // Cue.
-        click(&mut h, egui::pos2(r2.left() + 14.0, r2.bottom() - 186.0 + 153.0));
-        assert!(p(&h).groups[2].cue);
-        // Double-click group 2's header background: its sounds.
-        double_click(&mut h, egui::pos2(r2.left() + 60.0, r2.top() + 10.0));
-        assert!(h.state().mixer_sounds);
-        assert_eq!(h.state().group, 2);
-        assert!(strips(&h).iter().any(|(c, _)| *c == layout::Channel::Sound(2, 0)));
-        assert!(strips(&h).iter().any(|(c, _)| *c == layout::Channel::Group(2)), "the group on the right");
-    }
-
-    /// Sampling: the strip button opens it on the focused sound's sample; dragging on
-    /// the waveform selects; NORM. writes an edited copy and points the zone at it
-    /// (undoable); SLICE ▸ APPLY makes a zone per slice on keys from C1.
-    #[test]
-    fn recordings_land_where_maschine_puts_them() {
-        use layout::sampling::RecParam;
-        let Some(mut h) = harness(false, true) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_path_buf();
-        h.state_mut().path = Some(dir.join("x.mxprj"));
-        let rate = 48_000;
-        let tone = |secs: f64| deckard_engine::sample::Sample {
-            rate,
-            frames: (0..(secs * rate as f64) as usize)
-                .map(|i| {
-                    let v = (i as f32 / rate as f32 * 220.0 * std::f32::consts::TAU).sin() * 0.5;
-                    [v, v]
-                })
-                .collect(),
-        };
-        let p = project_of(&h);
-        let bar = p.bar_length() as f64;
-        let free = |p: &deckard_model::Project, g: usize| {
-            (1..16).find(|&s| p.groups[g].sounds[s].slots.is_empty() && p.groups[g].sounds[s].sampler.is_none()).unwrap()
-        };
-
-        // Loop, Target Pattern: a new pattern in the scene, playing the take in the next
-        // free sound, long enough for it (2 bars into a 1-bar pattern doubles it).
-        (h.state_mut().group, h.state_mut().pattern, h.state_mut().sound, h.state_mut().scene) = (0, 0, 0, 0);
-        h.state_mut().song_view = false;
-        h.state_mut().recorder.view.set(RecParam::Target, 2);
-        let s1 = free(&p, 0);
-        let n = p.groups[0].patterns.len();
-        h.state_mut().finish_recording(recorder::Finished::Take {
-            sample: tone(1.0),
-            channels: 2,
-            mode: 2,
-            ticks: 2.0 * bar,
-            focus: (0, 0),
-        });
-        let q = project_of(&h);
-        assert_eq!(q.groups[0].patterns.len(), n + 1, "{}", h.state().status);
-        let pat = &q.groups[0].patterns[n];
-        // An Audio plug-in playing the take (its length the recording's, in beats), on in
-        // the new pattern without notes.
-        assert!(pat.notes.iter().all(|x| x.sound != s1));
-        assert_eq!(pat.audio, vec![deckard_model::AudioCue { sound: s1, take: 0, offset: 0 }]);
-        assert!(pat.length >= 2 * bar as i64);
-        assert_eq!(q.scenes[0].patterns.iter().find(|(g, _)| *g == 0).map(|x| x.1), Some(n), "the scene plays the new pattern");
-        let a = q.groups[0].sounds[s1].audio.clone().expect("an Audio plug-in");
-        assert_eq!(q.groups[0].sounds[s1].instrument, "AudioModule");
-        assert_eq!(a.takes.len(), 1);
-        assert!((a.takes[0].beats - 2.0 * bar / PPQ as f64).abs() < 1e-6, "{}", a.takes[0].beats);
-        assert_eq!((h.state().pattern, h.state().sound), (n, s1));
-
-        // Loop, Target Sound: the next free sound, in the current pattern.
-        h.state_mut().recorder.view.set(RecParam::Target, 1);
-        let s2 = free(&q, 0);
-        assert_ne!(s1, s2);
-        h.state_mut().finish_recording(recorder::Finished::Take {
-            sample: tone(0.5),
-            channels: 1,
-            mode: 2,
-            ticks: bar / 2.0,
-            focus: (0, s1),
-        });
-        let q = project_of(&h);
-        assert!(q.groups[0].patterns[n].audio.iter().any(|c| c.sound == s2));
-        assert!(q.groups[0].sounds[s2].audio.is_some());
-        // Loop, Target Take, on that sound: a second take, playing in the pattern.
-        (h.state_mut().sound, h.state_mut().pattern) = (s2, n);
-        h.state_mut().recorder.view.set(RecParam::Target, 0);
-        h.state_mut().finish_recording(recorder::Finished::Take {
-            sample: tone(0.5),
-            channels: 1,
-            mode: 2,
-            ticks: bar / 2.0,
-            focus: (0, s2),
-        });
-        let q = project_of(&h);
-        assert_eq!(q.groups[0].sounds[s2].audio.as_ref().map(|a| (a.takes.len(), a.focused)), Some((2, 1)));
-        assert!(q.groups[0].patterns[n].audio.contains(&deckard_model::AudioCue { sound: s2, take: 1, offset: 0 }));
-
-        // Auto: zones with Maschine's key/velocity ranges and roots, in a free sound
-        // when the focused one has no Sampler.
-        let g = 7; // Pad: a Massive sound
-        assert!(q.groups[g].sounds[0].sampler.is_none());
-        (h.state_mut().group, h.state_mut().sound) = (g, 0);
-        let s3 = free(&q, g);
-        let mut done = Vec::new();
-        for (note, keys) in [(48u8, (0u8, 53u8)), (60, (54, 127))] {
-            let path = dir.join(format!("Pad {} 100.wav", recorder::note_name(note)));
-            let s = tone(0.5);
-            deckard_engine::edit::write_wav(&path, &s).unwrap();
-            done.push((recorder::AutoItem { note, velocity: 100, keys, vels: (0, 127), path }, s.frames.len(), Some((4800, 20_000))));
-        }
-        h.state_mut().finish_recording(recorder::Finished::Auto { done, focus: (g, 0) });
-        let q = project_of(&h);
-        let zones = &q.groups[g].sounds[s3].sampler.as_ref().expect("a Sampler in the free sound").zones;
-        let got: Vec<(i64, i64, i64)> = zones.iter().map(|z| (z.root_key, z.key_range.0, z.key_range.1)).collect();
-        assert_eq!(got, vec![(48, 0, 53), (60, 54, 127)]);
-        assert!(zones.iter().all(|z| z.loop_active && z.loop_range == (4800, 20_000)));
-        assert_eq!((h.state().sound, h.state().sampling.tab), (s3, 3));
-    }
-
-    /// Finish a Loop/Take recording on sound `s` of group 0: it becomes an Audio plug-in.
-    fn audio_sound(h: &mut Harness<'static, App>, s: usize, tone: &deckard_engine::sample::Sample, bar: f64) {
-        use layout::sampling::RecParam;
-        (h.state_mut().group, h.state_mut().pattern, h.state_mut().sound) = (0, 0, s);
-        h.state_mut().recorder.view.set(RecParam::Target, 0);
-        h.state_mut().finish_recording(recorder::Finished::Take { sample: tone.clone(), channels: 2, mode: 2, ticks: bar, focus: (0, s) });
-    }
-
-    fn tone_of(secs: f64) -> deckard_engine::sample::Sample {
-        deckard_engine::sample::Sample { rate: 48_000, frames: vec![[0.25, 0.25]; (secs * 48_000.0) as usize] }
-    }
-
-    /// A pattern in group 0, on in the scene, if it has none (a new project has none).
-    fn a_pattern(h: &mut Harness<'static, App>) {
-        let doc = h.state().doc.clone().unwrap();
-        let mut d = doc.borrow_mut();
-        if d.project().groups[0].patterns.is_empty() {
-            let pi = d.add_pattern(0, usize::MAX, "Pattern 1").unwrap();
-            super::play_in_scene(&mut d, 0, 0, pi).unwrap();
-        }
-    }
-
-    /// A free sound of group 0 made an Audio plug-in with a bar-long take, on in the
-    /// pattern in focus (no notes of its own there), focused: (its sound, the project's
-    /// folder, kept while the test runs).
-    fn loop_sound(h: &mut Harness<'static, App>) -> (usize, tempfile::TempDir) {
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        a_pattern(h);
-        let p = project_of(h);
-        let bar = p.bar_length() as f64;
-        let free = |s: &usize| {
-            let snd = &p.groups[0].sounds[*s];
-            snd.slots.is_empty() && snd.sampler.is_none() && p.groups[0].patterns[0].notes.iter().all(|n| n.sound != *s)
-        };
-        let s = (1..16).find(free).expect("a free sound");
-        audio_sound(h, s, &tone_of(2.0), bar);
-        let pi = h.state().pattern;
-        h.state().doc.as_ref().unwrap().borrow_mut().set_audio_in(0, s, &[pi], Some(0), "t").unwrap();
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().song_view) = (0, s, false);
-        h.run_steps(3);
-        assert_eq!(project_of(h).groups[0].sounds[s].instrument, "AudioModule", "{}", h.state().status);
-        (s, tmp)
-    }
-
-    /// Sound `s`'s audio offset in the pattern in focus.
-    fn offset_of(h: &Harness<'static, App>, s: usize) -> Option<i64> {
-        project_of(h).groups[0].patterns[h.state().pattern].audio.iter().find(|c| c.sound == s).map(|c| c.offset)
-    }
-
-    /// A drag along grid row `row`, from tick `a` to tick `b` (from the pattern's start).
-    fn drag_ticks(h: &mut Harness<'static, App>, row: usize, a: i64, b: i64, modifiers: egui::Modifiers) {
-        let (from, to) = (grid_pos(h, row, a), grid_pos(h, row, b));
-        h.event(Event::ModifiersChanged(modifiers));
-        h.hover_at(from);
-        h.step();
-        h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
-        h.step();
-        for k in 1..=6 {
-            let t = k as f32 / 6.0;
-            h.event(Event::PointerMoved(from + (to - from) * t));
-            h.step();
-        }
-        h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
-        h.step();
-        h.event(Event::ModifiersChanged(Default::default()));
-        h.run_steps(3);
-    }
-
-    /// The one feature beyond Maschine: a pattern's audio dragged along the grid starts
-    /// that much later, as one undo step.
-    #[test]
-    fn dragging_a_loop_moves_its_audio() {
-        let Some(mut h) = harness(false, false) else { return };
-        let (s, _tmp) = loop_sound(&mut h);
-        assert_eq!(offset_of(&h, s), Some(0));
-        drag_ticks(&mut h, s, PPQ / 2, PPQ / 2 + PPQ, Default::default());
-        assert_eq!(offset_of(&h, s), Some(PPQ));
-        let d = h.state().doc.clone().unwrap();
-        assert_eq!(d.borrow().undo_labels().first().copied(), Some("Move Audio"));
-        assert!(d.borrow_mut().undo());
-        assert_eq!(offset_of(&h, s), Some(0));
-    }
-
-    #[test]
-    fn a_loop_drag_snaps_unless_shift() {
-        let Some(mut h) = harness(false, false) else { return };
-        let (s, _tmp) = loop_sound(&mut h);
-        let step = h.state().grid;
-        let by = step * 13 / 10;
-        drag_ticks(&mut h, s, PPQ / 2, PPQ / 2 + by, Default::default());
-        assert_eq!(offset_of(&h, s), Some(step));
-        drag_ticks(&mut h, s, PPQ / 2, PPQ / 2 + by, egui::Modifiers::SHIFT);
-        let got = offset_of(&h, s).unwrap();
-        assert!((got - (step + by)).abs() <= 1, "{got} vs {}", step + by);
-    }
-
-    #[test]
-    fn dragging_a_note_on_a_gate_row_moves_the_note() {
-        let Some(mut h) = harness(false, false) else { return };
-        let (s, _tmp) = loop_sound(&mut h);
-        let pi = h.state().pattern;
-        let slot = project_of(&h).groups[0].sounds[s].slots.iter().position(|x| x.module == "AudioModule").unwrap();
-        layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(deckard_doc::Target::Module(0, s, slot), "mode", 1.0)]);
-        let a = project_of(&h).groups[0].sounds[s].audio.clone().unwrap();
-        assert_eq!(a.mode, deckard_model::AudioMode::Gate);
-        if offset_of(&h, s).is_none() {
-            h.state().doc.as_ref().unwrap().borrow_mut().set_audio_in(0, s, &[pi], Some(0), "t").unwrap();
-        }
-        let start = project_of(&h).groups[0].patterns[pi].start;
-        let n = Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound: s,
-            position: start,
-            length: PPQ,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        h.state().doc.as_ref().unwrap().borrow_mut().edit_notes("t", 0, pi, &[], &[n]).unwrap();
-        h.run_steps(3);
-        // The note: it moves a beat on, the audio stays.
-        // (A little past the beat: a note's move snaps down to the grid.)
-        drag_ticks(&mut h, s, PPQ / 4, PPQ / 4 + PPQ + 20, Default::default());
-        let notes: Vec<i64> = project_of(&h).groups[0].patterns[pi].notes.iter().filter(|x| x.sound == s).map(|x| x.position).collect();
-        assert_eq!(notes, vec![start + PPQ]);
-        assert_eq!(offset_of(&h, s), Some(0));
-        // Empty space on the row: the audio moves.
-        drag_ticks(&mut h, s, 3 * PPQ, 4 * PPQ, Default::default());
-        assert_eq!(offset_of(&h, s), Some(PPQ));
-    }
-
-    #[test]
-    fn the_piano_roll_drags_the_focused_loop() {
-        let Some(mut h) = harness(false, false) else { return };
-        let (s, _tmp) = loop_sound(&mut h);
-        h.state_mut().piano_roll = true;
-        h.run_steps(3);
-        drag_ticks(&mut h, 2, PPQ / 2, PPQ / 2 + PPQ, Default::default());
-        assert_eq!(offset_of(&h, s), Some(PPQ));
-    }
-
-    #[test]
-    fn a_sync_take_on_an_audio_sound_is_a_new_take() {
-        let mut h = blank_harness(true);
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        a_pattern(&mut h);
-        let p = project_of(&h);
-        let bar = p.bar_length() as f64;
-        let s = (1..16).find(|&s| p.groups[0].sounds[s].slots.is_empty() && p.groups[0].sounds[s].sampler.is_none()).unwrap();
-        audio_sound(&mut h, s, &tone_of(1.0), bar);
-        assert_eq!(project_of(&h).groups[0].sounds[s].audio.as_ref().map(|a| a.takes.len()), Some(1));
-        // An effect after the Audio plug-in: a new take leaves it.
-        let at = project_of(&h).groups[0].sounds[s].slots.len();
-        let fx = deckard_doc::NewModule::Effect(deckard_model::PERFORM_FX.0);
-        h.state().doc.as_ref().unwrap().borrow_mut().add_slot(0, s, at, &fx).unwrap();
-        let chain: Vec<String> = project_of(&h).groups[0].sounds[s].slots.iter().map(|x| x.module.clone()).collect();
-        assert_eq!(chain.len(), at + 1);
-        h.state_mut().finish_recording(recorder::Finished::Take { sample: tone_of(1.0), channels: 2, mode: 1, ticks: bar, focus: (0, s) });
-        let q = project_of(&h);
-        let snd = &q.groups[0].sounds[s];
-        assert_eq!(snd.slots.iter().map(|x| x.module.clone()).collect::<Vec<_>>(), chain, "the chain survives");
-        assert_eq!(snd.instrument, "AudioModule", "{}", h.state().status);
-        assert!(snd.sampler.is_none());
-        assert_eq!(snd.audio.as_ref().map(|a| (a.takes.len(), a.focused)), Some((2, 1)));
-        assert!(q.groups[0].patterns[0].audio.contains(&deckard_model::AudioCue { sound: s, take: 1, offset: 0 }));
-    }
-
-    /// A recorded take on an Audio plug-in is edited as a Sampler's sample is: EDIT (no
-    /// SLICE or ZONE), its play range set on the take, and TRUNCATE writes a copy the take
-    /// plays.
-    #[test]
-    fn an_audio_take_is_edited_in_the_sampling_view() {
-        use layout::sampling::{EditOp, SamplingAct};
-        let mut h = blank_harness(true);
-        let (s, _tmp) = loop_sound(&mut h);
-        h.state_mut().sampling_open = true;
-        h.state_mut().sampling.tab = 2;
-        h.run_steps(3);
-        assert_eq!(h.state().sampling.tab, 1, "no SLICE for a take: EDIT");
-        let frames = h.state().sampling.sample.as_ref().map(|x| x.frames.len()).expect("the take comes up");
-        let (_, _, t, take) = layout::sampling::edited(&project_of(&h), (0, s, 0)).unwrap();
-        assert!(take);
-        assert_eq!(t, deckard_doc::Target::Take(0, s, 0));
-        // The play range: on the take.
-        layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(t, "play_range/low", 100.0)]);
-        let take = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[s].audio.as_ref().unwrap().takes[0].clone();
-        assert_eq!(take(&h).play_range.0, 100, "{}", h.state().status);
-        // TRUNCATE to the first half.
-        let before = take(&h).sample.path;
-        h.state_mut().sampling.selection = Some((0, frames / 2));
-        h.state_mut().sampling_act(SamplingAct::Edit(EditOp::Truncate));
-        h.run_steps(3);
-        let after = take(&h);
-        assert_ne!(after.sample.path, before, "{}", h.state().status);
-        assert_eq!(h.state().sampling.sample.as_ref().map(|x| x.frames.len()), Some(frames / 2));
-        assert_eq!(project_of(&h).groups[0].sounds[s].instrument, "AudioModule", "still an Audio plug-in");
-        // NORMALIZE with nothing selected: the take's play range, all of it.
-        let before = take(&h).sample.path;
-        h.state_mut().sampling.selection = None;
-        h.state_mut().sampling_act(SamplingAct::Edit(EditOp::Normalize));
-        h.run_steps(3);
-        assert_ne!(take(&h).sample.path, before, "{}", h.state().status);
-        let peak = h.state().sampling.sample.as_ref().unwrap().frames.iter().fold(0f32, |m, f| m.max(f[0].abs()));
-        assert!(peak > 0.9, "normalized: {peak}");
-    }
-
-    /// Loop, Target Sound, started on an empty sound: the take goes there (not the next
-    /// one), and the sound takes the recording's name.
-    #[test]
-    fn a_loop_take_fills_the_empty_focused_sound_and_names_it() {
-        use layout::sampling::RecParam;
-        let mut h = blank_harness(true);
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        let p = project_of(&h);
-        let bar = p.bar_length() as f64;
-        let s = (1..16).find(|&s| p.groups[0].sounds[s].slots.is_empty() && p.groups[0].sounds[s].sampler.is_none()).unwrap();
-        (h.state_mut().group, h.state_mut().pattern, h.state_mut().sound) = (0, 0, s);
-        h.state_mut().recorder.view.set(RecParam::Target, 1);
-        h.state_mut().finish_recording(recorder::Finished::Take { sample: tone_of(1.0), channels: 2, mode: 2, ticks: bar, focus: (0, s) });
-        let q = project_of(&h);
-        let snd = &q.groups[0].sounds[s];
-        assert_eq!(snd.instrument, "AudioModule", "the focused sound, not the next: {}", h.state().status);
-        let file = h.state().recorder.view.takes.last().unwrap().file_stem().unwrap().to_string_lossy().to_string();
-        assert_eq!(snd.name, file, "named after the take");
-        assert_eq!(file.len(), "20260101T000000".len());
-    }
-
-    /// DELETE on a take just recorded takes the recording back (as Undo): the sound is as
-    /// it was. After other edits, the take stops playing (off in its patterns).
-    #[test]
-    fn deleting_a_recorded_take_stops_it_playing() {
-        use layout::sampling::{RecParam, RecordAct, SamplingAct};
-        let mut h = blank_harness(true);
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        a_pattern(&mut h);
-        let p = project_of(&h);
-        let bar = p.bar_length() as f64;
-        let s = (1..16).find(|&s| p.groups[0].sounds[s].slots.is_empty() && p.groups[0].sounds[s].sampler.is_none()).unwrap();
-        let record = |h: &mut Harness<'static, App>| {
-            (h.state_mut().group, h.state_mut().pattern, h.state_mut().sound) = (0, 0, s);
-            h.state_mut().recorder.view.set(RecParam::Target, 0);
-            h.state_mut().finish_recording(recorder::Finished::Take {
-                sample: tone_of(1.0),
-                channels: 2,
-                mode: 2,
-                ticks: bar,
-                focus: (0, s),
-            });
-            assert!(project_of(h).groups[0].patterns[0].audio.iter().any(|c| c.sound == s), "{}", h.state().status);
-            h.state().recorder.view.takes.len() - 1
-        };
-        let delete = |h: &mut Harness<'static, App>, i: usize| h.state_mut().sampling_act(SamplingAct::Record(RecordAct::DeleteTake(i)));
-        // Straight after: as if it was never recorded.
-        let i = record(&mut h);
-        delete(&mut h, i);
-        let q = project_of(&h);
-        assert_eq!(q.groups[0].sounds[s], p.groups[0].sounds[s], "the sound as it was");
-        assert!(q.groups[0].patterns[0].audio.iter().all(|c| c.sound != s));
-        assert!(h.state().recorder.view.takes.is_empty());
-        // With an edit since: off in the pattern, the edit kept.
-        let i = record(&mut h);
-        let doc = h.state().doc.clone().unwrap();
-        let tempo = doc.borrow().project().tempo + 1.0;
-        doc.borrow_mut().set_tempo(tempo).unwrap();
-        delete(&mut h, i);
-        let q = project_of(&h);
-        assert!(q.groups[0].patterns[0].audio.iter().all(|c| c.sound != s), "{}", h.state().status);
-        assert_eq!(q.tempo, tempo);
-    }
-
-    /// A 4-bar Loop take into a group without patterns: the pattern made is 4 bars, the
-    /// take whole (Target Sound and Pattern).
-    #[test]
-    fn a_long_loop_take_into_a_group_without_patterns_makes_a_pattern_as_long() {
-        use layout::sampling::RecParam;
-        let mut h = blank_harness(true);
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        let doc = h.state().doc.clone().unwrap();
-        let bar = project_of(&h).bar_length();
-        for (target, song_view) in [(1, true), (2, true), (1, false), (2, false)] {
-            h.state_mut().song_view = song_view;
-            let g = doc.borrow_mut().add_group().unwrap();
-            assert!(project_of(&h).groups[g].patterns.is_empty());
-            (h.state_mut().group, h.state_mut().sound) = (g, 0);
-            h.state_mut().recorder.view.set(RecParam::Target, target);
-            h.state_mut().finish_recording(recorder::Finished::Take {
-                sample: tone_of(8.0),
-                channels: 2,
-                mode: 2,
-                ticks: 4.0 * bar as f64,
-                focus: (g, 0),
-            });
-            let q = project_of(&h);
-            let pats = &q.groups[g].patterns;
-            assert_eq!(pats.len(), 1, "target {target}: one pattern ({})", h.state().status);
-            assert_eq!(pats[0].length, 4 * bar, "target {target}: 4 bars");
-            assert!(pats[0].audio.iter().any(|c| c.sound == 0), "target {target}: on");
-            let scene = &q.scenes[h.state().heard_scene()];
-            assert!(scene.patterns.contains(&(g, 0)), "target {target}, song {song_view}: in the scene heard: {:?}", scene.patterns);
-        }
-    }
-
-    /// A recorded take dropped on another sound's row (or clicked) plays there: an empty
-    /// sound gets an Audio plug-in with it at its length, on in the pattern; clicking it
-    /// on its own Audio sound selects it (no copy, no Sampler).
-    #[test]
-    fn a_take_dragged_onto_a_sound_plays_there() {
-        use layout::sampling::{RecParam, RecordAct, SamplingAct};
-        let mut h = blank_harness(true);
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        let p = project_of(&h);
-        let bar = p.bar_length() as f64;
-        let free: Vec<usize> =
-            (1..16).filter(|&s| p.groups[0].sounds[s].slots.is_empty() && p.groups[0].sounds[s].sampler.is_none()).collect();
-        let (s1, s2) = (free[0], free[1]);
-        (h.state_mut().group, h.state_mut().pattern, h.state_mut().sound) = (0, 0, s1);
-        h.state_mut().recorder.view.set(RecParam::Target, 0);
-        h.state_mut().finish_recording(recorder::Finished::Take {
-            sample: tone_of(2.0),
-            channels: 2,
-            mode: 2,
-            ticks: 2.0 * bar,
-            focus: (0, s1),
-        });
-        let take = h.state().recorder.view.takes[0].clone();
-        // Clicked on its own sound: selected, not copied, still an Audio plug-in.
-        h.state_mut().sampling_act(SamplingAct::Record(RecordAct::FocusTake(0)));
-        let snd = project_of(&h).groups[0].sounds[s1].clone();
-        assert_eq!((snd.instrument.as_str(), snd.audio.as_ref().map(|a| a.takes.len())), ("AudioModule", Some(1)), "{}", h.state().status);
-        // Dropped on an empty sound's row.
-        h.run_steps(3);
-        let row = |h: &Harness<'static, App>, s: usize| -> egui::Rect {
-            let rows: Vec<(egui::Rect, (usize, usize))> = h.ctx.data(|d| d.get_temp(egui::Id::new(layout::DROP_ROWS))).expect("sound rows");
-            rows.iter().find(|(_, gs)| *gs == (0, s)).expect("the sound's row").0
-        };
-        let at = row(&h, s2).center();
-        h.hover_at(at);
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
-        h.step();
-        egui::DragAndDrop::set_payload(&h.ctx, layout::sampling::DraggedTake(take.clone()));
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
-        h.run_steps(3);
-        let q = project_of(&h);
-        let snd = &q.groups[0].sounds[s2];
-        assert_eq!(snd.instrument, "AudioModule", "{}", h.state().status);
-        let a = snd.audio.as_ref().unwrap();
-        assert!((a.takes[0].beats - 2.0 * bar / PPQ as f64).abs() < 1e-6, "the take's length: {}", a.takes[0].beats);
-        assert!(q.groups[0].patterns[0].audio.iter().any(|c| c.sound == s2), "on in the pattern");
-        assert!(q.groups[0].patterns[0].audio.iter().any(|c| c.sound == s1), "still on where it was recorded");
-        // RECORD shows it as a tile with its waveform.
-        assert!(h.state().recorder.view.take_waves.get(&take).is_some_and(|w| !w.is_empty()), "the take's wave");
-        (h.state_mut().sampling_open, h.state_mut().sampling.tab) = (true, 0);
-        h.run_steps(3);
-        assert_eq!(h.state().sampling.tab, 0);
-    }
-
-    /// Recording another take on an Audio sound stops its old take at once; the new take
-    /// plays when it's done (DELETE brings the old one back); a cancel brings it back too.
-    #[test]
-    fn a_new_take_silences_the_old_one_while_it_records() {
-        use layout::sampling::{RecParam, RecordAct, SamplingAct};
-        let mut h = blank_harness(true);
-        let (s, _tmp) = loop_sound(&mut h);
-        let bar = project_of(&h).bar_length() as f64;
-        h.state_mut().recorder.view.set(RecParam::Mode, 2);
-        h.state_mut().recorder.view.set(RecParam::Target, 0);
-        let cue = |h: &Harness<'static, App>| {
-            project_of(h).groups[0].patterns[h.state().pattern].audio.iter().find(|c| c.sound == s).map(|c| c.take)
-        };
-        assert_eq!(cue(&h), Some(0));
-        // Cancelled: the old take plays again.
-        h.state_mut().recorder.fake_recording((0, s));
-        h.state_mut().silence_while_recording();
-        assert_eq!(cue(&h), None, "silent while recording");
-        h.state_mut().sampling_act(SamplingAct::Record(RecordAct::Cancel));
-        h.state_mut().silence_while_recording();
-        assert_eq!(cue(&h), Some(0), "back after a cancel");
-        // Finished: the new take plays; DELETE: the old one again.
-        h.state_mut().recorder.fake_recording((0, s));
-        h.state_mut().silence_while_recording();
-        assert_eq!(cue(&h), None);
-        h.state_mut().recorder.cancel(None);
-        h.state_mut().finish_recording(recorder::Finished::Take { sample: tone_of(1.0), channels: 2, mode: 2, ticks: bar, focus: (0, s) });
-        h.state_mut().silence_while_recording();
-        assert_eq!(cue(&h), Some(1), "{}", h.state().status);
-        let i = h.state().recorder.view.takes.len() - 1;
-        h.state_mut().sampling_act(SamplingAct::Record(RecordAct::DeleteTake(i)));
-        assert_eq!(cue(&h), Some(0), "the old take back");
-    }
-
-    /// A Loop take is heard at once: an Audio plug-in in Gate mode (silent without notes)
-    /// goes to Loop. Sync onto one keeps its mode.
-    #[test]
-    fn a_loop_take_switches_a_gate_audio_plugin_to_loop() {
-        let mut h = blank_harness(true);
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        let p = project_of(&h);
-        let bar = p.bar_length() as f64;
-        let s = (1..16).find(|&s| p.groups[0].sounds[s].slots.is_empty() && p.groups[0].sounds[s].sampler.is_none()).unwrap();
-        audio_sound(&mut h, s, &tone_of(1.0), bar);
-        let mode = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[s].audio.as_ref().map(|a| a.mode);
-        let gate = |h: &mut Harness<'static, App>| {
-            let i = project_of(h).groups[0].sounds[s].slots.iter().position(|x| x.module == "AudioModule").unwrap();
-            let doc = h.state().doc.clone().unwrap();
-            doc.borrow_mut().set("t", deckard_doc::Target::Module(0, s, i), "mode", mxprj::decode::Value::Float(1.0)).unwrap();
-        };
-        gate(&mut h);
-        assert_eq!(mode(&h), Some(deckard_model::AudioMode::Gate));
-        h.state_mut().finish_recording(recorder::Finished::Take { sample: tone_of(1.0), channels: 2, mode: 1, ticks: bar, focus: (0, s) });
-        assert_eq!(mode(&h), Some(deckard_model::AudioMode::Gate), "Sync keeps Gate");
-        audio_sound(&mut h, s, &tone_of(1.0), bar);
-        assert_eq!(mode(&h), Some(deckard_model::AudioMode::Loop), "{}", h.state().status);
-    }
-
-    #[test]
-    fn a_detect_take_on_an_audio_sound_is_rounded_to_a_sixteenth() {
-        let Some(mut h) = harness(false, true) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        let p = project_of(&h);
-        let bar = p.bar_length() as f64;
-        let s = (1..16).find(|&s| p.groups[0].sounds[s].slots.is_empty() && p.groups[0].sounds[s].sampler.is_none()).unwrap();
-        audio_sound(&mut h, s, &tone_of(1.0), bar);
-        let ticks = 4.0 * PPQ as f64 + 70.0;
-        h.state_mut().finish_recording(recorder::Finished::Take { sample: tone_of(2.0), channels: 2, mode: 0, ticks, focus: (0, s) });
-        let q = project_of(&h);
-        let a = q.groups[0].sounds[s].audio.as_ref().expect("still Audio");
-        assert_eq!(a.takes.len(), 2, "{}", h.state().status);
-        assert_eq!(a.takes[1].beats, 4.0);
-    }
-
-    #[test]
-    fn a_detect_take_on_an_empty_sound_is_a_sampler_zone() {
-        let Some(mut h) = harness(false, true) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        let p = project_of(&h);
-        let s = (1..16).find(|&s| p.groups[0].sounds[s].slots.is_empty() && p.groups[0].sounds[s].sampler.is_none()).unwrap();
-        (h.state_mut().group, h.state_mut().sound) = (0, s);
-        h.state_mut().finish_recording(recorder::Finished::Take {
-            sample: tone_of(1.0),
-            channels: 2,
-            mode: 0,
-            ticks: 960.0,
-            focus: (0, s),
-        });
-        let q = project_of(&h);
-        let snd = &q.groups[0].sounds[s];
-        assert_eq!(snd.sampler.as_ref().map(|x| x.zones.len()), Some(1), "{}", h.state().status);
-        assert!(snd.audio.is_none());
-    }
-
-    #[test]
-    fn the_take_goes_to_the_sound_focused_at_start() {
-        let Some(mut h) = harness(false, true) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        (h.state_mut().group, h.state_mut().sound) = (0, 5);
-        h.state_mut().finish_recording(recorder::Finished::Take {
-            sample: tone_of(1.0),
-            channels: 2,
-            mode: 0,
-            ticks: 960.0,
-            focus: (0, 2),
-        });
-        let q = project_of(&h);
-        assert_eq!(q.groups[0].sounds[2].sampler.as_ref().map(|x| x.zones.len()), Some(1), "{}", h.state().status);
-        assert!(q.groups[0].sounds[5].sampler.as_ref().is_none_or(|x| x.zones.is_empty()));
-    }
-
-    #[test]
-    fn with_no_free_sound_left_a_take_goes_to_the_last_audio_sound() {
-        use layout::sampling::RecParam;
-        let Some(mut h) = harness(false, true) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        let p = project_of(&h);
-        let bar = p.bar_length() as f64;
-        // Sound 9 an Audio plug-in, sound 15 a Sampler, the rest in between taken.
-        audio_sound(&mut h, 9, &tone_of(1.0), bar);
-        (h.state_mut().group, h.state_mut().sound) = (0, 15);
-        h.state_mut().finish_recording(recorder::Finished::Take { sample: tone_of(1.0), channels: 2, mode: 0, ticks: bar, focus: (0, 15) });
-        for s in 1..15 {
-            if s != 9 {
-                (h.state_mut().group, h.state_mut().sound) = (0, s);
-                h.state_mut().finish_recording(recorder::Finished::Take {
-                    sample: tone_of(0.2),
-                    channels: 2,
-                    mode: 0,
-                    ticks: bar,
-                    focus: (0, s),
-                });
-            }
-        }
-        assert!(project_of(&h).groups[0].sounds[15].sampler.is_some());
-        (h.state_mut().group, h.state_mut().pattern, h.state_mut().sound) = (0, 0, 0);
-        h.state_mut().recorder.view.set(RecParam::Target, 1);
-        h.state_mut().finish_recording(recorder::Finished::Take { sample: tone_of(1.0), channels: 2, mode: 2, ticks: bar, focus: (0, 0) });
-        let q = project_of(&h);
-        assert_eq!(q.groups[0].sounds[9].audio.as_ref().map(|a| a.takes.len()), Some(2), "{}", h.state().status);
-        assert!(q.groups[0].sounds[15].sampler.is_some());
-    }
-
-    #[test]
-    fn auto_with_no_free_sound_left_goes_to_the_last_sound_not_the_audio_one() {
-        let Some(mut h) = harness(false, true) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        h.state_mut().path = Some(tmp.path().join("x.mxprj"));
-        let bar = project_of(&h).bar_length() as f64;
-        audio_sound(&mut h, 9, &tone_of(1.0), bar);
-        for s in 1..16 {
-            if s != 9 {
-                (h.state_mut().group, h.state_mut().sound) = (0, s);
-                h.state_mut().finish_recording(recorder::Finished::Take {
-                    sample: tone_of(0.2),
-                    channels: 2,
-                    mode: 0,
-                    ticks: bar,
-                    focus: (0, s),
-                });
-            }
-        }
-        // Focused on the Audio sound (no Sampler) at Start, so Auto looks for another; the
-        // app's own focus has moved on since.
-        (h.state_mut().group, h.state_mut().sound) = (0, 3);
-        assert_eq!(h.state().next_free_sound(0, 9, false), 15);
-        assert_eq!(h.state().next_free_sound(0, 9, true), 9);
-        let path = tmp.path().join("Kick 100.wav");
-        let s = tone_of(0.5);
-        deckard_engine::edit::write_wav(&path, &s).unwrap();
-        let item = recorder::AutoItem { note: 60, velocity: 100, keys: (0, 127), vels: (0, 127), path };
-        h.state_mut().finish_recording(recorder::Finished::Auto { done: vec![(item, s.frames.len(), None)], focus: (0, 9) });
-        let q = project_of(&h);
-        assert_eq!(q.groups[0].sounds[9].instrument, "AudioModule");
-        assert!(q.groups[0].sounds[9].sampler.is_none(), "{}", h.state().status);
-        assert_eq!(h.state().sound, 15, "{}", h.state().status);
-    }
-
-    /// The divider above the chain area: dragged, the patterns and scenes take less or more
-    /// of the window and everything under them the rest; double-clicked, back as it was.
-    #[test]
-    fn the_song_divider_resizes_what_is_above_and_below_it() {
-        let Some(mut h) = harness(false, false) else { return };
-        h.run_steps(3);
-        let top = |h: &Harness<'static, App>| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        // (Where the divider is now, across the middle of the window.)
-        let at = |h: &Harness<'static, App>| {
-            h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("deckard-song-divider"))).expect("divider drawn").center()
-        };
-        let grid0 = top(&h);
-        assert_eq!(h.state().settings.song_panel_h, None, "the window's size decides");
-        // Up: less above, and the editor grows by as much.
-        let from = at(&h);
-        drag(&mut h, from, from - egui::vec2(0.0, 100.0));
-        assert_eq!(h.state().settings.song_panel_h, Some(243.0));
-        assert!((at(&h).y - (from.y - 100.0)).abs() < 0.5, "it followed the pointer");
-        assert!((top(&h).top() - (grid0.top() - 100.0)).abs() < 0.5, "{:?}", top(&h));
-        assert!((top(&h).height() - (grid0.height() + 100.0)).abs() < 0.5, "{:?}", top(&h));
-        assert_eq!(top(&h).bottom(), grid0.bottom(), "its foot stays");
-        // As far up as it goes.
-        let from = at(&h);
-        drag(&mut h, from, Pos2::new(from.x, 0.0));
-        assert_eq!(h.state().settings.song_panel_h, Some(147.0));
-        if let Ok(dir) = std::env::var("DECKARD_SHOTS") {
-            h.render().unwrap().save(Path::new(&dir).join("divider-up.png")).unwrap();
-        }
-        // As far down: the editor keeps its room.
-        let from = at(&h);
-        drag(&mut h, from, Pos2::new(from.x, 2000.0));
-        let down = h.state().settings.song_panel_h.unwrap();
-        assert!(down > 343.0, "{down}");
-        assert!(top(&h).height() > 30.0, "{:?}", top(&h));
-        if let Ok(dir) = std::env::var("DECKARD_SHOTS") {
-            h.render().unwrap().save(Path::new(&dir).join("divider-down.png")).unwrap();
-        }
-        // Clicked without moving: stays. Double-clicked: as it was.
-        let from = at(&h);
-        click(&mut h, from);
-        assert_eq!(h.state().settings.song_panel_h, Some(down));
-        click(&mut h, from);
-        assert_eq!(h.state().settings.song_panel_h, None);
-        h.run_steps(2);
-        assert_eq!(top(&h), grid0);
-    }
-
-    /// The Edit tab always shows the play range, the selection and the loop, in samples; a
-    /// sample comes up selected; a value can be typed to the sample.
-    #[test]
-    fn the_edit_tab_shows_and_types_its_ranges_in_samples() {
-        let Some(mut h) = harness(false, true) else { return };
-        (h.state_mut().group, h.state_mut().sound) = (0, 0);
-        h.run_steps(3);
-        let panel_top = 33.0 + 3.0 + 343.0 + 2.0 + 140.0 + 2.0;
-        click(&mut h, Pos2::new(3.0 + 16.0, panel_top + 7.0 + 4.0 * 28.0 + 12.0));
-        h.run_steps(3);
-        let zone = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].clone();
-        let (lo, hi) = zone(&h).play_range;
-        assert_eq!(h.state().sampling.selection, Some((lo as usize, hi as usize + 1)), "the play range");
-        let at = |h: &Harness<'static, App>, group: &str, label: &str| -> egui::Rect {
-            let id = egui::Id::new(("deckard-sample-field", group.to_string(), label.to_string()));
-            h.ctx.data(|d| d.get_temp(id)).unwrap_or_else(|| panic!("{group} {label} shown"))
-        };
-        for (group, label) in [
-            ("PLAY RANGE", "START"),
-            ("PLAY RANGE", "END"),
-            ("SELECTION RANGE", "START"),
-            ("SELECTION RANGE", "END"),
-            ("LOOP", "ACTIVE"),
-            ("LOOP", "START"),
-            ("LOOP", "END"),
-            ("LOOP", "XFADE"),
-        ] {
-            at(&h, group, label);
-        }
-        let typed = |h: &mut Harness<'static, App>, r: egui::Rect, text: &str| {
-            h.run_steps(40);
-            let c = r.center();
-            h.hover_at(c);
-            h.step();
-            for _ in 0..2 {
-                for pressed in [true, false] {
-                    h.event(Event::PointerButton { pos: c, button: PointerButton::Primary, pressed, modifiers: Default::default() });
-                    h.step();
-                }
-            }
-            h.run_steps(2);
-            h.event(Event::Text(text.into()));
-            h.step();
-            h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-            h.run_steps(3);
-        };
-        // To the sample, however long the sample is.
-        let r = at(&h, "PLAY RANGE", "START");
-        typed(&mut h, r, "1237");
-        assert_eq!(zone(&h).play_range.0, 1237);
-        let r = at(&h, "LOOP", "END");
-        typed(&mut h, r, "9011");
-        assert_eq!(zone(&h).loop_range.1, 9011);
-        let r = at(&h, "LOOP", "START");
-        typed(&mut h, r, "1298");
-        assert_eq!(zone(&h).loop_range.0, 1298);
-        assert_eq!(zone(&h).play_range.0, 1237, "the start stays 61 samples before the loop");
-        let r = at(&h, "LOOP", "XFADE");
-        typed(&mut h, r, "500");
-        assert_eq!(zone(&h).x_fade, 500);
-        let r = at(&h, "SELECTION RANGE", "END");
-        typed(&mut h, r, "5000");
-        assert_eq!(h.state().sampling.selection.map(|s| s.1), Some(5001), "both ends in, as it reads");
-        if let Ok(dir) = std::env::var("DECKARD_SHOTS") {
-            h.render().unwrap().save(Path::new(&dir).join("sample-edit.png")).unwrap();
-        }
-        // Nothing selected: still there, and an end selects from the play range.
-        let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).expect("waveform drawn");
-        click(&mut h, Pos2::new(wave.center().x, wave.center().y));
-        assert_eq!(h.state().sampling.selection, None, "deselected");
-        at(&h, "SELECTION RANGE", "START");
-        let r = at(&h, "SELECTION RANGE", "END");
-        typed(&mut h, r, "6000");
-        assert_eq!(h.state().sampling.selection, Some((1237, 6001)));
-    }
-
-    /// A sampled sound opens on the zone it was saved focused on, not always the first.
-    #[test]
-    fn a_sound_opens_on_its_saved_zone() {
-        let Some(mut h) = harness(false, false) else { return };
-        let p = project_of(&h);
-        let found = p.groups.iter().enumerate().find_map(|(g, x)| {
-            x.sounds.iter().enumerate().find_map(|(s, y)| y.sampler.as_ref().filter(|z| z.focused_zone > 0).map(|z| (g, s, z.focused_zone)))
-        });
-        let Some((g, s, saved)) = found else {
-            eprintln!("no sound saved on a later zone; skipping");
-            return;
-        };
-        (h.state_mut().group, h.state_mut().sound) = (g, s);
-        h.run_steps(3);
-        assert_eq!(h.state().zone, saved);
-        // Focused by hand, it stays while the sound is focused.
-        h.state_mut().zone = 0;
-        h.run_steps(3);
-        assert_eq!(h.state().zone, 0);
-    }
-
-    /// The sample's zooming scroll bar, as the Pattern Editor's: up zooms in round where
-    /// it was grabbed, along scrolls, an end moves with the other held, double-click shows
-    /// it all.
-    #[test]
-    fn zoom_bar_zooms_and_scrolls_the_sample() {
-        let Some(mut h) = harness(false, true) else { return };
-        (h.state_mut().group, h.state_mut().sound) = (0, 0);
-        h.run_steps(3);
-        let panel_top = 33.0 + 3.0 + 343.0 + 2.0 + 140.0 + 2.0;
-        click(&mut h, Pos2::new(3.0 + 16.0, panel_top + 7.0 + 4.0 * 28.0 + 12.0));
-        h.run_steps(3);
-        assert!(h.state().sampling.sample.is_some(), "the kick's sample is shown");
-        let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).expect("waveform drawn");
-        let bar_y = wave.bottom() + 1.0 + 8.0;
-        let len = h.state().sampling.len() as f64;
-        let window = |h: &Harness<'static, App>| {
-            let (a, b) = h.state().sampling.view();
-            (a / len, (b - a) / len)
-        };
-        assert_eq!(h.state().sampling.view, None, "all of it");
-        // Up from the middle: zoomed in, still round the middle.
-        let mid = Pos2::new(wave.center().x, bar_y);
-        drag(&mut h, mid, mid - egui::vec2(0.0, 60.0));
-        let (from, part) = window(&h);
-        assert!(part < 0.6, "zoomed in: {part}");
-        assert!((from + part / 2.0 - 0.5).abs() < 0.05, "round the middle: {from} {part}");
-        // Along: scrolled right, as far in.
-        let thumb = Pos2::new(wave.left() + ((from + part / 2.0) as f32) * wave.width(), bar_y);
-        drag(&mut h, thumb, thumb + egui::vec2(40.0, 0.0));
-        assert!(window(&h).0 > from, "scrolled");
-        assert!((window(&h).1 - part).abs() < 1e-4, "as far in");
-        // Its right end, in: the left stays.
-        let (from, part) = window(&h);
-        let end = Pos2::new(wave.left() + ((from + part) as f32) * wave.width() - 2.0, bar_y);
-        drag(&mut h, end, end - egui::vec2(30.0, 0.0));
-        assert!((window(&h).0 - from).abs() < 1e-4, "the left end held");
-        assert!(window(&h).1 < part, "shorter");
-        // Double-click: all of it again.
-        let (from, part) = window(&h);
-        let thumb = Pos2::new(wave.left() + ((from + part / 2.0) as f32) * wave.width(), bar_y);
-        for _ in 0..2 {
-            click(&mut h, thumb);
-        }
-        h.run_steps(2);
-        assert_eq!(h.state().sampling.view, None, "reset");
-        // Up and up: no further in than the waveform goes.
-        drag(&mut h, mid, mid - egui::vec2(0.0, 900.0));
-        let (a, b) = h.state().sampling.view();
-        assert!(b - a >= 63.0 && b - a < len, "{a} {b}");
-    }
-
-    #[test]
-    fn sampling_edit_and_slice() {
-        let Some(mut h) = harness(false, true) else { return };
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_path_buf();
-        // Edited samples go next to the project: here, a temporary folder.
-        h.state_mut().path = Some(dir.join("x.mxprj"));
-        (h.state_mut().group, h.state_mut().sound) = (0, 0);
-        h.run_steps(3);
-        let panel_top = 33.0 + 3.0 + 343.0 + 2.0 + 140.0 + 2.0;
-        // The strip's fifth button (after Erase, BUGS #17).
-        click(&mut h, Pos2::new(3.0 + 16.0, panel_top + 7.0 + 4.0 * 28.0 + 12.0));
-        assert!(h.state().sampling_open);
-        h.run_steps(3);
-        assert!(h.state().sampling.sample.is_some(), "the kick's sample is shown");
-        let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).expect("waveform drawn");
-        // Select from 40 % to 70 % of the waveform (between the S and E markers).
-        let (a, b) = (wave.left() + wave.width() * 0.4, wave.left() + wave.width() * 0.7);
-        drag(&mut h, egui::pos2(a, wave.center().y), egui::pos2(b, wave.center().y));
-        let sel = h.state().sampling.selection.expect("a selection");
-        let len = h.state().sampling.len();
-        assert!((sel.0 as f64 / len as f64 - 0.4).abs() < 0.02 && (sel.1 as f64 / len as f64 - 0.7).abs() < 0.02, "{sel:?} of {len}");
-        // The S flag at the top of the start line: the pointer shows it can be dragged
-        // (not over the plain waveform), and dragging it moves the start to 20 %.
-        let cursor_at = |h: &mut Harness<'static, App>, p: Pos2| {
-            h.hover_at(p);
-            h.step();
-            h.output().platform_output.cursor_icon
-        };
-        let lo = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].play_range.0;
-        assert_eq!(lo, 0, "the kick plays from its start");
-        let flag = egui::pos2(wave.left() + 10.0, wave.top() + 7.0);
-        assert_eq!(cursor_at(&mut h, flag), egui::CursorIcon::ResizeHorizontal);
-        assert_eq!(cursor_at(&mut h, egui::pos2(wave.left() + wave.width() * 0.5, wave.center().y)), egui::CursorIcon::Default);
-        drag(&mut h, flag, egui::pos2(wave.left() + wave.width() * 0.2, wave.top() + 7.0));
-        let lo = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].play_range.0 as f64;
-        assert!((lo / len as f64 - 0.2).abs() < 0.02, "the start moved to {lo} of {len}");
-        // NORM.
-        let tool = |h: &Harness<'static, App>, id: &str| -> egui::Rect {
-            h.ctx.data(|d| d.get_temp(egui::Id::new(("deckard-tool", id.to_string())))).expect("tool drawn")
-        };
-        let before = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].clone();
-        let r = tool(&h, "NORM.");
-        click(&mut h, r.center());
-        let z = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].clone();
-        assert!(z.sample.path.ends_with(" - 2.wav") && z.sample.path.starts_with(dir.to_str().unwrap()), "{}", z.sample.path);
-        assert!(std::path::Path::new(&z.sample.path).exists());
-        h.run_steps(3);
-        let edited = h.state().sampling.sample.clone().unwrap();
-        let peak = edited.frames[sel.0..sel.1].iter().fold(0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
-        assert!((peak - 1.0).abs() < 1e-3, "normalized: {peak}");
-        h.state_mut().undo();
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0], before, "undo restores the original sample");
-        // SLICE: Split into 8, APPLY.
-        h.state_mut().arrange_act(layout::Act::Sampling(layout::sampling::SamplingAct::Tab(2)));
-        h.run_steps(3);
-        assert_eq!(h.state().sampling.slices.len(), 8);
-        let r = tool(&h, "apply");
-        click(&mut h, r.center());
-        let zones = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones;
-        assert_eq!(zones.len(), 8);
-        assert_eq!(zones.iter().map(|z| z.root_key).collect::<Vec<_>>(), (36..44).collect::<Vec<_>>());
-        assert!(zones.windows(2).all(|w| w[0].play_range.1 + 1 == w[1].play_range.0), "contiguous slices");
-        assert_eq!(h.state().sampling.tab, 3, "then the Zone tab");
-        h.run_steps(3);
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-zone-grid"))).expect("zone map drawn");
-        assert!(grid.width() > 100.0);
-    }
-
-    fn pedal_before(p: &deckard_model::Project, g: usize, pi: usize) -> usize {
-        p.groups[g].patterns[pi].midi.iter().filter(|m| layout::Lane::of(&m.kind) == layout::Lane::Controller(64)).count()
-    }
-
-    /// With several notes selected, resizing one resizes all, and dragging one
-    /// velocity or probability bar changes all of them by as much.
-    #[test]
-    fn edits_apply_to_the_whole_selection() {
-        let Some(mut h) = harness(false, true) else { return };
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let start = project_of(&h).groups[g].patterns[pi].start;
-        // Two notes of the focused sound, on the 16th grid.
-        let sound = h.state().sound;
-        let a = Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound,
-            position: start + 960,
-            length: 240,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        let b = Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound,
-            position: start + 2880,
-            length: 240,
-            pitch: 60,
-            velocity: 80,
-            probability: 100,
-        };
-        let existing: Vec<Note> = notes_of(&h).into_iter().filter(|n| n.sound == sound).collect();
-        h.state().doc.as_ref().unwrap().borrow_mut().edit_notes("setup", g, pi, &existing, &[a, b]).unwrap();
-        h.state_mut().selected = vec![a, b];
-        h.run_steps(2);
-
-        // Resize: drag a's right edge one beat right.
-        let row = sound;
-        let (from, to) = (grid_pos(&h, row, 960 + 240) - egui::vec2(2.0, 0.0), grid_pos(&h, row, 960 + 240 + 960) - egui::vec2(2.0, 0.0));
-        drag(&mut h, from, to);
-        let lens: Vec<i64> = notes_of(&h).iter().filter(|n| n.sound == sound).map(|n| n.length).collect();
-        assert_eq!(lens, [1200, 1200], "both notes resized");
-        assert_eq!(h.state().selected.len(), 2, "still selected");
-
-        // Velocity: drag a's bar down by about 30 (relative: b goes down as much).
-        let (bottom, lane_h) = lane(&h);
-        let (vel_bottom, prob_bottom) = (bottom, bottom);
-        let x = grid_pos(&h, 0, 960).x + 1.5;
-        let y = |bottom: f32, v: f32, max: f32| bottom - lane_h * v / max;
-        drag(&mut h, Pos2::new(x, y(vel_bottom, 100.0, 127.0)), Pos2::new(x, y(vel_bottom, 70.0, 127.0)));
-        let vels: Vec<i64> = notes_of(&h).iter().filter(|n| n.sound == sound).map(|n| n.velocity).collect();
-        assert!((60..=80).contains(&vels[0]), "{vels:?}");
-        assert_eq!(vels[0] - vels[1], 20, "relative change keeps the difference: {vels:?}");
-
-        // Probability: drag a's bar from 100 to about 50; b follows.
-        pick_lane(&mut h, layout::Lane::Probability);
-        drag(&mut h, Pos2::new(x, y(prob_bottom, 100.0, 100.0)), Pos2::new(x, y(prob_bottom, 50.0, 100.0)));
-        let probs: Vec<i64> = notes_of(&h).iter().filter(|n| n.sound == sound).map(|n| n.probability).collect();
-        assert!((40..=60).contains(&probs[0]) && probs[0] == probs[1], "{probs:?}");
-    }
-
-    fn double_click(h: &mut Harness<'static, App>, pos: Pos2) {
-        h.run_steps(40);
-        h.hover_at(pos);
-        h.step();
-        for _ in 0..2 {
-            for pressed in [true, false] {
-                h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() });
-                h.step();
-            }
-        }
-        h.run_steps(3);
-    }
-
-    fn type_text(h: &mut Harness<'static, App>, text: &str) {
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.event(Event::Text(text.into()));
-        h.step();
-        h.run_steps(2);
-    }
-
-    /// Right-clicking a sound row opens Maschine's sound menu: colour, copy and paste
-    /// (with its notes), reset; undo takes each back in one step.
-    #[test]
-    fn sound_menu() {
-        let Some(mut h) = harness(false, true) else { return };
-        if let Some(d) = render_dir() {
-            std::fs::create_dir_all(&d).unwrap();
-        }
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        let row = |r: usize| Pos2::new(grid.left() - 81.0, grid.top() + 12.0 + r as f32 * 24.0);
-        let g = h.state().group;
-        let before = project_of(&h);
-        let notes_of = |p: &deckard_model::Project, s: usize| -> Vec<(i64, i64)> {
-            p.groups[g]
-                .patterns
-                .iter()
-                .flat_map(|pt| pt.notes.iter().filter(|n| n.sound == s).map(|n| (n.position - pt.start, n.pitch)))
-                .collect()
-        };
-        let empty = (1..16).find(|&s| before.groups[g].sounds[s].slots.is_empty() && notes_of(&before, s).is_empty()).unwrap();
-
-        // The menu, and the colour palette.
-        right_click(&mut h, row(0));
-        assert_eq!(h.state().sound, 0);
-        if let Some(d) = render_dir() {
-            h.render().unwrap().save(d.join("menu-sound.png")).unwrap();
-        }
-        h.get_by_label("Color ⏵").hover();
-        h.run_steps(4);
-        if let Some(d) = render_dir() {
-            h.render().unwrap().save(d.join("menu-sound-color.png")).unwrap();
-        }
-        h.key_press(egui::Key::Escape);
-        h.run_steps(2);
-        h.state_mut().menu_act(layout::Act::SetColor(vec![deckard_doc::Target::Sound(g, 0)], deckard_model::Color::Palette(5)));
-        assert_eq!(project_of(&h).groups[g].sounds[0].color, deckard_model::Color::Palette(5));
-
-        // Copy sound 1, paste it into an empty slot: its plug-ins, name and notes.
-        right_click(&mut h, row(0));
-        h.get_by_label("Copy").click();
-        h.run_steps(3);
-        assert_eq!(h.state().sound_clipboard.len(), 1);
-        right_click(&mut h, row(empty));
-        h.get_by_label("Paste").click();
-        h.run_steps(3);
-        let p = project_of(&h);
-        assert_eq!(p.groups[g].sounds[empty].name, p.groups[g].sounds[0].name);
-        assert_eq!(p.groups[g].sounds[empty].slots, p.groups[g].sounds[0].slots);
-        assert_eq!(notes_of(&p, empty), notes_of(&p, 0));
-        assert_eq!(h.state().doc.as_ref().unwrap().borrow().undo_label(), Some("Paste Sound"));
-
-        // Reset it: empty again, as one undo step.
-        right_click(&mut h, row(empty));
-        h.get_by_label("Reset").click();
-        h.run_steps(3);
-        let p = project_of(&h);
-        assert!(p.groups[g].sounds[empty].slots.is_empty() && notes_of(&p, empty).is_empty());
-        assert_eq!(p.groups[g].sounds[empty].name, format!("Sound {}", empty + 1));
-        h.state_mut().undo();
-        assert_eq!(notes_of(&project_of(&h), empty), notes_of(&project_of(&h), 0));
-    }
-
-    /// The Ideas view's pattern menu: Duplicate (after it), Double, Rename, Clear,
-    /// Delete; and the group tile's menu.
-    #[test]
-    fn pattern_menu() {
-        let Some(mut h) = harness(false, false) else { return };
-        let before = project_of(&h);
-        let g = 0;
-        let n = before.groups[g].patterns.len();
-        right_click(&mut h, cell(g, 0));
-        if let Some(d) = render_dir() {
-            h.render().unwrap().save(d.join("menu-pattern.png")).unwrap();
-        }
-        h.get_by_label("Duplicate").click();
-        h.run_steps(3);
-        let p = project_of(&h);
-        assert_eq!(p.groups[g].patterns.len(), n + 1);
-        assert_eq!(p.groups[g].patterns[1].notes.len(), before.groups[g].patterns[0].notes.len());
-        assert_eq!((h.state().group, h.state().pattern), (g, 1));
-        right_click(&mut h, cell(g, 1));
-        h.get_by_label("Double").click();
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[g].patterns[1].length, 2 * before.groups[g].patterns[0].length);
-        right_click(&mut h, cell(g, 1));
-        h.get_by_label("Rename").click();
-        h.run_steps(3);
-        assert_eq!(h.state().renaming, Some(deckard_doc::Target::Pattern(g, 1)));
-        type_text(&mut h, "Kicks Long");
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[g].patterns[1].name, "Kicks Long");
-        right_click(&mut h, cell(g, 1));
-        h.get_by_label("Clear").click();
-        h.run_steps(3);
-        assert!(project_of(&h).groups[g].patterns[1].notes.is_empty());
-        right_click(&mut h, cell(g, 1));
-        h.get_by_label("Delete").click();
-        h.run_steps(3);
-        let p = project_of(&h);
-        assert_eq!(p.groups[g].patterns.len(), n);
-        // Duplicate moved the next pattern on a place; Delete leaves the others where they are.
-        let mut moved = before.groups[g].patterns[1].clone();
-        moved.slot += 1;
-        assert_eq!(p.groups[g].patterns[1], moved);
-        // The group tile: its menu, and a colour for the group.
-        h.state_mut().menu_act(layout::Act::SetColor(vec![deckard_doc::Target::Group(1)], deckard_model::Color::Palette(12)));
-        assert_eq!(project_of(&h).groups[1].color, deckard_model::Color::Palette(12));
-    }
-
-    /// The channel properties: the icon strip, the set tiles, page tabs, and edits
-    /// from a page (a routing pick, a switch, Generate).
-    #[test]
-    fn channel_properties() {
-        let Some(mut h) = harness(false, true) else { return };
-        layout::style(&h.ctx);
-        let knobs = |h: &Harness<'static, App>| -> Vec<(String, egui::Rect)> {
-            h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-knobs"))).unwrap_or_default()
-        };
-        let names = |h: &Harness<'static, App>| knobs(h).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (0, 0, layout::ChainTab::Sound);
-        h.state_mut().channel = true;
-        h.run_steps(3);
-        let shots = render_dir();
-        let shot = |h: &mut Harness<'static, App>, name: &str| {
-            if let Some(dir) = &shots {
-                h.render().unwrap().save(dir.join(format!("channel-{name}.png"))).unwrap();
-            }
-        };
-        // Every page of every set, for the sound, the group and the master.
-        for (tab, level) in [(layout::ChainTab::Sound, "sound"), (layout::ChainTab::Group, "group"), (layout::ChainTab::Master, "master")] {
-            // (Coming to a chain shows where it was left: switched first, then paged.)
-            h.state_mut().chain_tab = tab;
-            h.run_steps(1);
-            for set in 0..3 {
-                for page in 0..3 {
-                    (h.state_mut().prop_set, h.state_mut().prop_page) = (set, page);
-                    h.run_steps(3);
-                    shot(&mut h, &format!("{level}-{set}-{page}"));
-                }
-            }
-        }
-        h.state_mut().chain_tab = layout::ChainTab::Sound;
-        h.run_steps(1);
-        (h.state_mut().prop_set, h.state_mut().prop_page) = (1, 0);
-        h.run_steps(3);
-        assert_eq!(names(&h), ["DEST.", "CUE", "LEVEL", "PAN", "AUDIO MUTE"]);
-        // Route the sound to the master from the Dest. list.
-        let dest = knobs(&h).into_iter().find(|(n, _)| n == "DEST.").unwrap().1;
-        click(&mut h, Pos2::new(dest.center().x, dest.top() + 42.0));
-        shot(&mut h, "dest-list");
-        h.get_by_label("Master").click();
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[0].sounds[0].channel.dest, deckard_model::AudioDest::Master);
-        // Audio Mute is a switch.
-        let am = knobs(&h).into_iter().find(|(n, _)| n == "AUDIO MUTE").unwrap().1;
-        click(&mut h, Pos2::new(am.center().x, am.top() + 42.0));
-        assert!(project_of(&h).groups[0].sounds[0].channel.audio_mute);
-        // The group's MIDI input: Manual shows its source, channel, start note and thru.
-        h.state_mut().chain_tab = layout::ChainTab::Group;
-        h.run_steps(1);
-        (h.state_mut().prop_set, h.state_mut().prop_page) = (0, 0);
-        layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(deckard_doc::Target::Group(0), "key_mode", 0.0)]);
-        h.run_steps(3);
-        assert_eq!(names(&h), ["KEY MODE"]);
-        layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(deckard_doc::Target::Group(0), "key_mode", 2.0)]);
-        h.run_steps(3);
-        assert_eq!(names(&h), ["KEY MODE", "SOURCE", "CHANNEL", "START NOTE", "THRU"]);
-        shot(&mut h, "group-midi-manual");
-        // Generate: Euclidean fills the sound's part of the pattern.
-        h.state_mut().chain_tab = layout::ChainTab::Sound;
-        h.run_steps(1);
-        (h.state_mut().prop_set, h.state_mut().prop_page) = (2, 2);
-        layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(deckard_doc::Target::Sound(0, 0), "sequence_generation/mode", 1.0)]);
-        h.run_steps(3);
-        assert_eq!(names(&h), ["MODE", "AMOUNT", "AMOUNT", "STEPS", "DIVISION", "LIVE"]);
-        shot(&mut h, "sound-generate-euclid");
-        let b: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-groove-button"))).expect("the Generate button");
-        click(&mut h, b.center());
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let n = project_of(&h).groups[g].patterns[pi].notes.iter().filter(|n| n.sound == 0).count();
-        assert!(n > 0, "notes generated");
-        // Macros: right-click a parameter's name to make it a sound macro.
-        (h.state_mut().prop_set, h.state_mut().prop_page) = (1, 0);
-        h.run_steps(3);
-        let level = knobs(&h).into_iter().find(|(n, _)| n == "LEVEL").unwrap().1;
-        right_click(&mut h, Pos2::new(level.center().x, level.top() + 8.0));
-        shot(&mut h, "macro-menu");
-        h.get_by_label("Create Sound Macro").click();
-        h.run_steps(3);
-        let ch = deckard_doc::Target::Sound(0, 0);
-        let pages = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().borrow().macro_pages(ch);
-        let oid = |h: &Harness<'static, App>, f: &str| h.state().doc.as_ref().unwrap().borrow().param_oid(ch, f);
-        assert_eq!(pages(&h)[0].macros[0].target, oid(&h, "level"));
-        // The Macro page shows it; an empty slot picks what it controls.
-        (h.state_mut().prop_set, h.state_mut().prop_page) = (3, 0);
-        h.run_steps(3);
-        assert_eq!(names(&h)[..2], ["LEVEL".to_string(), "MACRO 2".to_string()]);
-        let m2 = knobs(&h).into_iter().find(|(n, _)| n == "MACRO 2").unwrap().1;
-        click(&mut h, m2.center());
-        h.get_by_label("Output ⏵").hover();
-        h.run_steps(3);
-        h.get_by_label("Audio ⏵").hover();
-        h.run_steps(3);
-        shot(&mut h, "macro-picker");
-        h.get_by_label("Pan").click();
-        h.run_steps(3);
-        assert_eq!(pages(&h)[0].macros[1].target, oid(&h, "pan"));
-        assert_eq!(names(&h)[..3], ["LEVEL".to_string(), "PAN".to_string(), "MACRO 3".to_string()]);
-        // Dragging the macro moves its parameter.
-        let before = project_of(&h).groups[0].sounds[0].level;
-        let lk = knobs(&h).into_iter().find(|(n, _)| n == "LEVEL").unwrap().1;
-        drag(&mut h, lk.center(), lk.center() + egui::vec2(0.0, 30.0));
-        assert!(project_of(&h).groups[0].sounds[0].level < before, "the macro turns the level down");
-        // "+" adds a page.
-        layout::apply_acts(h.state_mut(), vec![layout::Act::PropPage(1)]);
-        h.run_steps(3);
-        assert_eq!(pages(&h).len(), 2);
-        assert_eq!(h.state().prop_page, 1);
-        shot(&mut h, "macro-page2");
-        // The plug-in icon goes back to the chain.
-        layout::apply_acts(h.state_mut(), vec![layout::Act::ChannelMode(false)]);
-        h.run_steps(3);
-        assert!(!h.state().channel);
-    }
-
-    /// A group's MIDI: exported with each sound on its own note, imported back to the
-    /// same sounds; on their own channels, the same.
-    #[test]
-    fn group_midi_round_trip() {
-        let Some(mut h) = harness(false, true) else { return };
-        let g = 0;
-        (h.state_mut().group, h.state_mut().pattern) = (g, 0);
-        // Notes on three sounds.
-        let start = project_of(&h).groups[g].patterns[0].start;
-        let extra: Vec<Note> = (1..4)
-            .map(|s| Note {
-                ratchet: Default::default(),
-                expr: None,
-                sound: s,
-                position: start + s as i64 * 240,
-                length: 120,
-                pitch: 60,
-                velocity: 90 + s as i64,
-                probability: 100,
-            })
-            .collect();
-        h.state().doc.as_ref().unwrap().borrow_mut().edit_notes("test", g, 0, &[], &extra).unwrap();
-        let before = project_of(&h).groups[g].patterns[0].clone();
-        let mut key = |n: &Note| (n.sound, n.position, n.velocity, n.length);
-        let mut want: Vec<_> = before.notes.iter().map(&mut key).collect();
-        want.sort();
-        assert!(want.iter().map(|k| k.0).collect::<std::collections::BTreeSet<_>>().len() > 1, "several sounds play");
-        for batch in [1.0, 0.0] {
-            layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(deckard_doc::Target::Group(g), "midi_batch_export", batch)]);
-            let tmp = tempfile::tempdir().unwrap();
-            let path = tmp.path().join(format!("group-{batch}.mid"));
-            h.state_mut().export_group_midi(g, Some(path.clone())).unwrap();
-            h.state_mut().import_group_midi(g, Some(path.clone())).unwrap();
-            let after = project_of(&h).groups[g].patterns[0].clone();
-            let mut got: Vec<_> = after.notes.iter().map(&mut key).collect();
-            got.sort();
-            assert_eq!(got, want, "batch {batch}");
-        }
-    }
-
-    /// Drag a scene tab to move the scene; drag a section's header to move it, its
-    /// right edge to change its length.
-    #[test]
-    fn drag_scenes_and_sections() {
-        let Some(mut h) = harness(false, true) else { return };
-        let rect =
-            |h: &Harness<'static, App>, key: (&str, usize)| -> egui::Rect { h.ctx.data(|d| d.get_temp(egui::Id::new(key))).unwrap() };
-        // Ideas view: scene 1 to the third place.
-        h.state_mut().song_view = false;
-        h.run_steps(3);
-        let names = |h: &Harness<'static, App>| project_of(h).scenes.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
-        let before = names(&h);
-        let (a, c) = (rect(&h, ("deckard-scene-tab", 0)), rect(&h, ("deckard-scene-tab", 2)));
-        drag(&mut h, a.center(), c.center());
-        let mut want = before.clone();
-        let first = want.remove(0);
-        want.insert(2, first);
-        assert_eq!(names(&h), want);
-        // Song view: section 1 after section 3.
-        h.state_mut().song_view = true;
-        h.run_steps(3);
-        let lens = |h: &Harness<'static, App>| project_of(h).sections.iter().map(|s| s.length).collect::<Vec<_>>();
-        let scenes = |h: &Harness<'static, App>| project_of(h).sections.iter().map(|s| s.scene).collect::<Vec<_>>();
-        let (s0, s2) = (scenes(&h), rect(&h, ("deckard-section", 2)));
-        let first = rect(&h, ("deckard-section", 0));
-        drag(&mut h, first.center(), s2.center());
-        let mut want = s0.clone();
-        let x = want.remove(0);
-        want.insert(2, x);
-        assert_eq!(scenes(&h), want);
-        // Section 1's right edge: one bar longer.
-        let bar = project_of(&h).bar_length();
-        let l0 = lens(&h)[0];
-        let r0 = rect(&h, ("deckard-section", 0));
-        let r1 = rect(&h, ("deckard-section", 1));
-        let per_bar = (r0.width() + 0.0) / (l0 as f32 / bar as f32);
-        let _ = r1;
-        drag(&mut h, egui::pos2(r0.right(), r0.center().y), egui::pos2(r0.right() + per_bar, r0.center().y));
-        assert_eq!(lens(&h)[0], l0 + bar, "one bar longer");
-        let r0 = rect(&h, ("deckard-section", 0));
-        drag(&mut h, egui::pos2(r0.right(), r0.center().y), egui::pos2(r0.right() - 2.0 * per_bar, r0.center().y));
-        assert_eq!(lens(&h)[0], l0 - bar, "then two shorter");
-        // Mid-drag pictures: the new length, and where a moved section goes.
-        if let Some(dir) = render_dir() {
-            let r0 = rect(&h, ("deckard-section", 0));
-            for (name, from, to) in [
-                ("arranger-resize", egui::pos2(r0.right(), r0.center().y), egui::pos2(r0.right() + 2.0 * per_bar, r0.center().y)),
-                ("arranger-move", r0.center(), rect(&h, ("deckard-section", 3)).center()),
-            ] {
-                h.hover_at(from);
-                h.step();
-                h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
-                h.step();
-                for k in 1..=6 {
-                    h.event(Event::PointerMoved(from + (to - from) * (k as f32 / 6.0)));
-                    h.step();
-                }
-                h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
-                h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
-                h.run_steps(3);
-            }
-        }
-    }
-
-    /// Drag an effect in the chain to move it; the instrument stays first.
-    #[test]
-    fn drag_effects_in_the_chain() {
-        let Some(mut h) = harness(false, true) else { return };
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (0, 0, layout::ChainTab::Sound);
-        h.state_mut().channel = false;
-        h.run_steps(4);
-        let names = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[0].slots.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&h), ["Sampler", "EQ", "Compressor"]);
-        let rows: Vec<egui::Rect> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-chain-rows"))).unwrap();
-        drag(&mut h, rows[2].center(), rows[1].center());
-        assert_eq!(names(&h), ["Sampler", "Compressor", "EQ"]);
-        assert_eq!(h.state().slot, Some(1), "the moved slot stays shown");
-        // The Sampler can't be dragged after the effects, nor an effect above it.
-        drag(&mut h, rows[0].center(), rows[2].center());
-        drag(&mut h, rows[2].center(), rows[0].center() - egui::vec2(0.0, 8.0));
-        assert_eq!(names(&h), ["Sampler", "EQ", "Compressor"], "EQ dragged to just after the Sampler");
-    }
-
-    /// Maschine's own effects show their pages; their knobs edit the project.
-    #[test]
-    fn effect_pages() {
-        let Some(mut h) = harness(false, true) else { return };
-        layout::style(&h.ctx);
-        let names = |h: &Harness<'static, App>| -> Vec<String> {
-            let k: Vec<(String, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-knobs"))).unwrap_or_default();
-            k.into_iter().map(|(n, _)| n).collect()
-        };
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (0, 0, layout::ChainTab::Sound);
-        h.state_mut().channel = false;
-        layout::apply_acts(h.state_mut(), vec![layout::Act::SelectSlot(Some(1))]);
-        h.run_steps(4);
-        assert_eq!(names(&h), ["FREQ", "GAIN", "FREQ", "GAIN", "FREQ", "GAIN", "FREQ", "GAIN"], "EQ: Freq / Gain");
-        if let Some(dir) = render_dir() {
-            h.render().unwrap().save(dir.join("fx-eq.png")).unwrap();
-        }
-        layout::apply_acts(h.state_mut(), vec![layout::Act::PluginPage(1)]);
-        h.run_steps(3);
-        assert_eq!(names(&h), ["WIDTH", "WIDTH", "GAIN"], "EQ: Width / Output");
-        layout::apply_acts(h.state_mut(), vec![layout::Act::SelectSlot(Some(2))]);
-        h.run_steps(3);
-        assert_eq!(names(&h), ["MODE", "THRESHOLD", "KNEE", "AMOUNT", "ATTACK", "RELEASE", "GAIN"], "Compressor");
-        if let Some(dir) = render_dir() {
-            h.render().unwrap().save(dir.join("fx-compressor.png")).unwrap();
-        }
-        // A knob edits the module's parameter.
-        layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(deckard_doc::Target::Module(0, 0, 2), "threshold", 0.5)]);
-        h.run_steps(2);
-        assert_eq!(project_of(&h).groups[0].sounds[0].slots[2].param("threshold"), Some(0.5));
-        assert_eq!(h.state().doc.as_ref().unwrap().borrow().undo_label(), Some("Effect Parameter"));
-        // The Side-Chain Input page: pick the snares as the source; the filter's knobs.
-        layout::apply_acts(h.state_mut(), vec![layout::Act::PluginPage(1)]);
-        h.run_steps(3);
-        assert_eq!(names(&h), ["SOURCE", "GAIN", "FILTER", "CENTER FREQ", "WIDTH"]);
-        let k: Vec<(String, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-knobs"))).unwrap();
-        let src = k[0].1;
-        click(&mut h, Pos2::new(src.center().x, src.top() + 42.0));
-        if let Some(dir) = render_dir() {
-            h.render().unwrap().save(dir.join("fx-sidechain-list.png")).unwrap();
-        }
-        h.get_by_label("B1 - Snares").click();
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[0].sounds[0].channel.sidechain, vec![(2, deckard_model::ScSource::Group(1))]);
-        if let Some(dir) = render_dir() {
-            h.render().unwrap().save(dir.join("fx-sidechain.png")).unwrap();
-        }
-        layout::apply_acts(
-            h.state_mut(),
-            vec![layout::Act::SetParam(deckard_doc::Target::Module(0, 0, 2), "side_chain_filter/filter", 1.0)],
-        );
-        h.run_steps(2);
-        assert_eq!(project_of(&h).groups[0].sounds[0].slots[2].param("side_chain_filter/filter"), Some(1.0));
-    }
-
-    /// Where the ignored render tests (and others, optionally) save their screenshots.
-    /// Pad velocity plays as Maschine does: hits recorded from Maschine 3 on an MK3 (the
-    /// pressure the MK3 reported, the velocity Maschine sent; docs/mk3-usb.md) come out
-    /// within a velocity step, two at each velocity scaling.
-    #[test]
-    fn pad_velocity_matches_maschine() {
-        let velocity = |pressure: u16, scaling| (mk3_io::pad_velocity(f64::from(pressure) / 4095.0, scaling) * 127.0).round() as i64;
-        let heard = [
-            (-3, 275, 53),
-            (-3, 2123, 117),
-            (-2, 331, 51),
-            (-2, 899, 80),
-            (-1, 335, 45),
-            (-1, 2789, 111),
-            (0, 255, 31),
-            (0, 1324, 72),
-            (1, 257, 26),
-            (1, 1557, 67),
-            (2, 229, 19),
-            (2, 1774, 60),
-            (3, 252, 10),
-            (3, 1624, 39),
-        ];
-        for (scaling, pressure, sent) in heard {
-            let v = velocity(pressure, scaling);
-            assert!((v - sent).abs() <= 1, "scaling {scaling}, pressure {pressure}: {v}, Maschine sent {sent}");
-        }
-    }
-
-    /// Velocity SCALING: Soft lifts every press short of full, Hard holds it back, more
-    /// at each step; full pressure stays full. The sensitivity isn't in it: the MK3 applies
-    /// that to the pressure it reports.
-    #[test]
-    fn velocity_scaling_bends_the_presses() {
-        use mk3_io::pad_velocity;
-        let at = |scaling| pad_velocity(0.3, scaling);
-        let all: Vec<f64> = (-3..=3).map(at).collect();
-        assert!(all.windows(2).all(|w| w[0] > w[1]), "{all:?}");
-        for scaling in -3..=3 {
-            assert_eq!(pad_velocity(1.0, scaling), 1.0);
-            assert_eq!(pad_velocity(0.0, scaling), 0.0);
-        }
-        assert_eq!(settings::Settings::default().pad_sensitivity, 50);
-    }
-
-    /// A knob on the controller's plug-in page goes the whole way in one turn, however
-    /// finely the MK3 reports it (~1000 steps a turn; here 200): every continuous knob of every
-    /// built-in plug-in's first page.
-    #[test]
-    fn a_controller_knob_turn_spans_the_range() {
-        use deckard_lua_host::state::ControlRequest as R;
-        let mut slow = Vec::new();
-        let choices = App::default().plugin_choices();
-        for (entry, what) in choices.into_iter().filter(|(e, _)| e.format == deckard_lua_host::state::PluginFormat::Internal) {
-            let mut app = App::default();
-            app.new_project();
-            app.add_slot_at(what, 0);
-            app.slot = Some(0);
-            let knobs = |app: &App| {
-                let doc = app.doc.clone().unwrap();
-                layout::slot_page(app, doc.borrow().project(), 0)
-                    .map(|pg| {
-                        pg.knobs
-                            .iter()
-                            .map(|k| {
-                                k.as_ref().map(|k| (k.0.clone(), k.2, matches!(k.3, Some(layout::Edit::Param(..) | layout::Edit::Log(..)))))
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            };
-            for (pos, k) in knobs(&app).into_iter().enumerate() {
-                let Some((name, _, true)) = k else { continue };
-                for inc in [-0.005, 0.005] {
-                    for _ in 0..200 {
-                        app.control_request(R::Turn { pos, inc, fine: false });
-                    }
-                }
-                let v = knobs(&app)[pos].as_ref().map_or(0.0, |k| k.1);
-                if v < 0.99 {
-                    slow.push(format!("{} {name}: {v:.3}", entry.name));
-                }
-            }
-        }
-        assert!(slow.is_empty(), "short of the top after a turn up from the bottom:\n{}", slow.join("\n"));
-    }
-
-    /// CHANNEL on the controller: the channel page's knobs; a routing choice shows
-    /// shortened, whole while its knob is touched, and turning it steps through them.
-    #[test]
-    fn controller_channel_routes_show_short_and_turn() {
-        use deckard_lua_host::state::ControlRequest as R;
-        let mut app = App::default();
-        app.new_project();
-        app.settings.output_routing[2..4].copy_from_slice(&[Some(2), Some(3)]);
-        app.settings.output_aliases[2] = "Studio Monitors".into();
-        app.settings.output_aliases[3] = "Studio Monitors".into();
-        (app.channel, app.chain_tab, app.prop_set, app.prop_page) = (true, layout::ChainTab::Sound, 1, 0);
-        let dest = |app: &App| {
-            let doc = app.doc.clone().unwrap();
-            let (_, _, pg) = layout::channel_page(app, &doc.borrow()).unwrap();
-            pg.slots.iter().position(|k| matches!(k, Some((n, ..)) if n.as_ref() == "DEST.")).unwrap()
-        };
-        let k = dest(&app);
-        let text = |app: &App, touched: bool| {
-            let mut t = [false; 8];
-            t[k] = touched;
-            app.control_snapshot(t).knobs[k].as_ref().unwrap().text.clone()
-        };
-        assert_eq!(text(&app, false), "Group");
-        // Up through Master and Ext. 1 to the aliased Out 2.
-        for _ in 0..3 {
-            app.control_request(R::Turn { pos: k, inc: ROUTE_STEP, fine: false });
-        }
-        assert_eq!(text(&app, false), "Stu..ors", "shortened once picked");
-        assert_eq!(text(&app, true), "Studio Monitors", "whole while touched");
-        let snd = &project_of_app(&app).groups[0].sounds[0];
-        assert_eq!(snd.channel.dest, deckard_model::AudioDest::Ext(1));
-    }
-
-    /// The open project is kept as it's edited (AUTO BACKUP): after a crash the next
-    /// start brings it back as it was, still unsaved.
-    #[test]
-    fn a_crash_brings_back_the_unsaved_session() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("session");
-        let mut app = App { session_dir: Some(dir.clone()), ..Default::default() };
-        app.new_project();
-        app.doc.as_ref().unwrap().borrow_mut().set_tempo(97.0).unwrap();
-        app.keep_session();
-        app.session_written();
-        let mut next = App { session_dir: Some(dir.clone()), ..Default::default() };
-        next.start_project();
-        let d = next.doc.as_ref().unwrap().borrow();
-        assert_eq!(d.project().tempo, 97.0);
-        assert!(d.is_dirty(), "still unsaved");
-        assert_eq!(d.path(), None, "never saved: untitled");
-        drop(d);
-    }
-
-    /// #5: quitting with unsaved changes asks Save / Discard, as Maschine does, and a
-    /// discarded change doesn't come back: the next start opens the project as saved
-    /// (RELOAD), or a new one if it never was.
-    /// BUGS #10: File ▸ New starts from the default project when one is set: its
-    /// content, untitled and unchanged; without one (or if it's gone) an empty project.
-    #[test]
-    fn new_starts_from_the_default_project() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        let file = dir.join("Template.mxprj");
-        let mut app = App::default();
-        app.new_project();
-        app.doc.as_ref().unwrap().borrow_mut().set_tempo(87.0).unwrap();
-        app.doc.as_ref().unwrap().borrow_mut().save_as(&file).unwrap();
-        let mut app = App::default();
-        app.settings.default_project = Some(file.clone());
-        app.new_project();
-        {
-            let d = app.doc.as_ref().unwrap().borrow();
-            assert_eq!(
-                (d.project().tempo, d.is_dirty(), d.path(), app.path.clone()),
-                (87.0, false, None, None),
-                "the template's, untitled"
-            );
-        }
-        std::fs::remove_file(&file).unwrap();
-        app.new_project();
-        assert_ne!(app.doc.as_ref().unwrap().borrow().project().tempo, 87.0, "gone: an empty project");
-    }
-
-    #[test]
-    fn quitting_asks_and_discarded_changes_stay_gone() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_path_buf();
-        let file = dir.join("Song.mxprj");
-        let mut app = App { session_dir: Some(dir.clone()), ..Default::default() };
-        app.new_project();
-        app.doc.as_ref().unwrap().borrow_mut().set_tempo(96.0).unwrap();
-        app.doc.as_ref().unwrap().borrow_mut().save_as(&file).unwrap();
-        app.path = Some(file.clone());
-        app.doc.as_ref().unwrap().borrow_mut().set_tempo(95.0).unwrap();
-        assert!(app.asks_on_quit(), "unsaved: asks");
-        // Discard: quit as it is.
-        app.end_session();
-        let tempo = |dir: &std::path::Path| {
-            let mut next = App { session_dir: Some(dir.to_path_buf()), ..Default::default() };
-            next.start_project();
-            let d = next.doc.as_ref().unwrap().borrow();
-            (d.project().tempo, d.is_dirty(), d.path().map(Path::to_path_buf))
-        };
-        assert_eq!(tempo(&dir), (96.0, false, Some(file.clone())), "as saved");
-        // Never saved: a new project.
-        let mut app = App { session_dir: Some(dir.clone()), ..Default::default() };
-        app.new_project();
-        app.doc.as_ref().unwrap().borrow_mut().set_tempo(94.0).unwrap();
-        app.end_session();
-        assert_eq!(tempo(&dir), (Document::new_project().unwrap().project().tempo, false, None));
-    }
-
-    /// Pads start in Fixed Velocity (100): a project opens with it on, unchanged (no
-    /// undo step, nothing to save).
-    #[test]
-    fn projects_open_in_fixed_velocity() {
-        let mut app = App::default();
-        app.new_project();
-        let doc = app.doc.clone().unwrap();
-        let d = doc.borrow();
-        assert_eq!(d.num(deckard_doc::Target::Song, "pad_velocity_mode"), Some(1.0));
-        assert_eq!(d.num(deckard_doc::Target::Song, "fixed_velocity"), Some(100.0));
-        assert!(!d.is_dirty() && d.undo_label().is_none(), "{d:?}");
-    }
-
-    /// Every built-in plug-in the controller's browser offers has DECKARD's pictures (run
-    /// `make_plugin_pictures` after adding one), and they decode.
-    #[test]
-    fn every_builtin_plugin_has_pictures() {
-        let app = App::default();
-        let keys: Vec<&str> = plugin_pictures::PICTURES.iter().map(|(k, ..)| *k).collect();
-        for (entry, _) in app.plugin_choices().into_iter().filter(|(e, _)| e.format == deckard_lua_host::state::PluginFormat::Internal) {
-            let key = deckard_lua_host::plugin_picture_key(&entry.name);
-            assert!(keys.contains(&key.as_str()), "{} ({key}) has no picture", entry.name);
-        }
-        let look = deckard_nwl::draw::Look::empty();
-        for (key, thumb, logo) in plugin_pictures::PICTURES {
-            assert!(look.add_picture("t", thumb) && look.add_picture("l", logo), "{key}");
-            assert_eq!(look.picture_size("l"), Some((240, 196)), "{key}");
-        }
-    }
-
-    #[test]
-    fn ni_resources_pictures_resolve_slots_and_browser_products() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (_, thumb_png, logo_png) = plugin_pictures::PICTURES[0];
-        let omni_art = tmp.path().join("omnisphere");
-        let omni_vendor = tmp.path().join("spectrasonics").join("omnisphere");
-        let kontakt = tmp.path().join("kontakt");
-        for d in [&omni_art, &omni_vendor, &kontakt] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        std::fs::write(omni_art.join("MST_artwork.png"), thumb_png).unwrap();
-        std::fs::write(omni_vendor.join("MST_plugin.png"), thumb_png).unwrap();
-        std::fs::write(omni_vendor.join("MST_logo.png"), logo_png).unwrap();
-        std::fs::write(kontakt.join("MST_artwork.png"), thumb_png).unwrap();
-        std::fs::write(kontakt.join("MST_logo.png"), logo_png).unwrap();
-
-        let prev = std::env::var_os("DECKARD_NI_IMAGE_DIR");
-        // SAFETY: scoped to this unit test; `with_ni_pictures` rescans when the path changes.
-        unsafe { std::env::set_var("DECKARD_NI_IMAGE_DIR", tmp.path()) };
-        let s = deckard_surface::Surface::new();
-        assert_eq!(plugin_pictures::slot_key(&s, "Omnisphere").as_deref(), Some("omnisphere"));
-        assert!(s.has_picture("omnisphere", true) && s.has_picture("omnisphere", false));
-        assert_eq!(plugin_pictures::slot_key(&s, "Kontakt 7").as_deref(), Some("kontakt7"));
-        assert!(s.has_picture("kontakt7", true) && s.has_picture("kontakt7", false));
-        plugin_pictures::ensure_browser_product(&s, "Omnisphere");
-        assert!(s.has_picture("artwork:omnisphere", true) && s.has_picture("artwork:omnisphere", false));
-        match prev {
-            Some(v) => unsafe { std::env::set_var("DECKARD_NI_IMAGE_DIR", v) },
-            None => unsafe { std::env::remove_var("DECKARD_NI_IMAGE_DIR") },
-        }
-    }
-
-    /// What `make_plugin_pictures` writes after the pictures' list.
-    const PICTURE_HELPERS: &str = r#"
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-
-/// Whether DECKARD has a picture of the plug-in with this key.
-pub fn has(key: &str) -> bool {
-    PICTURES.iter().any(|(k, ..)| *k == key)
-}
-
-/// Give DECKARD's controller layer the pictures (thumbnails and logos).
-pub fn give(s: &mut deckard_surface::Surface) {
-    for (key, thumb, logo) in PICTURES {
-        for (bytes, is_thumb) in [(*thumb, true), (*logo, false)] {
-            if let Some((w, h, px)) = decode(bytes) {
-                s.add_picture(key, is_thumb, w, h, px);
-            }
-        }
-    }
-}
-
-/// The picture key for a chain slot (`s.name`): DECKARD's own built-in picture if it
-/// has one, else the plug-in's thumbnail and logo from `NI Resources\image` (loaded on
-/// demand into `s`).
-pub fn slot_key(s: &deckard_surface::Surface, name: &str) -> Option<String> {
-    let key = deckard_lua_host::plugin_picture_key(name);
-    if key.is_empty() {
-        return None;
-    }
-    if has(&key) || s.has_picture(&key, true) || s.has_picture(&key, false) {
-        return Some(key);
-    }
-    with_ni_pictures(|ni| ni.load_slot(s, name, &key)).then_some(key)
-}
-
-/// Ensure the controller's surface has the browser tile (`thumb = true`) and right-screen
-/// logo (`thumb = false`) for `product` under `"artwork:<lower>"`.
-pub fn ensure_browser_product(s: &deckard_surface::Surface, product: &str) {
-    let lower = product.trim().to_lowercase();
-    if lower.is_empty() {
-        return;
-    }
-    let key = format!("artwork:{lower}");
-    if s.has_picture(&key, true) && s.has_picture(&key, false) {
-        return;
-    }
-    with_ni_pictures(|ni| {
-        ni.load_browser_product(s, &lower, &key);
-    });
-}
-
-#[derive(Clone, Default)]
-struct Entry {
-    artwork: Option<PathBuf>,
-    plugin: Option<PathBuf>,
-    logo: Option<PathBuf>,
-}
-
-impl Entry {
-    fn merge(&mut self, other: &Self) {
-        if self.artwork.is_none() {
-            self.artwork.clone_from(&other.artwork);
-        }
-        if self.plugin.is_none() {
-            self.plugin.clone_from(&other.plugin);
-        }
-        if self.logo.is_none() {
-            self.logo.clone_from(&other.logo);
-        }
-    }
-}
-
-type DecodedImage = Option<(usize, usize, Vec<[u8; 4]>)>;
-
-#[derive(Default)]
-struct NiPictures {
-    root: Option<PathBuf>,
-    by_name: HashMap<String, Entry>,
-    by_key: HashMap<String, Entry>,
-    decoded: HashMap<PathBuf, DecodedImage>,
-}
-
-fn ni_image_root() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("DECKARD_NI_IMAGE_DIR") {
-        let p = PathBuf::from(dir);
-        return p.is_dir().then_some(p);
-    }
-    let mut candidates = vec![
-        PathBuf::from(r"C:\Users\Public\Documents\NI Resources\image"),
-        PathBuf::from("/Users/Shared/NI Resources/image"),
-    ];
-    if let Some(pub_dir) = std::env::var_os("PUBLIC") {
-        candidates.insert(0, PathBuf::from(pub_dir).join(r"Documents\NI Resources\image"));
-    }
-    candidates.into_iter().find(|p| p.is_dir())
-}
-
-fn strip_hash(name: &str) -> &str {
-    if name.len() > 33 && name.is_char_boundary(name.len() - 33) {
-        let (stem, suffix) = name.split_at(name.len() - 33);
-        if suffix.starts_with('_') && suffix[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
-            return stem;
-        }
-    }
-    name
-}
-
-fn candidate_keys(name: &str) -> Vec<String> {
-    let base = deckard_lua_host::plugin_picture_key(name);
-    if base.is_empty() {
-        return Vec::new();
-    }
-    let mut out = vec![base.clone()];
-    let no_fx = base.strip_suffix("fx").filter(|s| !s.is_empty()).unwrap_or(&base);
-    if no_fx != base {
-        out.push(no_fx.to_string());
-    }
-    for s in [base.as_str(), no_fx] {
-        let no_digits = s.trim_end_matches(|c: char| c.is_ascii_digit());
-        if !no_digits.is_empty() && !out.iter().any(|x| x == no_digits) {
-            out.push(no_digits.to_string());
-        }
-    }
-    out
-}
-
-impl NiPictures {
-    fn scan(root: Option<PathBuf>) -> Self {
-        let mut ni = Self { root: root.clone(), ..Self::default() };
-        if let Some(dir) = root {
-            Self::walk(&dir, 3, &mut ni);
-        }
-        ni
-    }
-
-    fn walk(dir: &Path, depth: usize, ni: &mut Self) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-        dirs.sort();
-        for path in dirs {
-            let artwork = ["MST_artwork.png", "VB_artwork.png"].into_iter().map(|f| path.join(f)).find(|p| p.is_file());
-            let plugin = ["MST_plugin.png"].into_iter().map(|f| path.join(f)).find(|p| p.is_file());
-            let logo = ["MST_logo.png", "VB_logo.png"].into_iter().map(|f| path.join(f)).find(|p| p.is_file());
-            if artwork.is_some() || plugin.is_some() || logo.is_some() {
-                if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                    let entry = Entry { artwork, plugin, logo };
-                    let lower = name.trim().to_lowercase();
-                    let clean = strip_hash(&lower).trim().to_string();
-                    ni.by_name.entry(lower).or_default().merge(&entry);
-                    ni.by_name.entry(clean.clone()).or_default().merge(&entry);
-                    for k in candidate_keys(&clean) {
-                        ni.by_key.entry(k).or_default().merge(&entry);
-                    }
-                }
-            }
-            if depth > 1 {
-                Self::walk(&path, depth - 1, ni);
-            }
-        }
-    }
-
-    fn lookup(&self, name: &str) -> Option<Entry> {
-        let lower = strip_hash(&name.trim().to_lowercase()).trim().to_string();
-        let mut found = self.by_name.get(&lower).cloned();
-        for k in candidate_keys(&lower) {
-            if let Some(e) = self.by_key.get(&k) {
-                match &mut found {
-                    Some(cur) => cur.merge(e),
-                    None => found = Some(e.clone()),
-                }
-            }
-        }
-        found
-    }
-
-    fn decode_cached(&mut self, path: &Path) -> DecodedImage {
-        if let Some(cached) = self.decoded.get(path) {
-            return cached.clone();
-        }
-        let img = std::fs::read(path).ok().and_then(|b| decode(&b));
-        self.decoded.insert(path.to_path_buf(), img.clone());
-        img
-    }
-
-    fn load_slot(&mut self, s: &deckard_surface::Surface, name: &str, key: &str) -> bool {
-        let Some(entry) = self.lookup(name) else { return false };
-        let thumb_path = entry.plugin.as_ref().or(entry.artwork.as_ref()).or(entry.logo.as_ref()).cloned();
-        let logo_path = entry.logo.as_ref().or(entry.plugin.as_ref()).or(entry.artwork.as_ref()).cloned();
-        let mut any = false;
-        if let Some(p) = thumb_path {
-            if let Some((w, h, px)) = self.decode_cached(&p) {
-                s.add_picture(key, true, w, h, px);
-                any = true;
-            }
-        }
-        if let Some(p) = logo_path {
-            if let Some((w, h, px)) = self.decode_cached(&p) {
-                s.add_picture(key, false, w, h, px);
-                any = true;
-            }
-        }
-        any
-    }
-
-    fn load_browser_product(&mut self, s: &deckard_surface::Surface, product_lower: &str, key: &str) -> bool {
-        let Some(entry) = self.lookup(product_lower) else { return false };
-        let thumb_path = entry.artwork.as_ref().or(entry.plugin.as_ref()).or(entry.logo.as_ref()).cloned();
-        let logo_path = entry.logo.as_ref().or(entry.artwork.as_ref()).or(entry.plugin.as_ref()).cloned();
-        let mut any = false;
-        if let Some(p) = thumb_path {
-            if let Some((w, h, px)) = self.decode_cached(&p) {
-                s.add_picture(key, true, w, h, px);
-                any = true;
-            }
-        }
-        if let Some(p) = logo_path {
-            if let Some((w, h, px)) = self.decode_cached(&p) {
-                s.add_picture(key, false, w, h, px);
-                any = true;
-            }
-        }
-        any
-    }
-}
-
-fn with_ni_pictures<R>(f: impl FnOnce(&mut NiPictures) -> R) -> R {
-    static NI: OnceLock<Mutex<NiPictures>> = OnceLock::new();
-    let root = ni_image_root();
-    let mut guard = NI.get_or_init(|| Mutex::new(NiPictures::scan(root.clone()))).lock().expect("ni pictures lock");
-    if guard.root != root {
-        *guard = NiPictures::scan(root);
-    }
-    f(&mut guard)
-}
-
-/// A PNG as RGBA pixels (w, h, pixels).
-fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<[u8; 4]>)> {
-    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut r = dec.read_info().ok()?;
-    let mut buf = vec![0; r.output_buffer_size()?];
-    let info = r.next_frame(&mut buf).ok()?;
-    let buf = &buf[..info.buffer_size()];
-    let px = match info.color_type {
-        png::ColorType::Rgba => buf.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
-        png::ColorType::Rgb => buf.chunks(3).map(|c| [c[0], c[1], c[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => buf.chunks(2).map(|c| [c[0], c[0], c[0], c[1]]).collect(),
-        png::ColorType::Grayscale => buf.iter().map(|&g| [g, g, g, 255]).collect(),
-        _ => return None,
-    };
-    Some((info.width as usize, info.height as usize, px))
-}
-"#;
-
-    /// The pictures of DECKARD's plug-ins on the controller (not a check: run it by name,
-    /// `cargo test -p deckard -- --ignored make_plugin_pictures`): each built-in plug-in's
-    /// panel, as the app draws it, in a chain tile (90 pixels high for an instrument, 40
-    /// for an effect, as Maschine's) and as the 240 × 196 logo on the right display,
-    /// written to `assets/plugins` with the list `plugin_pictures.rs` embeds.
-    #[test]
-    #[ignore]
-    fn make_plugin_pictures() {
-        use image::imageops::{FilterType, resize};
-        let Some(mut h) = harness(false, true) else { return };
-        layout::style(&h.ctx);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/plugins");
-        std::fs::create_dir_all(&dir).unwrap();
-        let (g, s) = (0, 0);
-        (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (g, s, layout::ChainTab::Sound);
-        // The Mix view, where the strip shows each slot's panel.
-        h.state_mut().song_view = false;
-        h.state_mut().mixer = true;
-        // A drum hit to show: a falling sine with a click of noise, two seconds.
-        let tmp = tempfile::tempdir().unwrap();
-        let wav = tmp.path().join("picture.wav");
-        {
-            let spec = hound::WavSpec { channels: 1, sample_rate: 44_100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-            let mut w = hound::WavWriter::create(&wav, spec).unwrap();
-            let (mut phase, mut noise) = (0.0f64, 12345u32);
-            for i in 0..88_200 {
-                let t = i as f64 / 44_100.0;
-                phase += std::f64::consts::TAU * (45.0 + 180.0 * (-t * 25.0).exp()) / 44_100.0;
-                noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12345);
-                let click = ((noise >> 16) as f64 / 32_768.0 - 1.0) * (-t * 120.0).exp() * 0.4;
-                let beat = if (t * 4.0).fract() < 0.02 { 0.3 } else { 0.0 };
-                let v = (phase.sin() * (-t * 2.2).exp() * 0.9 + click + beat * (noise as f64 / u32::MAX as f64 - 0.5)).clamp(-1.0, 1.0);
-                w.write_sample((v * 30_000.0) as i16).unwrap();
-            }
-            w.finalize().unwrap();
-        }
-        let mut written = Vec::new();
-        let choices: Vec<_> =
-            h.state().plugin_choices().into_iter().filter(|(e, _)| e.format == deckard_lua_host::state::PluginFormat::Internal).collect();
-        for (entry, what) in choices {
-            while !project_of(&h).groups[g].sounds[s].slots.is_empty() {
-                layout::apply_acts(h.state_mut(), vec![layout::Act::RemoveSlot(0)]);
-                h.run_steps(1);
-            }
-            h.state_mut().add_slot(what);
-            h.run_steps(6);
-            // The Sampler and Audio show a sample's waveform: their empty panels have none.
-            let key = project_of(&h).groups[g].sounds[s].slots.first().map(|x| deckard_lua_host::plugin_picture_key(&x.name));
-            if matches!(key.as_deref(), Some("sampler" | "audio")) {
-                let smp = deckard_engine::sample::Sample::load(&wav).unwrap();
-                let done = if key.as_deref() == Some("sampler") {
-                    h.state_mut().add_zone(g, s, &wav, smp.frames.len())
-                } else {
-                    h.state_mut().load_loop(g, s, &wav, &smp)
-                };
-                done.unwrap();
-                h.run_steps(20);
-            }
-            let Some(slot) = project_of(&h).groups[g].sounds[s].slots.first().cloned() else { continue };
-            let panels: Vec<(usize, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).unwrap_or_default();
-            let Some(r) = panels.iter().find(|p| p.0 == 0).map(|p| p.1) else {
-                eprintln!("{}: no panel", entry.name);
-                continue;
-            };
-            let ppp = h.ctx.pixels_per_point();
-            let shot = h.render().unwrap();
-            let (x, y) = ((r.min.x * ppp).max(0.0) as u32, (r.min.y * ppp).max(0.0) as u32);
-            let (w, hh) = (((r.width() * ppp) as u32).min(shot.width() - x), ((r.height() * ppp) as u32).min(shot.height() - y));
-            let panel = image::imageops::crop_imm(&shot, x, y, w, hh).to_image();
-            // Scaled to the height, the width as it comes (but not past Maschine's widest).
-            let fit = |max_w: u32, max_h: u32| {
-                let k = (max_w as f32 / w as f32).min(max_h as f32 / hh as f32);
-                resize(&panel, ((w as f32 * k).round() as u32).max(1), ((hh as f32 * k).round() as u32).max(1), FilterType::Lanczos3)
-            };
-            let thumb = if entry.instrument { fit(160, 90) } else { fit(130, 40) };
-            // Padded to 240 × 196 with nothing: the screen's own background shows around
-            // the panel, not black bars (C58).
-            let mut logo = image::RgbaImage::from_pixel(240, 196, image::Rgba([0, 0, 0, 0]));
-            let big = fit(240, 196);
-            image::imageops::overlay(&mut logo, &big, ((240 - big.width()) / 2) as i64, ((196 - big.height()) / 2) as i64);
-            let key = deckard_lua_host::plugin_picture_key(&slot.name);
-            thumb.save(dir.join(format!("{key}_Thumb.png"))).unwrap();
-            logo.save(dir.join(format!("{key}_Logo.png"))).unwrap();
-            written.push(key);
-        }
-        written.sort();
-        written.dedup();
-        let mut src = String::from(
-            "//! DECKARD's own pictures of its plug-ins for the controller's displays (tiles in\n\
-             //! the chain, logos on the right display), made by the `make_plugin_pictures` test.\n\n\
-             /// (style sheet key, thumbnail PNG, logo PNG).\n\
-             pub const PICTURES: &[(&str, &[u8], &[u8])] = &[\n",
-        );
-        for k in &written {
-            src += &format!(
-                "    (\"{k}\", include_bytes!(\"../assets/plugins/{k}_Thumb.png\"), include_bytes!(\"../assets/plugins/{k}_Logo.png\")),\n"
-            );
-        }
-        src += "];\n";
-        src += PICTURE_HELPERS;
-        std::fs::write(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/plugin_pictures.rs"), src).unwrap();
-        eprintln!("{} plug-in pictures", written.len());
-    }
-
-    fn render_dir() -> Option<PathBuf> {
-        std::env::var_os("DECKARD_RENDER_DIR").map(PathBuf::from)
-    }
-
-    /// Pattern view sound rows and Song view group rows: double-click renames, the
-    /// coloured box at the right mutes and unmutes.
-    #[test]
-    fn rows_rename_and_mute() {
-        let Some(mut h) = harness(false, true) else { return };
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        let list_right = grid.left() - 1.0;
-        let g = h.state().group;
-        // Sound 1 of the focused group.
-        let y = grid.top() + 12.0;
-        double_click(&mut h, Pos2::new(list_right - 80.0, y));
-        assert_eq!(h.state().renaming, Some(deckard_doc::Target::Sound(g, 0)));
-        type_text(&mut h, "Big Kick");
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[g].sounds[0].name, "Big Kick");
-        assert_eq!(h.state().renaming, None);
-        let mute = Pos2::new(list_right - 9.5, y);
-        click(&mut h, mute);
-        assert!(project_of(&h).groups[g].sounds[0].muted, "the box mutes");
-        click(&mut h, mute);
-        assert!(!project_of(&h).groups[g].sounds[0].muted, "and unmutes");
-
-        // Song view: group B's row.
-        let rows_top = 33.0 + 3.0 + 50.0;
-        let gy = rows_top + 24.0 + 12.0;
-        // (A group's double-click mutes it: Rename is in its menu.)
-        layout::apply_acts(h.state_mut(), vec![layout::Act::StartRename(deckard_doc::Target::Group(1))]);
-        h.run_steps(2);
-        assert_eq!(h.state().renaming, Some(deckard_doc::Target::Group(1)));
-        type_text(&mut h, "Snares 2");
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[1].name, "Snares 2");
-        let gmute = Pos2::new(list_right - 9.5, gy);
-        click(&mut h, gmute);
-        assert!(project_of(&h).groups[1].muted);
-        click(&mut h, gmute);
-        assert!(!project_of(&h).groups[1].muted);
-
-        // Esc cancels a rename.
-        double_click(&mut h, Pos2::new(list_right - 80.0, gy));
-        type_text(&mut h, "Nope");
-        h.key_press(egui::Key::Escape);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[1].name, "Snares 2");
-        assert_eq!(h.state().renaming, None);
-    }
-
-    /// Double-click renames scenes (Ideas view tabs, Song view section headers); groups
-    /// (Ideas view tiles) rename from their menu; a single click still selects.
-    #[test]
-    fn scenes_and_groups_rename() {
-        let Some(mut h) = harness(false, false) else { return };
-        // Scene tab 2.
-        let tab = Pos2::new(3.0 + 33.0 + 99.0 + 49.0, 33.0 + 3.0 + 16.0);
-        double_click(&mut h, tab);
-        assert_eq!(h.state().renaming, Some(deckard_doc::Target::Scene(1)));
-        type_text(&mut h, "Drop");
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).scenes[1].name, "Drop");
-        assert_eq!(h.state().renaming, None);
-        click(&mut h, Pos2::new(tab.x - 99.0, tab.y));
-        assert_eq!(h.state().scene, 0, "a single click still selects");
-
-        // Group tile B.
-        let tiles: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-tiles"))).expect("tiles drawn");
-        let tile = Pos2::new(tiles.left() + 99.0 + 49.0, tiles.center().y);
-        // (A group's double-click mutes it: Rename is in its menu.)
-        click(&mut h, tile);
-        layout::apply_acts(h.state_mut(), vec![layout::Act::StartRename(deckard_doc::Target::Group(1))]);
-        h.run_steps(2);
-        assert_eq!(h.state().renaming, Some(deckard_doc::Target::Group(1)));
-        type_text(&mut h, "Snare Bus");
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[1].name, "Snare Bus");
-        // Esc cancels.
-        layout::apply_acts(h.state_mut(), vec![layout::Act::StartRename(deckard_doc::Target::Group(1))]);
-        h.run_steps(2);
-        type_text(&mut h, "Nope");
-        h.key_press(egui::Key::Escape);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).groups[1].name, "Snare Bus");
-        assert_eq!(h.state().renaming, None);
-
-        // Song view: the first section's header renames its scene.
-        h.state_mut().song_view = true;
-        h.run_steps(3);
-        let secs: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sections"))).expect("sections drawn");
-        let scene = project_of(&h).sections[0].scene.expect("section 0 has a scene");
-        double_click(&mut h, Pos2::new(secs.left() + 20.0, secs.center().y));
-        assert_eq!(h.state().section, Some(0));
-        assert_eq!(h.state().renaming, Some(deckard_doc::Target::Scene(scene)));
-        type_text(&mut h, "Intro");
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(project_of(&h).scenes[scene].name, "Intro");
-    }
-
-    /// Piano roll: the sound list stays (clicking a sound shows its notes), the note
-    /// area has a keyboard and pitch rows, and drawing adds notes at the row's pitch.
-    #[test]
-    fn piano_roll_keeps_the_sound_list() {
-        let Some(mut h) = harness(false, true) else { return };
-        h.state_mut().piano_roll = true;
-        h.run_steps(3);
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        let list_right = grid.left() - 1.0 - 46.0;
-        // Click sound 3 in the list.
-        click(&mut h, Pos2::new(list_right - 80.0, grid.top() + 2.0 * 24.0 + 12.0));
-        assert_eq!(h.state().sound, 2, "the sound list still selects sounds");
-        // Draw a note on the row at the middle of the view.
-        h.state_mut().mouse = layout::MouseMode::Draw;
-        h.run_steps(2);
-        let (g, pi) = (h.state().group, h.state().pattern);
-        let before: Vec<Note> = notes_of(&h).into_iter().filter(|n| n.sound == 2).collect();
-        let y = grid.center().y;
-        click(&mut h, Pos2::new(grid.left() + 30.0, y));
-        let after: Vec<Note> = notes_of(&h).into_iter().filter(|n| n.sound == 2).collect();
-        assert_eq!(after.len(), before.len() + 1, "a note was drawn for the focused sound");
-        let added = after.iter().find(|n| !before.contains(n)).unwrap();
-        assert!((0..=127).contains(&added.pitch) && added.pitch != 60 || added.pitch == 60);
-        let _ = (g, pi);
-    }
-
-    /// Playing sounds light their level meters; silent ones stay dark.
-    #[test]
-    fn meters_follow_playback() {
-        let Some(mut h) = harness(false, true) else { return };
-        if !play(&mut h) {
-            return;
-        }
-        let mut lit = false;
-        for _ in 0..20 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            h.run_steps(1);
-            let (l, r) = h.state().meter(0, None);
-            lit |= l > 0.01 && r > 0.01;
-        }
-        h.state_mut().stop();
-        assert!(lit, "the kicks' meter moved while the song played");
-        // Silent group (a plug-in group: no sound rendered).
-        let quiet = (0..project_of(&h).groups.len()).filter(|g| h.state().meter(*g, None) == (0.0, 0.0)).count();
-        assert!(quiet > 0, "groups that play nothing stay at zero");
-    }
-
-    /// Notes can be drawn, dragged and double-clicked in for a sound whose instrument is
-    /// a plug-in (Pad's Massive). (The plug-ins themselves only load on the main thread,
-    /// so the app is checked with `--input` too, see the README.)
-    #[test]
-    fn notes_draw_for_plugin_sounds() {
-        let Some(mut h) = harness(false, true) else { return };
-        let Some(g) = project_of(&h).groups.iter().position(|g| g.sounds.first().is_some_and(|s| s.plugin.is_some())) else { return };
-        h.state_mut().group = g;
-        h.state_mut().pattern = 0;
-        h.state_mut().sound = 0;
-        h.state_mut().mouse = layout::MouseMode::Draw;
-        h.run_steps(3);
-        let before = notes_of(&h).len();
-        let pos = grid_pos(&h, 0, 3 * 240 + 120);
-        click(&mut h, pos);
-        assert_eq!(notes_of(&h).len(), before + 1, "drum grid: a click adds a note");
-        h.state_mut().piano_roll = true;
-        h.run_steps(3);
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        let x = grid_pos(&h, 0, 5 * 240 + 120).x;
-        click(&mut h, Pos2::new(x, grid.center().y));
-        assert_eq!(notes_of(&h).len(), before + 2, "piano roll: a click adds a note");
-        // Select mode: drag the drum-grid note one beat right, then double-click adds.
-        h.state_mut().mouse = layout::MouseMode::Select;
-        h.state_mut().piano_roll = false;
-        h.run_steps(3);
-        // (Dropped half a step on: the start snaps down to the step it's in.)
-        let grab = egui::vec2(3.0, 0.0);
-        let (from, to) = (grid_pos(&h, 0, 3 * 240) + grab, grid_pos(&h, 0, 3 * 240 + 960 + 120) + grab);
-        drag(&mut h, from, to);
-        assert!(
-            notes_of(&h).iter().any(|n| n.position - project_of(&h).groups[g].patterns[0].start == 3 * 240 + 960),
-            "drag moves the note: {:?}",
-            notes_of(&h)
-        );
-        let pos = grid_pos(&h, 0, 9 * 240 + 120);
-        double_click(&mut h, pos);
-        assert_eq!(notes_of(&h).len(), before + 3, "select mode: double-click adds a note");
-    }
-
-    /// Dragging one note of a chord (Pad: several pitches at one time, stacked on one
-    /// drum-grid row) moves it.
-    #[test]
-    fn chord_notes_drag() {
-        let Some(mut h) = harness(false, true) else { return };
-        let Some(g) = project_of(&h).groups.iter().position(|g| g.sounds.first().is_some_and(|s| s.plugin.is_some())) else { return };
-        h.state_mut().group = g;
-        h.state_mut().pattern = 0;
-        h.run_steps(3);
-        let start = project_of(&h).groups[g].patterns[0].start;
-        let before = notes_of(&h);
-        // Pad's first pattern starts with a chord (notes a few ticks apart).
-        let t = before.iter().map(|n| n.position - start).min().unwrap();
-        let from = grid_pos(&h, 0, t + 20);
-        let to = grid_pos(&h, 0, t + 20 + 960);
-        drag(&mut h, from, to);
-        let after = notes_of(&h);
-        // The note on top under the pointer moves (the chord's notes overlap).
-        let gone: Vec<&Note> = before.iter().filter(|n| !after.contains(n)).collect();
-        assert_eq!(gone.len(), 1, "one note moved: {gone:?}");
-        assert!(gone[0].position - start < 240, "from the first chord");
-        assert!(after.contains(&Note { position: start + 960, ..*gone[0] }), "to a beat later, on the grid");
-        assert_eq!(after.len(), before.len());
-    }
-
-    /// A piano-roll key sounds when the button goes down, before it is released.
-    /// Pressing a sound's number in the list plays the root note, in the drum grid
-    /// and in the piano roll, until the button is let go.
-    #[test]
-    fn sound_number_plays_the_root_note() {
-        let Some(mut h) = harness(false, true) else { return };
-        for piano in [false, true] {
-            h.state_mut().piano_roll = piano;
-            h.run_steps(3);
-            let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-            let keys = if piano { 46.0 } else { 0.0 };
-            // The number box of the list's second row (the list sits left of the keys).
-            let pos = Pos2::new(grid.left() - keys - 146.0, grid.top() + 24.0 + 12.0);
-            h.hover_at(pos);
-            h.step();
-            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
-            h.step();
-            if !matches!(h.state().output, Some(Ok(_))) {
-                eprintln!("no audio output; skipping");
-                return;
-            }
-            let (g, root) = (h.state().group, h.state().scale.0);
-            assert_eq!(h.state().held, Some((g, 1, root)), "piano roll: {piano}");
-            h.step();
-            assert!(h.state().lit.contains(&(g, 1)), "the held sound's number is lit");
-            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
-            h.step();
-            assert_eq!(h.state().held, None);
-            assert_eq!(h.state().sound, 1, "and the click focuses the sound");
-            std::thread::sleep(deckard_engine::output::FLASH);
-            h.step();
-            assert!(!h.state().lit.contains(&(g, 1)), "and goes out once let go");
-        }
-    }
-
-    #[test]
-    fn keys_sound_on_press() {
-        let Some(mut h) = harness(false, true) else { return };
-        h.state_mut().piano_roll = true;
-        // Group A's first sound is a sampled kick.
-        h.state_mut().group = 0;
-        h.state_mut().sound = 0;
-        h.run_steps(3);
-        let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("grid drawn");
-        let pos = Pos2::new(grid.left() - 20.0, grid.center().y);
-        h.hover_at(pos);
-        h.step();
-        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
-        h.step();
-        let Some(Ok(out)) = &h.state().output else {
-            eprintln!("no audio output; skipping");
-            return;
-        };
-        // The key goes to the engine at once and sounds one block after the press (at
-        // its sample): within a few blocks, still before the button is released.
-        let wait = std::time::Instant::now();
-        let mut voices = 0;
-        while voices == 0 && wait.elapsed() < std::time::Duration::from_millis(100) {
-            voices = out.call(|e| e.active_voices()).unwrap_or(0);
-        }
-        assert!(voices > 0, "the kick sounds on press, before the button is released");
-        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
-        h.step();
-    }
-
-    #[test]
-    fn mk3_knob_burst_keeps_full_travel() {
-        use deckard_mk3::Event as E;
-        let mut app = App::default();
-        app.new_project();
-        app.controller = None;
-        let mut req = Vec::new();
-        // On the Mixer page (`knob` reads `deckard.state()` directly), a burst of 10
-        // 500 Hz reports in one frame (+0.10 turn = +7 dB) must move by the full sum.
-        app.mk3_events(vec![E::Button("BUTTON_MIX", true), E::Button("BUTTON_MIX", false)], &mut req);
-        let before = app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].level;
-        app.mk3_events(vec![E::Knob(0, 0.01); 10], &mut req);
-        let after = app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].level;
-        let db = deckard_model::level_db(after) - deckard_model::level_db(before);
-        assert!((db - 7.0).abs() < 0.05, "mixer knob moved by full +7 dB burst: {before} -> {after} ({db:+.2} dB)");
-
-        // On the Control page with a native plug-in (Replicant), a burst of 10 reports
-        // in one frame on knob 4 (Detune, continuous) must move by the full +0.20.
-        app.mk3_events(vec![E::Button("BUTTON_PLUGIN", true), E::Button("BUTTON_PLUGIN", false)], &mut req);
-        let cls = deckard_plugins::native::CLASSES[0];
-        app.doc
-            .as_ref()
-            .unwrap()
-            .borrow_mut()
-            .add_slot(0, 0, 0, &deckard_doc::NewModule::Plugin { id: cls.plugin_id(), name: cls.name.into(), chunk: Vec::new() })
-            .unwrap();
-        app.slot = Some(0);
-        app.mk3_events(Vec::new(), &mut req);
-        let p0 = app.plugin_view().unwrap().values[3].0;
-        app.mk3_events(vec![E::Knob(3, 0.02); 10], &mut req);
-        let p1 = app.plugin_view().unwrap().values[3].0;
-        let want = (p0 + 0.20).clamp(0.0, 1.0);
-        assert!((p1 - want).abs() < 1e-4, "plug-in knob moved by full burst: {p0} -> {p1} (want {want})");
-    }
-
-    #[test]
-    fn mk3_touchstrip_move_burst_lights_pitch_and_mod_without_redrawing_screens() {
-        use deckard_mk3::Event as E;
-        let mut app = App::default();
-        app.new_project();
-        app.controller = None;
-        let mut req = Vec::new();
-        let (_, frame) = app.mk3_events(Vec::new(), &mut req).screens.expect("initial screen draw");
-        assert!(matches!(&frame, mk3_io::ScreenFrame::Picture(p) if p.px.is_empty()), "UI thread records DrawOps without rasterizing");
-        assert_eq!(frame.into_pixels().len(), 960 * 272, "display thread rasterizes the 960x272 frame");
-
-        // Pitch mode: select PITCH, flush the screen update, then slide to 0.9 in a burst.
-        app.mk3_events(vec![E::Button("BUTTON_PITCH", true), E::Button("BUTTON_PITCH", false)], &mut req);
-        app.mk3_events(Vec::new(), &mut req);
-        let out = app.mk3_events(vec![E::Touch(0, 0, 0.5), E::Touch(0, 1, 0.65), E::Touch(0, 1, 0.9)], &mut req);
-        assert!(out.screens.is_none(), "touchstrip pitch move does not re-rasterize the 960x272 screens");
-        // Upper half of the strip (dots 13..=23) is lit, lower half (dots 1..=12) is dark.
-        assert_eq!(out.leds.get("LED_TS_12"), Some(0), "dot 12 stays dark on upward bend");
-        assert!(out.leds.get("LED_TS_13").unwrap() > 0 && out.leds.get("LED_TS_23").unwrap() > 0, "dots 13..23 light up on upward bend");
-
-        // Mod mode: select MOD, flush the screen update, then slide to 0.8 in a burst.
-        app.mk3_events(vec![E::Button("BUTTON_MOD", true), E::Button("BUTTON_MOD", false)], &mut req);
-        app.mk3_events(Vec::new(), &mut req);
-        let out = app.mk3_events(vec![E::Touch(0, 0, 0.2), E::Touch(0, 1, 0.5), E::Touch(0, 1, 0.8)], &mut req);
-        assert!(out.screens.is_none(), "touchstrip mod move does not re-rasterize the 960x272 screens");
-        assert!(out.leds.get("LED_TS_01").unwrap() > 0 && out.leds.get("LED_TS_20").unwrap() > 0, "mod bar lights up to dot 20");
-        assert_eq!(out.leds.get("LED_TS_25"), Some(0), "top dot stays dark at 0.8");
-    }
-
-    /// A group with no pattern: the touch strip is sent the place in the bar.
-    #[test]
-    fn the_strip_tracks_the_bar_in_a_group_without_patterns() {
-        let mut app = App::default();
-        app.new_project();
-        app.controller = None;
-        let doc = app.doc.clone().unwrap();
-        let bar = doc.borrow().project().bar_length();
-        app.group = doc.borrow_mut().add_group().unwrap();
-        assert_eq!(app.scene_pattern(app.group), None);
-        assert_eq!(app.surface_view().progress, None, "no playhead, nothing to track");
-        app.seek_pattern(bar / 4);
-        assert_eq!(app.surface_view().progress, Some(0.25), "a quarter through its bar");
-    }
-
-    #[test]
-    fn seek_pattern_moves_playhead_only_when_stopped() {
-        let mut app = App::default();
-        app.new_project();
-        app.controller = None;
-        app.seek_pattern(2 * PPQ);
-        let head = app.shown_playhead().expect("parked playhead set while stopped");
-        assert_eq!(head.position as i64, 2 * PPQ);
-        // While playing, clicking the timeline must not move the playhead.
-        app.playing = Some(Mode::Scene(0));
-        app.seek_pattern(3 * PPQ);
-        assert_eq!(app.parked.expect("parked unchanged").position as i64, 2 * PPQ);
-    }
-
-    /// ⌘V while stopped, with the playhead put in the pattern, pastes at the playhead
-    /// (not after the copied notes, which would make the pattern longer); once played,
-    /// it pastes after them again.
-    #[test]
-    fn keys_paste_at_the_playhead_put_in_the_pattern() {
-        let mut app = App { grid: PPQ / 4, ..App::default() };
-        app.new_project();
-        app.controller = None;
-        let doc = app.doc.clone().unwrap();
-        doc.borrow_mut().add_pattern(0, 0, "P").unwrap();
-        doc.borrow_mut().assign_pattern(0, 0, Some(0)).unwrap();
-        let note = |position| Note {
-            ratchet: Default::default(),
-            expr: None,
-            sound: 0,
-            position,
-            length: PPQ / 2,
-            pitch: 60,
-            velocity: 100,
-            probability: 100,
-        };
-        doc.borrow_mut().edit_notes("t", 0, 0, &[], &[note(0), note(PPQ)]).unwrap();
-        let len = layout::pattern_len(doc.borrow().project(), 0, 0);
-        let at = || -> Vec<i64> { doc.borrow().project().groups[0].patterns[0].notes.iter().map(|n| n.position).collect() };
-        app.pattern = 0;
-        app.copy_notes(false);
-        app.seek_pattern(2 * PPQ);
-        app.paste_notes(clipboard::PasteAt::Keys);
-        assert_eq!(at(), [0, PPQ, 2 * PPQ, 3 * PPQ]);
-        assert_eq!(layout::pattern_len(doc.borrow().project(), 0, 0), len, "no longer");
-        // Not placed (played since): after the copied notes, on the grid.
-        app.placed_head = false;
-        doc.borrow_mut().undo();
-        app.paste_notes(clipboard::PasteAt::Keys);
-        assert_eq!(at(), [0, PPQ, 3 * PPQ / 2, 5 * PPQ / 2]);
-    }
-
-    /// Drawing or adding notes in the Pattern Editor when the focused group has no active
-    /// pattern creates `"Pattern 1"` with the default pattern length, assigns it to the
-    /// active scene, and adds the drawn notes in a single undo step.
-    #[test]
-    fn drawing_notes_without_a_pattern_creates_and_assigns_one() {
-        let mut app = App { follow: true, grid: PPQ / 4, prop_set: 1, ..Default::default() };
-        app.new_project();
-        app.controller = None;
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1500.0, 930.0))
-            .with_step_dt(1.0 / 60.0)
-            .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
-        h.run_steps(3);
-
-        assert!(project_of(&h).groups[0].patterns.is_empty());
-        assert_eq!(h.state().scene_pattern(0), None);
-        let default_len = h.state().default_pattern_length(&project_of(&h));
-
-        // 1. Clicking in Draw mode on the Group (pad-step) note grid creates Pattern 1,
-        // assigns it to the active scene, focuses the sound, and places the note in it.
-        h.state_mut().mouse = layout::MouseMode::Draw;
-        h.run_steps(2);
-        let step = PPQ / 4;
-        let at = grid_pos(&h, 2, step + 10);
-        click(&mut h, at);
-        let p = project_of(&h);
-        assert_eq!(p.groups[0].patterns.len(), 1, "a pattern was created");
-        assert_eq!(p.groups[0].patterns[0].name, "Pattern 1");
-        assert_eq!(p.groups[0].patterns[0].length, default_len);
-        assert_eq!(p.scenes[0].patterns, vec![(0, 0)], "assigned to the active scene");
-        assert_eq!(h.state().pattern, 0);
-        assert_eq!(h.state().sound, 2, "the clicked sound row is focused");
-        assert_eq!(p.groups[0].patterns[0].notes.len(), 1);
-        let note = p.groups[0].patterns[0].notes[0];
-        assert_eq!((note.sound, note.position, note.length), (2, step, step));
-
-        // Undo removes both the note and the auto-created pattern in one step.
-        let doc = h.state().doc.clone().unwrap();
-        assert_eq!(doc.borrow().undo_labels(), vec!["Add Note"]);
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        h.run_steps(2);
-        assert!(project_of(&h).groups[0].patterns.is_empty(), "single undo removes pattern and note");
-        assert!(project_of(&h).scenes[0].patterns.is_empty());
-
-        // 2. Click-and-drag painting across steps in Draw mode when there is no pattern
-        // creates Pattern 1 and places all painted steps in one undo step, and dragging
-        // the right edge of a note adjusts its length.
-        let (from, to) = (grid_pos(&h, 1, 10), grid_pos(&h, 1, 2 * step + 10));
-        drag(&mut h, from, to);
-        let p = project_of(&h);
-        assert_eq!(p.groups[0].patterns.len(), 1);
-        assert_eq!(p.scenes[0].patterns, vec![(0, 0)]);
-        let pos: Vec<i64> = p.groups[0].patterns[0].notes.iter().filter(|n| n.sound == 1).map(|n| n.position).collect();
-        assert_eq!(pos, vec![0, step, 2 * step], "three steps painted");
-        assert_eq!(doc.borrow().undo_labels(), vec!["Draw Notes"]);
-
-        // Drag the right edge of the last painted note to resize its length.
-        let edge_from = grid_pos(&h, 1, 3 * step) - egui::vec2(2.0, 0.0);
-        let edge_to = grid_pos(&h, 1, 5 * step) - egui::vec2(2.0, 0.0);
-        drag(&mut h, edge_from, edge_to);
-        let p = project_of(&h);
-        let last = p.groups[0].patterns[0].notes.iter().find(|n| n.sound == 1 && n.position == 2 * step).expect("last note");
-        assert!(last.length > step, "right-edge drag extended the note length: {}", last.length);
-        assert_eq!(doc.borrow().undo_labels(), vec!["Resize Notes", "Draw Notes"]);
-
-        // Undo both steps back to no pattern.
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        h.run_steps(2);
-        assert!(project_of(&h).groups[0].patterns.is_empty());
-
-        // 3. Keyboard (piano-roll) note grid in Draw mode when there is no pattern creates
-        // Pattern 1, assigns it to the scene, and places the note at the clicked pitch.
-        h.state_mut().piano_roll = true;
-        h.state_mut().sound = 3;
-        h.run_steps(2);
-        let at = grid_pos(&h, 4, step + 10);
-        click(&mut h, at);
-        let p = project_of(&h);
-        assert_eq!(p.groups[0].patterns.len(), 1);
-        assert_eq!(p.scenes[0].patterns, vec![(0, 0)]);
-        assert_eq!(p.groups[0].patterns[0].notes.len(), 1);
-        let pr_note = p.groups[0].patterns[0].notes[0];
-        assert_eq!((pr_note.sound, pr_note.position), (3, step));
-
-        // 4. Double-clicking in Select mode on a newly added Group with no pattern creates
-        // Pattern 1 for that Group, assigns it to the active scene, and adds the note.
-        h.state_mut().piano_roll = false;
-        h.state_mut().mouse = layout::MouseMode::Select;
-        h.state_mut().arrange(layout::Act::AddGroup);
-        h.run_steps(2);
-        assert_eq!(h.state().group, 1);
-        assert!(project_of(&h).groups[1].patterns.is_empty());
-        assert_eq!(h.state().scene_pattern(1), None);
-        let at = grid_pos(&h, 0, 2 * step + 10);
-        double_click(&mut h, at);
-        let p = project_of(&h);
-        assert_eq!(p.groups[1].patterns.len(), 1);
-        assert_eq!(p.groups[1].patterns[0].name, "Pattern 1");
-        assert!(p.scenes[0].patterns.contains(&(1, 0)), "Group B's new pattern is in the scene");
-        assert_eq!(p.groups[1].patterns[0].notes.len(), 1);
-        assert_eq!(p.groups[1].patterns[0].notes[0].position, 2 * step);
-    }
-}
+mod tests;
 
 /// The MK3's LEDs as the scripts have set them: colour LEDs from their palette colour
 /// (or RGB), the others from their level.
@@ -19188,13 +15612,19 @@ fn controller_folder() -> std::io::Result<PathBuf> {
         }
         std::fs::write(to, text)?;
     }
+    for theme in deckard_surface::theme_file::stock() {
+        if let Some(text) = deckard_surface::theme_file::source(theme.id) {
+            std::fs::write(defaults.join(format!("themes/{}.lua", theme.id)), text)?;
+        }
+    }
     std::fs::write(
         dir.join("README.txt"),
         "DECKARD's controller scripts: one file per page (docs/controller-api.md in DECKARD's source).\n\n\
          defaults/ holds DECKARD's own scripts, refreshed each time this folder is opened.\n\
          To change one, copy it from defaults/ to the same place here (defaults/pages/control.lua\n\
          to pages/control.lua) and edit it: DECKARD loads it as you save. Delete it to go back.\n\
-         A new theme in themes/ shows in Preferences > Hardware > Controller theme.\n\
+         A new theme in themes/ shows in Preferences > Hardware > Hardware theme.\n\
+         Preferences > Hardware can also edit colours and import or export a theme file.\n\
          Files under devices/mk3/ apply to the MK3 only.\n",
     )?;
     Ok(dir)
@@ -19230,22 +15660,6 @@ fn mk3_leds(host: &deckard_lua_host::Host) -> deckard_mk3::leds::Leds {
         out.set(name, byte);
     }
     out
-}
-
-#[test]
-fn confirmed_quit_bypasses_periodic_work_and_keeps_close_requested() {
-    let mut app = App::default();
-    let ctx = eframe::egui::Context::default();
-    ctx.begin_pass(Default::default());
-    assert!(!app.finish_quit(&ctx));
-    app.proceed(&ctx, Pending::Quit);
-    assert!(app.finish_quit(&ctx));
-    assert!(app.quitting);
-    let mut output = ctx.end_pass();
-    output.textures_delta.clear();
-    assert!(
-        output.viewport_output[&eframe::egui::ViewportId::ROOT].commands.iter().any(|c| matches!(c, eframe::egui::ViewportCommand::Close))
-    );
 }
 
 /// Where the parked playhead `h` is in a pattern `plen` ticks long, from its start (as

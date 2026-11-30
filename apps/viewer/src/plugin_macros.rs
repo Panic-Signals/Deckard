@@ -55,8 +55,22 @@ impl crate::App {
                 .iter()
                 .map(|pg| PluginPageSpec {
                     name: pg.name.clone(),
-                    knobs: pg.knobs.iter().map(|(info, _, section)| (info.id, section.clone())).collect(),
-                    custom_names: pg.knobs.iter().map(|(_, name, _)| name.clone()).collect(),
+                    knobs: pg
+                        .knobs
+                        .iter()
+                        .map(|k| match k {
+                            Some((info, _, section)) => (info.id, section.clone()),
+                            None => (u32::MAX, String::new()),
+                        })
+                        .collect(),
+                    custom_names: pg
+                        .knobs
+                        .iter()
+                        .map(|k| match k {
+                            Some((info, name, _)) if name != &info.title => name.clone(),
+                            _ => String::new(),
+                        })
+                        .collect(),
                 })
                 .collect()
         };
@@ -72,7 +86,7 @@ impl crate::App {
         let Some(doc) = &self.doc else { return Vec::new() };
         let saved = doc.borrow().chain_slots(chain).and_then(|s| Some(s.get(slot)?.plugin.as_ref()?.pages.clone())).unwrap_or_default();
         let Some(p) = self.samples.plugins.existing(self.plugin_slot_key(chain, slot)) else { return Vec::new() };
-        p.try_lock().map(|p| crate::view_pages(&p, &saved)).unwrap_or_default()
+        p.try_lock().map(|p| crate::view_pages(&p, &saved, self.surface.mapping_pages(&p.name).as_deref())).unwrap_or_default()
     }
 
     /// The plug-ins' parameters a macro of `level` can control (its own chain's, and
@@ -118,7 +132,7 @@ impl crate::App {
                 };
                 for (pi, page) in pages.iter().enumerate() {
                     let page_name = if page.name.is_empty() { format!("Page {}", pi + 1) } else { page.name.clone() };
-                    for (info, name, _) in &page.knobs {
+                    for (info, name, _) in page.knobs.iter().flatten() {
                         let mut path = prefix.clone();
                         let knob = if name.is_empty() { info.title.clone() } else { name.clone() };
                         path.extend([format!("{} - {}", i + 1, plugin.name), page_name.clone(), knob]);

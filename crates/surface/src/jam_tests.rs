@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use deckard_jam::leds::{SHADE_BRIGHT, SHADE_DIM, SHADE_FAINT, colour};
+use deckard_jam::leds::{SHADE_BRIGHT, SHADE_DIM, SHADE_FAINT, SHADE_PALE, colour};
 use deckard_jam::map::METER_LEDS;
 
 use crate::device::{Device, Out, devices};
@@ -304,6 +304,12 @@ fn pad_mode_plays_the_printed_block() {
     assert_eq!(pad_light(&mut d, &v, 6, 8), colour(0, SHADE_DIM), "a used one");
     assert_eq!(pad_light(&mut d, &v, 5, 7), 0, "an empty one");
     assert_eq!(pad_light(&mut d, &v, 1, 1), 0, "outside the block");
+
+    let mut lv = v.clone();
+    lv.groups[0].sounds[1].loop_mode = true;
+    lv.groups[0].sounds[1].loop_playing = true;
+    assert_eq!(pad_light(&mut d, &lv, 6, 8), colour(0, SHADE_PALE), "active loop pad stays at full pale highlight");
+    assert_eq!(apps(&pad(&mut d, &lv, 6, 8)), [Action::ToggleAudioLoop { group: 0, sound: 1 }, Action::FocusSound(1)]);
 }
 
 /// Held, these make the matrix the sounds in any view, and the pads stop playing.
@@ -434,7 +440,7 @@ fn step_mode_toggles_steps_with_a_chasing_light() {
     v.pattern_position = Some(960);
     assert_eq!(pad_light(&mut d, &v, 2, 1), colour(0, SHADE_BRIGHT), "a note");
     assert_eq!(pad_light(&mut d, &v, 3, 1), colour(0, 3), "an accent is brighter");
-    assert_eq!(pad_light(&mut d, &v, 4, 1), colour(0, SHADE_FAINT), "another sound's note isn't this one's");
+    assert_eq!(pad_light(&mut d, &v, 4, 1), colour(WHITE, SHADE_FAINT), "an empty step in the focused sound");
     assert_eq!(pad_light(&mut d, &v, 5, 1), colour(WHITE, SHADE_BRIGHT), "the light chases");
     // (32 steps is a two-bar pattern: past it, nothing.)
     assert_eq!(pad_light(&mut d, &v, 1, 5), 0);
@@ -462,6 +468,103 @@ fn step_mode_shows_four_or_eight_sounds() {
     release(&mut d, &v, "STEP");
     assert_eq!(button_light(&mut d, &v, "STEP"), deckard_jam::leds::ON, "using it doesn't leave Step mode");
     assert_eq!(apps(&pad(&mut d, &v, 2, 8)), lane(7), "one lane each");
+}
+
+fn pad_at(d: &mut Device, v: &View, col: u8, row: u8, down: bool, now: Instant) -> Vec<Action> {
+    let out = apps(&d.pad(col - 1, row - 1, down, v, now));
+    assert_eq!(d.error(), None, "pad {col}, {row}");
+    out
+}
+
+fn pad_light_at(d: &mut Device, v: &View, col: usize, row: usize, now: Instant) -> u8 {
+    let l = d.leds(v, now);
+    assert_eq!(d.error(), None);
+    l.pads[1 + 8 + (row - 1) * 8 + (col - 1)]
+}
+
+/// A step tapped comes out as it's let go; held, it's selected and the bottom-left 16 pads
+/// set its velocity, from the softest bottom-left to the hardest top-right, and letting go
+/// keeps it.
+#[test]
+fn step_held_sets_its_velocity_with_sixteen_pads() {
+    let mut d = jam();
+    let mut v = jam_view();
+    v.pattern_length = 4 * 3840;
+    press(&mut d, &v, "STEP");
+    v.notes = vec![crate::NoteView { sound: 0, position: 240, length: 240, pitch: 60, velocity: 100, ..Default::default() }];
+    let t = Instant::now();
+    let ms = |n| t + Duration::from_millis(n);
+    let toggle = Action::StepToggle { at: 240, length: 240, velocity: 100 };
+
+    assert_eq!(pad_at(&mut d, &v, 2, 1, true, t), [], "a step with a note waits for the release");
+    assert_eq!(pad_at(&mut d, &v, 2, 1, false, ms(200)), [toggle], "tapped: out");
+
+    assert_eq!(pad_at(&mut d, &v, 2, 1, true, ms(1000)), []);
+    assert_eq!(pad_light_at(&mut d, &v, 1, 8, ms(1500)), colour(WHITE, SHADE_FAINT), "not yet: a step");
+    assert_eq!(apps(&d.tick(&v, ms(1700))), [Action::EventsRange { start: 240, end: 479, low: 0, high: 127 }], "held: selected");
+    assert_eq!(apps(&d.tick(&v, ms(1750))), [], "once");
+    // Velocity 100 is pad 12 of 0-15: the top row's first.
+    assert_eq!(pad_light_at(&mut d, &v, 1, 5, ms(1750)), colour(WHITE, SHADE_BRIGHT));
+    assert_eq!(pad_light_at(&mut d, &v, 2, 5, ms(1750)), colour(WHITE, SHADE_DIM));
+    assert_eq!(pad_light_at(&mut d, &v, 4, 8, ms(1750)), colour(WHITE, SHADE_DIM));
+    assert_eq!(pad_light_at(&mut d, &v, 5, 8, ms(1750)), colour(WHITE, SHADE_FAINT), "the rest are steps");
+    assert_ne!(pad_light_at(&mut d, &v, 2, 1, ms(1750)), pad_light_at(&mut d, &v, 2, 1, ms(1875)), "the held step flashes");
+
+    assert_eq!(pad_at(&mut d, &v, 4, 5, true, ms(1800)), [Action::Events("velocity_to", 127)]);
+    assert_eq!(pad_at(&mut d, &v, 4, 5, false, ms(1850)), []);
+    assert_eq!(pad_at(&mut d, &v, 1, 8, true, ms(1900)), [Action::Events("velocity_to", 8)]);
+    assert_eq!(pad_at(&mut d, &v, 1, 8, false, ms(1950)), []);
+    assert_eq!(pad_at(&mut d, &v, 2, 1, false, ms(2000)), [], "held: kept");
+    assert_eq!(pad_light_at(&mut d, &v, 1, 5, ms(2000)), colour(WHITE, SHADE_FAINT), "the pads are steps again");
+
+    // Held long without a velocity pad, it stays as well.
+    assert_eq!(pad_at(&mut d, &v, 2, 1, true, ms(3000)), []);
+    assert_eq!(pad_at(&mut d, &v, 2, 1, false, ms(4000)), []);
+}
+
+/// Holding a step in the bottom-left, the velocity pads are the bottom-right 16, so they don't
+/// cover it, and the bottom-left stay steps.
+#[test]
+fn step_held_bottom_left_has_its_velocity_pads_bottom_right() {
+    let mut d = jam();
+    let mut v = jam_view();
+    v.pattern_length = 4 * 3840;
+    press(&mut d, &v, "STEP");
+    v.notes = vec![crate::NoteView { sound: 0, position: 56 * 240, length: 240, pitch: 60, velocity: 100, ..Default::default() }];
+    let t = Instant::now();
+    let ms = |n| t + Duration::from_millis(n);
+    assert_eq!(pad_at(&mut d, &v, 1, 8, true, t), []);
+    assert_eq!(apps(&d.tick(&v, ms(700))), [Action::EventsRange { start: 56 * 240, end: 57 * 240 - 1, low: 0, high: 127 }]);
+    assert_eq!(pad_light_at(&mut d, &v, 5, 5, ms(700)), colour(WHITE, SHADE_BRIGHT));
+    assert_eq!(pad_light_at(&mut d, &v, 6, 5, ms(700)), colour(WHITE, SHADE_DIM));
+    assert_eq!(pad_light_at(&mut d, &v, 8, 8, ms(700)), colour(WHITE, SHADE_DIM));
+    assert_eq!(pad_at(&mut d, &v, 5, 8, true, ms(710)), [Action::Events("velocity_to", 8)]);
+    assert_eq!(pad_at(&mut d, &v, 8, 5, true, ms(720)), [Action::Events("velocity_to", 127)]);
+    assert_eq!(pad_at(&mut d, &v, 2, 8, true, ms(730)), [Action::StepToggle { at: 57 * 240, length: 240, velocity: 100 }], "a step");
+}
+
+/// A held step in another sound's lane is that sound's: it's focused to select it, and back.
+#[test]
+fn step_held_in_another_lane_selects_that_sounds_step() {
+    let mut d = jam();
+    let mut v = jam_view();
+    hold(&mut d, &v, "STEP");
+    press(&mut d, &v, "SCENE_4");
+    release(&mut d, &v, "STEP");
+    v.notes = vec![crate::NoteView { sound: 1, position: 240, length: 240, pitch: 60, velocity: 30, ..Default::default() }];
+    let t = Instant::now();
+    let ms = |n| t + Duration::from_millis(n);
+    assert_eq!(pad_at(&mut d, &v, 2, 3, true, t), []);
+    assert_eq!(
+        apps(&d.tick(&v, ms(700))),
+        [Action::FocusSound(1), Action::EventsRange { start: 240, end: 479, low: 0, high: 127 }, Action::FocusSound(0)]
+    );
+    // Velocity 30 is pad 3: the bottom row's last.
+    assert_eq!(pad_light_at(&mut d, &v, 4, 8, ms(700)), colour(WHITE, SHADE_BRIGHT));
+    assert_eq!(pad_at(&mut d, &v, 2, 8, true, ms(710)), [Action::Events("velocity_to", 16)]);
+    // Leaving Step mode lets go of it.
+    press(&mut d, &v, "STEP");
+    assert_eq!(pad_at(&mut d, &v, 2, 3, false, ms(800)), []);
 }
 
 /// The numbered buttons pick the part shown; Follow moves it with the song.
@@ -1850,4 +1953,50 @@ fn shift_e_pressed_twice_closes_the_variation_page() {
     release(&mut d, &v, "SHIFT");
     d.tick(&v, Instant::now());
     assert!(d.oso().is_none_or(|p| p.slots.is_empty()), "the second press closes it");
+}
+
+/// The isomorphic pad layouts move the keyboard grid: rows step by a constant interval and
+/// Horizontal is that grid transposed — as NI's `updateJamKeyboardNoteMap` builds it, in
+/// C++ behind `PadModeHelper.getNoteForPad`. DECKARD published the four PAD LAYOUT settings
+/// and left the 8x8 a plain linear grid.
+#[test]
+fn the_isomorphic_layout_moves_the_keyboard_grid() {
+    let pitches = |d: &mut Device, v: &View| -> Vec<i64> {
+        d.pad_map(v, Instant::now()).pads.iter().map(|p| p.first().map_or(-1, |n| n.2)).collect()
+    };
+    let mut v = jam_view();
+    // Chromatic, so a row's step is the same interval at every column. (In Key walks the
+    // scale's degrees, whose semitone steps differ by one from place to place.)
+    // Bank 1, kind 0 in the view is the app's plain scale (published to the script as 1/1).
+    (v.scale_root, v.scale_bank, v.scale_kind) = (60, 1, 0);
+    let mut d = Device::new("maschine_jam", None);
+    assert_eq!(d.error(), None);
+    hold(&mut d, &v, "SHIFT");
+    press(&mut d, &v, "PAD_MODE");
+    release(&mut d, &v, "SHIFT");
+    let linear = pitches(&mut d, &v);
+    assert_eq!(linear.len(), 64);
+    for (key, value) in
+        [("jam_keyboard_layout", "Isomorph"), ("jam_iso_layout", "3rds"), ("jam_iso_type", "Chromatic"), ("jam_iso_dir", "Vertical")]
+    {
+        v.settings.values.insert(key.into(), value.into());
+    }
+    let vertical = pitches(&mut d, &v);
+    assert_ne!(vertical, linear, "the grid is no longer the linear one");
+    // Pads are numbered from the top row across (`pad_key`). What a test can pin without a
+    // pad under the finger: the grid is no longer linear, each row still ascends left to
+    // right, and Horizontal is that grid transposed. The interval a row steps by is NI's
+    // offset table's business (hardware-verified, see the note beside `iso_offset`).
+    let at = |grid: &[i64], row: usize, col: usize| grid[(row - 1) * 8 + (col - 1)];
+    for row in 1..=8 {
+        let row_pitches: Vec<i64> = (1..=8).map(|col| at(&vertical, row, col)).filter(|p| *p >= 0).collect();
+        assert!(row_pitches.windows(2).all(|w| w[1] > w[0]), "row {row} ascends: {row_pitches:?}");
+    }
+    v.settings.values.insert("jam_iso_dir".into(), "Horizontal".into());
+    let horizontal = pitches(&mut d, &v);
+    for row in 1..=8 {
+        for col in 1..=8 {
+            assert_eq!(at(&horizontal, row, col), at(&vertical, col, row), "Horizontal is Vertical transposed ({row},{col})");
+        }
+    }
 }

@@ -1,12 +1,69 @@
 //! Group LOAD acknowledges immediately; parsing/edit preparation does not own the UI thread.
 use super::*;
+use deckard_doc::FileItem;
 use deckard_library::Item;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 pub(crate) struct PreparedGroup {
     edit: deckard_doc::PreparedEdit,
+    source_info: Option<mxprj::sound_info::SoundInfo>,
     samples: deckard_engine::PreloadedSamples,
     natives: Vec<(deckard_plugins::Slot, deckard_model::PluginRef, deckard_plugins::Shared)>,
+}
+
+pub(super) fn editable_preset_info(item: &Item, bytes: &[u8]) -> Option<mxprj::sound_info::SoundInfo> {
+    if !item.user || std::fs::metadata(&item.path).ok()?.permissions().readonly() {
+        return None;
+    }
+    let mut info = if is_nks(&item.path) {
+        let nisi = deckard_plugins::nks::parse(bytes).ok()?.info;
+        let mut info = mxprj::sound_info::SoundInfo::default();
+        (info.name, info.author, info.bank) = (nisi.name, nisi.author, nisi.bankchain);
+        info.set_tags(&nisi.types, &nisi.characters);
+        info
+    } else {
+        mxprj::Project::parse(bytes).ok()?.sound_info().unwrap_or_default()
+    };
+    if info.name.is_empty() {
+        info.name = item.name.clone();
+    }
+    Some(info)
+}
+
+fn is_nks(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("nksf") || e.eq_ignore_ascii_case("nksfx"))
+}
+
+impl App {
+    /// Remember a user's instrument or effect preset (NKS or Maschine's own) as the
+    /// file of the slot it loaded into, so Save writes it again. A product's own
+    /// preset format isn't one DECKARD writes, so Save asks where for those.
+    pub(super) fn remember_slot_preset(&mut self, item: &Item, (g, s): (usize, usize), slot: Option<usize>, bytes: &[u8]) {
+        use deckard_library::Kind;
+        let (Kind::Instrument | Kind::Effect, Some(slot)) = (item.kind, slot) else { return };
+        let what = FileItem::Slot(g, s, slot);
+        let writable = if is_nks(&item.path) {
+            self.nks_plugin(what).is_some()
+        } else {
+            item.path.extension().is_some_and(|e| e == "mxinst" || e == "mxfx")
+        };
+        self.remember_preset_source(what, item, editable_preset_info(item, bytes).filter(|_| writable));
+    }
+
+    /// What Save writes, and its file, when it writes again without asking: `what`'s
+    /// own file, or for a sound without one, the user preset its instrument was
+    /// loaded from (which named the sound).
+    pub(super) fn save_again(&self, what: FileItem) -> Option<(FileItem, Saved)> {
+        let doc = self.doc.as_ref()?.borrow();
+        let own = |w: FileItem| self.saved.get(&w).filter(|s| s.id.is_some() && s.id == doc.file_item_id(w)).map(|s| (w, s.clone()));
+        own(what).or_else(|| match what {
+            FileItem::Sound(g, s) => {
+                let instrument = doc.project().groups.get(g)?.sounds.get(s)?.slots.first()?.is_instrument();
+                own(FileItem::Slot(g, s, 0)).filter(|_| instrument)
+            }
+            _ => None,
+        })
+    }
 }
 
 pub(crate) struct GroupLoad {
@@ -105,6 +162,131 @@ mod tests {
         let d = app.doc.as_ref().unwrap().borrow();
         assert_eq!(d.project().groups[0].name, item.name);
         assert_eq!(d.project().groups[1].name, "Edited while loading");
+    }
+
+    #[test]
+    fn saving_a_loaded_user_group_replaces_its_exact_source() {
+        for fallback in [false, true] {
+            use deckard_doc::{FileItem, Target};
+            let (mut app, dir, mut item) = fixture();
+            item.user = true;
+            let alternate = dir.path().join("other").join(item.path.file_name().unwrap());
+            std::fs::create_dir(alternate.parent().unwrap()).unwrap();
+            std::fs::copy(&item.path, &alternate).unwrap();
+            let original = std::fs::read(&alternate).unwrap();
+            let d = app.doc.clone().unwrap();
+            app.queue_group_load(&item, 0).unwrap();
+            if fallback {
+                app.poll_group_load();
+                d.borrow_mut().rename(Target::Group(1), "Edited while loading").unwrap();
+            }
+            finish(&mut app);
+            d.borrow_mut().set_level(Target::Sound(0, 0), 0.659).unwrap();
+            app.save_item(FileItem::Group(0), SaveMode::Save);
+            assert!(app.status.starts_with("saved "), "{}", app.status);
+            assert!(app.save_dialog.is_none());
+            assert_eq!(std::fs::read(&alternate).unwrap(), original);
+            let mut reopened = Document::new_project().unwrap();
+            reopened.load_group_file(0, &std::fs::read(&item.path).unwrap()).unwrap();
+            assert!((reopened.project().groups[0].sounds[0].level - 0.659).abs() < 1e-6);
+
+            item.user = false;
+            item.path = alternate;
+            app.queue_group_load(&item, 0).unwrap();
+            finish(&mut app);
+            app.save_item(FileItem::Group(0), SaveMode::Save);
+            assert!(app.save_dialog.is_some(), "factory presets use the Save dialog");
+            assert_eq!(std::fs::read(&item.path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn saving_a_loaded_user_sound_replaces_its_exact_source() {
+        use deckard_doc::{FileItem, Target};
+        let (mut app, dir, _) = fixture();
+        let what = FileItem::Sound(0, 0);
+        let d = app.doc.clone().unwrap();
+        let mut info = mxprj::sound_info::SoundInfo::default();
+        info.author = "Preset author".into();
+        let original = d.borrow().file_bytes(what, &info).unwrap();
+        let path = dir.path().join("Kick.mxsnd");
+        let other = dir.path().join("other").join("Kick.mxsnd");
+        std::fs::create_dir(other.parent().unwrap()).unwrap();
+        for file in [&path, &other] {
+            std::fs::write(file, &original).unwrap();
+        }
+        let mut item = crate::browser::item_of(&path).unwrap();
+        app.queue_item_load(&item, Some((0, 0))).unwrap();
+        app.poll_item_load();
+        app.poll_item_load();
+        d.borrow_mut().set_level(Target::Sound(0, 0), 0.659).unwrap();
+        app.save_item(what, SaveMode::Save);
+        assert!(app.status.starts_with("saved "), "{}", app.status);
+        assert!(app.save_dialog.is_none());
+        assert_eq!(std::fs::read(&other).unwrap(), original);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut reopened = Document::new_project().unwrap();
+        reopened.load_sound_file(0, 0, &bytes).unwrap();
+        assert!((reopened.project().groups[0].sounds[0].level - 0.659).abs() < 1e-6);
+        assert_eq!(mxprj::Project::parse(&bytes).unwrap().sound_info().unwrap().author, "Preset author");
+
+        item.user = false;
+        item.path = other;
+        app.load_item(&item, Some((0, 0))).unwrap();
+        app.save_item(what, SaveMode::Save);
+        assert!(app.save_dialog.is_some(), "factory presets use the Save dialog");
+        assert_eq!(std::fs::read(&item.path).unwrap(), original);
+    }
+
+    /// A user's NKS instrument preset names the sound it loads into: the sound's Save
+    /// writes that preset again, as the instrument's does. An effect's doesn't stand
+    /// for the sound, and a factory preset isn't written over.
+    #[test]
+    fn saving_a_sound_made_by_a_user_nks_instrument_replaces_the_preset() {
+        use deckard_doc::FileItem;
+        use deckard_library::Kind;
+        let (mut app, dir, _) = fixture();
+        let synth = "000102030405060708090A0B0C0D0E0F";
+        let entry = |name: &str, instrument: bool, cid: &str| deckard_plugins::scan::Entry {
+            kind: deckard_plugins::scan::Kind::Vst3,
+            vendor: "Vendor".into(),
+            name: name.into(),
+            instrument,
+            location: String::new(),
+            cid: cid.into(),
+        };
+        app.catalog.entries = vec![entry("Synth", true, synth), entry("Verb", false, "101112131415161718191A1B1C1D1E1F")];
+        let uid = |hex: &str| Some(std::array::from_fn(|i| u32::from_str_radix(&hex[i * 8..i * 8 + 8], 16).unwrap()));
+        let preset = |file: &str, kind: Kind, plugin: &str, cid: &str, user: bool| {
+            let path = dir.path().join(file);
+            std::fs::write(&path, deckard_plugins::nks::fixture(uid(cid), 0, plugin, b"lead state")).unwrap();
+            Item { kind, user, name: "_SEQ-DJFAM".into(), path, ..Default::default() }
+        };
+        let parse = |item: &Item| deckard_plugins::nks::parse(&std::fs::read(&item.path).unwrap()).unwrap();
+
+        let lead = preset("_SEQ-DJFAM.nksf", Kind::Instrument, "Synth", synth, true);
+        app.load_item(&lead, Some((0, 0))).unwrap();
+        assert_eq!(parse(&lead).info.name, "", "the fixture's NISI is empty");
+        app.save_item(FileItem::Sound(0, 0), SaveMode::Save);
+        assert!(app.save_dialog.is_none(), "{}", app.status);
+        assert_eq!(app.status, format!("saved {}", lead.path.display()));
+        let saved = parse(&lead);
+        assert_eq!((saved.info.name.as_str(), saved.info.device_type.as_str()), ("_SEQ-DJFAM", "INST"));
+        assert!(saved.state.windows(10).any(|w| w == b"lead state"));
+
+        let factory = preset("Factory Lead.nksf", Kind::Instrument, "Synth", synth, false);
+        app.load_item(&factory, Some((0, 0))).unwrap();
+        app.save_item(FileItem::Sound(0, 0), SaveMode::Save);
+        assert!(app.save_dialog.take().is_some(), "factory presets use the Save dialog");
+        assert_eq!(parse(&factory).info.name, "");
+
+        let verb = preset("Hall.nksfx", Kind::Effect, "Verb", "101112131415161718191A1B1C1D1E1F", true);
+        app.load_item(&verb, Some((0, 1))).unwrap();
+        app.save_item(FileItem::Sound(0, 1), SaveMode::Save);
+        assert!(app.save_dialog.take().is_some(), "an effect isn't the sound");
+        app.save_item(FileItem::Slot(0, 1, 0), SaveMode::Save);
+        assert!(app.save_dialog.is_none(), "{}", app.status);
+        assert_eq!(parse(&verb).info.device_type, "FX");
     }
 
     #[test]
@@ -290,8 +472,12 @@ impl App {
             match std::thread::Builder::new().name("deckard-group-load".into()).spawn(move || {
                 let result = std::fs::read(&item.path)
                     .map_err(|e| e.to_string())
-                    .and_then(|bytes| snapshot.prepare("Load Group", |d| d.load_group_file_with(g, &bytes, routing, patterns)))
-                    .map(|edit| {
+                    .and_then(|bytes| {
+                        snapshot
+                            .prepare("Load Group", |d| d.load_group_file_with(g, &bytes, routing, patterns))
+                            .map(|edit| (edit, editable_preset_info(&item, &bytes)))
+                    })
+                    .map(|(edit, source_info)| {
                         let (samples, natives) = match edit.project().groups.get(g) {
                             Some(grp) => std::thread::scope(|s| {
                                 let samples_h = s.spawn(|| {
@@ -303,7 +489,7 @@ impl App {
                             }),
                             None => (deckard_engine::PreloadedSamples::default(), Vec::new()),
                         };
-                        PreparedGroup { edit, samples, natives }
+                        PreparedGroup { edit, source_info, samples, natives }
                     });
                 let _ = tx.send(result);
             }) {
@@ -345,6 +531,8 @@ impl App {
             }
             return;
         }
+        self.forget_group_presets(job.group);
+        self.remember_preset_source(deckard_doc::FileItem::Group(job.group), &job.item, prepared.source_info);
         self.editors.retain(|&(c, ..)| !matches!(c, deckard_doc::Chain::Group(g) | deckard_doc::Chain::Sound(g, _) if g == job.group));
         if self.group == job.group {
             self.slot_of = None;

@@ -7,6 +7,7 @@ description = "DECKARD's own MK3 controller layer: runs DECKARD's Lua controller
 [dependencies]
 deckard-jam = { path = "../jam" }
 deckard-mk3 = { path = "../mk3" }
+deckard-mikro = { path = "../mikro" }
 deckard-model = { path = "../model" }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 fontdue = "0.9.4"
@@ -15,3 +16,4 @@ epaint_default_fonts = "0.36.2"
 [dev-dependencies]
 tempfile = "3.27.0"
 png = "0.18.1"
+serde_json = "1.0.154"

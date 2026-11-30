@@ -8,7 +8,17 @@ use deckard_model::pad_touch::{PadTouch, TouchMode};
 
 /// Pad mode: group 0's sounds, played by pad, every hit at its own velocity.
 fn pad_route_pad_mode() -> PadRoute {
-    PadRoute { play: true, group: 0, keys: None, chords: None, velocity: None, scaling: 0, fixed: 100, touches: [PadTouch::default(); 16] }
+    PadRoute {
+        play: true,
+        group: 0,
+        keys: None,
+        chords: None,
+        velocity: None,
+        scaling: 0,
+        fixed: 100,
+        touches: [PadTouch::default(); 16],
+        base_keys: [crate::mk3_io::PAD_PITCH; 16],
+    }
 }
 
 /// A sound's base key: Maschine's default, C3 (`mk3_io::PAD_PITCH`).

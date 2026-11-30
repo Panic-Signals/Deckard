@@ -69,7 +69,81 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 Tab::Files => files(app, ui, &mut acts),
             }
         });
+    keyboard(app, ui, &mut acts);
     apply(app, acts);
+}
+
+fn keyboard(app: &App, ui: &Ui, acts: &mut Vec<Act>) {
+    if ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    let (up, down, left, right) = ui.input_mut(|input| {
+        (
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+        )
+    });
+    if !up && !down && !left && !right {
+        return;
+    }
+
+    match app.browser.tab {
+        Tab::Library => {
+            let Some(selected) = app.browser.selected else {
+                if !app.browser.results.items.is_empty() {
+                    acts.push(Act::Browse(BrowseAct::Select(0)));
+                }
+                return;
+            };
+            if up || down {
+                let last = app.browser.results.items.len().saturating_sub(1);
+                let next = if up { selected.saturating_sub(1) } else { (selected + 1).min(last) };
+                acts.push(Act::Browse(BrowseAct::Select(next)));
+            } else if right {
+                acts.push(Act::Browse(BrowseAct::Prehear(selected)));
+            } else if left {
+                acts.push(Act::Browse(BrowseAct::StopPrehear));
+            }
+        }
+        Tab::Files => {
+            if app.browser.files.is_empty() {
+                if left {
+                    acts.push(Act::Browse(BrowseAct::Up));
+                }
+                return;
+            }
+            let selected =
+                app.browser.file_selected.as_ref().and_then(|path| app.browser.files.iter().position(|entry| &entry.path == path));
+            if up || down {
+                let next = match selected {
+                    Some(i) if up => i.saturating_sub(1),
+                    Some(i) => (i + 1).min(app.browser.files.len() - 1),
+                    None => 0,
+                };
+                let entry = &app.browser.files[next];
+                acts.push(Act::Browse(BrowseAct::SelectFile(entry.path.clone())));
+            } else if let Some(path) = app.browser.file_selected.clone() {
+                let is_dir = app.browser.files.iter().any(|entry| entry.path == path && entry.dir);
+                if right {
+                    if is_dir {
+                        acts.push(Act::Browse(BrowseAct::Folder(path)));
+                    } else {
+                        acts.push(Act::Browse(BrowseAct::PrehearFile(path)));
+                    }
+                } else if left {
+                    if is_dir {
+                        acts.push(Act::Browse(BrowseAct::Up));
+                    } else {
+                        acts.push(Act::Browse(BrowseAct::StopPrehear));
+                    }
+                }
+            } else if left {
+                acts.push(Act::Browse(BrowseAct::Up));
+            }
+        }
+    }
 }
 
 fn library(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
@@ -229,7 +303,8 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let b = &app.browser;
     let footer = if b.query.kind == Kind::Group { 58.0 } else { 34.0 };
     let height = (ui.available_height() - footer).max(60.0);
-    egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show_rows(
+    let row_step = RESULT_ROW + ui.spacing().item_spacing.y;
+    let out = egui::ScrollArea::vertical().id_salt("browser-results").max_height(height).auto_shrink([false, false]).show_rows(
         ui,
         RESULT_ROW,
         b.results.items.len(),
@@ -238,6 +313,9 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
                 let item = &b.results.items[i];
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), RESULT_ROW), Sense::click_and_drag());
                 let selected = b.selected == Some(i);
+                if selected {
+                    ui.scroll_to_rect(r, Some(egui::Align::Center));
+                }
                 let fill = if selected {
                     Color32::from_rgb(0x33, 0x40, 0x5A)
                 } else if resp.hovered() {
@@ -251,7 +329,7 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
                 // The heart: a click adds or removes the favorite (as the right-click menu does).
                 let heart = Rect::from_center_size(r.left_center() + Vec2::new(12.0, 0.0), Vec2::splat(RESULT_ROW));
                 let tip = if item.favorite { "Remove from Favorites" } else { "Add to Favorites" };
-                let hr = ui.interact(heart, Id::new(("browser-favorite", &item.path)), Sense::click()).on_hover_text(tip);
+                let hr = ui.interact(heart, Id::new(("browser-favorite", &item.path, &item.uuid)), Sense::click()).on_hover_text(tip);
                 hr.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
                 let (glyph, color) = match (item.favorite, hr.hovered(), resp.hovered()) {
                     (true, _, _) => ("♥", FAVORITE),
@@ -301,6 +379,28 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             }
         },
     );
+    let last_id = Id::new("browser-results-last-selected");
+    let prev: Option<usize> = ui.ctx().data(|d| d.get_temp(last_id)).flatten();
+    if prev != b.selected {
+        ui.ctx().data_mut(|d| d.insert_temp(last_id, b.selected));
+        if let Some(sel) = b.selected {
+            let vp_h = out.inner_rect.height();
+            let top = sel as f32 * row_step;
+            let bottom = top + RESULT_ROW;
+            let mut offset = out.state.offset.y;
+            if top < offset {
+                offset = top;
+            } else if bottom > offset + vp_h {
+                offset = (bottom - vp_h).max(0.0);
+            }
+            if (offset - out.state.offset.y).abs() > 0.5 {
+                let mut state = out.state;
+                state.offset.y = offset;
+                state.store(ui.ctx(), out.id);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
     if b.query.kind == Kind::Group {
         group_load_row(app, ui, acts);
     }
@@ -365,6 +465,9 @@ fn files(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             let e = &b.files[i];
             let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), RESULT_ROW), Sense::click_and_drag());
             let selected = b.file_selected.as_ref() == Some(&e.path);
+            if selected {
+                ui.scroll_to_rect(r, Some(egui::Align::Center));
+            }
             let fill = if selected {
                 Color32::from_rgb(0x33, 0x40, 0x5A)
             } else if resp.hovered() {

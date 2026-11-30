@@ -145,23 +145,35 @@ pub fn stretch(s: &Sample, r: (usize, usize), time: f64, semitones: f64) -> Samp
     let pitch = 2f64.powf(semitones / 12.0);
     // Stretch by time·pitch, then resample by pitch: the length becomes time·len and
     // the pitch moves by `pitch`.
-    let stretched = wsola(&s.frames[a..b], (time * pitch).clamp(0.05, 20.0), s.rate.max(1) as f64);
-    let mid = if (pitch - 1.0).abs() > 1e-9 { resample(&stretched, pitch) } else { stretched };
+    let mid = if b - a < WSOLA_MIN {
+        // Too little to stretch: played faster or slower, so its pitch and its length go
+        // together (the pitch as asked, where one is).
+        let rate = if (pitch - 1.0).abs() > 1e-9 { pitch } else { 1.0 / time.clamp(0.05, 20.0) };
+        resample(&s.frames[a..b], rate)
+    } else {
+        let stretched = wsola(&s.frames[a..b], (time * pitch).clamp(0.05, 20.0), s.rate.max(1) as f64);
+        if (pitch - 1.0).abs() > 1e-9 { resample(&stretched, pitch) } else { stretched }
+    };
     let mut out = s.frames[..a].to_vec();
     out.extend(mid);
     out.extend_from_slice(&s.frames[b..]);
     with_frames(s, out)
 }
 
+/// The fewest frames WSOLA stretches: under this there is no room for its windows.
+const WSOLA_MIN: usize = 128;
+
 /// WSOLA: overlap-add windows taken from the input at `1/factor` of the output's pace,
 /// each nudged (within a tolerance) to where it best continues the previous one.
 fn wsola(x: &[[f32; 2]], factor: f64, sr: f64) -> Frames {
-    let win = ((sr * 0.04) as usize).max(64); // 40 ms
-    let hop = win / 2;
-    let tol = win / 4;
-    if x.len() < win * 2 {
+    if x.len() < WSOLA_MIN {
         return resample(x, 1.0 / factor);
     }
+    // 40 ms windows, shorter for a short sample (a drum hit, a few cycles) so that it is
+    // stretched too: it was only played faster or slower, which undid a change of pitch.
+    let win = (((sr * 0.04) as usize).max(64).min(x.len() / 4).max(32)) & !1;
+    let hop = win / 2;
+    let tol = win / 4;
     let out_len = (x.len() as f64 * factor) as usize;
     let mut out = vec![[0f32; 2]; out_len + win];
     let mut norm = vec![0f32; out_len + win];
@@ -350,24 +362,36 @@ pub fn find_loop(s: &Sample, (a, b): (usize, usize)) -> Option<(usize, usize)> {
     (score > 0.9).then_some((start, end))
 }
 
+/// A file's name without its extension and without an edited copy's " - N": a sample
+/// and its edited copies ([`edited_path`]) share it.
+pub fn edited_base(file_name: &str) -> String {
+    let stem = Path::new(file_name).file_stem().map_or_else(|| file_name.to_string(), |s| s.to_string_lossy().into_owned());
+    match stem.rsplit_once(" - ") {
+        Some((b, n)) if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() => b.to_string(),
+        _ => stem,
+    }
+}
+
 /// Where an edited copy of `original` goes: `<dir>/<name> - N.wav` with the first free
 /// N (an existing " - N" suffix is replaced), as Maschine names them.
 pub fn edited_path(dir: &Path, original: &Path) -> PathBuf {
-    let stem = original.file_stem().map_or("Sample".to_string(), |s| s.to_string_lossy().into_owned());
-    let base = match stem.rsplit_once(" - ") {
-        Some((b, n)) if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() => b.to_string(),
-        _ => stem,
-    };
-    let ext =
-        original.extension().and_then(|e| e.to_str()).filter(|e| ["wav", "aif", "aiff", "aifc"].contains(&e.to_ascii_lowercase().as_str()));
-    // We always write WAV.
-    let _ = ext;
+    let base = original.file_name().map_or("Sample".to_string(), |s| edited_base(&s.to_string_lossy()));
+    // We always write WAV, whatever the original was.
     (2..).map(|n| dir.join(format!("{base} - {n}.wav"))).find(|p| !p.exists()).unwrap()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edited_base_drops_the_number() {
+        for (name, base) in
+            [("take - 2.wav", "take"), ("take.wav", "take"), ("take - 13.aif", "take"), ("a - b.wav", "a - b"), ("x - .wav", "x - ")]
+        {
+            assert_eq!(edited_base(name), base, "{name}");
+        }
+    }
 
     #[test]
     fn trims_silence_and_finds_a_loop() {

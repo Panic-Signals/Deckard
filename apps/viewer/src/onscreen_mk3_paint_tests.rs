@@ -21,6 +21,7 @@ fn paint_frame(count: u64) -> crate::Mk3Out {
             scaling: 0,
             fixed: 100,
             touches: [PadTouch::default(); 16],
+            base_keys: [crate::mk3_io::PAD_PITCH; 16],
         },
         leds: Leds::default(),
         screens: Some((count, crate::mk3_io::ScreenFrame::Pixels(std::sync::Arc::new(vec![[9, 9, 9, 255]; 960 * 272])))),

@@ -161,6 +161,57 @@ impl Document {
         })
     }
 
+    /// Sound (`g`, `s`)'s Sampler (or Sampler Preview) made an Audio plug-in (one undo
+    /// step, "Convert to Audio"): a take a zone, in the zones' order (`takes`: each
+    /// zone's file as a take, and the frames of it the zone plays), the first in focus,
+    /// the plug-in's Tune at `tune`. Where a pattern played the sound, the first take is
+    /// on from the sound's first note there; the notes stay.
+    pub fn sampler_to_audio(&mut self, g: usize, s: usize, takes: &[(TakeSpec, Option<(i64, i64)>)], tune: f64) -> Result<(), String> {
+        if takes.is_empty() {
+            return Err("the Sampler has no samples".into());
+        }
+        let snd = self.project.groups.get(g).and_then(|x| x.sounds.get(s)).ok_or("no such sound")?;
+        if snd.sampler.is_none() {
+            return Err("the sound's instrument isn't a Sampler".into());
+        }
+        let preview = snd.new_sampler.is_some();
+        // (pattern, where the sound's first note is in it).
+        let cues: Vec<(usize, i64)> = self.project.groups[g]
+            .patterns
+            .iter()
+            .enumerate()
+            .filter_map(|(pi, pat)| pat.notes.iter().filter(|n| n.sound == s).map(|n| n.position).min().map(|at| (pi, at)))
+            .collect();
+        let label = "Convert to Audio";
+        self.transaction(label, |d| {
+            // (What made it a Sampler Preview is the sound's and its zones': it goes first.)
+            if preview {
+                d.new_sampler_to_sampler(g, s)?;
+            }
+            let c = crate::Chain::Sound(g, s);
+            d.remove_slot_in(c, 0)?;
+            d.add_slot_in(c, 0, &NewModule::Audio)?;
+            let specs: Vec<TakeSpec> = takes.iter().map(|t| t.0.clone()).collect();
+            d.set_takes(g, s, &specs, label)?;
+            for (k, (_, play)) in takes.iter().enumerate() {
+                if let Some((lo, hi)) = play.filter(|(lo, hi)| hi > lo) {
+                    let t = Target::Take(g, s, k);
+                    let mut ops = d.param_ops_pub(t, "play_range/low", Value::Int(lo))?;
+                    ops.extend(d.param_ops_pub(t, "play_range/high", Value::Int(hi))?);
+                    d.apply(label, ops)?;
+                }
+            }
+            if tune != 0.0 {
+                d.set(label, Target::Module(g, s, 0), "tune", Value::Float(tune.clamp(-36.0, 36.0)))?;
+            }
+            for &(pi, at) in &cues {
+                d.set_audio_in(g, s, &[pi], Some(0), label)?;
+                d.set_audio_offset(g, pi, s, at, label)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Move sound `s`'s audio in pattern `p` to start `ticks` from 1.1.1
     /// (negative: earlier), as one undo step. Errors when the pattern has no audio for it.
     pub fn set_audio_offset(&mut self, g: usize, p: usize, s: usize, ticks: i64, label: &str) -> Result<(), String> {

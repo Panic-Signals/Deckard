@@ -33,6 +33,7 @@ fn frame_with_leds(count: u64, px: [u8; 4], leds: Leds) -> Mk3Out {
             scaling: 0,
             fixed: 100,
             touches: [PadTouch::default(); 16],
+            base_keys: [crate::mk3_io::PAD_PITCH; 16],
         },
         leds,
         screens: Some((count, crate::mk3_io::ScreenFrame::Pixels(std::sync::Arc::new(vec![px; W * H])))),

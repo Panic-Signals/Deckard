@@ -22,6 +22,7 @@ fn test_frame(screens: Option<(u64, ScreenFrame)>) -> Mk3Out {
             scaling: 0,
             fixed: 100,
             touches: [PadTouch::default(); 16],
+            base_keys: [crate::mk3_io::PAD_PITCH; 16],
         },
         leds: Leds { buttons: [0x11; 63], pads: [0x22; 42] },
         screens,

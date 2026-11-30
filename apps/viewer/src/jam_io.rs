@@ -343,7 +343,50 @@ impl App {
         };
         j.set_context(ctx);
         j.set_enabled(self.settings.jam_enabled);
+        // (`--jam` runs the script with no Jam on the wire, for the strip's HIL.)
+        let connected = j.connected() || self.jam_hil;
         let (events, pending) = (j.take_events(), j.take_pending());
+        let now = Instant::now();
+        if !connected {
+            if let Some(mut d) = self.jam_device.take() {
+                let asked = d.close();
+                self.jam_asked(asked);
+                self.input_watched = false;
+                self.status = "Maschine JAM disconnected".into();
+            }
+            return;
+        }
+        if self.jam_device.is_none() {
+            let user = crate::menu::settings_dir().map(|d| d.join("controller"));
+            let mut d = Device::new(DEVICE, user);
+            let view = self.surface_view();
+            let asked = d.open(&view, now);
+            self.jam_device = Some(d);
+            self.jam_asked(asked);
+            self.status = "Maschine JAM connected".into();
+            if self.jam_hil {
+                eprintln!("Maschine JAM: --jam, no hardware");
+            } else {
+                eprintln!("Maschine JAM connected");
+            }
+        }
+        if !self.jam_hil_presses.is_empty()
+            && let Some(mut d) = self.jam_device.take()
+        {
+            let view = self.surface_view();
+            // (Every key goes down before any comes up, so a chord like SHIFT + PAD_MODE
+            // is a chord here as it is on the hardware.)
+            let mut asked = Vec::new();
+            let keys = std::mem::take(&mut self.jam_hil_presses);
+            for key in &keys {
+                asked.extend(d.button(key, true, &view, now));
+            }
+            for key in keys.iter().rev() {
+                asked.extend(d.button(key, false, &view, now));
+            }
+            self.jam_device = Some(d);
+            self.jam_asked(asked);
+        }
         // Pad hits that came while no engine ran (it starts with the first).
         for (group, sound, pitch, velocity) in pending {
             self.play_note(Live::NoteOn { group, sound, pitch, velocity, length: deckard_model::PPQ });
@@ -570,7 +613,14 @@ impl App {
         // (The scripts read the settings on every page: this is a comparison against
         // the last build, so it costs nothing when nothing moved.)
         self.refresh_surface_settings();
-        let view = self.surface_view();
+        if self.jam_device.is_none() {
+            return (Leds::default(), PadMap::default());
+        }
+        let stamp = self.surface_view_stamp();
+        let mut view = match self.frame_surface_view.take() {
+            Some((s, v)) if s == stamp => v,
+            _ => self.surface_view(),
+        };
         let Some(mut d) = self.jam_device.take() else { return (Leds::default(), PadMap::default()) };
         let mut asked = d.poll(now);
         for e in coalesced(events) {
@@ -601,11 +651,17 @@ impl App {
         // from before its FX went in). One more tick over what the host now holds
         // republishes it — and it publishes only: applying its requests again would
         // double the ones a tick emits by nature (a held strip's touch-write).
+        //
+        // (It republishes against the page as the host now holds it, and it applies
+        // nothing, so that one build also serves the lights below. `applied == 0` can
+        // still leave the page stale — a press the script handled without asking
+        // anything of the app moves its own cursor — hence the stamp check.)
+        if applied > 0 || self.surface_view_stamp() != stamp {
+            view = self.surface_view();
+        }
         if applied > 0 {
-            let view = self.surface_view();
             self.jam_republish(d.tick(&view, now));
         }
-        let view = self.surface_view();
         let (leds, route) = (d.leds(&view, now), d.pad_map(&view, now));
         let error = d.error();
         if error != self.jam_error {
@@ -700,7 +756,7 @@ impl App {
             pg.knobs
         };
         if let Some(Some((_, _, _, Some(edit)))) = knobs.get(pos).cloned() {
-            crate::layout::apply_acts(self, vec![edit.reset()]);
+            crate::layout::apply_acts(self, vec![crate::layout::Act::Exact(Box::new(edit.reset()))]);
         }
     }
 }
