@@ -5212,6 +5212,25 @@ impl App {
         if self.recording {
             self.set_recording(false, false);
         }
+        // Sampling playback is a live audition, separate from the song transport. STOP
+        // must silence it as well; the markers remain for the next chopping pass.
+        if let Some((g, s, pitch)) = self.audition.take()
+            && let Some(Ok(out)) = &self.output
+        {
+            out.live(deckard_engine::Live::NoteRelease { group: g, sound: s, pitch });
+            out.live(deckard_engine::Live::ChokeSound { group: g, sound: s });
+        }
+        if let Some(Ok(out)) = &self.output {
+            // A Mikro pad can leave a live sample note in the engine even when it is
+            // not the Sampling page's tracked audition. Choke all live sounds so STOP
+            // is audible immediately, then clear any standalone prehear too.
+            out.live(deckard_engine::Live::ChokeAll);
+            out.prehear(None, 0.0);
+        }
+        self.prehear_from = None;
+        // A stopped sample cannot be chopped from its old playhead. Keep any Manual
+        // markers, though: STOP ends the chopping pass, not the work already done.
+        self.sampling.playhead = None;
         if let Some(h) = self.playhead() {
             self.parked = Some(Playhead { queued: None, ..h });
         }
@@ -9755,7 +9774,16 @@ impl App {
                 self.store_edit(out, "Stretch", Some((&lane, (0, true))), None);
             }
             S::SliceMode(m) => {
+                let fresh_manual = m == 3 && self.sampling.slice_mode != 3;
+                if fresh_manual {
+                    // Manual chopping starts a fresh pass. Its markers are deliberately
+                    // transient until Apply, so do not inherit automatic/persisted cuts.
+                    self.sampling.slices.clear();
+                    self.sampling.kept.clear();
+                }
                 self.sampling.slice_mode = m;
+                // Manual starts with only the range start as its required first boundary;
+                // all inherited automatic/user markers have been cleared above.
                 self.compute_slices();
             }
             S::SplitCount(i) => {

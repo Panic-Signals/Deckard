@@ -3,6 +3,7 @@
 //! nothing opens a device.
 
 use crate::mikro_io::{DEVICE, coalesced};
+use deckard_engine::sample::Sample;
 use deckard_mikro::{Event, Screen, leds::Leds};
 use deckard_surface::device::{Device, PadMap};
 use std::time::Instant;
@@ -68,6 +69,62 @@ fn mikro_pad_hits_focus_sounds() {
     // Hitting empty pad 5 must NOT change focus away from sound 3.
     run(&mut app, vec![Event::PadOn(5, 0.8), Event::PadOff(5)]);
     assert_eq!(app.sound, 2, "empty pad hit must not focus sound");
+}
+
+#[test]
+fn mikro_pad_chops_manual_slice_at_playhead() {
+    let mut app = app();
+    app.sampling_open = true;
+    app.sampling.tab = 2;
+    app.sampling.slice_mode = 3;
+    app.sampling.sample = Some(std::sync::Arc::new(Sample { rate: 1_000, frames: vec![[0.0; 2]; 1_000] }));
+    app.sampling.slices = vec![0];
+    app.sampling.playhead = Some(237);
+
+    run(&mut app, vec![Event::PadOn(1, 0.8)]);
+    assert_eq!(app.sampling.slices, [0, 237]);
+
+    // Pressure and release are playback events, not additional chop triggers.
+    run(&mut app, vec![Event::PadPressure(1, 0.9), Event::PadOff(1)]);
+    assert_eq!(app.sampling.slices, [0, 237]);
+
+    // A second press at the same playhead does not duplicate the marker.
+    run(&mut app, vec![Event::PadOn(2, 0.8)]);
+    assert_eq!(app.sampling.slices, [0, 237]);
+}
+
+#[test]
+fn mikro_pads_do_not_chop_outside_manual_slice_mode() {
+    let mut app = app();
+    app.sampling_open = true;
+    app.sampling.tab = 2;
+    app.sampling.slice_mode = 0;
+    app.sampling.sample = Some(std::sync::Arc::new(Sample { rate: 1_000, frames: vec![[0.0; 2]; 1_000] }));
+    app.sampling.slices = vec![0];
+    app.sampling.playhead = Some(237);
+
+    run(&mut app, vec![Event::PadOn(1, 0.8)]);
+    assert_eq!(app.sampling.slices, [0]);
+}
+
+#[test]
+fn mikro_stop_ends_chopping_but_preserves_markers() {
+    let mut app = app();
+    app.sampling_open = true;
+    app.sampling.tab = 2;
+    app.sampling.slice_mode = 3;
+    app.sampling.sample = Some(std::sync::Arc::new(Sample { rate: 1_000, frames: vec![[0.0; 2]; 1_000] }));
+    app.sampling.slices = vec![0, 237];
+    app.sampling.playhead = Some(400);
+    app.audition = Some((app.group, app.sound, 60));
+    app.prehear_from = Some((std::time::Instant::now(), 0, 1_000));
+
+    press(&mut app, "BUTTON_TRANSPORT_STOP");
+
+    assert_eq!(app.sampling.slices, [0, 237]);
+    assert!(app.sampling.playhead.is_none());
+    assert!(app.audition.is_none());
+    assert!(app.prehear_from.is_none());
 }
 
 #[test]
