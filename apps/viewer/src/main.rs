@@ -117,6 +117,9 @@ mod group_edit_tests;
 #[cfg(test)]
 mod header_tests;
 mod input_levels;
+mod instrument_change;
+#[cfg(test)]
+mod instrument_change_tests;
 mod jam_io;
 mod jam_strip;
 #[cfg(test)]
@@ -13927,6 +13930,9 @@ impl App {
         }
         if i > 0 && Self::is_instrument(&what) {
             self.status = "a sound has one instrument, in its first slot".into();
+            return;
+        }
+        if self.change_keeping_samples(i, &what) {
             return;
         }
         let c = self.chain();
