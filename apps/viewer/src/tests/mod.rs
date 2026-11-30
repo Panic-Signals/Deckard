@@ -15,6 +15,7 @@ mod menus_and_project;
 mod pattern_editor;
 mod rows_and_keys;
 mod sampling_editor;
+mod scrolling_sampler;
 mod window_and_transport;
 
 const PROJECT: &str = "/Users/Shared/Velvet Lounge Library/Projects/Cloud 9 Vibes.mxprj";
