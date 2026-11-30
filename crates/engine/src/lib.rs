@@ -49,9 +49,9 @@ pub mod spectrum;
 pub use ahead::Junk;
 pub mod sample;
 pub mod sampler;
+mod sampler_tables;
 pub mod sync;
 pub mod synth;
-mod sampler_tables;
 pub mod vintage;
 #[cfg(test)]
 mod vintage_tests;
