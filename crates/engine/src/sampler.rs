@@ -20,6 +20,9 @@ use std::sync::Arc;
 /// Control rate: modulation, filter coefficients and smoothing are updated every
 /// 32 frames (§8.1).
 const CHUNK: u32 = 32;
+/// Frames (at a vintage engine's own rate) a voice lasts past its sample's end: what
+/// is still in the engine's delay lines and filters.
+const VINTAGE_TAIL: u32 = 8 + 256;
 /// Voices kept per Sampler at most, whatever the polyphony (a safety limit).
 const MAX_VOICES: usize = 128;
 /// Below this an envelope counts as silent (§5.1).
@@ -1217,6 +1220,9 @@ struct Voice {
     frac: u32,
     /// Frames shifted in after the stream ended (the voice ends when the tail is out).
     tail: u32,
+    /// Its vintage engine (MP60, S1200), and the part of the pitch that engine does.
+    vintage: crate::vintage::Vintage,
+    own_pitch: f32,
     amp: Env,
     amp_on: bool,
     modenv: Env,
@@ -2025,6 +2031,12 @@ impl SamplerRt {
             hist: [[0.0; 2]; 8],
             frac: 0,
             tail: 0,
+            vintage: {
+                let mut engine = crate::vintage::Vintage::default();
+                engine.start(s.mode, self.sr);
+                engine
+            },
+            own_pitch: 1.0,
             amp: Env::new(amp_t, gated),
             amp_on,
             modenv: Env::new(mod_t, gated),
@@ -2257,8 +2269,6 @@ impl SamplerRt {
         let mw = self.mod_wheel;
         let bend = self.bend * s.bend_range;
         let tempo = self.tempo;
-        let engine_gain = if s.mode == 1 { 0.8637621 } else { 1.0 };
-        let quantize = s.mode >= 1;
         let lane_step = (1000.0 / (LANE_RAMP_MS * self.sr)) as f32;
         let layer_step = (1000.0 / (LAYER_RAMP_MS * self.sr)) as f32;
         // The morph: a cycle of its sweep in frames, the sound's own in step with the
@@ -2303,8 +2313,20 @@ impl SamplerRt {
                     let lfo = v.lfo(s.lfo_type);
                     let env = v.modenv.level;
                     let octaves = v.octaves + glide + s.lfo_pitch * lfo_scale * lfo + s.env_pitch * env + bend;
-                    let ratio = 2f64.powf(octaves as f64) * v.rate_ratio * z.speed(tempo);
-                    let ratio = if s.mode == 1 { ratio.min(1.49831) } else { ratio };
+                    // (Another engine starts from rest.)
+                    if v.vintage.mode() != s.mode {
+                        v.vintage.start(s.mode, sr);
+                    }
+                    let pitch = 2f64.powf(octaves as f64) * z.speed(tempo);
+                    // A vintage engine pitches by up to a fifth up and an octave down
+                    // itself; the rest, and the way to its own rate, is the resampler's.
+                    let ratio = if v.vintage.on() && v.live == NO_LIVE {
+                        let (own, rest) = crate::vintage::pitch_split(pitch);
+                        v.own_pitch = own;
+                        rest * f64::from(z.sample.rate) / crate::vintage::internal_rate(s.mode)
+                    } else {
+                        pitch * v.rate_ratio
+                    };
                     v.inc = (ratio * 65536.0).round().clamp(1.0, 65536.0 * 64.0) as u32;
                     if let Some(live) = lives.get_mut(v.live as usize) {
                         // The song's speed is the stretcher's rate, the pitch its own.
@@ -2398,24 +2420,32 @@ impl SamplerRt {
                         }
                     }
                 } else {
-                    // Resample (§7).
-                    let w = weights(1.0 - v.frac as f32 / 65536.0);
-                    for (k, wk) in w.iter().enumerate() {
-                        x[0] += wk * v.hist[k][0];
-                        x[1] += wk * v.hist[k][1];
+                    // Resample (§7): a frame to the output, or as many as its vintage engine
+                    // takes this frame, at that engine's rate.
+                    let vintage = v.vintage.on();
+                    let frames = if vintage { v.vintage.begin(v.own_pitch) } else { 1 };
+                    for _ in 0..frames {
+                        x = [0.0; 2];
+                        let w = weights(1.0 - v.frac as f32 / 65536.0);
+                        for (k, wk) in w.iter().enumerate() {
+                            x[0] += wk * v.hist[k][0];
+                            x[1] += wk * v.hist[k][1];
+                        }
+                        v.frac += v.inc;
+                        while v.frac >= 65536 {
+                            v.frac -= 65536;
+                            v.hist.copy_within(1..8, 0);
+                            v.hist[7] = source(v);
+                            if v.stream.done {
+                                v.tail += 1;
+                            }
+                        }
+                        if vintage {
+                            v.vintage.feed(x);
+                        }
                     }
-                    v.frac += v.inc;
-                    while v.frac >= 65536 {
-                        v.frac -= 65536;
-                        v.hist.copy_within(1..8, 0);
-                        let mut next = source(v);
-                        if quantize {
-                            next = [(next[0] * 2048.0).trunc() / 2048.0, (next[1] * 2048.0).trunc() / 2048.0];
-                        }
-                        v.hist[7] = next;
-                        if v.stream.done {
-                            v.tail += 1;
-                        }
+                    if vintage {
+                        x = v.vintage.finish(v.own_pitch);
                     }
                 }
                 // Effects (§2, §8).
@@ -2454,7 +2484,7 @@ impl SamplerRt {
                     fade *= 1.0 - v.rise as f32 / RISE as f32;
                     v.rise -= 1;
                 }
-                let mut k = amp * fade * engine_gain;
+                let mut k = amp * fade;
                 if let Some(e) = v.layer_env.as_mut() {
                     v.layer_gain = if v.layer_gain < v.layer_to {
                         (v.layer_gain + layer_step).min(v.layer_to)
@@ -2577,8 +2607,9 @@ impl Voice {
         if self.layer_env.as_ref().is_some_and(Env::done) {
             return false;
         }
-        // The stream ran out and the interpolator has emptied.
-        self.tail < 8
+        // The stream ran out and the interpolator has emptied (and a vintage engine's
+        // filters after it; a stretched voice doesn't go through one).
+        self.tail < if self.vintage.on() && self.live == NO_LIVE { VINTAGE_TAIL } else { 8 }
     }
 }
 
@@ -3479,3 +3510,7 @@ mod tests {
 #[cfg(test)]
 #[path = "sampler_layers_tests.rs"]
 mod layers_tests;
+
+#[cfg(test)]
+#[path = "sampler_vintage_tests.rs"]
+mod vintage_tests;

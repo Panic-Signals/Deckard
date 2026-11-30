@@ -52,11 +52,12 @@ pub mod spectrum;
 pub use ahead::Junk;
 pub mod sample;
 pub mod sampler;
+mod sampler_tables;
 pub mod sync;
 pub mod synth;
-// The MP60 and S1200 filter tables wait for those engines (docs/sampler-dsp.md §10).
-#[allow(dead_code)]
-mod sampler_tables;
+pub mod vintage;
+#[cfg(test)]
+mod vintage_tests;
 mod zhora_rt;
 pub use zhora_rt::{ZhoraOut, project_takes_input, zhora_outs};
 
