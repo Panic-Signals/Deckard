@@ -702,6 +702,45 @@ pub const MPC60_AA_A: [f32; 12] =
 pub const MPC60_AA_B: [f32; 12] =
     [-0.28141487, 0.089568846, 2.3695953, 1.8369665, -0.8322796, 0.67467517, 0.8110386, 0.545393, 0.0, 0.0, 0.0, 0.0];
 
+/// `AAFilterMPC60`'s gain (after its six sections; negative: it inverts).
+pub const MPC60_AA_GAIN: f32 = -0.0143043;
+
+/// `SAMPLER::OutputFilterMPC60::fOFa`: the MP60 engine's de-emphasis after its converter (docs/sampler-dsp.md §7).
+///
+/// Source: 0x10dc16930 in the arm64 slice.
+pub const MPC60_OUT_A: [f32; 12] =
+    [-1.6895064, -0.69156682, 0.40236434, 0.04464484, 0.63135499, 0.58139586, -0.9046905, -0.33692092, -0.2185261, -0.0013466142, 0.0, 0.0];
+
+/// `SAMPLER::OutputFilterMPC60::fOFb`.
+///
+/// Source: 0x10dc16960 in the arm64 slice.
+pub const MPC60_OUT_B: [f32; 12] =
+    [1.6430149, -0.055726275, 0.11763238, 2.0578732, -0.5631147, 0.5818671, 0.14030731, 0.78704154, 0.0016025708, 0.0, 0.0, 0.0];
+
+/// `OutputFilterMPC60`'s gain (after its seven sections).
+pub const MPC60_OUT_GAIN: f32 = 0.8637621;
+
+/// The MP60 engine's extra output gain at a host rate other than 44.1 kHz.
+pub const MPC60_RESAMPLED_GAIN: f32 = 0.8;
+
+/// The S1200 engine's input anti-alias filter at its 104 kHz (inlined in `EngineSP1200::processInternal`): four
+/// sections `{b1, b2, a1, a2}` (feedback added), then [`SP1200_IN_GAIN`].
+pub const SP1200_IN: [[f32; 4]; 4] = [
+    [-0.63545704, 0.99903607, 1.3615886, -0.94797438],
+    [-1.1256616, 1.000223, 1.3496534, -0.81353265],
+    [-0.89275962, 1.0003253, 1.4142247, -0.63074571],
+    [1.0, 0.0, 0.7223894, 0.0],
+];
+
+/// The S1200 input filter's gain (negative: it inverts).
+pub const SP1200_IN_GAIN: f32 = -0.0071456917;
+
+/// The S1200 converter's steps: `round(x · SCALE) / SCALE` (2^9.5, about ten and a half bits).
+pub const SP1200_SCALE: f32 = 724.07733;
+
+/// `OutputFilterSP1200`'s gain for S1200 L, LM, HM, H.
+pub const SP1200_OUT_GAIN: [f32; 4] = [0.0005686027, 0.0013706519, 0.0030597833, 0.0052240738];
+
 /// `SAMPLER::AAOutputFilterSP1200::cfAA2b0..b6`: feed-forward coefficients of the SP1200 anti-alias output filter.
 ///
 /// Source: 0x10dc168fc in the arm64 slice.

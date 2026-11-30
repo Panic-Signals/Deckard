@@ -406,22 +406,40 @@ pan above.
   register). It is confirmed numerically: the weights sum to 1 for every t, and at
   t = 0.5 they are symmetric (x[n] = x[n+1] = 0.6004, x[n−1] = x[n+2] = −0.1233, …).
 
-**MP60** (`EngineMPC60`). **[inferred]**: only the structure and constants were read.
-- The pitch ratio is held for each 32-frame chunk and clamped at 1.49831.
-- The input is quantized to 12 bits: `trunc(x·2048)/2048`.
-- 16-sample ring buffer interpolation, and an `AAFilterMPC60` IIR anti-alias filter with
-  coefficients `fAAa`/`fAAb` (`sampler_tables::MPC60_AA_A/B`).
-- Output gain 0.8637621. There is a separate code path when the host rate is not
-  44100 (`processInternal<true>`).
+**The vintage engines** (`crates/engine/src/vintage.rs`). Both sit after the Standard
+resampler, which brings the sample to the engine's own rate, and share this:
+- The pitch ratio is held for each 32-frame chunk. `P` = the pitch ratio (without the
+  sample's rate); `Pc = clamp(P, 0.5, 1.49831)`, snapped to 1 within 1e-4, is what the
+  engine pitches itself; the rest (`P/Pc`) and `sample rate / engine rate` are the
+  Standard resampler's ratio.
+- Delay lines are 16-entry rings written downwards; reads between frames are a 4-point
+  Hermite (Catmull-Rom) cubic. Stereo is two mono paths on shared clocks.
+- Both invert polarity (DC gain: MP60 −1.1155, S1200 −1.141).
 
-**S1200** (`EngineSP1200`, modes 2..6). **[inferred]**: structure only.
-- Built around an internal clock of 104000 Hz (constants 104000, 724.07733 and
-  1/724.077), with 12-bit quantization.
-- A 24-coefficient interpolation table is inlined (values 0.63..1.41).
-- An `AAOutputFilterSP1200` 6-pole anti-alias filter (`cfAA2b0..b6`, `cfAA2a1..a6` →
-  `SP1200_AA_B/A`).
-- For modes 3..6, a per-channel output filter `OutputFilterSP1200::m_sCoeffCh{3..6}Out_{a,b}`
-  (`SP1200_CH*_OUT_*`) and a gain constant, as below.
+**MP60** (`EngineMPC60`, mode 1). Engine rate 88200 Hz.
+1. `AAFilterMPC60`: six sections `y = x + b1·x1 + b2·x2 + a1·y1 + a2·y2` (feedback
+   added; section k takes `b[k], b[k+6], a[k], a[k+6]` of `MPC60_AA_B/A`), gain
+   −0.0143043. It lifts the highs.
+2. A cubic read of that at a step of `2·Pc` gives the 44100 Hz converter's frames,
+   each rounded to 12 bits: `round(x·2048)/2048`.
+3. `OutputFilterMPC60`: seven sections (k = 0..5: `b[k], b[k+7], a[k], a[k+6]` of
+   `MPC60_OUT_B/A`, a missing entry 0; the seventh `1 + b[6]·z⁻¹`), gain 0.8637621.
+4. At a host rate of 44100 the converter's frame is the output; at another rate
+   (`processInternal<true>`) a cubic read of them, × 0.8.
+
+**S1200** (`EngineSP1200`, modes 2..6). Engine rate 104000 Hz.
+1. Input filter: four sections as MP60's (`SP1200_IN`), gain −0.0071456917.
+2. Every fourth frame is kept (the 26000 Hz converter) and rounded:
+   `round(x·724.07733)/724.07733`.
+3. The kept frames are read at a step of `Pc` with no interpolation (the nearest: a
+   frame repeated or dropped, which is the engine's ring when pitched), and each is
+   held for four frames at 104000 Hz.
+4. `AAOutputFilterSP1200`: sixth order, direct form 1, feedback subtracted
+   (`SP1200_AA_B/A`); only when the host rate is under 104000.
+5. For modes 3..6, `OutputFilterSP1200`: two sections and a first-order one
+   (`(b[0],b[3],a[0],a[3])`, `(b[1],b[4],a[1],a[4])`, `(b[2],0,a[2],0)` of
+   `SP1200_CH*_OUT_*`), with the gain below (`SP1200_OUT_GAIN`).
+6. A cubic read of the result at the host rate.
 
 `Voice::setEngineMode`: 0 Standard (`EngineStandard`), 1 MP60 (`EngineMPC60` with the
 `AAFilterMPC60` anti-alias filter), 2..6 SP1200 (`EngineSP1200`). For 3..6 an output
@@ -618,11 +636,9 @@ start are additive: `vel·sq(amount)`).
 
 ## 10. Open points
 
-- **MP60 / S1200 engines.** The per-sample algorithms (ring buffers, interpolation,
-  where quantization happens, how the output filters are applied) were not fully
-  reconstructed. The constants and coefficient tables are complete in
-  `sampler_tables.rs`; the code is `out/decomp/sp/0079.c`–`0090.c`.
-  `AAOutputFilterSP1200::process` timed out in Ghidra.
+- **MP60 / S1200 engines.** Written from the reconstruction (§7) and not yet compared
+  with audio rendered by Maschine: levels, the exact phase of the clocks at a voice's
+  start, and the tail are the likeliest to differ.
 - **Bit-crush versus rate-hold order** inside `SamplerLofi::processInternal<true,true>`
   is not certain. The bit reduction is assumed to come first.
 - **The ShaperDrum row stride** (`+0x20`) is assumed to be 128 (the table is 52 × 128).
