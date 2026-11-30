@@ -815,6 +815,8 @@ pub enum Action {
         count_in: bool,
     },
     Restart,
+    /// Move the playhead when stopped (relative pattern tick, or song tick in Song view).
+    Seek(i64),
     Loop(bool),
     Metronome(bool),
     AutoWrite(bool),
@@ -865,6 +867,13 @@ pub enum Action {
     },
     /// ERASE + Control knob `.0` (0..8): remove its modulation.
     EraseKnob(usize),
+    /// Step Control knob `knob` (0..8) by discrete detent clicks (`steps`), moving choices
+    /// and toggles one option per click and continuous parameters 5% (1% when `fine`).
+    StepKnob {
+        knob: usize,
+        steps: i64,
+        fine: bool,
+    },
     /// The next (true) or previous page.
     Page(bool),
     /// The focused plug-in's page `.0` (from 0).
@@ -1007,6 +1016,8 @@ pub enum Action {
     /// The focused sound's channel properties, Groove page `.0` (0 Swing, 1 Variation,
     /// 2 Generate).
     GroovePage(usize),
+    /// Apply the active Groove page's button (Variation's Apply or Generate's Generate).
+    GrooveApply,
     /// The Events page's edits of the selected notes (`.1` a step up or down):
     /// `nudge` / `nudge_fine` (by the Nudge Grid, or the finest step), `pitch`,
     /// `velocity`, `length` / `length_fine` (by the Step Grid, or the finest step),
@@ -2213,6 +2224,8 @@ fn pad_setup(t: &Table) -> mlua::Result<PadSetup> {
 }
 
 #[cfg(test)]
+mod chain_strip_tests;
+#[cfg(test)]
 mod chord_tests;
 #[cfg(test)]
 mod device_tests;
@@ -2220,6 +2233,8 @@ mod device_tests;
 mod jam_tests;
 #[cfg(test)]
 mod launchpad_tests;
+#[cfg(test)]
+mod mikro_tests;
 #[cfg(test)]
 mod sampling_tests;
 #[cfg(test)]

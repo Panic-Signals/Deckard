@@ -146,6 +146,8 @@ pub struct Settings {
     /// nothing draws. Switching it clears the window's saved place, so it comes back beside the
     /// app. (Not to be confused with the Jam's touchstrips, which are the strip itself.)
     pub show_overlay: bool,
+    /// DECKARD drives a Maschine Mikro MK3 plugged in (Preferences > MIDI).
+    pub mikro_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
     pub focus_follows: bool,
     /// A JAM touchstrip moves a value by the distance the finger travels instead of setting it
@@ -446,6 +448,7 @@ impl Default for Settings {
             jam_iso_dir: 0,
             jam_strip_pos: None,
             show_overlay: true,
+            mikro_enabled: true,
             pad_sensitivity: 50,
             metronome_volume: 100,
             focus_follows: true,
@@ -737,6 +740,7 @@ impl Settings {
                         s.jam_strip_pos = Some((x, y));
                     }
                 }
+                "mikro_enabled" => s.mikro_enabled = v != "false",
                 "render_ahead_ms" => {
                     if let Ok(n) = v.parse::<u32>() {
                         s.render_ahead_ms = n.min(200);
@@ -939,6 +943,7 @@ impl Settings {
         if let Some((x, y)) = self.jam_strip_pos {
             out += &format!("jam_strip_pos = {x},{y}\n");
         }
+        out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);

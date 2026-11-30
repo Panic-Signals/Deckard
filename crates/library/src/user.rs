@@ -163,6 +163,7 @@ impl UserIndex {
             }
         } else {
             item.tempo = crate::names::tempo_in_name(&item.name);
+            item.types = sample_types(path, &root.path);
         }
         self.add_entry(&item, mtime(path))
     }
@@ -296,6 +297,31 @@ fn mtime(p: &Path) -> i64 {
 /// An NKS preset, which the index lists through its reader.
 fn is_preset(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("nksf") || e.eq_ignore_ascii_case("nksfx"))
+}
+
+fn is_sample_wrapper(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "samples" | "sample" | "one shots" | "one-shots" | "oneshots" | "one_shots" | "loops" | "loop"
+    )
+}
+
+/// Derive sample category hierarchy from the relative folder path under `root`,
+/// stripping leading container folders like `Samples/` or `One Shots/`.
+fn sample_types(path: &Path, root: &Path) -> Vec<Vec<String>> {
+    let Some(dir) = path.parent() else { return Vec::new() };
+    let Ok(rel) = dir.strip_prefix(root) else { return Vec::new() };
+    let mut parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    while parts.first().is_some_and(|s| is_sample_wrapper(s)) {
+        parts.remove(0);
+    }
+    if parts.is_empty() { Vec::new() } else { vec![parts] }
 }
 
 /// The files under `dir` the index lists; NKS presets too when `presets`.
