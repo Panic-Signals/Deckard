@@ -99,6 +99,7 @@ fn sync_fake_view(app: &mut App) {
             refreshed: now,
             seen: now,
             plugin_id: PLUGIN_ID.into(),
+            chunk_rev: u64::MAX,
             pages_rev: rev,
             saved_pages: pr.pages,
             instance: std::sync::Weak::new(),
