@@ -104,6 +104,33 @@ fn mact(a: MorphAct) -> Act {
     sact(SamplingAct::Morph(a))
 }
 
+/// Where window point `point` is drawn along the morph (0..1).
+fn point_shown(w: [f64; 4], point: usize, shape: Shape) -> f64 {
+    let v = w[point];
+    match shape {
+        // (A whole turn on is the right end, where it was dragged to, not the left.)
+        Shape::Round if v > 0.0 && v.fract() == 0.0 => 1.0,
+        Shape::Round => v.rem_euclid(1.0),
+        Shape::Back => v.clamp(0.0, 1.0),
+    }
+}
+
+/// The point a drag that took hold of `point` moves, the pointer now at `at` (0..1): the
+/// point itself, unless the other one on its row (A and D are drawn low, B and C high)
+/// is drawn on the same spot. Then the later one for a drag to the right and the earlier
+/// for one to the left, each of which moves alone; `None` until the pointer has moved.
+fn stacked_pick(w: [f64; 4], point: usize, at: f64, shape: Shape) -> Option<usize> {
+    let twin = 3 - point;
+    let here = point_shown(w, point, shape);
+    if (point_shown(w, twin, shape) - here).abs() > 1e-3 {
+        return Some(point);
+    }
+    if (at - here).abs() < 1e-4 {
+        return None;
+    }
+    Some(if at > here { point.max(twin) } else { point.min(twin) })
+}
+
 /// The LAYERS tab in `body`.
 pub(super) fn layers_tab(ui: &mut Ui, app: &App, p: &Project, body: Rect, gcol: Color32, acts: &mut Vec<Act>) {
     let painter = ui.painter_at(body);
@@ -142,8 +169,7 @@ pub(super) fn layers_tab(ui: &mut Ui, app: &App, p: &Project, body: Rect, gcol: 
     // The focused layer's four points, dragged sideways.
     if let Some((_, l)) = layers.get(focus) {
         for point in 0..4 {
-            let v = l.window[point];
-            let shown = if morph.shape == Shape::Round { v.rem_euclid(1.0) } else { v.clamp(0.0, 1.0) };
+            let shown = point_shown(l.window, point, morph.shape);
             let y = if point == 1 || point == 2 { plot.top() + 4.0 } else { plot.bottom() - 4.0 };
             let c = Pos2::new(px(shown), y);
             let r = Rect::from_center_size(c, Vec2::splat(14.0));
@@ -153,10 +179,21 @@ pub(super) fn layers_tab(ui: &mut Ui, app: &App, p: &Project, body: Rect, gcol: 
                 .on_hover_text("Drag: where this layer fades in and out");
             painter.circle_filled(c, if resp.hovered() || resp.dragged() { 5.0 } else { 3.5 }, LAYER_COLOURS[focus]);
             painter.circle_stroke(c, 5.0, Stroke::new(1.0, Color32::BLACK));
+            let held = egui::Id::new("deckard-layer-window-held");
+            if resp.drag_started() {
+                ui.data_mut(|d| d.remove::<usize>(held));
+            }
             if resp.dragged()
                 && let Some(at) = resp.interact_pointer_pos()
             {
                 let at = f64::from(((at.x - plot.left()) / plot.width()).clamp(0.0, 1.0));
+                // Two points drawn on one spot (A under D, B under C): the one the drag can
+                // move by itself, so they come apart whichever the mouse took.
+                let Some(point) = ui.data(|d| d.get_temp::<usize>(held)).or_else(|| stacked_pick(l.window, point, at, morph.shape)) else {
+                    continue;
+                };
+                ui.data_mut(|d| d.insert_temp(held, point));
+                let v = l.window[point];
                 // (Round: the place nearest where the point was, a turn either way.)
                 let to = if morph.shape == Shape::Round { at + (v - at).round() } else { at };
                 if (to - v).abs() > 1e-4 {
