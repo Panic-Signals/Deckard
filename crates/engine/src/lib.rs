@@ -16,6 +16,8 @@ use channel_sends as aux;
 #[cfg(feature = "output")]
 pub mod devices;
 pub mod edit;
+#[cfg(test)]
+mod edit_stretch_tests;
 pub mod eq_spectrum;
 pub mod export;
 pub mod fx;
