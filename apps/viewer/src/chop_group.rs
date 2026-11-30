@@ -31,6 +31,7 @@ impl App {
         let to_end = self.sampling.slices_to_end(src.new_sampler.is_some() && !original);
         let one_shot = sampler.envelope_type == 0;
         let settings = src.new_sampler.clone();
+        let choke = src.channel.choke_group;
         let name = if src.name.trim().is_empty() { "Slice".to_string() } else { src.name.clone() };
         let groups = slices.len().div_ceil(PADS);
         let with_notes = self.sampling.pattern_mode < 2;
@@ -84,6 +85,11 @@ impl App {
                         d.set(label, t, "envelope_type", mxprj::decode::Value::Float(2.0))?;
                         d.set(label, t, "volume_envelope/release", mxprj::decode::Value::Float(0.1))?;
                     }
+                    // One sample still: a pad cuts the others off (in the sliced sound's own
+                    // choke group, where it has one).
+                    let t = deckard_doc::Target::Sound(ng, pad);
+                    d.set(label, t, "choke_group", mxprj::decode::Value::Int(if choke > 0 { choke } else { 1 }))?;
+                    d.set(label, t, "choke_mode", mxprj::decode::Value::Int(0))?;
                     d.rename(deckard_doc::Target::Sound(ng, pad), &format!("{name} {}", i + 1))?;
                 }
                 if !with_notes {
