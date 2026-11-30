@@ -36,6 +36,7 @@ let lastScreenCount = null;
 let pendingScreen = null;
 let pendingLights = null;
 const fingers = new Map(); // pointerId -> finger, one finger per pointer
+const touchEls = new Map(); // pointerId -> element: the press look follows fingers, not frames
 let nextFinger = 0;
 let socket = null;
 let fails = 0; // consecutive closes without an open: the pairing hint's trigger.
@@ -232,6 +233,10 @@ function onDown(e) {
   e.currentTarget.setPointerCapture(e.pointerId);
   const finger = nextFinger++;
   fingers.set(e.pointerId, finger);
+  // A bare cap answers the tap the same way a lit one does: the press look is local,
+  // instant, and gone on lift — the scripts' LEDs still own the light.
+  touchEls.set(e.pointerId, e.currentTarget);
+  e.currentTarget.classList.add("touched");
   sendContact("down", finger, e);
 }
 
@@ -249,6 +254,10 @@ function onUp(e) {
   }
   send({ type: "up", finger: fingers.get(e.pointerId) });
   fingers.delete(e.pointerId);
+  const el = touchEls.get(e.pointerId);
+  touchEls.delete(e.pointerId);
+  // Another finger may still hold the same control: only the last lift clears it.
+  if (el !== undefined && ![...touchEls.values()].includes(el)) el.classList.remove("touched");
 }
 
 // A touch that never lifts must not hold a modifier forever: a held SELECT
@@ -261,6 +270,8 @@ function releaseAllFingers() {
     send({ type: "up", finger: finger });
   }
   fingers.clear();
+  for (const el of new Set(touchEls.values())) el.classList.remove("touched");
+  touchEls.clear();
 }
 window.addEventListener("pagehide", releaseAllFingers);
 document.addEventListener("visibilitychange", () => {

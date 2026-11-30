@@ -53,6 +53,14 @@ body {
   text-align: left;
   border-radius: 3px;
   overflow: hidden;
+  /* The press look rides a transform so it composes with every cap finish,
+     lit or bare: nothing here repaints, so the LEDs keep owning the light. */
+  transition: transform 0.07s ease-out;
+}
+/* A finger is down on the control: pressed in, whether or not any LED answers.
+   Bare caps (the jog, its directions) otherwise answer nothing at all. */
+.control.touched {
+  transform: scale(0.96);
 }
 .control .label {
   position: absolute;
