@@ -34,7 +34,8 @@ let layout = null;
 let built = []; // { el, id, rect, kind } in table order, rects straight from the table
 let bars = []; // { el, rect, segments: [el], light: id } — meter bars and strip rows
 let pendingLights = null; // a frame that beats the table is retained, never dropped
-const fingers = new Map(); // pointerId -> finger
+const fingers = new Map(); // pointerId -> finger, one finger per pointer
+const touchEls = new Map(); // pointerId -> element: the press look follows fingers, not frames
 let nextFinger = 0;
 let socket = null;
 let fails = 0; // consecutive closes without an open: the pairing hint's trigger
@@ -251,6 +252,11 @@ function onDown(e) {
   surface.setPointerCapture(e.pointerId);
   const finger = nextFinger++;
   fingers.set(e.pointerId, finger);
+  // What the finger landed on takes the press look: the server's hit test decides the
+  // gesture, but the page answers the tap at once — even the encoder, which owns no LED.
+  const hit = e.target && e.target.closest ? e.target.closest(".control") : null;
+  touchEls.set(e.pointerId, hit);
+  if (hit !== null) hit.classList.add("touched");
   const at = tablePoint(e);
   send({ type: "down", finger: finger, x: at.x, y: at.y });
 }
@@ -270,6 +276,10 @@ function onUp(e) {
   }
   send({ type: "up", finger: fingers.get(e.pointerId) });
   fingers.delete(e.pointerId);
+  const el = touchEls.get(e.pointerId);
+  touchEls.delete(e.pointerId);
+  // Another finger may still hold the same control: only the last lift clears it.
+  if (el !== undefined && el !== null && ![...touchEls.values()].includes(el)) el.classList.remove("touched");
 }
 
 // A touch that never lifts must not hold a modifier forever: a held SELECT
@@ -282,6 +292,10 @@ function releaseAllFingers() {
     send({ type: "up", finger: finger });
   }
   fingers.clear();
+  for (const el of new Set(touchEls.values())) {
+    if (el !== null) el.classList.remove("touched");
+  }
+  touchEls.clear();
 }
 window.addEventListener("pagehide", releaseAllFingers);
 document.addEventListener("visibilitychange", () => {

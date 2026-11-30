@@ -40,6 +40,9 @@ body {
   border-radius: calc(1 * var(--u));
   overflow: hidden;
   color: #1a1a1a;
+  /* The press look rides a transform so it composes with every cap finish
+     instead of repainting against it. */
+  transition: transform 0.07s ease-out;
 }
 .control .label {
   position: absolute;
@@ -96,6 +99,13 @@ body {
     color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 100%), #d0ccc8);
   box-shadow: 0 0 calc(3 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 40%), transparent);
   color: #111;
+}
+/* A finger is down on the control: pressed in, whether or not any LED answers.
+   The press look rides a transform so it composes with every cap finish instead
+   of repainting against it. The encoder owns no LED at all, so without this its
+   tap would answer nothing. */
+.control.touched {
+  transform: scale(0.96);
 }
 /* The turn light's dots, pooled spans positioned by paintTrail: the head with its
    glow, then the speed trail behind it, each dot dimmer. */
