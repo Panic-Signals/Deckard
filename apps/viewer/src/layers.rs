@@ -187,6 +187,29 @@ pub(crate) fn window_moved(mut w: [f64; 4], point: usize, v: f64) -> [f64; 4] {
 }
 
 impl App {
+    /// Something dragged out of the browser (`file`: a result's, or one in FILES) was let
+    /// go at `at`. On a lane of the LAYERS tab it is a layer there, and this is `true`.
+    pub(crate) fn browser_drop_on_lane(&mut self, ctx: &eframe::egui::Context, at: eframe::egui::Pos2, file: Option<PathBuf>) -> bool {
+        if !(self.sampling_open && self.sampling.tab == 4) {
+            return false;
+        }
+        let lanes = ctx
+            .data(|d| d.get_temp::<Vec<eframe::egui::Rect>>(eframe::egui::Id::new(crate::layout::sampling::layers::LANE_RECTS)))
+            .unwrap_or_default();
+        let Some(lane) = lanes.iter().position(|r| r.contains(at)) else { return false };
+        match file {
+            Some(file) => self.layer_files(lane, &[file]),
+            None => self.status = "a layer is a sample: drop a loop or a one-shot here".into(),
+        }
+        true
+    }
+
+    /// The file of browser result `i`, if it is a sample.
+    pub(crate) fn browser_sample(&self, i: usize) -> Option<PathBuf> {
+        let item = self.browser.results.items.get(i)?;
+        matches!(item.kind, deckard_library::Kind::Loop | deckard_library::Kind::OneShot).then(|| item.path.clone())
+    }
+
     /// In Layers, the take EDIT works on in place of a layer: the focused take, once it
     /// was picked ([`crate::layout::sampling::RecordAct::FocusTake`]) and while it is on
     /// no layer. (One that is on a layer is edited as that layer.) Its place in the take

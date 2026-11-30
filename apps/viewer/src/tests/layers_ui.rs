@@ -110,6 +110,90 @@ fn a_file_dropped_on_a_lane_lands_there() {
     }
 }
 
+/// A sample dragged out of DECKARD's own browser (a result, or a file in FILES) and let
+/// go on a lane is a layer there, as one dropped from the desktop is.
+#[test]
+fn a_browser_sample_dropped_on_a_lane_lands_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = layers_harness();
+    let (a, b) = (tone(dir.path(), "a.wav", 220.0), tone(dir.path(), "b.wav", 330.0));
+    let let_go = |h: &mut Harness<'static, App>, at: Pos2| {
+        h.event(Event::PointerMoved(at));
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.step();
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    };
+    // A file from FILES.
+    let at = lanes(&h)[0].center();
+    let_go(&mut h, at);
+    egui::DragAndDrop::set_payload(&h.ctx, crate::layout::browser::DraggedFile(a.clone()));
+    h.run_steps(4);
+    assert_eq!(names(&h), ["a.wav"], "{}", h.state().status);
+    // A result.
+    h.state_mut().browser.results.items =
+        vec![deckard_library::Item { kind: deckard_library::Kind::OneShot, name: "b".into(), path: b.clone(), ..Default::default() }];
+    let at = lanes(&h)[1].center();
+    let_go(&mut h, at);
+    egui::DragAndDrop::set_payload(&h.ctx, crate::layout::browser::Dragged(0));
+    h.run_steps(4);
+    assert_eq!(names(&h), ["a.wav", "b.wav"], "{}", h.state().status);
+    // Not a sample (a group, say): no layer, and it says why.
+    h.state_mut().browser.results.items[0].kind = deckard_library::Kind::Group;
+    let at = lanes(&h)[2].center();
+    let_go(&mut h, at);
+    egui::DragAndDrop::set_payload(&h.ctx, crate::layout::browser::Dragged(0));
+    h.run_steps(4);
+    assert_eq!(names(&h).len(), 2);
+    assert!(h.state().status.contains("sample"), "{}", h.state().status);
+}
+
+/// A window's points stay where they can be taken hold of: dragged to either end (and
+/// well past it) and together, each can still be dragged apart again.
+#[test]
+fn window_points_dragged_to_an_end_can_be_taken_hold_of_again() {
+    let dir = tempfile::tempdir().unwrap();
+    for shape in [Shape::Back, Shape::Round] {
+        let mut h = layers_harness();
+        h.state_mut().morph_act(crate::layout::sampling::MorphAct::Shape(shape));
+        let files: Vec<PathBuf> = (0..3).map(|k| tone(dir.path(), &format!("{k}.wav"), 110.0 * (k + 1) as f32)).collect();
+        h.state_mut().layer_files(0, &files);
+        h.state_mut().zone = 1;
+        h.run_steps(3);
+        let window = |h: &Harness<'static, App>| h.state().layers_of()[1].1.window;
+        let point = |h: &Harness<'static, App>, k: usize| -> egui::Rect {
+            h.ctx.data(|x| x.get_temp(egui::Id::new(("deckard-layer-window", k)))).expect("its points are shown")
+        };
+        let screen = h.ctx.content_rect();
+        for far in [4000.0, -4000.0] {
+            // Its first point (or its last), dragged far past the end: the others go along.
+            let k = if far > 0.0 { 0 } else { 3 };
+            let from = point(&h, k).center();
+            drag(&mut h, from, from + egui::vec2(far, 0.0));
+            for k in 0..4 {
+                let r = point(&h, k);
+                assert!(screen.contains_rect(r), "{shape:?} point {k} is on screen: {r:?} in {screen:?} ({:?})", window(&h));
+            }
+            // Each is taken hold of where it is drawn, and moves alone back towards the middle.
+            let order: [usize; 4] = if far > 0.0 { [0, 1, 2, 3] } else { [3, 2, 1, 0] };
+            for (n, k) in order.into_iter().enumerate() {
+                let before = window(&h);
+                let from = point(&h, k).center();
+                let step = -far.signum() * (140.0 - 30.0 * n as f32);
+                drag(&mut h, from, from + egui::vec2(step, 0.0));
+                let after = window(&h);
+                assert!((after[k] - before[k]).abs() > 0.02, "{shape:?} point {k} moved: {before:?} -> {after:?}");
+                for j in (0..4).filter(|&j| j != k) {
+                    let later = if far > 0.0 { j > k } else { j < k };
+                    assert!(
+                        !later || (after[j] - before[j]).abs() < 1e-6,
+                        "{shape:?} point {j} stayed as {k} moved: {before:?} -> {after:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn clicking_a_lane_focuses_its_zone() {
     let dir = tempfile::tempdir().unwrap();

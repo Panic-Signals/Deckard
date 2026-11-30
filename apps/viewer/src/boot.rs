@@ -1,7 +1,7 @@
 //! Startup as a queue of steps. Each step's line is shown (running) before the step
 //! runs, so a slow step is visible while it works; the outcome then replaces it.
 
-use crate::{App, StemsOffer, jam_io, layout, menu, mk3_io, recorder, settings, stems, update, user_chords};
+use crate::{App, StemsOffer, jam_io, layout, menu, mikro_io, mk3_io, recorder, settings, stems, update, user_chords};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -201,6 +201,11 @@ impl App {
             m.take_events();
             m.take_pending();
         }
+        if let Some(m) = &self.mikro {
+            m.set_context(&ctx);
+            m.take_events();
+            m.take_pending();
+        }
         let dropped = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).rfind(|p| !p.as_os_str().is_empty()));
         if let (Some(p), Some(b)) = (dropped, &mut self.boot) {
             b.held = Some(p);
@@ -287,6 +292,7 @@ impl App {
             }
             Step::Launchpad => {
                 self.jam = Some(jam_io::JamIo::start());
+                self.mikro = Some(mikro_io::MikroIo::start());
                 self.midi_port_watch = Some(crate::midi_ports::Watcher::start());
                 // The Launchpad is there if its MIDI ports are (it opens once the window
                 // is up). This line used to ask the JAM, which isn't looked for yet.

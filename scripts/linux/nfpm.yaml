@@ -49,9 +49,13 @@ contents:
     dst: /usr/share/icons/hicolor/512x512/apps/deckard.png
     file_info:
       mode: 0644
-  # The MK3's HID and USB interfaces, for the logged-in user.
+  # The MK3's and Mikro MK3's HID and USB interfaces, for the logged-in user.
   - src: scripts/linux/50-deckard-maschine-mk3.rules
     dst: /usr/lib/udev/rules.d/50-deckard-maschine-mk3.rules
+    file_info:
+      mode: 0644
+  - src: scripts/linux/50-deckard-maschine-mikro-mk3.rules
+    dst: /usr/lib/udev/rules.d/50-deckard-maschine-mikro-mk3.rules
     file_info:
       mode: 0644
   # The stem separation model's installer: DECKARD runs it (from here, next to

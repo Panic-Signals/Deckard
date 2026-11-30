@@ -286,6 +286,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("stop", () => Action::Stop);
     request!("record", (on: bool, count_in: Option<bool>) => Action::Record { on, count_in: count_in.unwrap_or(false) });
     request!("restart", () => Action::Restart);
+    request!("seek", (tick: i64) => Action::Seek(tick.max(0)));
     request!("set_loop", (on: bool) => Action::Loop(on));
     request!("metronome", (on: bool) => Action::Metronome(on));
     request!("auto_write", (on: bool) => Action::AutoWrite(on));
@@ -437,6 +438,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     }
     request!("follow", (on: bool) => Action::Follow(on));
     indexed!("groove_page", "a Groove page", Action::GroovePage);
+    request!("groove_apply", () => Action::GrooveApply);
     {
         let sh = shared.clone();
         d.set(
@@ -1150,6 +1152,17 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime("there are 8 knobs"));
             }
             act(&sh, Action::EraseKnob(index(knob, "a knob")?));
+            Ok(())
+        })?,
+    )?;
+    let sh = shared.clone();
+    d.set(
+        "step_knob",
+        lua.create_function(move |_, (knob, steps, fine): (usize, i64, Option<bool>)| {
+            if knob > 8 {
+                return Err(mlua::Error::runtime("there are 8 knobs"));
+            }
+            act(&sh, Action::StepKnob { knob: index(knob, "a knob")?, steps, fine: fine.unwrap_or(false) });
             Ok(())
         })?,
     )?;

@@ -58,6 +58,22 @@ pub struct Settings {
     pub asio_device: Option<String>,
     /// The Sampler pages show the focused zone's waveform (Maschine doesn't).
     pub show_waveform: bool,
+    /// Preferences > Audio: capture the recent master output in the scrolling sampler.
+    pub scrolling_sampler: bool,
+    /// Seconds retained by the scrolling sampler.
+    pub scrolling_seconds: u32,
+    /// Scrolling sampler waveform palette.
+    pub scrolling_palette: u8,
+    /// Custom scrolling sampler waveform colour as packed RGB (`0xRRGGBB`).
+    pub scrolling_color: u32,
+    /// Remove leading and trailing low-level silence when exporting a selection.
+    pub scrolling_remove_silence: bool,
+    /// Whether fades are applied at selection edges.
+    pub scrolling_fade_enabled: bool,
+    /// Fade duration applied at selection edges, in milliseconds.
+    pub scrolling_fade_ms: u32,
+    /// The instrument used when a scrolling-sampler selection is dropped.
+    pub scrolling_drop_audio: bool,
     /// The browser's FILES tab: folders pinned to its top.
     pub favorite_folders: Vec<PathBuf>,
     /// The browser's `+ ROUTING` and `+ PATTERNS`: loading a group brings its routing
@@ -130,6 +146,8 @@ pub struct Settings {
     /// nothing draws. Switching it clears the window's saved place, so it comes back beside the
     /// app. (Not to be confused with the Jam's touchstrips, which are the strip itself.)
     pub show_overlay: bool,
+    /// DECKARD drives a Maschine Mikro MK3 plugged in (Preferences > MIDI).
+    pub mikro_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
     pub focus_follows: bool,
     /// A JAM touchstrip moves a value by the distance the finger travels instead of setting it
@@ -402,6 +420,14 @@ impl Default for Settings {
             audio_driver: AudioDriver::default(),
             asio_device: None,
             show_waveform: true,
+            scrolling_sampler: false,
+            scrolling_seconds: 120,
+            scrolling_palette: 0,
+            scrolling_color: 0xb9bfc3,
+            scrolling_remove_silence: false,
+            scrolling_fade_enabled: true,
+            scrolling_fade_ms: 5,
+            scrolling_drop_audio: true,
             midi_off: BTreeSet::new(),
             mpe: Default::default(),
             mpe_out: Default::default(),
@@ -422,6 +448,7 @@ impl Default for Settings {
             jam_iso_dir: 0,
             jam_strip_pos: None,
             show_overlay: true,
+            mikro_enabled: true,
             pad_sensitivity: 50,
             metronome_volume: 100,
             focus_follows: true,
@@ -509,6 +536,16 @@ impl Settings {
                 "scan_on_start" => s.scan_on_start = v == "true",
                 "bridge_windows" => s.bridge_windows = v == "true",
                 "show_waveform" => s.show_waveform = v == "true",
+                "scrolling_sampler" => s.scrolling_sampler = v == "true",
+                "scrolling_seconds" => s.scrolling_seconds = v.parse().unwrap_or(120).clamp(30, 600),
+                "scrolling_palette" => s.scrolling_palette = v.parse().unwrap_or(0).min(2),
+                "scrolling_color" => {
+                    s.scrolling_color = u32::from_str_radix(v.trim_start_matches('#'), 16).unwrap_or(0xb9bfc3) & 0x00ff_ffff
+                }
+                "scrolling_remove_silence" => s.scrolling_remove_silence = v == "true",
+                "scrolling_fade_enabled" => s.scrolling_fade_enabled = v != "false",
+                "scrolling_fade_ms" => s.scrolling_fade_ms = v.parse().unwrap_or(5).clamp(1, 10),
+                "scrolling_drop_audio" => s.scrolling_drop_audio = v != "false",
                 "dir" => dirs.push(PathBuf::from(v)),
                 "favorite_folder" => s.favorite_folders.push(PathBuf::from(v)),
                 "load_group_routing" => s.load_group_routing = v != "false",
@@ -703,6 +740,7 @@ impl Settings {
                         s.jam_strip_pos = Some((x, y));
                     }
                 }
+                "mikro_enabled" => s.mikro_enabled = v != "false",
                 "render_ahead_ms" => {
                     if let Ok(n) = v.parse::<u32>() {
                         s.render_ahead_ms = n.min(200);
@@ -826,8 +864,20 @@ impl Settings {
     /// The settings as saved: lines of `key = value`.
     pub fn to_text(&self) -> String {
         let mut out = format!(
-            "use_vst3 = {}\nuse_vst2 = {}\nuse_au = {}\nscan_on_start = {}\nshow_waveform = {}\n",
-            self.use_vst3, self.use_vst2, self.use_au, self.scan_on_start, self.show_waveform
+            "use_vst3 = {}\nuse_vst2 = {}\nuse_au = {}\nscan_on_start = {}\nshow_waveform = {}\nscrolling_sampler = {}\nscrolling_seconds = {}\nscrolling_palette = {}\nscrolling_color = {:06x}\nscrolling_remove_silence = {}\nscrolling_fade_enabled = {}\nscrolling_fade_ms = {}\nscrolling_drop_audio = {}\n",
+            self.use_vst3,
+            self.use_vst2,
+            self.use_au,
+            self.scan_on_start,
+            self.show_waveform,
+            self.scrolling_sampler,
+            self.scrolling_seconds,
+            self.scrolling_palette,
+            self.scrolling_color,
+            self.scrolling_remove_silence,
+            self.scrolling_fade_enabled,
+            self.scrolling_fade_ms,
+            self.scrolling_drop_audio
         );
         if !self.bridge_windows {
             out += "bridge_windows = false\n";
@@ -893,6 +943,7 @@ impl Settings {
         if let Some((x, y)) = self.jam_strip_pos {
             out += &format!("jam_strip_pos = {x},{y}\n");
         }
+        out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);

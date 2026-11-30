@@ -303,7 +303,8 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let b = &app.browser;
     let footer = if b.query.kind == Kind::Group { 58.0 } else { 34.0 };
     let height = (ui.available_height() - footer).max(60.0);
-    egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show_rows(
+    let row_step = RESULT_ROW + ui.spacing().item_spacing.y;
+    let out = egui::ScrollArea::vertical().id_salt("browser-results").max_height(height).auto_shrink([false, false]).show_rows(
         ui,
         RESULT_ROW,
         b.results.items.len(),
@@ -378,6 +379,28 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             }
         },
     );
+    let last_id = Id::new("browser-results-last-selected");
+    let prev: Option<usize> = ui.ctx().data(|d| d.get_temp(last_id)).flatten();
+    if prev != b.selected {
+        ui.ctx().data_mut(|d| d.insert_temp(last_id, b.selected));
+        if let Some(sel) = b.selected {
+            let vp_h = out.inner_rect.height();
+            let top = sel as f32 * row_step;
+            let bottom = top + RESULT_ROW;
+            let mut offset = out.state.offset.y;
+            if top < offset {
+                offset = top;
+            } else if bottom > offset + vp_h {
+                offset = (bottom - vp_h).max(0.0);
+            }
+            if (offset - out.state.offset.y).abs() > 0.5 {
+                let mut state = out.state;
+                state.offset.y = offset;
+                state.store(ui.ctx(), out.id);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
     if b.query.kind == Kind::Group {
         group_load_row(app, ui, acts);
     }

@@ -59,6 +59,7 @@ install -m 644 scripts/linux/deckard.desktop "$STAGE/deckard.desktop"
 # The icon (DECKARD draws it), for the desktop entry.
 target/release/deckard --write-icon "$STAGE/deckard.png" 256
 install -m 644 scripts/linux/50-deckard-maschine-mk3.rules "$STAGE/50-deckard-maschine-mk3.rules"
+install -m 644 scripts/linux/50-deckard-maschine-mikro-mk3.rules "$STAGE/50-deckard-maschine-mikro-mk3.rules"
 install -m 755 scripts/install-demucs.sh "$STAGE/install-demucs.sh"
 install -m 755 scripts/install-yabridge.sh "$STAGE/install-yabridge.sh"
 install -m 755 scripts/build-yabridge.sh "$STAGE/build-yabridge.sh"
@@ -81,8 +82,8 @@ windows; build it from its source instead (Preferences does this too):
   ./build-yabridge.sh --check    (lists the packages it needs)
   ./build-yabridge.sh
 
-Maschine MK3: to use the controller without root, install the udev rule once:
-  sudo cp 50-deckard-maschine-mk3.rules /etc/udev/rules.d/
+Maschine MK3 / Mikro MK3: to use the controller without root, install the udev rules once:
+  sudo cp 50-deckard-maschine-*.rules /etc/udev/rules.d/
   sudo udevadm control --reload-rules && sudo udevadm trigger
 then unplug and replug the controller.
 

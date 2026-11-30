@@ -1,0 +1,19 @@
+[package]
+name = "deckard-mikro"
+version = "0.1.0"
+edition = "2024"
+description = "Direct USB driver for the Maschine Mikro MK3 controller: pads, buttons, encoder, touch strip, LEDs, OLED display"
+
+[dependencies]
+hidapi = { version = "2.6.7", default-features = false }
+
+# The HID backend for each system: shared with NI's agent on macOS; pure Rust on Linux
+# (no libudev needed) and Windows. Mirrors deckard-mk3 and deckard-jam.
+[target.'cfg(target_os = "macos")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
+
+[target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
