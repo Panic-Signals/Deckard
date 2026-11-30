@@ -15286,7 +15286,10 @@ impl App {
             && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
         {
             let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
-            if let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p)) {
+            let sample = self.browser_sample(dragged.0);
+            if !self.browser_drop_on_lane(ctx, p, sample)
+                && let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p))
+            {
                 self.browse(browser::BrowseAct::Load(dragged.0, Some(gs)));
             }
         }
@@ -15309,7 +15312,9 @@ impl App {
             && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
         {
             let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
-            if let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p)) {
+            if !self.browser_drop_on_lane(ctx, p, Some(dragged.0.clone()))
+                && let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p))
+            {
                 self.browse(browser::BrowseAct::LoadFile(dragged.0.clone(), Some(gs)));
             }
         }

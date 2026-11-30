@@ -110,6 +110,43 @@ fn a_file_dropped_on_a_lane_lands_there() {
     }
 }
 
+/// A sample dragged out of DECKARD's own browser (a result, or a file in FILES) and let
+/// go on a lane is a layer there, as one dropped from the desktop is.
+#[test]
+fn a_browser_sample_dropped_on_a_lane_lands_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = layers_harness();
+    let (a, b) = (tone(dir.path(), "a.wav", 220.0), tone(dir.path(), "b.wav", 330.0));
+    let let_go = |h: &mut Harness<'static, App>, at: Pos2| {
+        h.event(Event::PointerMoved(at));
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.step();
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    };
+    // A file from FILES.
+    let at = lanes(&h)[0].center();
+    let_go(&mut h, at);
+    egui::DragAndDrop::set_payload(&h.ctx, crate::layout::browser::DraggedFile(a.clone()));
+    h.run_steps(4);
+    assert_eq!(names(&h), ["a.wav"], "{}", h.state().status);
+    // A result.
+    h.state_mut().browser.results.items =
+        vec![deckard_library::Item { kind: deckard_library::Kind::OneShot, name: "b".into(), path: b.clone(), ..Default::default() }];
+    let at = lanes(&h)[1].center();
+    let_go(&mut h, at);
+    egui::DragAndDrop::set_payload(&h.ctx, crate::layout::browser::Dragged(0));
+    h.run_steps(4);
+    assert_eq!(names(&h), ["a.wav", "b.wav"], "{}", h.state().status);
+    // Not a sample (a group, say): no layer, and it says why.
+    h.state_mut().browser.results.items[0].kind = deckard_library::Kind::Group;
+    let at = lanes(&h)[2].center();
+    let_go(&mut h, at);
+    egui::DragAndDrop::set_payload(&h.ctx, crate::layout::browser::Dragged(0));
+    h.run_steps(4);
+    assert_eq!(names(&h).len(), 2);
+    assert!(h.state().status.contains("sample"), "{}", h.state().status);
+}
+
 /// A window's points stay where they can be taken hold of: dragged to either end (and
 /// well past it) and together, each can still be dragged apart again.
 #[test]
