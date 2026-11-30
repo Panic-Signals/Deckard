@@ -593,7 +593,13 @@ fn install_mikro_lights(lua: &Lua, lights: &Rc<RefCell<deckard_mikro::leds::Leds
                 },
                 Value::Integer(i) => i as u8,
                 Value::Number(n) => (n as i64) as u8,
-                Value::Boolean(b) => if b { ON } else { BACKLIGHT },
+                Value::Boolean(b) => {
+                    if b {
+                        ON
+                    } else {
+                        BACKLIGHT
+                    }
+                }
                 Value::Nil => OFF,
                 _ => return Err(mlua::Error::runtime(format!("light {name}: off, dim or on"))),
             };
@@ -681,7 +687,13 @@ fn install_mikro_lights(lua: &Lua, lights: &Rc<RefCell<deckard_mikro::leds::Leds
                 },
                 Value::Integer(i) => (i as u8).min(ON),
                 Value::Number(n) => (n as u8).min(ON),
-                Value::Boolean(b) => if b { ON } else { OFF },
+                Value::Boolean(b) => {
+                    if b {
+                        ON
+                    } else {
+                        OFF
+                    }
+                }
                 _ => OFF,
             };
             if (1..=25).contains(&seg_idx) {
@@ -729,12 +741,10 @@ fn install_mikro_screen(lua: &Lua, screen: &Rc<RefCell<deckard_mikro::Screen>>) 
     let s = screen.clone();
     scr.set(
         "marquee",
-        lua.create_function(
-            move |_, (row, col, width, scroll_px, text, on): (usize, usize, usize, usize, String, Option<bool>)| {
-                s.borrow_mut().draw_text_scrolled(row, col, width, scroll_px, &text, on.unwrap_or(true));
-                Ok(())
-            },
-        )?,
+        lua.create_function(move |_, (row, col, width, scroll_px, text, on): (usize, usize, usize, usize, String, Option<bool>)| {
+            s.borrow_mut().draw_text_scrolled(row, col, width, scroll_px, &text, on.unwrap_or(true));
+            Ok(())
+        })?,
     )?;
 
     let s = screen.clone();
@@ -798,17 +808,48 @@ fn install_mikro_screen(lua: &Lua, screen: &Rc<RefCell<deckard_mikro::Screen>>) 
             let args: Vec<Value> = args.into_iter().collect();
             let (row, col, digit, scale, on) = match args.as_slice() {
                 [r, c, d, s, on, ..] => {
-                    let r = match r { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
-                    let c = match c { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
-                    let d = match d { Value::Integer(i) => *i as u8, Value::Number(n) => *n as u8, _ => 0 };
-                    let s = match s { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 2 };
-                    let on = match on { Value::Boolean(b) => *b, _ => true };
+                    let r = match r {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 0,
+                    };
+                    let c = match c {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 0,
+                    };
+                    let d = match d {
+                        Value::Integer(i) => *i as u8,
+                        Value::Number(n) => *n as u8,
+                        _ => 0,
+                    };
+                    let s = match s {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 2,
+                    };
+                    let on = match on {
+                        Value::Boolean(b) => *b,
+                        _ => true,
+                    };
                     (r, c, d, s, on)
                 }
                 [r, c, d, fourth] => {
-                    let r = match r { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
-                    let c = match c { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
-                    let d = match d { Value::Integer(i) => *i as u8, Value::Number(n) => *n as u8, _ => 0 };
+                    let r = match r {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 0,
+                    };
+                    let c = match c {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 0,
+                    };
+                    let d = match d {
+                        Value::Integer(i) => *i as u8,
+                        Value::Number(n) => *n as u8,
+                        _ => 0,
+                    };
                     let (s, on) = match fourth {
                         Value::Boolean(b) => (2, *b),
                         Value::Integer(i) => (*i as usize, true),
@@ -818,9 +859,21 @@ fn install_mikro_screen(lua: &Lua, screen: &Rc<RefCell<deckard_mikro::Screen>>) 
                     (r, c, d, s, on)
                 }
                 [r, c, d] => {
-                    let r = match r { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
-                    let c = match c { Value::Integer(i) => *i as usize, Value::Number(n) => *n as usize, _ => 0 };
-                    let d = match d { Value::Integer(i) => *i as u8, Value::Number(n) => *n as u8, _ => 0 };
+                    let r = match r {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 0,
+                    };
+                    let c = match c {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 0,
+                    };
+                    let d = match d {
+                        Value::Integer(i) => *i as u8,
+                        Value::Number(n) => *n as u8,
+                        _ => 0,
+                    };
                     (r, c, d, 2, true)
                 }
                 _ => return Err(mlua::Error::runtime("big_digit requires row, col, digit")),

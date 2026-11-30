@@ -120,9 +120,6 @@ mod jam_strip;
 #[cfg(test)]
 mod jam_tests;
 mod jam_window;
-mod mikro_io;
-#[cfg(test)]
-mod mikro_tests;
 mod keep_running;
 mod keys;
 mod layers;
@@ -147,6 +144,9 @@ mod midi_file;
 mod midi_io;
 mod midi_monitor;
 mod midi_ports;
+mod mikro_io;
+#[cfg(test)]
+mod mikro_tests;
 mod mk3_io;
 mod mod_slots;
 mod modulation;
@@ -6584,7 +6584,11 @@ impl App {
                 })
                 .collect(),
             // (Only while the plug-in browser shows, or Mikro plug-in mode can open its module loader: the list is long.)
-            modules: if self.surface.page() == "module" || (self.mikro_device.is_some() && !self.channel) { self.module_views() } else { Vec::new() },
+            modules: if self.surface.page() == "module" || (self.mikro_device.is_some() && !self.channel) {
+                self.module_views()
+            } else {
+                Vec::new()
+            },
             eq: None,
             filter: None,
             picture: None,
@@ -6628,7 +6632,10 @@ impl App {
         };
         // (Only while BROWSE or Quick Browse's list shows, or the JAM / Mikro has the panel open:
         // the results can be long.)
-        if self.surface.page() == "browse" || self.quick_browse.is_some() || ((self.jam_device.is_some() || self.mikro_device.is_some()) && self.browser.open) {
+        if self.surface.page() == "browse"
+            || self.quick_browse.is_some()
+            || ((self.jam_device.is_some() || self.mikro_device.is_some()) && self.browser.open)
+        {
             let b = self.browser.view();
             for name in &b.products {
                 plugin_pictures::ensure_browser_product(&self.surface, name);
