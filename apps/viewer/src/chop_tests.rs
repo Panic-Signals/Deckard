@@ -26,7 +26,7 @@ fn hits() -> Sample {
 fn catching_drops_a_slice_at_the_playhead_in_manual_mode() {
     let (mut app, _tmp) = app();
     app.sampling_act(S::SliceMode(3));
-    assert_eq!(app.sampling.slices, [0]);
+    assert_eq!(app.sampling.slices, [0], "Manual keeps the range start");
     app.sampling_act(S::Catch(false));
     assert_eq!(app.sampling.slices, [0], "nothing plays: nothing caught");
     app.sampling.playhead = Some(20_000);
@@ -46,6 +46,18 @@ fn catching_drops_a_slice_at_the_playhead_in_manual_mode() {
     app.sampling_act(S::Catch(false));
     assert!(!app.sampling.slices.contains(&30_000));
     assert_eq!(split.len(), app.sampling.slices.len());
+}
+
+#[test]
+fn entering_manual_mode_starts_with_no_existing_markers() {
+    let (mut app, _tmp) = app();
+    app.sampling.slices = vec![0, 11_025, 22_050];
+    app.sampling.kept = vec![11_025];
+
+    app.sampling_act(S::SliceMode(3));
+
+    assert_eq!(app.sampling.slices, [0]);
+    assert!(app.sampling.kept.is_empty());
 }
 
 #[test]
