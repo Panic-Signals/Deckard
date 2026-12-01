@@ -2742,10 +2742,10 @@ fn display_box(ui: &mut Ui, app: &App, p: &Project, acts: &mut Vec<Act>) {
     };
     // A scene playing at its own tempo: that's the tempo shown and changed.
     let tempo = app.playing_scene_tempo(p).map_or(p.tempo, |t| t.1);
-    let (dy, fine, resp) = drag(ui, bpm, "bpm", "Drag to change the tempo (Shift: fine); double-click to type it; ⌘-click for 120");
+    let (_, _, resp) = drag(ui, bpm, "bpm", "Drag to change the tempo (Shift: its decimals); double-click to type it; ⌘-click for 120");
     value_entry::gestures(ui, &resp, value_entry::What::Tempo, &format!("{tempo:.2}"), acts);
-    if dy != 0.0 {
-        acts.push(Act::SetTempo(((tempo + dy * if fine { 0.01 } else { 0.25 }) * 100.0).round() / 100.0));
+    if let Some(to) = crate::tempo_drag::dragged(ui, &resp, tempo, -resp.drag_delta().y) {
+        acts.push(Act::SetTempo(to));
     }
     if tempo == p.tempo {
         value(bpm, &format!("{tempo:.2}"), "BPM");
@@ -3624,9 +3624,14 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         ui.add_enabled_ui(tempo_available, |ui| {
             ui.horizontal(|ui| {
                 ui.label("BPM");
-                let r = ui.add(egui::DragValue::new(&mut bpm).range(5.0..=999.0).speed(0.25).fixed_decimals(2));
+                // Typed as any drag value; dragged as the header's BPM (so no speed of its own).
+                let r = ui.add(egui::DragValue::new(&mut bpm).range(5.0..=999.0).speed(0.0).fixed_decimals(2));
+                note_rect(ui, "scene-bpm", r.rect);
+                let moved = r.drag_delta().x - r.drag_delta().y;
                 if r.changed() {
                     acts.push(Act::SetSceneTempo(s, Some(bpm)));
+                } else if let Some(to) = crate::tempo_drag::dragged(ui, &r, bpm, moved) {
+                    acts.push(Act::SetSceneTempo(s, Some(to.clamp(5.0, 999.0))));
                 }
             });
         });

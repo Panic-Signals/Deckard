@@ -233,6 +233,9 @@ mod surface_strip;
 mod surface_strip_tests;
 #[cfg(test)]
 mod sync_tests;
+mod tempo_drag;
+#[cfg(test)]
+mod tempo_drag_tests;
 mod transport_sync;
 mod update;
 mod user_chords;
