@@ -91,3 +91,51 @@ fn the_lfo_panel_is_over_the_matrix() {
     assert!(h.query_by_label("+ Add LFO").is_some());
     assert!(h.query_by_label("MIDI CC").is_some() || h.query_by_label("LFOs").is_some());
 }
+
+/// Opens the drop-down showing `shown` and picks `item` from it.
+fn choose(h: &mut Harness<'static, App>, shown: &str, item: &str) {
+    // (A drop-down's text is its value, not its label.)
+    let boxes: Vec<_> = h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.value().is_some_and(|v| v.contains(shown)))).collect();
+    boxes.first().unwrap_or_else(|| panic!("no drop-down showing {shown}")).click();
+    h.run_steps(3);
+    let items: Vec<_> = h.query_all_by_label_contains(item).collect();
+    items.last().unwrap_or_else(|| panic!("no {item} in the list under {shown}")).click();
+    h.run_steps(3);
+}
+
+/// A row's drop-downs edit its route: the mode, the source, the module (which takes that
+/// module's first knob) and the parameter; another sound takes the route with it.
+#[test]
+fn a_rows_menus_edit_the_route() {
+    let mut app = app();
+    apply_acts(&mut app, vec![Act::SetLfo(Lfo::new(2))]);
+    let mut h = harness(app);
+    h.get_by_label("+ Add route").click();
+    h.run_steps(3);
+    let first = routes(h.state(), 0)[0].clone();
+    assert_eq!((first.source, first.slot), (ModSource::Lfo(1), 0));
+
+    choose(&mut h, "Range", "Add");
+    assert_eq!(routes(h.state(), 0)[0].mode, deckard_model::mod_matrix::RouteMode::Add, "{}", h.state().status);
+
+    choose(&mut h, "LFO 1", "LFO 2");
+    assert_eq!(routes(h.state(), 0)[0].source, ModSource::Lfo(2));
+
+    choose(&mut h, "1 Sampler", "Filter");
+    let on_filter = routes(h.state(), 0)[0].clone();
+    assert_ne!(on_filter.slot, 0, "the route is on the Filter now");
+
+    // Its parameter: another of the Filter's knobs, by name.
+    let knobs = crate::mod_slots::destinations(h.state(), 0, 0, on_filter.slot);
+    let (now, other) =
+        (knobs.iter().find(|k| k.param == on_filter.param).unwrap(), knobs.iter().find(|k| k.param != on_filter.param).unwrap());
+    let (now, other) = (now.name.clone(), other.name.clone());
+    choose(&mut h, &now, &other);
+    assert_ne!(routes(h.state(), 0)[0].param, on_filter.param);
+
+    // To the second sound: gone from the first, on the second's first knob.
+    choose(&mut h, "/ S1", "/ S2");
+    assert!(routes(h.state(), 0).is_empty());
+    let there = routes(h.state(), 1);
+    assert_eq!((there.len(), there[0].source, there[0].slot), (1, ModSource::Lfo(2), 0));
+}
