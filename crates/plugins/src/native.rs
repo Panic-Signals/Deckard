@@ -170,6 +170,95 @@ pub trait Engine: Send {
     fn changed(&self) -> bool {
         false
     }
+
+    /// Whether parameter `id` is a trigger: it acts when its value rises past one half,
+    /// is never stored, and reads 0.
+    fn momentary(&self, id: u32) -> bool {
+        let _ = id;
+        false
+    }
+
+    /// The next thing the engine asks the app to do, if any.
+    fn take_request(&mut self) -> Option<Request> {
+        None
+    }
+
+    /// What a Looper shows.
+    fn looper(&self) -> Option<LooperView> {
+        None
+    }
+
+    /// A Looper's loop for drawing: its lowest and highest in each of `columns`.
+    fn loop_peaks(&self, columns: usize, out: &mut Vec<(f32, f32)>) {
+        let _ = (columns, out);
+    }
+
+    /// A Looper's loop from frame `at` into `out`; how many frames there were.
+    fn loop_copy(&self, at: usize, out: &mut [[f32; 2]]) -> usize {
+        let _ = (at, out);
+        0
+    }
+
+    /// Give a Looper its loop back: `frames` at `rate`.
+    fn loop_load(&mut self, frames: &[[f32; 2]], rate: u32) {
+        let _ = (frames, rate);
+    }
+
+    /// The file a Looper's loop is kept in (empty: none yet), and naming it.
+    fn loop_file(&self) -> String {
+        String::new()
+    }
+    fn set_loop_file(&mut self, name: &str) {
+        let _ = name;
+    }
+
+    /// The audio device's input and output latency together, in frames.
+    fn latency(&mut self, frames: usize) {
+        let _ = frames;
+    }
+}
+
+/// What an engine asks the app to do ([`Engine::take_request`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Request {
+    /// Set the project's tempo.
+    Tempo(f64),
+    /// Start the song: from its start, or from where it stands.
+    Play { from_start: bool },
+}
+
+/// What a Looper is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LooperState {
+    #[default]
+    Empty,
+    /// A press waiting for the bar line.
+    Armed,
+    /// The first pass.
+    Recording,
+    /// Holding a loop: it sounds with the song.
+    Loaded,
+    /// A pass onto the loop.
+    Dubbing,
+}
+
+/// What a Looper shows ([`Engine::looper`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LooperView {
+    pub state: LooperState,
+    /// Where the loop is, 0..1 round it.
+    pub place: f32,
+    /// The speed it plays at now (0 while the song is stopped).
+    pub rate: f32,
+    /// The reels' angle in turns, 0..1.
+    pub turns: f32,
+    /// The bars the loop is taken for (0: not whole bars).
+    pub bars: u32,
+    /// The tempo the loop was made at.
+    pub tempo: f64,
+    pub seconds: f32,
+    /// Goes up whenever the loop's audio has changed.
+    pub version: u64,
 }
 
 /// What a synth's scope draws: the waveform of a held note and the note's amplitude
@@ -249,7 +338,8 @@ impl Class {
 }
 
 /// Every native plug-in.
-pub static CLASSES: &[&Class] = &[&crate::replicant::CLASS, &crate::plaits::CLASS, &crate::zhora::CLASS, &crate::tuner::CLASS];
+pub static CLASSES: &[&Class] =
+    &[&crate::replicant::CLASS, &crate::plaits::CLASS, &crate::zhora::CLASS, &crate::tuner::CLASS, &crate::looper::CLASS];
 
 /// The native plug-in with class id `cid`.
 pub fn find(cid: &[u8; 16]) -> Option<&'static Class> {
@@ -394,6 +484,10 @@ impl Instance {
 
     pub(crate) fn set_param(&mut self, id: u32, v: f64) {
         let Some(i) = self.class.params.iter().position(|p| p.id == id) else { return };
+        // A trigger: the engine hears every press; nothing is kept, stored or undone.
+        if self.engine.momentary(id) {
+            return self.engine.set_param(id, v.clamp(0.0, 1.0));
+        }
         let p = &self.class.params[i];
         let v = if p.steps > 0 { (v.clamp(0.0, 1.0) * p.steps as f64).round() / p.steps as f64 } else { v.clamp(0.0, 1.0) };
         if self.values[i] != v {
@@ -607,6 +701,38 @@ impl Instance {
 
     pub(crate) fn changed(&self) -> bool {
         self.engine.changed()
+    }
+
+    pub(crate) fn take_request(&mut self) -> Option<Request> {
+        self.engine.take_request()
+    }
+
+    pub(crate) fn looper(&self) -> Option<LooperView> {
+        self.engine.looper()
+    }
+
+    pub(crate) fn loop_peaks(&self, columns: usize, out: &mut Vec<(f32, f32)>) {
+        self.engine.loop_peaks(columns, out);
+    }
+
+    pub(crate) fn loop_copy(&self, at: usize, out: &mut [[f32; 2]]) -> usize {
+        self.engine.loop_copy(at, out)
+    }
+
+    pub(crate) fn loop_load(&mut self, frames: &[[f32; 2]], rate: u32) {
+        self.engine.loop_load(frames, rate);
+    }
+
+    pub(crate) fn loop_file(&self) -> String {
+        self.engine.loop_file()
+    }
+
+    pub(crate) fn set_loop_file(&mut self, name: &str) {
+        self.engine.set_loop_file(name);
+    }
+
+    pub(crate) fn latency(&mut self, frames: usize) {
+        self.engine.latency(frames);
     }
 }
 
