@@ -2,8 +2,12 @@
 //! app (docs/superpowers/specs/2026-12-01-mcp-server-design.md). This crate knows the
 //! protocol and nothing of DECKARD's projects: the app supplies the tools and runs them.
 
+mod http;
+#[cfg(test)]
+mod http_tests;
 mod protocol;
 #[cfg(test)]
 mod protocol_tests;
 
+pub use http::{MAX_BODY, Request, Server};
 pub use protocol::{Headers, Info, Reply, ToolDef, handle};
