@@ -44,6 +44,31 @@ impl Document {
         Ok(k)
     }
 
+    /// Create an empty clip for group `g`. If the group has no regular pattern
+    /// yet, make the default empty pattern first so a brand-new Song can create
+    /// clips directly. The new clip gets its own pattern object and no notes or
+    /// MIDI events.
+    pub fn create_empty_clip(&mut self, g: usize, position: i64, length: i64) -> Result<usize, String> {
+        if self.project.groups.get(g).is_none() {
+            return Err("no such group".into());
+        }
+        let mut pi = 0;
+        let mut k = 0;
+        self.transaction("Create Empty Clip", |d| {
+            if d.project.groups[g].patterns.is_empty() {
+                pi = d.add_pattern(g, 0, "Pattern 1")?;
+            }
+            k = d.new_clip(g, From::Pattern(pi), position, length)?;
+            let pat = d.project.groups[g].clip_patterns.get(k).ok_or("no such clip")?.clone();
+            let ops = d.event_ops(g, CLIP + k, &pat.notes, &[], &pat.midi, &[])?;
+            if !ops.is_empty() {
+                d.apply("Create Empty Clip", ops)?;
+            }
+            Ok(())
+        })?;
+        Ok(k)
+    }
+
     /// Section ▸ Convert to Clip(s): each pattern the section's scene plays becomes a
     /// clip over the section. One undo step.
     pub fn convert_section_to_clips(&mut self, section: usize) -> Result<(), String> {
@@ -274,6 +299,18 @@ mod tests {
         look(&Document::open(&path).unwrap());
         d.undo();
         assert!(d.project().groups[0].clips.is_empty() && d.project().groups[0].clip_patterns.is_empty());
+    }
+
+    #[test]
+    fn an_empty_project_can_create_a_clip_directly() {
+        let mut d = Document::new_project().unwrap();
+        assert!(d.project().groups[0].patterns.is_empty());
+        let bar = d.project().bar_length();
+        assert_eq!(d.create_empty_clip(0, 0, bar).unwrap(), 0);
+        let group = &d.project().groups[0];
+        assert_eq!(group.patterns.len(), 1);
+        assert_eq!(group.clips, [Clip { position: 0, length: bar, pattern: 0 }]);
+        assert!(group.clip_patterns[0].notes.is_empty());
     }
 
     /// Section ▸ Convert to Clip(s): each pattern of the section's scene, a clip over the

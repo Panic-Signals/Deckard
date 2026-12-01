@@ -308,4 +308,54 @@ mod tests {
         app.surface_step_notes(480, 240, 100, &[60, 64]);
         assert_eq!(app.scene_pattern(0), Some(0));
     }
+
+    #[test]
+    fn drawing_into_an_empty_scene_slot_assigns_the_existing_pattern() {
+        let mut app = crate::App::default();
+        app.new_project();
+        app.surface_act(deckard_surface::Action::ScenePattern { group: 0, pattern: None });
+        assert_eq!(app.scene_pattern(0), None);
+
+        let note = deckard_model::Note {
+            ratchet: Default::default(),
+            expr: None,
+            sound: 0,
+            position: 0,
+            length: 240,
+            pitch: 60,
+            velocity: 100,
+            probability: 100,
+        };
+        crate::layout::apply_acts(
+            &mut app,
+            vec![crate::layout::Act::EditNotes { g: 0, p: 0, label: "Draw Notes", remove: Vec::new(), add: vec![note] }],
+        );
+
+        assert_eq!(app.scene_pattern(0), Some(0));
+        assert_eq!(app.doc.as_ref().unwrap().borrow().project().groups[0].patterns[0].notes, [note]);
+    }
+
+    #[test]
+    fn manually_adding_a_note_past_pattern_end_grows_the_scene_pattern() {
+        let mut app = crate::App::default();
+        app.new_project();
+        let bar = app.doc.as_ref().unwrap().borrow().project().bar_length();
+        let note = deckard_model::Note {
+            ratchet: Default::default(),
+            expr: None,
+            sound: 0,
+            position: bar * 2,
+            length: 240,
+            pitch: 60,
+            velocity: 100,
+            probability: 100,
+        };
+        crate::layout::apply_acts(
+            &mut app,
+            vec![crate::layout::Act::EditNotes { g: 0, p: 0, label: "Add Note", remove: Vec::new(), add: vec![note] }],
+        );
+        let d = app.doc.as_ref().unwrap().borrow();
+        let pattern = &d.project().groups[0].patterns[0];
+        assert!(pattern.length >= bar * 3, "pattern length is {} ticks, expected at least {}", pattern.length, bar * 3);
+    }
 }

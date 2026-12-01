@@ -7476,6 +7476,8 @@ fn same_timelines(a: &Project, b: &Project) -> bool {
         && a.groups.len() == b.groups.len()
         && a.groups.iter().zip(&b.groups).all(|(x, y)| {
             x.patterns == y.patterns
+                && x.clips == y.clips
+                && x.clip_patterns == y.clip_patterns
                 && x.swing == y.swing
                 && x.sounds.len() == y.sounds.len()
                 && x.sounds.iter().zip(&y.sounds).all(|(m, n)| m.swing == n.swing)
