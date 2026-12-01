@@ -327,6 +327,25 @@ impl Lfo {
         real * PICTURE_SCROLL
     }
 
+    /// Cycles elapsed on a clock of `seconds`, at `bpm` when synced: the LFO's own rate
+    /// (what a picture goes by when no engine is running to say where the LFO is).
+    pub fn clock_cycles(&self, seconds: f64, bpm: f64) -> f64 {
+        if self.sync { seconds * (bpm.max(1.0) / 60.0) / self.beats() } else { seconds * f64::from(self.hz).max(0.0) }
+    }
+
+    /// `n` samples across the fixed window with cycle `now` at [`PLAYHEAD`]: what the
+    /// LFO has just put out to the left of it, what it is about to on the right. As
+    /// `now` grows the wave travels left through the playhead at the LFO's rate. An
+    /// envelope ignores `now`.
+    pub fn picture_around(&self, n: usize, now: f64) -> Vec<f32> {
+        self.picture_at(n, now + self.picture_cycles() * f64::from(1.0 - PLAYHEAD))
+    }
+
+    /// The LFO's value in the picture at cycle `cycles` (what crosses the playhead then).
+    pub fn picture_value(&self, cycles: f64) -> f32 {
+        self.signal(cycles)
+    }
+
     /// Kept so a picture can still ask. The time lines are gone: the wave scrolls instead,
     /// so this is empty.
     pub fn picture_marks(&self) -> Vec<f32> {
@@ -361,6 +380,10 @@ impl Lfo {
             .collect()
     }
 }
+
+/// Where the playhead stands in an LFO's picture (0..1 of its width): the wave there is
+/// what the LFO puts out now.
+pub const PLAYHEAD: f32 = 0.5;
 
 /// Noise for [`Lfo::jitter`]: a new value many times a cycle, steady between them.
 /// A different pad from [`random`] so it doesn't copy a Random wave.

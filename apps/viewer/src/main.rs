@@ -133,6 +133,8 @@ mod layers;
 #[cfg(test)]
 mod layers_tests;
 mod layout;
+#[cfg(test)]
+mod lfo_playhead_tests;
 mod lock;
 #[cfg(test)]
 mod lock_hosted_tests;

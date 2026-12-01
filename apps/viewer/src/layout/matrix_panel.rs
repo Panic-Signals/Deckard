@@ -191,8 +191,11 @@ fn row(ui: &mut Ui, app: &App, p: &Project, (g, s, i): (usize, usize, usize), ac
                 }
             }
         });
-        pick(ui, "param", COLUMNS[3].1, mod_routes::param_name(r), |ui| {
-            for to in destinations(app, g, s, r.slot) {
+        // The parameter by its knob's name (a plug-in's parameter is only a number in the route).
+        let knobs = destinations(app, g, s, r.slot);
+        let name = knobs.iter().find(|x| x.param == r.param).map_or_else(|| mod_routes::param_name(r), |x| x.name.clone());
+        pick(ui, "param", COLUMNS[3].1, name, |ui| {
+            for to in knobs {
                 if ui.selectable_label(to.param == r.param, &to.name).clicked() {
                     (n.module, n.param) = (to.module, to.param);
                 }

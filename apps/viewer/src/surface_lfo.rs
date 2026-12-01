@@ -36,7 +36,6 @@ impl App {
         let Some(doc) = &self.doc else { return Vec::new() };
         let project = doc.borrow();
         let tempo = project.project().tempo;
-        let seconds = display_seconds();
         project
             .project()
             .lfos
@@ -64,12 +63,25 @@ impl App {
                 } else if l.env {
                     l.picture(240)
                 } else {
-                    l.picture_at(240, l.display_cycles(seconds, tempo))
+                    l.picture_around(240, self.lfo_cycles_now(l, tempo))
                 },
-                marks: l.picture_marks(),
+                // The playhead: the wave there is what the LFO puts out now.
+                marks: if l.env { Vec::new() } else { vec![deckard_model::lfo::PLAYHEAD] },
                 note_off: l.picture_note_off(),
             })
             .collect()
+    }
+
+    /// Where LFO `l` is in its wave now, in cycles: as the engine has it (so a picture's
+    /// playhead shows what is heard); with no engine running, by the clock at its rate.
+    pub(crate) fn lfo_cycles_now(&self, l: &Lfo, tempo: f64) -> f64 {
+        let live = match &self.output {
+            Some(Ok(out)) => {
+                out.telemetry(|t| if t.has_engine { t.lfo_cycles.get(usize::from(l.pad).wrapping_sub(1)).copied().flatten() } else { None })
+            }
+            _ => None,
+        };
+        live.unwrap_or_else(|| l.clock_cycles(display_seconds(), tempo))
     }
 
     /// An LFO edit from the surface.
@@ -166,7 +178,7 @@ impl App {
     }
 }
 
-/// Seconds since the first picture, so the hardware wave scrolls with the panel.
+/// Seconds since the first picture: the pictures' clock while no engine runs.
 fn display_seconds() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
