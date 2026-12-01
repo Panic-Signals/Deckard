@@ -13,6 +13,7 @@ mod ideas_and_panels;
 mod layers_ui;
 mod menus_and_project;
 mod pattern_editor;
+mod plugin_menu;
 mod rows_and_keys;
 mod sampling_editor;
 mod scrolling_sampler;
