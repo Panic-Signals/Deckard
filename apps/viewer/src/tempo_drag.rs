@@ -13,8 +13,9 @@ pub(crate) fn step(tempo: f64, carry: f64, dy: f64, fine: bool) -> (f64, f64) {
 /// How far a drag moves for one BPM.
 const POINTS_A_BPM: f64 = 4.0;
 
-/// The tempo a drag on the BPM cell `resp` gives this frame, if it changes it.
-pub(crate) fn dragged(ui: &eframe::egui::Ui, resp: &eframe::egui::Response, tempo: f64) -> Option<f64> {
+/// The tempo a drag on a BPM value `resp` gives this frame, if it changes it. `moved`:
+/// the points the drag went this frame, towards more.
+pub(crate) fn dragged(ui: &eframe::egui::Ui, resp: &eframe::egui::Response, tempo: f64, moved: f32) -> Option<f64> {
     let id = resp.id.with("carry");
     if !resp.dragged() {
         ui.data_mut(|d| d.remove::<f64>(id));
@@ -22,7 +23,7 @@ pub(crate) fn dragged(ui: &eframe::egui::Ui, resp: &eframe::egui::Response, temp
     }
     let fine = ui.input(|i| i.modifiers.shift);
     let carry = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(0.0);
-    let (to, carry) = step(tempo, carry, -resp.drag_delta().y as f64, fine);
+    let (to, carry) = step(tempo, carry, moved as f64, fine);
     ui.data_mut(|d| d.insert_temp(id, carry));
     (to != tempo).then_some(to)
 }

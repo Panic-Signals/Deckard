@@ -79,3 +79,40 @@ fn the_points_dragged_become_steps() {
     assert_eq!(step(120.5, 0.0, -9.0, false), (118.5, -1.0));
     assert_eq!(step(120.0, 0.0, 3.0, true), (120.03, 0.0));
 }
+
+/// A scene's own tempo, dragged in its menu, moves the same way: whole BPM, its
+/// decimals kept.
+#[test]
+fn a_scenes_tempo_drags_by_whole_bpm() {
+    use egui_kittest::kittest::Queryable;
+    let Some(mut h) = crate::tests::harness(false, false) else { return };
+    crate::layout::apply_acts(h.state_mut(), vec![crate::layout::Act::SetSceneTempo(0, Some(97.53))]);
+    h.run_steps(3);
+    let rect = |h: &Harness<'static, crate::App>, name: &str| {
+        h.ctx.data(|d| d.get_temp::<eframe::egui::Rect>(crate::layout::header_rect(name))).unwrap_or_else(|| panic!("{name} drawn"))
+    };
+    let tab = rect(&h, "scene-tab-0").center();
+    h.hover_at(tab);
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: tab, button: PointerButton::Secondary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+    h.run_steps(2);
+    h.get_by_label("Scene Tempo");
+    let from = rect(&h, "scene-bpm").center();
+    h.hover_at(from);
+    h.step();
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    for k in 1..=20 {
+        h.event(Event::PointerMoved(from + vec2(30.0 * k as f32 / 20.0, 0.0)));
+        h.step();
+    }
+    let to = from + vec2(30.0, 0.0);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    let t = h.state().doc.as_ref().unwrap().borrow().project().scenes[0].tempo.expect("its own tempo");
+    assert!(t > 98.0, "dragged up: {t}");
+    assert_eq!(((t * 100.0).round() as i64).rem_euclid(100), 53, "still .53: {t}");
+}
