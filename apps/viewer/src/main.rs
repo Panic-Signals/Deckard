@@ -8357,8 +8357,9 @@ impl App {
     /// Share the note selection and step grid with the controller's Step and Events
     /// pages.
     fn sync_selection(&mut self) {
+        let editor_pattern = self.editor_pattern();
         if let Some(Ok(c)) = &mut self.controller {
-            c.sync_selection(&mut self.grid, &mut self.nudge.0, self.group, self.pattern, &mut self.selected);
+            c.sync_selection(&mut self.grid, &mut self.nudge.0, self.group, editor_pattern, &mut self.selected);
             c.host.state.borrow_mut().lock_active = self.lock_active;
         }
     }

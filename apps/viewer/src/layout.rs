@@ -7659,7 +7659,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         let shown: Vec<Note> = notes.iter().map(|n| **n).collect();
         let targets: Vec<Note> = app.selected.iter().filter(|n| shown.contains(n)).copied().collect();
         let targets = if targets.is_empty() { shown } else { targets };
-        let (remove, add) = deckard_doc::note_tools::nudge(&targets, if left { -amount } else { amount }, start, end);
+        let (remove, add) =
+            deckard_doc::note_tools::nudge(&targets, if left { -amount } else { amount }, pattern_start, pattern_start + plen);
         if !remove.is_empty() {
             if !app.selected.is_empty() {
                 acts.push(Act::SelectNotes(add.clone()));
@@ -7677,8 +7678,11 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             0
         };
         if delta != 0 {
-            let moved: Vec<Note> =
-                app.selected.iter().map(|n| Note { position: (n.position + delta).clamp(start, start + view - 1), ..*n }).collect();
+            let moved: Vec<Note> = app
+                .selected
+                .iter()
+                .map(|n| Note { position: (n.position + delta).clamp(pattern_start, pattern_start + plen - 1), ..*n })
+                .collect();
             if moved != app.selected {
                 acts.push(Act::EditNotes {
                     g: app.group,
