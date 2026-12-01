@@ -6524,7 +6524,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let song_timeline = app.song_view;
     let song_loop_end = app.song_loop.map_or(0, |(_, end)| end);
     let view = if song_timeline {
-        (((p.arrangement_length().max(end).max(song_loop_end) + bar - 1) / bar).max(1) + 1) * bar
+        (((p.arrangement_length().max(end).max(song_loop_end).max(other_clips::end(p, app)) + bar - 1) / bar).max(1) + 1) * bar
     } else {
         (((end + bar - 1) / bar).max(1) + 2) * bar
     };
@@ -7325,6 +7325,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // only after the pointer has moved a little).
     let press = ui.input(|i| i.pointer.press_origin());
     let shift = ui.input(|i| i.modifiers.shift);
+    other_clips::pick(ui, p, app, &resp, &tick_at, acts);
     if resp.clicked() || resp.secondary_clicked() || resp.drag_started() {
         acts.push(Act::KeyFocus(KeyFocus::Events));
     }

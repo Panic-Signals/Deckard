@@ -169,6 +169,28 @@ fn the_editor_shows_the_other_clips_notes() {
     assert!(other_clips::notes(&project(&app), &app).is_empty());
 }
 
+/// In the window: with clip 1 selected, a double-click in the editor inside clip 2's
+/// span selects clip 2 and adds the note to it.
+#[test]
+fn a_click_in_the_editor_edits_the_clip_there() {
+    let mut h = harness();
+    let bar = project(h.state()).bar_length();
+    song(h.state_mut(), SongAct::InsertClip(0, 0, 0));
+    song(h.state_mut(), SongAct::InsertClip(0, 0, 4 * bar));
+    h.state_mut().clip = Some((0, 0));
+    h.run_steps(3);
+    let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("the editor's grid");
+    let (from, scale): (f64, f32) = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid-time"))).expect("its time axis");
+    let at = Pos2::new(grid.left() + ((4 * bar + bar / 2) as f64 - from) as f32 * scale + 2.0, grid.top() + 8.0);
+    click(&mut h, at, PointerButton::Primary, 2);
+    assert_eq!(h.state().clip, Some((0, 1)), "the clip under the click is selected");
+    let g = &project(h.state()).groups[0];
+    assert_eq!(g.clip_patterns[0].notes.len(), 1, "clip 1 is as it was");
+    let added: Vec<_> = g.clip_patterns[1].notes.iter().map(|n| n.position).collect();
+    assert_eq!(added.len(), 2, "the note is clip 2's ({})", h.state().status);
+    assert!((bar / 2..bar / 2 + 120).contains(&added[1]), "half a bar into the clip: {added:?}");
+}
+
 /// The timeline's loop items.
 #[test]
 fn the_timeline_loops_the_selection_or_everything() {
