@@ -5295,10 +5295,10 @@ impl App {
                                 }
                                 if ideas_scene && !add.is_empty() {
                                     let furthest = add.iter().map(|n| n.position.saturating_add(n.length.max(1))).max().unwrap_or(0);
-                                    let current = d.project().groups[g].patterns[made].length.max(length);
+                                    let current = d.project().groups[g].patterns[made].length;
                                     let bar = d.project().bar_length().max(1);
                                     let bars = furthest.saturating_add(bar - 1).div_euclid(bar);
-                                    let grown = current.max(bars.saturating_mul(bar));
+                                    let grown = current.max(length).max(bars.saturating_mul(bar));
                                     if grown > current {
                                         d.set_pattern_length(g, made, grown)?;
                                         grow_ideas_notes = Some((grown, add.clone()));
