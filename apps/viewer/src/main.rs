@@ -187,6 +187,8 @@ mod print_tests;
 #[cfg(test)]
 mod rec_tests;
 mod record;
+#[cfg(test)]
+mod record_clip_tests;
 mod record_knobs;
 mod recorder;
 mod remote;
