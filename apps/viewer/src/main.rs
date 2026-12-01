@@ -2675,7 +2675,7 @@ impl App {
             C::DeleteSelected => {
                 let remove = std::mem::take(&mut self.selected);
                 if !remove.is_empty() {
-                    let (g, p) = (self.group, self.pattern);
+                    let (g, p) = (self.group, self.editor_pattern());
                     self.arrange(layout::Act::EditNotes { g, p, label: "Delete Notes", remove, add: Vec::new() });
                 }
             }
@@ -4450,7 +4450,6 @@ impl App {
         {
             let bar = project.bar_length().max(1);
             if mode == Mode::Arrangement {
-                let start = start.min(project.arrangement_length().max(0).saturating_sub(bar).max(0));
                 engine.set_loop_range(start, end.max(start + bar));
             } else if let Mode::Scene(scene) = mode {
                 // Ideas scenes use local time: preserve the shared loop's
@@ -5208,8 +5207,9 @@ impl App {
                     // (While recording: a step of its own, not part of the take.)
                     let r = d.outside_take(|d| d.edit_notes("Quantize", g, p, &remove, &add));
                     if r.is_ok() && !self.selected.is_empty() {
-                        self.selected = d.project().groups[g].patterns[p]
-                            .notes
+                        self.selected = layout::pattern_ref(d.project(), g, p)
+                            .map(|pat| pat.notes.as_slice())
+                            .unwrap_or(&[])
                             .iter()
                             .filter(|n| add.contains(n) || self.selected.contains(n))
                             .copied()
@@ -5507,8 +5507,7 @@ impl App {
             let project = doc.borrow();
             let p = project.project();
             let bar = p.bar_length().max(1);
-            let transport_start = start.min(p.arrangement_length().max(0).saturating_sub(bar).max(0));
-            out.set_loop_range(transport_start, end.max(transport_start + bar));
+            out.set_loop_range(start, end.max(start + bar));
         }
     }
 
@@ -13942,7 +13941,7 @@ impl App {
     fn shown_notes(&self) -> Vec<Note> {
         let Some(doc) = &self.doc else { return Vec::new() };
         let d = doc.borrow();
-        let Some(pat) = layout::pattern_ref(d.project(), self.group, self.pattern) else { return Vec::new() };
+        let Some(pat) = layout::pattern_ref(d.project(), self.group, self.editor_pattern()) else { return Vec::new() };
         pat.notes.iter().filter(|n| !self.piano_roll || n.sound == self.sound).copied().collect()
     }
 
@@ -13959,7 +13958,8 @@ impl App {
         self.note_clip = Some(clipboard::NoteClip { notes: notes.clone(), sound: self.sound });
         self.last_copied = clipboard::Copied::Notes;
         if cut && let Some(doc) = self.doc.clone() {
-            if let Err(e) = doc.borrow_mut().edit_notes("Cut Notes", self.group, self.editor_pattern(), &notes, &[]) {
+            let editor_pattern = self.editor_pattern();
+            if let Err(e) = doc.borrow_mut().edit_notes("Cut Notes", self.group, editor_pattern, &notes, &[]) {
                 self.status = format!("can't cut: {e}");
             }
             self.selected.clear();
@@ -14000,7 +14000,7 @@ impl App {
             let pat = layout::pattern_ref(p, g, pi).ok_or("no such pattern")?;
             let plen = layout::pattern_len(p, g, pi).max(1);
             let at = match (at, head) {
-                (clipboard::PasteAt::Keys, Some(h)) => clipboard::PasteAt::Playhead(parked_tick(p, h, plen)),
+                (clipboard::PasteAt::Keys, Some(h)) => clipboard::PasteAt::Playhead(parked_tick(p, h, plen, g, pi)),
                 (at, _) => at,
             };
             let add = clipboard::paste(&clip, at, sound, keyboard, pat.start, grid, group.sounds.len());
@@ -15138,9 +15138,9 @@ impl App {
         self.watch_tunes(ctx);
         self.share_tempo();
         // A selection belongs to the pattern it was made in.
-        if self.selected_in != (self.group, self.pattern) {
+        if self.selected_in != (self.group, self.editor_pattern()) {
             self.selected.clear();
-            self.selected_in = (self.group, self.pattern);
+            self.selected_in = (self.group, self.editor_pattern());
         }
         self.follow_played_zone();
         self.update_waveform();
@@ -15641,8 +15641,14 @@ fn mk3_leds(host: &deckard_lua_host::Host) -> deckard_mk3::leds::Leds {
 
 /// Where the parked playhead `h` is in a pattern `plen` ticks long, from its start (as
 /// [`App::seek_pattern`] put it there): in Song view, from its section's start.
-fn parked_tick(p: &deckard_model::Project, h: Playhead, plen: i64) -> i64 {
+fn parked_tick(p: &deckard_model::Project, h: Playhead, plen: i64, group: usize, pattern: usize) -> i64 {
     let pos = h.position.max(0.0) as i64;
+    if pattern >= deckard_doc::CLIP {
+        let clip_pattern = pattern - deckard_doc::CLIP;
+        if let Some(clip) = p.groups.get(group).and_then(|g| g.clips.iter().find(|c| c.pattern == clip_pattern)) {
+            return (pos - clip.position).max(0).rem_euclid(plen.max(1));
+        }
+    }
     let from = match h.mode {
         Mode::Arrangement => {
             let mut start = 0i64;

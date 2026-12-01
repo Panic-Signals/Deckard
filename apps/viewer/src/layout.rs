@@ -1343,10 +1343,11 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                 // An Expression editor lane: what it shows goes from the sound's notes
                 // in the pattern, one undo step (BUGS #18).
                 if let (Some(doc), Some(dim)) = (app.doc.clone(), expr_lane::dim_of(l)) {
+                    let editor_pattern = app.editor_pattern();
                     let mut d = doc.borrow_mut();
                     let edits: Vec<(Note, deckard_model::Expression)> = {
                         let p = d.project();
-                        let pat = pattern_ref(p, app.group, app.editor_pattern());
+                        let pat = pattern_ref(p, app.group, editor_pattern);
                         pat.map_or(Vec::new(), |pt| {
                             pt.notes
                                 .iter()
@@ -1366,17 +1367,18 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                         })
                     };
                     if !edits.is_empty()
-                        && let Err(e) = d.set_expressions(app.group, app.editor_pattern(), &edits)
+                        && let Err(e) = d.set_expressions(app.group, editor_pattern, &edits)
                     {
                         app.status = format!("can't remove the lane: {e}");
                     }
                     continue;
                 }
                 let (Some(doc), Some(r)) = (app.doc.clone(), l.to_ref()) else { continue };
+                let editor_pattern = app.editor_pattern();
                 let mut d = doc.borrow_mut();
-                let events: Vec<MidiEvent> = pattern_ref(d.project(), app.group, app.editor_pattern())
+                let events: Vec<MidiEvent> = pattern_ref(d.project(), app.group, editor_pattern)
                     .map_or(Vec::new(), |pt| pt.midi.iter().filter(|m| m.sound == app.sound && Lane::of(&m.kind) == l).copied().collect());
-                if let Err(e) = d.remove_lane(app.group, app.editor_pattern(), app.sound, r, &events) {
+                if let Err(e) = d.remove_lane(app.group, editor_pattern, app.sound, r, &events) {
                     app.status = format!("can't remove the lane: {e}");
                 }
             }
@@ -6416,7 +6418,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             );
             x = r.right() + 14.0;
             // Length, grid and quantize: menus.
-            let (g, pi) = (app.group, app.pattern);
+            let (g, pi) = (app.group, editor_pattern);
             let r = painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, "LENGTH", font(10.0), white(120));
             let at = Rect::from_min_size(Pos2::new(r.right() + 6.0, y - 10.0), Vec2::new(64.0, 20.0));
             // Auto (no length chosen): an empty pattern grows as it's recorded into.

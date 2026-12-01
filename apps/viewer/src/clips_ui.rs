@@ -15,7 +15,12 @@ impl App {
         let Some(doc) = self.doc.clone() else { return };
         let length = doc.borrow().project().bar_length().max(1);
         match doc.borrow_mut().create_empty_clip(g, position, length) {
-            Ok(c) => self.clip = Some((g, c)),
+            Ok(c) => {
+                if g != self.group {
+                    self.focus_group(g);
+                }
+                self.clip = Some((g, c));
+            }
             Err(e) => self.status = format!("can't create an empty clip: {e}"),
         }
     }
@@ -77,7 +82,10 @@ impl App {
             ClipAct::Length(len) => {
                 let len = len.max(1);
                 let mut d = doc.borrow_mut();
-                d.set_clip(g, c, clip.position, len).and_then(|()| d.set_pattern_length(g, deckard_doc::CLIP + clip.pattern, len))
+                d.transaction("Resize Clip", |d| {
+                    d.set_clip(g, c, clip.position, len)?;
+                    d.set_pattern_length(g, deckard_doc::CLIP + clip.pattern, len)
+                })
             }
             ClipAct::Duplicate => {
                 let r = doc.borrow_mut().duplicate_clip(g, c);

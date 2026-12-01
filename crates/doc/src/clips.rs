@@ -59,8 +59,10 @@ impl Document {
                 pi = d.add_pattern(g, 0, "Pattern 1")?;
             }
             k = d.new_clip(g, From::Pattern(pi), position, length)?;
-            let pat = d.project.groups[g].clip_patterns.get(k).ok_or("no such clip")?.clone();
-            let ops = d.event_ops(g, CLIP + k, &pat.notes, &[], &pat.midi, &[])?;
+            let pattern = d.project.groups[g].clips.get(k).ok_or("no such clip")?.pattern;
+            d.set_pattern_span(g, CLIP + pattern, 0, length)?;
+            let pat = d.project.groups[g].clip_patterns.get(pattern).ok_or("no such clip")?.clone();
+            let ops = d.event_ops(g, CLIP + pattern, &pat.notes, &[], &pat.midi, &[])?;
             if !ops.is_empty() {
                 d.apply("Create Empty Clip", ops)?;
             }
@@ -175,7 +177,7 @@ impl Document {
     /// notes); returns its index in the group's clips.
     fn new_clip(&mut self, g: usize, from: From, position: i64, length: i64) -> Result<usize, String> {
         let grp = self.project.groups.get(g).ok_or("no such group")?;
-        let (pat, template) = match from {
+        let (mut pat, template) = match from {
             From::Pattern(pi) => {
                 let pat = grp.patterns.get(pi).ok_or("no such pattern")?.clone();
                 let items = self.items(&self.pattern_items_path(g)?)?;
@@ -192,6 +194,10 @@ impl Document {
                 (pat, self.items(&list)?.get(k).cloned().ok_or("no such clip")?)
             }
         };
+        if matches!(from, From::Pattern(_)) && pat.notes.is_empty() && pat.midi.is_empty() {
+            pat.start = 0;
+            pat.length = length.max(1);
+        }
         let (list, seq) = self.clip_paths(g)?;
         let mut item = self.fresh_copy(&template);
         let oid = {

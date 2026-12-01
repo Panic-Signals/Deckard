@@ -196,7 +196,7 @@ pub(super) fn lane(ui: &mut Ui, app: &App, p: &Project, vp: &Painter, a: Area, d
 fn commit(app: &App, p: &Project, edits: Vec<(Note, Expression)>, acts: &mut Vec<Act>) {
     let edits: Vec<(Note, Expression)> = edits.into_iter().filter(|(n, e)| expression_of(p, n) != *e).collect();
     if !edits.is_empty() {
-        acts.push(Act::SetExpressions { g: app.group, p: app.pattern, edits });
+        acts.push(Act::SetExpressions { g: app.group, p: app.editor_pattern(), edits });
     }
 }
 
