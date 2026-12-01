@@ -12,7 +12,8 @@ playable as an instrument in itself: slowed, sped up, warbled, left to decay.
 
 ## Goals
 
-- Start and Stop that a MIDI foot switch can drive (through MIDI learn).
+- Start and Stop for recording that a MIDI foot switch can drive (through MIDI learn).
+  Playback is the song's: the loop plays when the song plays and stops when it stops.
 - Three ways a new pass meets the loop: **Overdub** (added), **Replace** (overwrites),
   **Tape** (added, with what was there fading each time round).
 - The first pass can set the loop's length, and the project's tempo from it.
@@ -57,8 +58,8 @@ Parameters (normalized, as the framework has them). Ids are permanent once shipp
 
 | Parameter | Kind | Meaning |
 |---|---|---|
-| Start | trigger | see the states below |
-| Stop | trigger | see the states below |
+| Start | trigger | starts recording (see the states below) |
+| Stop | trigger | stops recording |
 | Clear | trigger | empties the loop; back to Empty |
 | Mode | choice | Overdub, Replace, Tape |
 | Length | choice | Free, 1, 2, 4, 8, 16 bars |
@@ -80,25 +81,28 @@ and should show them in the editor).
 
 ### States
 
+Start and Stop are for recording only. Playing is the song's transport.
+
 ```
-Empty ──Start──▶ Recording ──Stop──▶ Playing ──Start──▶ Dubbing ──Stop──▶ Playing
-                     │                  │  ▲
-                     └─Start─▶ Dubbing  │  └──Start── Stopped ◀──Stop── Playing
+Empty ──Start──▶ Recording ──Stop──▶ Loaded ──Start──▶ Dubbing ──Stop──▶ Loaded
+                     └────Start────▶ Dubbing ──Start──▶ Loaded
 ```
 
 - **Recording** is the first pass. With Length = Free, Stop (or Start) closes the loop
   at that moment. With Length = N bars, the loop closes by itself after N bars and goes
   on in Dubbing.
+- **Loaded** holds a loop. It sounds while the song plays and is silent while the song
+  is stopped. Stop does nothing here.
 - **Dubbing** writes the input into the loop as the Mode says, while the loop plays.
-- **Stopped** keeps the loop; Start plays it from its beginning.
 - Clear works in any state.
-- **Start while Dubbing** ends the dub (back to Playing), so one switch on Start alone
-  can record, close the loop and punch in and out.
+- **Start while Dubbing** ends the dub, so one switch on Start alone can record, close
+  the loop and punch in and out.
 - **Stop during a first pass with Length = N bars** stops writing; the loop is still N
-  bars long (silent after that point) and plays.
+  bars long (silent after that point).
 - **A Free first pass that fills the buffer** closes there.
 - **A press that waits for a bar line** (song playing) arms: the light blinks until the
   bar line. The same button pressed again before it disarms.
+- **Stopping the song while Recording or Dubbing** ends the pass as Stop would.
 
 ### The three modes
 
@@ -114,32 +118,35 @@ allocated up front, never on the audio thread.
 
 ### Timing and tempo
 
-- **Song stopped, Set Tempo on, Length = Free:** the loop's length sets the tempo. The
-  loop is taken to be 1, 2, 4, 8 or 16 bars of the project's time signature, whichever
-  gives the tempo nearest 120 BPM (nearest in ratio, so 85 to 170 BPM comes out). The
-  project's tempo is set to it. Bars ÷2 and ×2 change the count and re-set the tempo.
-- **Song playing:** the pass starts and ends on a bar line (the press waits for the
-  next one), the loop is a whole number of bars, and the tempo is left alone.
-- **Length = N bars with the song stopped:** N bars at the project's tempo.
+The loop is tied to the song. Its place is the song position, counted from the start
+of the song, wrapped to the loop's length: the song at its start is the loop at its
+start. So playing the song plays the loop, stopping the song stops it, and sending the
+song back to its start sends the loop back to its start. A jump in the song moves the
+loop with it (a short crossfade covers the jump).
+
+- **First pass with the song stopped, Length = Free, Set Tempo on:** the loop's length
+  sets the tempo. The loop is taken to be 1, 2, 4, 8 or 16 bars of the project's time
+  signature, whichever gives the tempo nearest 120 BPM (nearest in ratio, so 85 to
+  170 BPM comes out). The project's tempo is set to it, and the song starts playing
+  from its start with the loop, so what was just played loops at once (author's call:
+  this is "it automatically loops").
+- **First pass with the song stopped, Set Tempo off or Length = N bars:** the loop is
+  closed (at the press, or after N bars at the project's tempo) and the song starts
+  from its start, the tempo left alone.
+- **Start with the song stopped and a loop already there** (author's call): the song
+  starts from where it stands, and the dub begins with it.
+- **Song playing:** a pass starts and ends on a bar line (the press waits for the next
+  one), a first pass makes a whole number of bars, and the tempo is left alone.
+- **Bars ÷2 and ×2** act only on a loop that set the tempo (Free with Set Tempo on):
+  they change the count and re-set the tempo. For any other loop they do nothing.
 - The loop remembers the tempo it was made at. At Speed = 1× its playback rate is
   project tempo ÷ loop tempo, so it stays in time if the tempo changes, pitch moving
-  with it as tape would. While the song plays and Speed is 1×, the loop's place follows
-  the song position; once Speed is moved it runs free, and it comes back to the song's
-  place at the next loop start after Speed returns to 1×.
-- **The song's transport and an existing loop** (author's call):
-  - Stopping the song does not stop or silence the loop: it goes on, running free, as a
-    pedal beside the song would. Only Stop and Clear end it. (Today a song stop reaches
-    an engine as `Engine::reset`; the Looper must be able to tell the two apart, so the
-    framework needs that distinction.)
-  - Starting the song restarts a whole-bar loop from the place the song position gives,
-    with a short crossfade. Jumps in the song do the same.
-  - A loop that is not a whole number of bars (Free, Set Tempo off, song stopped) never
-    follows the song position: it always runs free.
-- **Bars ÷2 and ×2** act only on a loop that set the tempo (Free with Set Tempo on).
-  For any other loop they do nothing.
+  with it as tape would.
+- While Speed is away from 1× the loop runs at its own rate and leaves the song's
+  place; it comes back to it at the next loop start after Speed returns to 1×.
 - **Latency** (author's call): a dub is written earlier by the input and output latency
-  the audio device reports, where it reports them, plus an **Offset** parameter
-  (±50 ms, default 0) to trim by ear.
+  the audio device reports, where it reports them, plus the **Offset** parameter to
+  trim by ear.
 
 ### Tape speed
 
@@ -191,7 +198,8 @@ DEVELOPMENT.md, "The MK3's pictures"). One drawing routine serves both, so they 
 apart.
 
 - **The reels turn with the loop:** one turn a bar at 1×, faster and slower with Speed,
-  wavering with Warble, gliding with Inertia, still when Stopped or Empty. They show the
+  wavering with Warble, gliding with Inertia, still when the song is stopped or the
+  loop is Empty. They show the
   rate the loop is really playing at, not the knob.
 - **The tape moves across:** the left reel's pack shrinks and the right one's grows over
   one time round the loop, then starts over.
@@ -227,11 +235,15 @@ The `native::Engine` trait has no way yet for an engine to ask the app for somet
 The Looper needs two:
 
 - "set the project's tempo to X" (taken up by the app as `Act::SetTempo` is, so it is
-  undoable and follows the same rules as the header);
+  undoable and follows the same rules as the header), and "start the song" (from its
+  start, or from where it stands);
 - "the loop changed: here is its audio to store", and the reverse on load.
 
 Add these as the trait's existing reports are (`readout`, `changed`, `take_changed`):
 polled by the app, nothing called from the audio thread.
+
+A song stop reaches an engine as `Engine::reset` today. For the Looper that silences
+the loop and ends a pass; it must not empty the loop.
 
 ## Where the code goes
 
@@ -252,7 +264,11 @@ All without audio hardware, driving the engine with buffers:
 - a trigger fires once per rise, and not on the fall;
 - Speed moved from 1× to 2× reaches it gradually, and the rate never jumps;
 - with the song playing, a pass starts and ends on bar lines;
-- the cassette's reel angle advances a turn a bar at 1× and stays put when Stopped;
+- the loop sounds only while the song plays, and is at its start when the song is at
+  its start; a song stop ends a pass and keeps the loop;
+- closing a first pass with the song stopped asks for the song to start;
+- the cassette's reel angle advances a turn a bar at 1× and stays put while the song is
+  stopped;
 - Phase 2: a Looper listening to the Master records the other Sounds and not itself.
 
 ## Left to the builder
