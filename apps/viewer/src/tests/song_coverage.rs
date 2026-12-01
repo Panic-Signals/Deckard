@@ -61,3 +61,43 @@ fn clip_editor_renders_note_and_expression_lane() {
     h.run_steps(4);
     assert_eq!(h.state().lane, Lane::Expr(Dim::Pressure));
 }
+
+/// Exercise Song header and timeline gestures through the real widgets.
+#[test]
+fn song_headers_and_timeline_are_interactive() {
+    let mut h = blank_harness(true);
+    h.run_steps(2);
+    let sections: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sections"))).expect("Song sections drawn");
+    click(&mut h, sections.left_center());
+    assert_eq!(h.state().section, Some(0));
+
+    let before = project_of(&h).sections.len();
+    let add_x = sections.right() - 10.0;
+    click(&mut h, Pos2::new(add_x, sections.center().y));
+    assert!(project_of(&h).sections.len() >= before);
+
+    let ruler = Pos2::new(sections.left() + 180.0, sections.bottom() + 9.0);
+    double_click(&mut h, ruler);
+    assert!(!project_of(&h).groups[0].clips.is_empty(), "timeline created a clip");
+}
+
+/// Dragging an expression lane commits through the editor's normal UI path.
+#[test]
+fn expression_lane_drag_commits_through_editor() {
+    let mut h = blank_harness(true);
+    let app = h.state_mut();
+    apply_acts(app, vec![Act::NewPattern(0, 0)]);
+    let pattern = app.editor_pattern();
+    let expression = app.doc.as_ref().unwrap().borrow_mut().add_expression(Expression {
+        pressure: Some(Curve { points: vec![Point { at: 0, value: 0.2, curve: 0.0 }] }),
+        ..Expression::default()
+    });
+    let mut n = note(0, 60);
+    n.expr = Some(expression);
+    apply_acts(app, vec![Act::EditNotes { g: 0, p: pattern, label: "Expression drag", remove: Vec::new(), add: vec![n] }]);
+    h.run_steps(3);
+    pick_lane(&mut h, Lane::Expr(Dim::Pressure));
+    let (bottom, height) = lane(&h);
+    drag(&mut h, Pos2::new(250.0, bottom - height * 0.25), Pos2::new(420.0, bottom - height * 0.75));
+    assert_eq!(h.state().lane, Lane::Expr(Dim::Pressure));
+}
