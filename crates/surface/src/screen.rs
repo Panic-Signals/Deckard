@@ -1016,8 +1016,8 @@ impl Picture {
         let smeared = blur * w as f32 > 1.0 && lo.len() >= 2 && hi.len() >= 2;
         let band: Vec<(f32, f32)> =
             if smeared { (0..=w).map(|px| (at(hi, px).min(at(hi, px + 1)), at(lo, px).max(at(lo, px + 1)))).collect() } else { Vec::new() };
-        // (The model's `trace_core`: the sharp line fades into the smear.)
-        let core = (1.0 / (1.0 + 80.0 * blur.max(0.0))).max(0.35);
+        // (The sharp line fades into the smear.)
+        let core = deckard_model::lfo::trace_core(blur);
         const REACH: i32 = 5;
         let off = |(top, bottom): (f32, f32), py: f32| {
             if py < top {
