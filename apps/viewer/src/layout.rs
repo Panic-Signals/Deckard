@@ -20,6 +20,7 @@ mod plugin_pages;
 pub use channel::{GrooveButton, Level, RouteSet};
 pub mod browser;
 mod lfo_panel;
+pub(crate) mod lfo_trace;
 pub(crate) mod matrix_panel;
 mod mixer;
 pub(crate) mod other_clips;

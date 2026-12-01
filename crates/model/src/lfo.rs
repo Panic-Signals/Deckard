@@ -341,6 +341,40 @@ impl Lfo {
         self.picture_at(n, now + self.picture_cycles() * f64::from(1.0 - PLAYHEAD))
     }
 
+    /// The picture of [`Self::picture_around`] as it smears while the wave travels: for
+    /// each of `n` columns, the lowest and highest value that passed through it over the
+    /// last `travel` cycles up to `now`. With no travel that is the wave within the
+    /// column. Drawn as a soft band, a fast wave reads as one trace, not as the several
+    /// sharp copies successive frames leave. An envelope does not travel.
+    pub fn picture_smear(&self, n: usize, now: f64, travel: f64) -> Vec<(f32, f32)> {
+        if self.env {
+            let pic = self.picture(n);
+            return (0..n).map(|i| span(pic[i], pic[(i + 1).min(n - 1)])).collect();
+        }
+        let width = self.picture_cycles();
+        let column = width / n.max(1) as f64;
+        // (No further back than a quarter of the picture: beyond that it is all smear.)
+        let travel = travel.clamp(0.0, width / 4.0);
+        let start = now + width * f64::from(1.0 - PLAYHEAD) - width;
+        let steps = (((travel + column) / column * 2.0).ceil() as usize).clamp(2, 32);
+        (0..n)
+            .map(|i| {
+                let from = start + column * i as f64 - travel;
+                (0..=steps).fold((1.0f32, 0.0f32), |(lo, hi), k| {
+                    let v = self.signal(from + (travel + column) * k as f64 / steps as f64);
+                    (lo.min(v), hi.max(v))
+                })
+            })
+            .collect()
+    }
+
+    /// How much of the picture's width `travel` cycles is (0 to a quarter, as
+    /// [`Self::picture_smear`] takes it): how smeared the picture is.
+    pub fn picture_blur(&self, travel: f64) -> f32 {
+        let width = self.picture_cycles();
+        if self.env || width <= 0.0 { 0.0 } else { (travel.clamp(0.0, width / 4.0) / width) as f32 }
+    }
+
     /// The LFO's value in the picture at cycle `cycles` (what crosses the playhead then).
     pub fn picture_value(&self, cycles: f64) -> f32 {
         self.signal(cycles)
@@ -379,6 +413,17 @@ impl Lfo {
             })
             .collect()
     }
+}
+
+/// How bright a picture's sharp line is (0..1) when it is smeared by `blur`
+/// ([`Lfo::picture_blur`]): full when still, fading into the smear as it travels faster.
+pub fn trace_core(blur: f32) -> f32 {
+    (1.0 / (1.0 + 80.0 * blur.max(0.0))).max(0.35)
+}
+
+/// `a` and `b` in order.
+fn span(a: f32, b: f32) -> (f32, f32) {
+    (a.min(b), a.max(b))
 }
 
 /// Where the playhead stands in an LFO's picture (0..1 of its width): the wave there is

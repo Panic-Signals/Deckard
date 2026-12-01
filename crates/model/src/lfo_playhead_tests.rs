@@ -41,3 +41,29 @@ fn an_envelope_has_no_playhead() {
     let e = Lfo { env: true, ..Lfo::new(1) };
     assert_eq!(e.picture_around(64, 0.0), e.picture_around(64, 5.5));
 }
+
+/// The smear: with no travel each column holds the wave within it; with travel it holds
+/// everything that passed, so it is at least as tall and still holds the wave now.
+#[test]
+fn a_travelling_wave_smears_over_what_passed() {
+    let n = 240;
+    let l = Lfo { shape: Shape::Saw, ..Lfo::new(1) };
+    let now = 3.3;
+    let (still, line) = (l.picture_smear(n, now, 0.0), l.picture_around(n, now));
+    let moving = l.picture_smear(n, now, 0.1);
+    assert_eq!((still.len(), moving.len()), (n, n));
+    for i in 0..n {
+        let (lo, hi) = still[i];
+        assert!(lo <= line[i] + 1e-4 && line[i] <= hi + 1e-4, "column {i}: {lo}..{hi} holds {}", line[i]);
+        assert!(moving[i].0 <= lo + 1e-4 && moving[i].1 >= hi - 1e-4, "column {i} only grows");
+    }
+    let tall = |band: &[(f32, f32)]| band.iter().map(|(lo, hi)| hi - lo).sum::<f32>();
+    assert!(tall(&moving) > tall(&still) * 3.0, "a tenth of a cycle's travel is a thick band");
+    // A square wave standing still: flat columns but for its edges.
+    let sq = Lfo { shape: Shape::Square, ..Lfo::new(1) };
+    let flat = sq.picture_smear(n, now, 0.0).iter().filter(|(lo, hi)| hi - lo < 0.01).count();
+    assert!(flat > n * 9 / 10, "{flat}");
+    // An envelope does not travel.
+    let env = Lfo { env: true, ..Lfo::new(1) };
+    assert_eq!(env.picture_smear(n, 0.0, 0.0), env.picture_smear(n, 5.0, 2.0));
+}
