@@ -435,6 +435,14 @@ fn cv_section(
     }
 }
 
+/// How tall the panel is with everything showing: the list of LFOs, or the wave, the
+/// controls and the MIDI CC and CV sections with their rows.
+pub fn content_height(p: &Project) -> f32 {
+    let section = |rows: usize| CC_TOP + CC_ROW * rows as f32 + 34.0;
+    let body = 12.0 + 180.0 + 100.0 + section(p.cc_routes.len()) + section(p.cv_routes.len()) + 8.0;
+    body.max(60.0 + 28.0 * p.lfos.len() as f32)
+}
+
 /// What a CV route that writes nothing says.
 const CV_NOTE: &str = "Not sent: this output isn't CV only, or an earlier route has it";
 
@@ -844,6 +852,8 @@ mod tests {
         doc.borrow_mut().set_lfo(Lfo::new(1)).unwrap();
         h.state_mut().midi_ports.1 = vec!["Port A".into()];
         h.state_mut().midi_ports_at = Some(std::time::Instant::now());
+        // The panel shares the page with the matrix: give it most of it, so the section shows.
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("deckard-matrix-split"), 0.85f32));
         h.run_steps(3);
         assert!(h.query_by_label("MIDI CC").is_some());
         h.get_by_label("+ Add CC").click();

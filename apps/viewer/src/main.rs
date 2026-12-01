@@ -145,6 +145,8 @@ mod macro_surface_tests;
 mod manual_shots;
 #[cfg(test)]
 mod master_fader_tests;
+#[cfg(test)]
+mod matrix_panel_tests;
 mod menu;
 mod midi_devices;
 mod midi_file;
