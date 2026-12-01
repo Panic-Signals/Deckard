@@ -946,6 +946,36 @@ impl Document {
         })
     }
 
+    /// A new section at the end of the arrangement playing no scene, `length` ticks
+    /// long (the "+" of the Song view); returns its index. One undo step.
+    pub fn add_empty_section(&mut self, length: i64) -> Result<usize, String> {
+        let l = self.lists()?;
+        let mut sections = self.items(&l.sections)?;
+        let mut copy = match sections.last().cloned() {
+            Some(t) => self.fresh_copy(&t),
+            None => self.build(|b| b.section_entry(0, 0))?,
+        };
+        let cp = px_mut(&mut copy).ok_or("section item")?;
+        *cp.get_mut("scene").ok_or("section without scene")? = Value::Null;
+        let oid = cp.oid.ok_or("section id")?;
+        let key =
+            sections.iter().filter_map(|s| if let Value::Obj(o) = s { o.get("first")?.as_int() } else { None }).max().map_or(0, |k| k + 1);
+        if let Value::Obj(o) = &mut copy
+            && let Some(f) = o.get_mut("first")
+        {
+            *f = Value::Int(key);
+        }
+        let n = sections.len();
+        sections.push(copy);
+        let ops =
+            vec![Op::Set { path: l.sections, value: Value::List(sections) }, Op::Set { path: l.sections_current, value: Value::Ref(oid) }];
+        self.transaction("Add Section", |d| {
+            d.apply("Add Section", ops)?;
+            d.set_section_length(n, Some(length.max(1)))
+        })?;
+        Ok(n)
+    }
+
     /// Section ▸ Unique: a section whose scene another section plays too gets a copy of
     /// the scene (with copies of its patterns) of its own. Returns the new scene.
     pub fn make_section_unique(&mut self, section: usize) -> Result<usize, String> {
@@ -1079,6 +1109,33 @@ mod section_tests {
         d.add_section(0).unwrap();
         d.add_section(0).unwrap();
         d
+    }
+
+    /// "+": an empty section at the end, in a song with sections and in one with none;
+    /// saved and opened again it's the same, and it can be given a scene.
+    #[test]
+    fn an_empty_section_is_added() {
+        let bar = Document::new_project().unwrap().project().bar_length();
+        for mut d in [doc(), Document::new_project().unwrap()] {
+            while d.project().sections.len() > 2 {
+                d.delete_section(0).unwrap();
+            }
+            let before = d.project().sections.clone();
+            let n = d.add_empty_section(4 * bar).unwrap();
+            assert_eq!(n, before.len());
+            let s = d.project().sections.clone();
+            assert_eq!((s[n].scene, s[n].length), (None, 4 * bar));
+            assert_eq!(s[..n], before[..]);
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("empty-section.mxprj");
+            d.save_as(&path).unwrap();
+            assert_eq!(Document::open(&path).unwrap().project().sections, s);
+            d.set_section_scene(n, 0).unwrap();
+            assert_eq!(d.project().sections[n].scene, Some(0));
+            assert!(d.undo());
+            assert!(d.undo());
+            assert_eq!(d.project().sections, before);
+        }
     }
 
     /// Clear: the section plays nothing and keeps its place and length; saved and opened

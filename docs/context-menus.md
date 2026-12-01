@@ -155,7 +155,7 @@ In DECKARD (`apps/viewer/src/layout/song_menus.rs`): Create adds a Section after
 Section playing the picked Scene before this one; Insert as Clips ▸ places the picked Scene's Patterns as Clips over this Section;
 Clear and Select ▸ None leave the Section playing no Scene (it keeps its length); Unique gives the Section a copy of its Scene and
 Patterns. DECKARD's own `Length` ▸, `Move left` and `Move right` follow the last separator. The `+` after the last Section (at the
-start of an empty Song) adds a Section playing the focused Scene.
+start of an empty Song) adds an empty Section four bars long, playing no Scene until one is picked or created from its menu.
 
 ## 6. Notes/events in the Pattern Editor (Event area, Group or Keyboard view)
 

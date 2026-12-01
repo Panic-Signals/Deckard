@@ -406,10 +406,9 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
             }
         }
     }
-    // "+" after the last section: a new section playing the focused scene (a new
-    // scene when the project has none yet).
+    // "+" after the last section: a new empty section.
     let plus = Rect::from_min_size(Pos2::new(end_x + 1.0, secs.top() + 4.0), Vec2::new(27.0, secs.height() - 8.0));
-    song_menus::add_section(ui, app, p, plus, secs, acts);
+    song_menus::add_section(ui, plus, secs, acts);
     if let Some(h) = head.filter(|h| h.mode == Mode::Arrangement) {
         let x = x_of(h.position);
         ep.vline(x, Rect::from_min_max(timeline.min, ed.max).y_range(), Stroke::new(1.0, ink()));

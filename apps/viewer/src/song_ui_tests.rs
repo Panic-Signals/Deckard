@@ -56,15 +56,23 @@ fn song(app: &mut App, a: SongAct) {
     apply_acts(app, vec![Act::Song(a)]);
 }
 
+/// A section at the end playing scene 1.
+fn section(app: &mut App) {
+    app.doc.as_ref().unwrap().borrow_mut().add_section(0).unwrap();
+}
+
 /// Sections from the menus: "+", Create, Insert, Clear, Select and Unique.
 #[test]
 fn sections_are_made_cleared_and_made_unique() {
     let mut app = app();
+    // "+": an empty section, four bars long; then it is given scene 1.
     song(&mut app, SongAct::AppendSection);
     let p = project(&app);
     assert_eq!(p.sections.len(), 1, "{}", app.status);
-    assert_eq!(p.sections[0].scene, Some(0));
-    assert_eq!(app.section, Some(0));
+    assert_eq!((p.sections[0].scene, p.sections[0].length), (None, 4 * p.bar_length()));
+    assert_eq!((p.scenes.len(), app.section), (1, Some(0)));
+    apply_acts(&mut app, vec![Act::SectionScene(0, 0)]);
+    assert_eq!(project(&app).sections[0].scene, Some(0));
 
     // Create: after the section, playing a new empty scene.
     song(&mut app, SongAct::CreateSection(0));
@@ -103,7 +111,7 @@ fn sections_are_made_cleared_and_made_unique() {
 #[test]
 fn clips_are_made_and_dressed() {
     let mut app = app();
-    song(&mut app, SongAct::AppendSection);
+    section(&mut app);
     let bar = project(&app).bar_length();
     app.create_empty_clip_in(0, 2 * bar);
     let g = &project(&app).groups[0];
@@ -142,8 +150,8 @@ fn clips_are_made_and_dressed() {
 #[test]
 fn the_timeline_loops_the_selection_or_everything() {
     let mut app = app();
-    song(&mut app, SongAct::AppendSection);
-    song(&mut app, SongAct::AppendSection);
+    section(&mut app);
+    section(&mut app);
     let bar = project(&app).bar_length();
     app.clip = None;
     app.section = Some(1);
@@ -197,6 +205,8 @@ fn the_window() {
     assert!(project(h.state()).sections.is_empty());
     click(&mut h, Pos2::new(LEFT + 14.0, SECTIONS_Y), PointerButton::Primary, 1);
     assert_eq!(project(h.state()).sections.len(), 1, "{}", h.state().status);
+    assert_eq!(project(h.state()).sections[0].scene, None, "the new section is empty");
+    apply_acts(h.state_mut(), vec![Act::SectionScene(0, 0)]);
     let bar = project(h.state()).bar_length();
 
     // A double-click in bar 4 of the lane: an empty clip there.

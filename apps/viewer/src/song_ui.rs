@@ -13,18 +13,8 @@ impl App {
         let r: Result<(), String> = match a {
             SongAct::AppendSection => {
                 let mut d = doc.borrow_mut();
-                let scenes = d.project().scenes.len();
-                let mut made = 0;
-                let r = if scenes == 0 {
-                    d.transaction("Add Section", |d| {
-                        let s = d.add_scene()?;
-                        made = d.add_section(s)?;
-                        Ok(())
-                    })
-                } else {
-                    d.add_section(self.scene.min(scenes - 1)).map(|i| made = i)
-                };
-                r.map(|_| self.section = Some(made))
+                let length = 4 * d.project().bar_length().max(1);
+                d.add_empty_section(length).map(|i| self.section = Some(i))
             }
             SongAct::CreateSection(i) => {
                 let mut scene = 0;

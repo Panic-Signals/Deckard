@@ -9,8 +9,8 @@ use deckard_doc::CLIP;
 /// What the Song view's menus ask for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SongAct {
-    /// The "+" of the sections bar: a section at the end playing the focused scene (a
-    /// new scene when the project has none).
+    /// The "+" of the sections bar: an empty section (no scene) at the end, four bars
+    /// long.
     AppendSection,
     /// Section ▸ Create: a section after section `.0`, playing a new empty scene.
     CreateSection(usize),
@@ -262,17 +262,13 @@ pub fn clip_rename(ui: &mut Ui, app: &App, p: &Project, g: usize, c: usize, r: R
     true
 }
 
-/// The "+" after the last section (`rect`, in `clip`): a section at the end.
-pub fn add_section(ui: &mut Ui, app: &App, p: &Project, rect: Rect, clip: Rect, acts: &mut Vec<Act>) {
+/// The "+" after the last section (`rect`, in `clip`): an empty section at the end.
+pub fn add_section(ui: &mut Ui, rect: Rect, clip: Rect, acts: &mut Vec<Act>) {
     let resp = ui.interact(rect.intersect(clip), ui.id().with("add-section"), Sense::click());
     let painter = ui.painter_at(clip);
     painter.rect_filled(rect, 0.0, if resp.hovered() { s03() } else { s01() });
     plus_glyph(&painter, rect.center(), 16.0, white(if resp.hovered() { 245 } else { 142 }));
-    let tip = match p.scenes.len() {
-        0 => "New section playing a new scene".to_string(),
-        n => format!("New section playing {}", scene_name(p, app.scene.min(n - 1))),
-    };
-    if resp.on_hover_text(tip).clicked() {
+    if resp.on_hover_text("New empty section: right-click it to pick or create its scene").clicked() {
         acts.push(Act::Song(SongAct::AppendSection));
     }
 }

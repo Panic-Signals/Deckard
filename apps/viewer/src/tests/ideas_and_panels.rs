@@ -134,7 +134,7 @@ fn song_view_edits_sections() {
     press(&mut h, "Delete");
     assert_eq!(project_of(&h).sections.len(), p.sections.len() - 1);
 
-    // "+" after the last section adds one playing the focused scene.
+    // "+" after the last section adds an empty one.
     let q = project_of(&h);
     let end = section_header(&h, q.sections.len() - 1);
     let d = h.state().doc.as_ref().unwrap().borrow();
@@ -148,7 +148,7 @@ fn song_view_edits_sections() {
     click(&mut h, Pos2::new(x, end.y));
     let r = project_of(&h);
     assert_eq!(r.sections.len(), q.sections.len() + 1);
-    assert_eq!(r.sections.last().unwrap().scene, Some(h.state().scene));
+    assert_eq!(r.sections.last().unwrap().scene, None);
 }
 
 #[test]
