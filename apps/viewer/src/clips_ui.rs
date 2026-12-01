@@ -223,6 +223,18 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_clip_in_another_group_focuses_that_group_and_reports_bad_groups() {
+        let mut app = app();
+        apply_acts(&mut app, vec![Act::AddGroup]);
+        app.create_empty_clip_in(1, 2 * PPQ);
+        assert_eq!(app.group, 1);
+        assert_eq!(app.clip, Some((1, 0)));
+
+        app.create_empty_clip_in(99, 0);
+        assert!(app.status.contains("can't create an empty clip"));
+    }
+
+    #[test]
     fn creating_a_scene_pattern_after_a_clip_restores_scene_editing() {
         let mut app = app();
         app.create_empty_clip(2 * PPQ);

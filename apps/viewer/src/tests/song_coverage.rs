@@ -81,6 +81,33 @@ fn song_headers_and_timeline_are_interactive() {
     assert!(!project_of(&h).groups[0].clips.is_empty(), "timeline created a clip");
 }
 
+/// The clip's context menu exposes the same document operations as the direct
+/// actions, and selecting a clip establishes the clip editor context.
+#[test]
+fn clip_context_menu_duplicates_and_deletes() {
+    let mut h = blank_harness(true);
+    h.state_mut().create_empty_clip(PPQ);
+    h.run_steps(3);
+    let p = project_of(&h);
+    let bar = p.bar_length() as f32;
+    // The editor starts after the margin, strip and group column, and ends at the
+    // work area's right edge (the controller takes its own panel).
+    let left = 3.0 + 33.0 + 163.0 + 1.0;
+    let right = WIDTH - layout::CONTROLLER_WIDTH - 3.0;
+    let ppb = ((right - left - 40.0) / 16.0).max(12.0);
+    let top = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("deckard-sections"))).unwrap().bottom() + 18.0;
+    // The clip spans the bar it starts in.
+    let clip = Pos2::new(left + (PPQ as f32 / bar) * ppb + ppb * 0.5, top + 12.0);
+    right_click(&mut h, clip);
+    assert!(h.query_by_label("Duplicate").is_some(), "the clip's menu opened");
+    press(&mut h, "Duplicate");
+    assert_eq!(project_of(&h).groups[0].clips.len(), 2);
+
+    right_click(&mut h, clip);
+    press(&mut h, "Delete");
+    assert_eq!(project_of(&h).groups[0].clips.len(), 1);
+}
+
 /// Dragging an expression lane commits through the editor's normal UI path.
 #[test]
 fn expression_lane_drag_commits_through_editor() {
