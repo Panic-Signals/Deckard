@@ -133,6 +133,8 @@ mod layers;
 #[cfg(test)]
 mod layers_tests;
 mod layout;
+#[cfg(test)]
+mod lfo_playhead_tests;
 mod lock;
 #[cfg(test)]
 mod lock_hosted_tests;
@@ -145,6 +147,8 @@ mod macro_surface_tests;
 mod manual_shots;
 #[cfg(test)]
 mod master_fader_tests;
+#[cfg(test)]
+mod matrix_panel_tests;
 mod menu;
 mod midi_devices;
 mod midi_file;

@@ -11,6 +11,8 @@ pub mod expression;
 pub mod extra_out;
 pub mod layers;
 pub mod lfo;
+#[cfg(test)]
+mod lfo_playhead_tests;
 pub mod mod_matrix;
 pub mod new_sampler;
 pub mod pad_touch;

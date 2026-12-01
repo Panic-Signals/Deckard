@@ -20,6 +20,7 @@ mod plugin_pages;
 pub use channel::{GrooveButton, Level, RouteSet};
 pub mod browser;
 mod lfo_panel;
+pub(crate) mod matrix_panel;
 mod mixer;
 pub(crate) mod other_clips;
 pub mod sampling;
@@ -3010,7 +3011,7 @@ pub fn body(app: &mut App, ui: &mut Ui) {
             // The LFO panel takes the Mixer's place, with the same strip below.
             let strip = Rect::from_min_max(Pos2::new(all.left(), all.bottom() - strip::STRIP_H), all.max);
             let panel = Rect::from_min_max(all.min, Pos2::new(all.right(), strip.top() - GAP));
-            lfo_panel::lfo_panel(ui, app, &d, panel, &mut acts);
+            matrix_panel::page(ui, app, &d, panel, &mut acts);
             strip::plugin_strip(ui, app, &d, strip, &mut acts);
             drop(d);
             apply(app, acts);

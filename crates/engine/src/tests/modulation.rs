@@ -166,6 +166,24 @@ fn an_lfo_moves_a_routed_parameter() {
     assert!(decay_now(&e).abs() < 1e-6, "{}", decay_now(&e));
 }
 
+/// What the UI is handed says where each LFO is in its wave: an LFO at 1/4 is half a
+/// cycle on after half a beat; a pad with no LFO, and an envelope, say nothing.
+#[test]
+fn telemetry_says_where_each_lfo_is() {
+    use deckard_model::lfo::Lfo;
+    let (_tmp, p) = lfo_project(1, vec![Lfo::new(1), Lfo { env: true, ..Lfo::new(3) }]);
+    let mut cache = SampleCache::default();
+    let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
+    let n = (e.samples_per_tick() * 480.0 / 256.0).ceil() as usize;
+    blocks(&mut e, n);
+    let mut t = Telemetry::default();
+    e.publish(&mut t);
+    let at = t.lfo_cycles[0].expect("LFO 1 runs");
+    let want = Lfo::new(1).cycles(e.position(), 0.0);
+    assert!((at - want).abs() < 1e-6 && (0.5..0.6).contains(&at), "{at} vs {want}");
+    assert_eq!((t.lfo_cycles[1], t.lfo_cycles[2]), (None, None));
+}
+
 /// A Wander LFO moves a routed parameter along its four-sine sum, doesn't repeat on
 /// the next beat, and restarts from cycle 0 when triggered by a note.
 #[test]

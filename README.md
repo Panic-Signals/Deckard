@@ -298,14 +298,18 @@ To make a route in the software:
    choose its **MOD** tab.
 3. Click **Assign** under a knob, then pick a source and its range.
 
-**ROUTES** at the right lists every route of the sound in one place.
+**ROUTES** at the right lists every route of the sound in one place. The LFOs page
+lists every route in the project under the LFO panel: **+ Add route** makes one on the
+focused sound, and each row sets its sound, source, module, parameter and range.
 
 ### LFOs and envelopes
 
-![The LFO panel](docs/screenshots/lfos.png)
+![The LFOs page: the LFO panel over the mod matrix](docs/screenshots/lfos.png)
 
-The LFO panel opens from the circle-and-sine button in the header. A project can have
-up to 16 LFOs, one per pad.
+The LFO panel opens from the circle-and-sine button in the header, above the mod
+matrix. A project can have up to 16 LFOs, one per pad. The wave in an LFO's picture
+travels through a playhead at the LFO's rate: where they cross is what the LFO is
+sending now.
 
 - **LFO mode:**
   - Shape: Sine, Square, Triangle, Saw, Random or Wander;
