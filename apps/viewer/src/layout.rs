@@ -6642,45 +6642,43 @@ fn module_menu(
     // A group's and the master's chains take effects only.
     let sound = matches!(chain, deckard_doc::Chain::Sound(..));
     ui.menu_button("Internal", |ui| {
-        egui::ScrollArea::vertical().max_height(520.0).auto_shrink([false, false]).show(ui, |ui| {
-            if sound {
-                internal_instruments(ui, instruments, pick, acts);
+        if sound {
+            internal_instruments(ui, instruments, pick, acts);
+            ui.separator();
+        }
+        for (class, _) in deckard_model::INTERNAL_EFFECTS {
+            if ui.button(deckard_model::module_label(class)).clicked() {
+                acts.push(pick(AddWhat::Effect(class)));
+                ui.close();
+            }
+            if deckard_model::EFFECT_GROUP_ENDS.contains(class) {
                 ui.separator();
             }
-            for (class, _) in deckard_model::INTERNAL_EFFECTS {
-                if ui.button(deckard_model::module_label(class)).clicked() {
-                    acts.push(pick(AddWhat::Effect(class)));
-                    ui.close();
-                }
-                if deckard_model::EFFECT_GROUP_ENDS.contains(class) {
-                    ui.separator();
-                }
+        }
+        // DECKARD's own effects.
+        for c in native(false) {
+            if ui.button(c.name).clicked() {
+                acts.push(pick(AddWhat::Plugin(native_entry(c))));
+                ui.close();
             }
-            // DECKARD's own effects.
-            for c in native(false) {
-                if ui.button(c.name).clicked() {
-                    acts.push(pick(AddWhat::Plugin(native_entry(c))));
-                    ui.close();
-                }
-            }
-            // A group's Perform FX: one, first in its chain (Maschine's last category).
-            if let (true, deckard_doc::Chain::Group(g)) = (perform, chain) {
-                ui.separator();
-                let has = app.perform_slot(g).is_some();
-                ui.add_enabled_ui(!has, |ui| {
-                    ui.menu_button("Perform FX", |ui| {
-                        for (mode, name) in crate::module_ui::PERFORM_MODES.iter().enumerate() {
-                            if ui.button(*name).clicked() {
-                                acts.push(Act::AddPerformFx(g, mode));
-                                ui.close();
-                            }
+        }
+        // A group's Perform FX: one, first in its chain (Maschine's last category).
+        if let (true, deckard_doc::Chain::Group(g)) = (perform, chain) {
+            ui.separator();
+            let has = app.perform_slot(g).is_some();
+            ui.add_enabled_ui(!has, |ui| {
+                ui.menu_button("Perform FX", |ui| {
+                    for (mode, name) in crate::module_ui::PERFORM_MODES.iter().enumerate() {
+                        if ui.button(*name).clicked() {
+                            acts.push(Act::AddPerformFx(g, mode));
+                            ui.close();
                         }
-                    })
-                    .response
-                    .on_disabled_hover_text("A group has one Perform FX");
-                });
-            }
-        });
+                    }
+                })
+                .response
+                .on_disabled_hover_text("A group has one Perform FX");
+            });
+        }
     });
     // Plug-ins by format, then vendor, as in Maschine.
     use deckard_plugins::scan::Kind;
@@ -6692,36 +6690,32 @@ fn module_menu(
         }
         entries.sort_by_key(|e| (e.vendor.to_lowercase(), e.name.to_lowercase()));
         ui.menu_button(title, |ui| {
-            egui::ScrollArea::vertical().max_height(520.0).auto_shrink([false, false]).show(ui, |ui| {
-                let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
-                let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
-                vendors.dedup();
-                for v in vendors {
-                    ui.menu_button(&v, |ui| {
-                        egui::ScrollArea::vertical().max_height(520.0).auto_shrink([false, false]).show(ui, |ui| {
-                            for e in entries.iter().filter(|e| vendor(e) == v) {
-                                let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
-                                if e.instrument && !sound {
-                                    continue;
-                                }
-                                let allowed = instruments || !e.instrument;
-                                let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
-                                let b = if !e.hostable() {
-                                    b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
-                                } else if !allowed {
-                                    b.on_disabled_hover_text(AFTER_FX)
-                                } else {
-                                    b
-                                };
-                                if b.clicked() {
-                                    acts.push(pick(AddWhat::Plugin((*e).clone())));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-                }
-            });
+            let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
+            let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
+            vendors.dedup();
+            for v in vendors {
+                ui.menu_button(&v, |ui| {
+                    for e in entries.iter().filter(|e| vendor(e) == v) {
+                        let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
+                        if e.instrument && !sound {
+                            continue;
+                        }
+                        let allowed = instruments || !e.instrument;
+                        let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
+                        let b = if !e.hostable() {
+                            b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
+                        } else if !allowed {
+                            b.on_disabled_hover_text(AFTER_FX)
+                        } else {
+                            b
+                        };
+                        if b.clicked() {
+                            acts.push(pick(AddWhat::Plugin((*e).clone())));
+                            ui.close();
+                        }
+                    }
+                });
+            }
         });
     }
     if app.catalog.entries.is_empty() {
