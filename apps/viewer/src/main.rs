@@ -138,6 +138,9 @@ mod lock;
 mod lock_hosted_tests;
 #[cfg(test)]
 mod lock_tests;
+mod looper;
+#[cfg(test)]
+mod looper_tests;
 mod loops;
 #[cfg(test)]
 mod macro_surface_tests;
@@ -2561,6 +2564,7 @@ impl App {
             dialog = dialog.set_directory(dir);
         }
         let Some(path) = dialog.save_file() else { return };
+        let loops = self.store_loops(Some(&path));
         self.store_plugin_states();
         self.store_screen();
         let r = doc.borrow_mut().save_as(&path);
@@ -2572,7 +2576,7 @@ impl App {
                 format!("saved as {}", path.display())
             }
             Err(e) => format!("not saved: {e}"),
-        };
+        } + &loops;
     }
 
     /// Write the project to another file, keeping this one open.
@@ -2583,12 +2587,13 @@ impl App {
             dialog = dialog.set_directory(dir);
         }
         let Some(path) = dialog.save_file() else { return };
+        let loops = self.store_loops(Some(&path));
         self.store_plugin_states();
         let r = doc.borrow().to_bytes().and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
         self.status = match r {
             Ok(()) => format!("saved a copy as {}", path.display()),
             Err(e) => format!("copy not saved: {e}"),
-        };
+        } + &loops;
     }
 
     /// Carry out a menu command (from either menu, or its shortcut).
@@ -14815,6 +14820,7 @@ impl App {
     }
 
     fn save(&mut self) {
+        let loops = self.store_loops(None);
         self.store_plugin_states();
         self.store_screen();
         let Some(doc) = &self.doc else { return };
@@ -14831,7 +14837,7 @@ impl App {
         self.status = match doc.borrow_mut().save_as(&path) {
             Ok(()) => format!("saved {} (previous version: {})", path.display(), backup.display()),
             Err(e) => format!("not saved: {e}"),
-        };
+        } + &loops;
     }
 
     /// The pads blinking for the notes the sequencer started, (group, sound, pitch): see
@@ -14940,6 +14946,7 @@ impl App {
     fn background(&mut self, ctx: &egui::Context) {
         self.poll_prehear();
         self.watch_tunes(ctx);
+        self.poll_loopers(ctx);
         self.share_tempo();
         self.follow_engine(ctx, undrawn(ctx, BACKGROUND_PACE));
         self.sync_notes_played();
@@ -15143,6 +15150,7 @@ impl App {
         }
         // Before this frame's edits, so a finished Tune is the step before them.
         self.watch_tunes(ctx);
+        self.poll_loopers(ctx);
         self.share_tempo();
         // A selection belongs to the pattern it was made in.
         if self.selected_in != (self.group, self.editor_pattern()) {

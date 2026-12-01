@@ -560,6 +560,7 @@ fn an_older_state_keeps_the_loop_in_memory() {
 fn the_view_says_whether_the_loop_is_in_its_file() {
     let mut r = Rig::recorded(2 * BAR, |_| 0.25);
     assert!(!r.view().filed, "a new loop");
+    assert_eq!(r.view().sample_rate, 48_000);
     r.inst.set_loop_file("Loop 1.wav");
     assert!(r.view().filed);
     r.t.playing = true;

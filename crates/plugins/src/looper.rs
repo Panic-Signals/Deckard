@@ -573,6 +573,7 @@ impl Engine for Looper {
             seconds: if len > 0 { (len as f64 / self.sr) as f32 } else { (self.tape.recorded() as f64 / self.sr) as f32 },
             version: self.version,
             filed: !self.file.is_empty() && self.filed == Some(self.version),
+            sample_rate: self.sr.round() as u32,
         })
     }
 

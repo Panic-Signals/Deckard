@@ -261,6 +261,8 @@ pub struct LooperView {
     pub version: u64,
     /// The loop is in its file ([`Engine::loop_file`]) as it is now.
     pub filed: bool,
+    /// The rate the loop's frames are at.
+    pub sample_rate: u32,
 }
 
 /// What a synth's scope draws: the waveform of a held note and the note's amplitude
