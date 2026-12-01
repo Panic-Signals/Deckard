@@ -159,6 +159,11 @@ pub(crate) fn begin(app: &mut App, args: &Value) -> Result<Begun, String> {
 pub(super) fn export(app: &mut App, args: &Value) -> Result<Value, String> {
     match begin(app, args)? {
         Begun::Done(v) => Ok(v),
-        Begun::Rendering(job, warnings) => rendered(job.wait(), &warnings),
+        Begun::Rendering(job, warnings) => loop {
+            if let Some(result) = job.poll() {
+                break rendered(result, &warnings);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        },
     }
 }

@@ -52,6 +52,7 @@ pub struct Mcp {
 
 impl Mcp {
     /// The port it is listening on, when it is.
+    #[cfg(test)]
     pub fn port(&self) -> Option<u16> {
         self.server.as_ref().map(Server::port)
     }

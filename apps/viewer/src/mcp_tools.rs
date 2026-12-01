@@ -127,7 +127,7 @@ static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "duplicate_pattern",
-        description: "Copy a pattern, notes and all, as a new pattern of the same group. Returns the copy's index. The way to try a variation without losing the original.",
+        description: "Copy a pattern, notes and all, as a new pattern of the same group. Returns the copy's index. The way to try a variation without losing the original. No scene plays the copy until assign_pattern says so, and it is named after the original unless `name` is given.",
         schema: || {
             schema(
                 json!({"group": whole("The group, from 0."), "pattern": whole("The pattern to copy."), "name": {"type": "string"}}),
@@ -341,7 +341,7 @@ pub(crate) fn chain(args: &Value, key: &str) -> Result<Chain, String> {
 /// A stored level (0..1, 0.75 = unity) in dB, as the mixer shows it (−100 for silence).
 pub(crate) fn db(level: f64) -> f64 {
     let d = deckard_model::level_db(level);
-    if d.is_finite() { ((d * 100.0).round() / 100.0).max(-100.0) } else { -100.0 }
+    if d.is_finite() { ((d * 100.0).round() / 100.0).max(-100.0) + 0.0 } else { -100.0 }
 }
 
 /// A chain in brief: its modules' names, in order.
