@@ -690,6 +690,8 @@ pub enum BrowseAct {
     LibraryFolder(PathBuf, bool),
     /// Scan the library folders again (a newly installed expansion).
     Rescan,
+    /// Open `path`'s folder in the system file manager (selecting the file when it exists).
+    RevealFile(PathBuf),
 }
 
 /// Whether `item` has something to prehear: a sample, or a preset's preview.
@@ -861,6 +863,122 @@ pub fn item_of(path: &Path) -> Option<Item> {
     let kind = deckard_library::Kind::of_file(path)?;
     let name = path.file_stem()?.to_string_lossy().into_owned();
     Some(Item { kind, user: true, name, path: path.to_path_buf(), ..Item::default() })
+}
+
+/// What [`reveal_file`] opens in the system file manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RevealTarget {
+    /// Open the containing folder and highlight this existing file.
+    File(PathBuf),
+    /// Open this existing folder directly.
+    Folder(PathBuf),
+}
+
+/// Normalize `path` for the platform's file manager: absolute, and on Windows using
+/// backslashes without a `\\?\` verbatim prefix (which `explorer.exe` rejects).
+fn normalize_for_shell(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        let s = abs.to_string_lossy();
+        let stripped = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            s.into_owned()
+        };
+        PathBuf::from(stripped.replace('/', r"\"))
+    }
+    #[cfg(not(windows))]
+    {
+        abs
+    }
+}
+
+/// Resolve `path` to an existing file to highlight or folder to open. If the file itself
+/// is missing, fall back to its containing folder when that exists.
+pub(crate) fn reveal_target(path: &Path) -> std::io::Result<RevealTarget> {
+    if path.as_os_str().is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no file path"));
+    }
+    if path.is_dir() {
+        return Ok(RevealTarget::Folder(normalize_for_shell(path)));
+    }
+    if path.exists() || path.symlink_metadata().is_ok() {
+        return Ok(RevealTarget::File(normalize_for_shell(path)));
+    }
+    if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+        return Ok(RevealTarget::Folder(normalize_for_shell(parent)));
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} does not exist", path.display())))
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_select_arg(path: &Path) -> std::ffi::OsString {
+    let mut arg = std::ffi::OsString::from("/select,\"");
+    arg.push(path.as_os_str());
+    arg.push("\"");
+    arg
+}
+
+pub(crate) fn reveal_command(target: &RevealTarget) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        match target {
+            RevealTarget::File(p) => {
+                cmd.raw_arg(windows_select_arg(p));
+            }
+            RevealTarget::Folder(p) => {
+                cmd.arg(p);
+            }
+        }
+        cmd
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        match target {
+            RevealTarget::File(p) => {
+                cmd.arg("-R").arg(p);
+            }
+            RevealTarget::Folder(p) => {
+                cmd.arg(p);
+            }
+        }
+        cmd
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let mut cmd = std::process::Command::new("xdg-open");
+        match target {
+            RevealTarget::File(p) => {
+                cmd.arg(p.parent().unwrap_or(p));
+            }
+            RevealTarget::Folder(p) => {
+                cmd.arg(p);
+            }
+        }
+        cmd
+    }
+}
+
+/// Open `path`'s folder in the system file manager, selecting the file when it exists.
+pub fn reveal_file(path: &Path) -> std::io::Result<()> {
+    let target = reveal_target(path)?;
+    reveal_command(&target).spawn()?;
+    Ok(())
+}
+
+impl crate::App {
+    /// Open `path`'s location in the system file manager, reporting any error in `self.status`.
+    pub(crate) fn reveal_browser_file(&mut self, path: &Path) {
+        if let Err(e) = reveal_file(path) {
+            self.status = format!("can't open file location: {e}");
+        }
+    }
 }
 
 #[cfg(test)]
