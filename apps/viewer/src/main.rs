@@ -187,6 +187,8 @@ mod print_tests;
 #[cfg(test)]
 mod rec_tests;
 mod record;
+#[cfg(test)]
+mod record_clip_tests;
 mod record_knobs;
 mod recorder;
 mod remote;
@@ -202,6 +204,9 @@ mod session_record;
 mod session_tests;
 mod session_window;
 mod settings;
+mod song_ui;
+#[cfg(test)]
+mod song_ui_tests;
 mod splash;
 mod splice;
 mod stems;
@@ -5981,7 +5986,7 @@ impl App {
         let Some(doc) = self.doc.clone() else { return };
         // No pattern of the focused group in the focused scene: a new one to record into.
         let scene_exists = self.scene < doc.borrow().project().scenes.len();
-        if on && scene_exists && self.scene_pattern(self.group).is_none() {
+        if on && scene_exists && self.scene_pattern(self.group).is_none() && !self.records_into_clips() {
             layout::apply_acts(self, vec![layout::Act::NewPattern(self.scene, self.group)]);
         }
         self.recording = on;
@@ -6251,6 +6256,7 @@ impl App {
             if let Some(x) = e.expr {
                 add.expr = Some(doc.borrow_mut().add_expression(x));
             }
+            self.show_recorded_clip(e.g, e.pi);
             let done = doc.borrow_mut().edit_notes("Record", e.g, e.pi, &e.remove, &[add]);
             if done.is_err()
                 && let Err(err) = doc.borrow_mut().edit_notes("Record", e.g, e.pi, &[], &[add])

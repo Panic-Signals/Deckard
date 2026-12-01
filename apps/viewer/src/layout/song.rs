@@ -15,16 +15,6 @@ pub(super) fn song_timeline_menu(ui: &mut Ui, tick: i64, acts: &mut Vec<Act>) {
     }
 }
 
-fn song_group_lane_menu(ui: &mut Ui, group: usize, tick: i64, acts: &mut Vec<Act>) {
-    if ui.button("Insert Clip").clicked() {
-        acts.push(Act::CreateClipIn(group, tick));
-        ui.close();
-    }
-    if ui.button("Add Scene").clicked() {
-        acts.push(Act::AddSceneToSong);
-        ui.close();
-    }
-}
 pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Playhead>, acts: &mut Vec<Act>) {
     view_switch(ui, app, rect, acts);
     let col = Rect::from_min_size(Pos2::new(rect.left() + STRIP + 1.0, rect.top()), Vec2::new(COLUMN, rect.height()));
@@ -110,8 +100,14 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
         let raw = ((pos.x + hx - ed.left()) / ppb * bar).round() as i64;
         let snap = app.grid.max(1);
         let tick = (raw as f64 / snap as f64).round() as i64 * snap;
-        tl_resp.menu_on_right_click(|ui| song_timeline_menu(ui, tick.max(0), acts));
+        ui.data_mut(|d| d.insert_temp(tl_resp.id.with("pointer-tick"), tick.max(0)));
     }
+    let tick = ui.data(|d| d.get_temp::<i64>(tl_resp.id.with("pointer-tick"))).unwrap_or(0);
+    let tick = song_menus::menu_tick(ui, &tl_resp, tick);
+    tl_resp.menu_on_right_click(|ui| {
+        song_timeline_menu(ui, tick, acts);
+        song_menus::timeline_menu(ui, app, p, acts);
+    });
     let tracks = Rect::from_min_max(Pos2::new(ed.left(), rows_top), ed.max);
     if app.looping && app.song_view {
         let (loop_start, loop_end) = app.song_loop.unwrap_or((0, p.arrangement_length().max(0)));
@@ -362,7 +358,7 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
         } else if resp.clicked() {
             acts.push(Act::LaunchSection(i));
         }
-        resp.menu_on_right_click(|ui| section_menu(ui, p, i, acts));
+        resp.menu_on_right_click(|ui| song_menus::section_menu(ui, app, p, i, acts));
     }
     clip_lanes(ui, app, p, tracks, rows_top - y0, &x_of, ppb, acts);
     // Section ends, over the headers: drag to make a section longer or shorter.
@@ -410,18 +406,9 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
             }
         }
     }
-    // "+" after the last section: a new section playing the focused scene.
-    // It is available as soon as an Idea scene exists, including when the Song
-    // arrangement is still empty.
-    if !p.scenes.is_empty() {
-        let plus = Rect::from_min_size(Pos2::new(end_x + 1.0, secs.top() + 4.0), Vec2::new(27.0, secs.height() - 8.0));
-        let resp = ui.interact(plus.intersect(secs), ui.id().with("add-section"), Sense::click());
-        ep.rect_filled(plus, 0.0, if resp.hovered() { s03() } else { s01() });
-        plus_glyph(&ep, plus.center(), 16.0, white(if resp.hovered() { 245 } else { 142 }));
-        if resp.on_hover_text(format!("New section playing {}", scene_name(p, app.scene.min(p.scenes.len() - 1)))).clicked() {
-            acts.push(Act::AddSection(app.scene.min(p.scenes.len() - 1)));
-        }
-    }
+    // "+" after the last section: a new empty section.
+    let plus = Rect::from_min_size(Pos2::new(end_x + 1.0, secs.top() + 4.0), Vec2::new(27.0, secs.height() - 8.0));
+    song_menus::add_section(ui, plus, secs, acts);
     if let Some(h) = head.filter(|h| h.mode == Mode::Arrangement) {
         let x = x_of(h.position);
         ep.vline(x, Rect::from_min_max(timeline.min, ed.max).y_range(), Stroke::new(1.0, ink()));
@@ -457,8 +444,7 @@ fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of:
                     acts.push(Act::CreateClipIn(g, tick));
                 }
                 let pos = resp.interact_pointer_pos().unwrap_or_else(|| resp.rect.center());
-                let tick = snap(((pos.x - x_of(0.0)) / ppb * bar as f32).round());
-                resp.menu_on_right_click(|ui| song_group_lane_menu(ui, g, tick, acts));
+                song_menus::lane_gap(ui, p, g, resp, (pos.x - x_of(0.0)) / ppb * bar as f32, acts);
                 gap += 1;
             }
             cursor = cursor.max(to);
@@ -473,8 +459,7 @@ fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of:
             acts.push(Act::CreateClipIn(g, tick));
         }
         let pos = resp.interact_pointer_pos().unwrap_or_else(|| resp.rect.center());
-        let tick = snap(((pos.x - x_of(0.0)) / ppb * bar as f32).round());
-        resp.menu_on_right_click(|ui| song_group_lane_menu(ui, g, tick, acts));
+        song_menus::lane_gap(ui, p, g, resp, (pos.x - x_of(0.0)) / ppb * bar as f32, acts);
         for (c, clip) in grp.clips.iter().enumerate() {
             let r = Rect::from_min_max(
                 Pos2::new(x_of(clip.position as f64) + 0.5, y + 1.0),
@@ -489,7 +474,9 @@ fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of:
                 tp.rect_stroke(r, 3.0, Stroke::new(2.0, ink()), StrokeKind::Inside);
             }
             let name = grp.clip_patterns.get(clip.pattern).map_or("", |x| x.name.as_str());
-            label(&tp, r, 7.0, if name.is_empty() { "Clip" } else { name }, 12.0, black(245));
+            if !song_menus::clip_rename(ui, app, p, g, c, r.intersect(tracks), acts) {
+                label(&tp, r, 7.0, if name.is_empty() { "Clip" } else { name }, 12.0, black(245));
+            }
             let body = ui.interact(r.intersect(tracks), ui.id().with(("song-clip", g, c)), Sense::click_and_drag());
             let edge = Rect::from_min_max(Pos2::new(r.right() - 4.0, r.top()), Pos2::new(r.right() + 4.0, r.bottom()));
             let er = ui
@@ -558,13 +545,8 @@ fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of:
                     );
                 }
             }
-            body.on_hover_text("A clip: drag to move it, drag its end to resize, right-click for more").menu_on_right_click(|ui| {
-                ui.set_min_width(150.0);
-                item(ui, "Duplicate", true, || Act::Clip(g, c, ClipAct::Duplicate), acts);
-                item(ui, "Double", true, || Act::Clip(g, c, ClipAct::Double), acts);
-                ui.separator();
-                item(ui, "Delete", true, || Act::Clip(g, c, ClipAct::Delete), acts);
-            });
+            body.on_hover_text("A clip: drag to move it, drag its end to resize, right-click for more")
+                .menu_on_right_click(|ui| song_menus::clip_menu(ui, p, g, c, acts));
         }
     }
 }
