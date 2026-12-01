@@ -21,6 +21,7 @@ pub use channel::{GrooveButton, Level, RouteSet};
 pub mod browser;
 mod lfo_panel;
 mod mixer;
+pub(crate) mod other_clips;
 pub mod sampling;
 pub mod save_dialog;
 mod song;
@@ -7279,6 +7280,10 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             }
         }
     };
+    // The group's other clips, dimmer: select a clip to edit its notes.
+    for n in other_clips::notes(p, app).iter().filter_map(|n| Some((note_rect(n)?, colour(n)))) {
+        gp.rect_filled(n.0, 1.0, with_alpha(n.1, 120));
+    }
     for n in &notes {
         if !moving.iter().any(|(o, _)| o == *n) {
             draw(n, app.selected.contains(n).then_some(ink()));

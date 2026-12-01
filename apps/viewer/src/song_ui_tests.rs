@@ -146,6 +146,29 @@ fn clips_are_made_and_dressed() {
     assert_eq!(project(&app).groups[0].clips.len(), 5, "{}", app.status);
 }
 
+/// With a clip selected, the editor is given the notes of the group's other clips,
+/// placed in the selected clip's time.
+#[test]
+fn the_editor_shows_the_other_clips_notes() {
+    use crate::layout::other_clips;
+    let mut app = app();
+    let bar = project(&app).bar_length();
+    song(&mut app, SongAct::InsertClip(0, 0, 0));
+    song(&mut app, SongAct::InsertClip(0, 0, 4 * bar));
+    let doc = app.doc.clone().unwrap();
+    let late = Note { position: bar / 2, pitch: 62, ..project(&app).groups[0].clip_patterns[1].notes[0] };
+    doc.borrow_mut().edit_notes("Notes", 0, CLIP + 1, &[], &[late]).unwrap();
+
+    app.clip = Some((0, 0));
+    let seen: Vec<_> = other_clips::notes(&project(&app), &app).iter().map(|n| (n.position, n.pitch)).collect();
+    assert_eq!(seen, [(4 * bar, 60), (4 * bar + bar / 2, 62)], "clip 2's notes, four bars on");
+    app.clip = Some((0, 1));
+    let seen: Vec<_> = other_clips::notes(&project(&app), &app).iter().map(|n| (n.position, n.pitch)).collect();
+    assert_eq!(seen, [(-4 * bar, 60)], "clip 1's note, four bars back");
+    app.clip = None;
+    assert!(other_clips::notes(&project(&app), &app).is_empty());
+}
+
 /// The timeline's loop items.
 #[test]
 fn the_timeline_loops_the_selection_or_everything() {
