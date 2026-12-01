@@ -463,7 +463,7 @@ fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of:
             }
             cursor = cursor.max(to);
         }
-        let r = Rect::from_min_max(Pos2::new(x_of(cursor as f64), y), tracks.right_bottom());
+        let r = Rect::from_min_max(Pos2::new(x_of(cursor as f64), y), Pos2::new(tracks.right(), y + ROW));
         let r = r.intersect(tracks);
         let resp = ui.interact(r, ui.id().with(("song-group-gap", g, gap)), Sense::click());
         if resp.double_clicked()

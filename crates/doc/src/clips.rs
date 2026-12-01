@@ -204,6 +204,18 @@ impl Document {
             let Value::Obj(sp) = &mut item else { return Err("bad pattern".into()) };
             let Some(Value::Obj(px)) = sp.get_mut("px") else { return Err("bad pattern".into()) };
             unshare_sequences(px)?;
+            if matches!(from, From::Pattern(_))
+                && pat.notes.is_empty()
+                && pat.midi.is_empty()
+                && let Some(Value::Obj(seq)) = px.get_mut("sequence")
+            {
+                if let Some(current) = seq.get_mut("current") {
+                    *current = Value::Null;
+                }
+                if let Some(Value::Obj(events)) = seq.get_mut("events") {
+                    *events = events_with(events, &[]);
+                }
+            }
             // Named as Maschine names new clips.
             let name = format!("Clip {}", self.project.groups[g].clip_patterns.len() + 1);
             if let Some(Value::Obj(n)) = px.get_mut("name") {

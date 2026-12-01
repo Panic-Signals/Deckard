@@ -433,10 +433,10 @@ fn main() {
             app.lanes_dialog = lanes_dialog;
             app.piano_roll = piano;
             if select_all && let Some(doc) = &app.doc {
+                let editor_pattern = app.editor_pattern();
                 let d = doc.borrow();
-                app.selected =
-                    d.project().groups.get(app.group).and_then(|g| g.patterns.get(app.pattern)).map_or(Vec::new(), |p| p.notes.clone());
-                app.selected_in = (app.group, app.pattern);
+                app.selected = layout::pattern_ref(d.project(), app.group, editor_pattern).map_or(Vec::new(), |p| p.notes.clone());
+                app.selected_in = (app.group, editor_pattern);
             }
             if let Some(v) = view {
                 app.song_view = v == "song";
@@ -2661,14 +2661,15 @@ impl App {
             }
             C::SelectAll => {
                 if let Some(doc) = &self.doc {
+                    let editor_pattern = self.editor_pattern();
                     let d = doc.borrow();
                     self.selected = d
                         .project()
                         .groups
                         .get(self.group)
-                        .and_then(|g| g.patterns.get(self.pattern))
+                        .and_then(|_| layout::pattern_ref(d.project(), self.group, editor_pattern))
                         .map_or(Vec::new(), |p| p.notes.iter().filter(|n| n.sound == self.sound).copied().collect());
-                    self.selected_in = (self.group, self.pattern);
+                    self.selected_in = (self.group, editor_pattern);
                 }
             }
             C::Deselect => self.selected.clear(),
@@ -4407,9 +4408,7 @@ impl App {
     /// Play `mode`; the arrangement from the focused section.
     fn play(&mut self, mode: Mode) {
         let start = if mode == Mode::Arrangement && self.looping {
-            let length = self.doc.as_ref().map_or(0, |d| d.borrow().project().arrangement_length().max(0));
-            let bar = self.doc.as_ref().map_or(1, |d| d.borrow().project().bar_length().max(1));
-            self.song_loop.map_or(0, |(start, _)| start.min(length.saturating_sub(bar).max(0)))
+            self.song_loop.map_or(0, |(start, _)| start.max(0))
         } else {
             match (mode, self.section) {
                 (Mode::Arrangement, Some(i)) => self.doc.as_ref().map_or(0, |d| d.borrow().project().section_start(i)),
@@ -5044,6 +5043,7 @@ impl App {
         }
         let mut arm_after: Option<(usize, usize, bool)> = None;
         let mut grow_ideas_notes: Option<(i64, Vec<Note>)> = None;
+        let editor_pattern = self.editor_pattern();
         let result = {
             let mut d = doc.borrow_mut();
             match act {
@@ -5186,8 +5186,8 @@ impl App {
                 Act::SetSwing(t, s) => d.set_swing(t, s).map(|_| None),
                 Act::Quantize(pct) => {
                     // The selection, or the whole focused pattern.
-                    let (g, p) = (self.group, self.pattern);
-                    let Some(pat) = d.project().groups.get(g).and_then(|gr| gr.patterns.get(p)) else { return };
+                    let (g, p) = (self.group, editor_pattern);
+                    let Some(pat) = layout::pattern_ref(d.project(), g, p) else { return };
                     // Only selected notes that still exist count.
                     let selected: Vec<Note> = self.selected.iter().filter(|n| pat.notes.contains(n)).copied().collect();
                     let notes: Vec<Note> = if selected.is_empty() { pat.notes.clone() } else { selected };
@@ -14019,7 +14019,9 @@ impl App {
         });
         match (r, pasted) {
             (Ok(()), Some((pi, add))) => {
-                self.pattern = pi;
+                if pi < deckard_doc::CLIP {
+                    self.pattern = pi;
+                }
                 self.selected = add;
             }
             (Ok(()), None) => {}

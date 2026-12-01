@@ -6702,6 +6702,10 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             } else {
                 0
             };
+            if resp.drag_started() && edge == 0 {
+                let grab = tick - loop_start;
+                ui.data_mut(|d| d.insert_temp(id.with("grab"), grab));
+            }
             let (new_start, new_end) = if edge < 0 {
                 (tick.max(0).min(loop_end - snap), loop_end)
             } else if edge > 0 {
@@ -6711,9 +6715,6 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 let start = (tick - grab).max(0);
                 (start, start + loop_end - loop_start)
             };
-            if resp.drag_started() && edge == 0 {
-                ui.data_mut(|d| d.insert_temp(id.with("grab"), tick - loop_start));
-            }
             acts.push(Act::SongLoop(new_start, new_end));
         }
         painter.rect_filled(region, 2.0, Color32::from_rgba_unmultiplied(PLAY_ON.r(), PLAY_ON.g(), PLAY_ON.b(), 28));
@@ -7194,12 +7195,13 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             (s, notes.iter().find(|n| n.sound == s).map_or(60, |n| n.pitch))
         };
         let rel = local_tick(snapped(pos.x));
+        let editable_start = pattern_start;
         let editable_end = app
             .clip
             .filter(|(g, _)| *g == app.group)
             .and_then(|(_, c)| p.groups.get(app.group)?.clips.get(c))
-            .map_or(view, |clip| clip.length.max(1));
-        (0..editable_end).contains(&rel).then_some(Note {
+            .map_or(pattern_start + view, |clip| pattern_start + clip.length.max(1));
+        (editable_start..editable_end).contains(&rel).then_some(Note {
             ratchet: Default::default(),
             expr: None,
             sound,
@@ -7226,11 +7228,12 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     };
     // Where dragged notes would go.
     let moved = |d: &NoteDrag| -> Vec<(Note, Note)> {
+        let editable_start = pattern_start;
         let editable_end = app
             .clip
             .filter(|(g, _)| *g == app.group)
             .and_then(|(_, c)| p.groups.get(app.group)?.clips.get(c))
-            .map_or(view, |clip| clip.length.max(1));
+            .map_or(pattern_start + view, |clip| pattern_start + clip.length.max(1));
         match d {
             NoteDrag::Move { notes: ns, ticks, rows } => {
                 let ok_rows = |n: &Note| {
@@ -7244,7 +7247,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 ns.iter()
                     .map(|n| {
                         let mut m = *n;
-                        m.position = (n.position + ticks).clamp(0, editable_end - 1);
+                        m.position = (n.position + ticks).clamp(editable_start, editable_end - 1);
                         if app.piano_roll {
                             m.pitch = n.pitch - rows;
                         } else {
@@ -7794,7 +7797,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // lane's own editing waits meanwhile.
     let spans = app.lane.note_kind().is_none() && pat.is_some();
     let span_step = app.grid.max(1);
-    let span_at = |x: f32| ((tick_at(x) as i64).clamp(start, end - 1) / span_step) * span_step;
+    let span_at = |x: f32| ((tick_at(x) as i64).clamp(pattern_start, end - 1) / span_step) * span_step;
     let span_of = |from: i64, to: i64| (from.min(to), from.max(to) + span_step);
     let spanning = spans
         && (matches!(&drag, Some(NoteDrag::Span { lane: l, .. }) if *l == app.lane)
@@ -8364,8 +8367,23 @@ const EXPR_LANES: [Lane; 4] =
 /// notes starting there; one undo step.
 fn erase_span(app: &mut App, l: Lane, from: i64, to: i64) {
     let Some(doc) = app.doc.clone() else { return };
-    let mut d = doc.borrow_mut();
     let (g, pi, s) = (app.group, app.editor_pattern(), app.sound);
+    let (pattern_start, display_start) = {
+        let d = doc.borrow();
+        let p = d.project();
+        let pattern_start = pattern_ref(p, g, pi).map_or(0, |pt| pt.start);
+        let display_start = app
+            .clip
+            .filter(|(cg, _)| *cg == g)
+            .and_then(|(_, c)| p.groups.get(g)?.clips.get(c))
+            .map_or(pattern_start, |clip| clip.position);
+        (pattern_start, display_start)
+    };
+    let from = from - display_start + pattern_start;
+    let to = to - display_start + pattern_start;
+    let mut d = doc.borrow_mut();
+    let from = from.max(pattern_start);
+    let to = to.max(from);
     let r = match expr_lane::dim_of(l) {
         None => {
             let remove: Vec<MidiEvent> = pattern_ref(d.project(), g, pi).map_or(Vec::new(), |pt| {
