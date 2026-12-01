@@ -1,0 +1,8 @@
+[package]
+name = "deckard-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "A Model Context Protocol server over local HTTP: the protocol and the listener, with the tools supplied by the app"
+
+[dependencies]
+serde_json = "1"

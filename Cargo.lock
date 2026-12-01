@@ -2256,6 +2256,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckard-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "deckard-mi"
 version = "0.1.0"
 dependencies = [
