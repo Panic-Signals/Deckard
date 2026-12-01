@@ -6,6 +6,25 @@ use crate::App;
 use crate::layout::ClipAct;
 
 impl App {
+    /// Create and select an empty clip at an absolute Song tick.
+    pub fn create_empty_clip(&mut self, position: i64) {
+        self.create_empty_clip_in(self.group, position);
+    }
+
+    pub fn create_empty_clip_in(&mut self, g: usize, position: i64) {
+        let Some(doc) = self.doc.clone() else { return };
+        let length = doc.borrow().project().bar_length().max(1);
+        match doc.borrow_mut().create_empty_clip(g, position, length) {
+            Ok(c) => {
+                if g != self.group {
+                    self.focus_group(g);
+                }
+                self.clip = Some((g, c));
+            }
+            Err(e) => self.status = format!("can't create an empty clip: {e}"),
+        }
+    }
+
     /// ⌘.: the focused group's pattern in the picked section (the Song view) becomes a
     /// clip over the section, and is selected.
     pub fn convert_focused_to_clip(&mut self) {
@@ -50,14 +69,24 @@ impl App {
         let Some(clip) = doc.borrow().project().groups.get(g).and_then(|x| x.clips.get(c)).copied() else { return };
         let r = match a {
             ClipAct::Select => {
-                self.clip = Some((g, c));
                 if g != self.group {
                     self.focus_group(g);
                 }
+                // Selection is the only operation that establishes the clip
+                // editor context. It happens after group focus so scene focus
+                // cannot overwrite it with a scene pattern.
+                self.clip = Some((g, c));
                 Ok(())
             }
             ClipAct::Move(to) => doc.borrow_mut().set_clip(g, c, to, clip.length),
-            ClipAct::Length(len) => doc.borrow_mut().set_clip(g, c, clip.position, len),
+            ClipAct::Length(len) => {
+                let len = len.max(1);
+                let mut d = doc.borrow_mut();
+                d.transaction("Resize Clip", |d| {
+                    d.set_clip(g, c, clip.position, len)?;
+                    d.set_pattern_length(g, deckard_doc::CLIP + clip.pattern, len)
+                })
+            }
             ClipAct::Duplicate => {
                 let r = doc.borrow_mut().duplicate_clip(g, c);
                 r.map(|k| self.clip = Some((g, k)))
@@ -144,6 +173,98 @@ mod tests {
         app.song_view = false;
         apply_acts(&mut app, vec![Act::ConvertToClip]);
         assert_eq!(clips(&app).len(), 2);
+    }
+
+    #[test]
+    fn selecting_a_song_clip_drives_the_clip_pattern_editor() {
+        let mut app = app();
+        apply_acts(&mut app, vec![Act::ConvertToClip]);
+        let source_note = app.doc.as_ref().unwrap().borrow().project().groups[0].patterns[0].notes[0];
+
+        app.clip_act(0, 0, ClipAct::Select);
+        assert_eq!(app.editor_pattern(), deckard_doc::CLIP);
+
+        let replacement = deckard_model::Note { pitch: 48, ..source_note };
+        let clip_pattern = app.editor_pattern();
+        app.doc.as_ref().unwrap().borrow_mut().edit_notes("Edit Clip", 0, clip_pattern, &[source_note], &[replacement]).unwrap();
+
+        let d = app.doc.as_ref().unwrap().borrow();
+        assert_eq!(d.project().groups[0].patterns[0].notes[0], source_note);
+        assert_eq!(d.project().groups[0].clip_patterns[0].notes[0], replacement);
+    }
+
+    #[test]
+    fn edit_notes_action_writes_only_to_selected_clip() {
+        let mut app = app();
+        apply_acts(&mut app, vec![Act::ConvertToClip]);
+        let scene_note = app.doc.as_ref().unwrap().borrow().project().groups[0].patterns[0].notes[0];
+        let clip_pattern = app.editor_pattern();
+        let clip_note = Note { position: PPQ, pitch: 48, ..scene_note };
+        apply_acts(
+            &mut app,
+            vec![Act::EditNotes { g: 0, p: clip_pattern, label: "Draw Clip Note", remove: Vec::new(), add: vec![clip_note] }],
+        );
+        let d = app.doc.as_ref().unwrap().borrow();
+        assert!(d.project().groups[0].patterns[0].notes.iter().all(|n| *n != clip_note));
+        assert!(d.project().groups[0].clip_patterns[0].notes.contains(&clip_note));
+    }
+
+    #[test]
+    fn empty_clip_has_no_source_pattern_events() {
+        let mut app = app();
+        app.create_empty_clip(2 * PPQ);
+        let d = app.doc.as_ref().unwrap().borrow();
+        let clip = d.project().groups[0].clips[0];
+        let pattern = &d.project().groups[0].clip_patterns[clip.pattern];
+        assert_eq!(clip.position, 2 * PPQ);
+        assert!(pattern.notes.is_empty());
+        assert!(pattern.midi.is_empty());
+        assert_eq!(app.clip, Some((0, 0)));
+    }
+
+    #[test]
+    fn creating_a_clip_in_another_group_focuses_that_group_and_reports_bad_groups() {
+        let mut app = app();
+        apply_acts(&mut app, vec![Act::AddGroup]);
+        app.create_empty_clip_in(1, 2 * PPQ);
+        assert_eq!(app.group, 1);
+        assert_eq!(app.clip, Some((1, 0)));
+
+        app.create_empty_clip_in(99, 0);
+        assert!(app.status.contains("can't create an empty clip"));
+    }
+
+    #[test]
+    fn creating_a_scene_pattern_after_a_clip_restores_scene_editing() {
+        let mut app = app();
+        app.create_empty_clip(2 * PPQ);
+        assert_eq!(app.editor_pattern(), deckard_doc::CLIP);
+
+        // New Pattern is an explicit scene operation, even though the clip is
+        // still selected and does not overlap the scene's arrangement content.
+        apply_acts(&mut app, vec![Act::NewPattern(0, 0)]);
+        assert_eq!(app.clip, None);
+        assert_eq!(app.editor_pattern(), app.pattern);
+        assert!(app.editor_pattern() < deckard_doc::CLIP);
+
+        let note = Note {
+            ratchet: Default::default(),
+            expr: None,
+            sound: 0,
+            position: 0,
+            length: PPQ,
+            pitch: 67,
+            velocity: 100,
+            probability: 100,
+        };
+        let scene_pattern = app.editor_pattern();
+        apply_acts(
+            &mut app,
+            vec![Act::EditNotes { g: 0, p: scene_pattern, label: "Edit Scene Pattern", remove: Vec::new(), add: vec![note] }],
+        );
+        let d = app.doc.as_ref().unwrap().borrow();
+        assert!(d.project().groups[0].patterns[app.pattern].notes.contains(&note));
+        assert!(d.project().groups[0].clip_patterns[0].notes.is_empty());
     }
 
     /// The key: ⌘. in the window.

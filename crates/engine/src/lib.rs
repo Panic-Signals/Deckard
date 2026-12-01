@@ -416,6 +416,7 @@ pub fn timeline(p: &Project, mode: Mode) -> Timeline {
                 add_scene(&mut t, scene, at, len);
                 t.length += len;
             }
+            add_clips(p, &mut t);
         }
         Mode::Scene(scene) if scene < p.scenes.len() => {
             t.length = scene_cycle(p, scene);
@@ -4558,7 +4559,7 @@ impl Engine {
 
     fn loop_range(&self) -> (i64, i64) {
         let end = if self.loop_range.1 > self.loop_range.0 { self.loop_range.1 } else { self.timeline.length };
-        (self.loop_range.0.min(end), end.min(self.timeline.length))
+        (self.loop_range.0.min(end), end)
     }
 
     /// The Audio plug-ins' loops as they'd be where the song now is (the last cue before
@@ -7476,6 +7477,8 @@ fn same_timelines(a: &Project, b: &Project) -> bool {
         && a.groups.len() == b.groups.len()
         && a.groups.iter().zip(&b.groups).all(|(x, y)| {
             x.patterns == y.patterns
+                && x.clips == y.clips
+                && x.clip_patterns == y.clip_patterns
                 && x.swing == y.swing
                 && x.sounds.len() == y.sounds.len()
                 && x.sounds.iter().zip(&y.sounds).all(|(m, n)| m.swing == n.swing)

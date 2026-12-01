@@ -44,6 +44,33 @@ impl Document {
         Ok(k)
     }
 
+    /// Create an empty clip for group `g`. If the group has no regular pattern
+    /// yet, make the default empty pattern first so a brand-new Song can create
+    /// clips directly. The new clip gets its own pattern object and no notes or
+    /// MIDI events.
+    pub fn create_empty_clip(&mut self, g: usize, position: i64, length: i64) -> Result<usize, String> {
+        if self.project.groups.get(g).is_none() {
+            return Err("no such group".into());
+        }
+        let mut pi = 0;
+        let mut k = 0;
+        self.transaction("Create Empty Clip", |d| {
+            if d.project.groups[g].patterns.is_empty() {
+                pi = d.add_pattern(g, 0, "Pattern 1")?;
+            }
+            k = d.new_clip(g, From::Pattern(pi), position, length)?;
+            let pattern = d.project.groups[g].clips.get(k).ok_or("no such clip")?.pattern;
+            d.set_pattern_span(g, CLIP + pattern, 0, length)?;
+            let pat = d.project.groups[g].clip_patterns.get(pattern).ok_or("no such clip")?.clone();
+            let ops = d.event_ops(g, CLIP + pattern, &pat.notes, &[], &pat.midi, &[])?;
+            if !ops.is_empty() {
+                d.apply("Create Empty Clip", ops)?;
+            }
+            Ok(())
+        })?;
+        Ok(k)
+    }
+
     /// Section ▸ Convert to Clip(s): each pattern the section's scene plays becomes a
     /// clip over the section. One undo step.
     pub fn convert_section_to_clips(&mut self, section: usize) -> Result<(), String> {
@@ -150,7 +177,7 @@ impl Document {
     /// notes); returns its index in the group's clips.
     fn new_clip(&mut self, g: usize, from: From, position: i64, length: i64) -> Result<usize, String> {
         let grp = self.project.groups.get(g).ok_or("no such group")?;
-        let (pat, template) = match from {
+        let (mut pat, template) = match from {
             From::Pattern(pi) => {
                 let pat = grp.patterns.get(pi).ok_or("no such pattern")?.clone();
                 let items = self.items(&self.pattern_items_path(g)?)?;
@@ -167,12 +194,28 @@ impl Document {
                 (pat, self.items(&list)?.get(k).cloned().ok_or("no such clip")?)
             }
         };
+        if matches!(from, From::Pattern(_)) && pat.notes.is_empty() && pat.midi.is_empty() {
+            pat.start = 0;
+            pat.length = length.max(1);
+        }
         let (list, seq) = self.clip_paths(g)?;
         let mut item = self.fresh_copy(&template);
         let oid = {
             let Value::Obj(sp) = &mut item else { return Err("bad pattern".into()) };
             let Some(Value::Obj(px)) = sp.get_mut("px") else { return Err("bad pattern".into()) };
             unshare_sequences(px)?;
+            if matches!(from, From::Pattern(_))
+                && pat.notes.is_empty()
+                && pat.midi.is_empty()
+                && let Some(Value::Obj(seq)) = px.get_mut("sequence")
+            {
+                if let Some(current) = seq.get_mut("current") {
+                    *current = Value::Null;
+                }
+                if let Some(Value::Obj(events)) = seq.get_mut("events") {
+                    *events = events_with(events, &[]);
+                }
+            }
             // Named as Maschine names new clips.
             let name = format!("Clip {}", self.project.groups[g].clip_patterns.len() + 1);
             if let Some(Value::Obj(n)) = px.get_mut("name") {
@@ -274,6 +317,18 @@ mod tests {
         look(&Document::open(&path).unwrap());
         d.undo();
         assert!(d.project().groups[0].clips.is_empty() && d.project().groups[0].clip_patterns.is_empty());
+    }
+
+    #[test]
+    fn an_empty_project_can_create_a_clip_directly() {
+        let mut d = Document::new_project().unwrap();
+        assert!(d.project().groups[0].patterns.is_empty());
+        let bar = d.project().bar_length();
+        assert_eq!(d.create_empty_clip(0, 0, bar).unwrap(), 0);
+        let group = &d.project().groups[0];
+        assert_eq!(group.patterns.len(), 1);
+        assert_eq!(group.clips, [Clip { position: 0, length: bar, pattern: 0 }]);
+        assert!(group.clip_patterns[0].notes.is_empty());
     }
 
     /// Section ▸ Convert to Clip(s): each pattern of the section's scene, a clip over the

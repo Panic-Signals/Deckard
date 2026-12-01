@@ -23,6 +23,7 @@ mod lfo_panel;
 mod mixer;
 pub mod sampling;
 pub mod save_dialog;
+mod song;
 pub(crate) mod strip;
 pub(crate) mod value_entry;
 pub(crate) use mixer::silent_master_note;
@@ -482,14 +483,35 @@ fn position_string(p: &Project, ticks: f64) -> String {
 }
 
 pub fn pattern_len(p: &Project, g: usize, pi: usize) -> i64 {
-    let l = p.groups[g].patterns[pi].length;
+    let pat = pattern_ref(p, g, pi);
+    let l = pat.map_or(0, |x| x.length);
     if l > 0 { l } else { p.bar_length() }
+}
+
+/// Resolve the editor/document pattern namespace: ordinary patterns use their
+/// project index, while Song clips use `CLIP + clip-pattern index`.
+pub fn pattern_ref(p: &Project, g: usize, pi: usize) -> Option<&deckard_model::Pattern> {
+    let group = p.groups.get(g)?;
+    if pi >= deckard_doc::CLIP { group.clip_patterns.get(pi - deckard_doc::CLIP) } else { group.patterns.get(pi) }
 }
 
 /// Where pattern (g, pi) is in its loop, if it is playing.
 fn pattern_position(p: &Project, head: Option<Playhead>, g: usize, pi: usize) -> Option<f64> {
     let head = head?;
     let plen = pattern_len(p, g, pi) as f64;
+    if pi >= deckard_doc::CLIP {
+        let clip_pattern = pi - deckard_doc::CLIP;
+        return match head.mode {
+            Mode::Arrangement => p
+                .groups
+                .get(g)?
+                .clips
+                .iter()
+                .find(|c| c.pattern == clip_pattern && (c.position..c.position + c.length).contains(&(head.position as i64)))
+                .map(|c| (head.position as i64 - c.position).rem_euclid(plen as i64) as f64),
+            _ => None,
+        };
+    }
     match head.mode {
         Mode::Pattern(hg, hp) if (hg, hp) == (g, pi) => Some(head.position % plen),
         Mode::Scene(s) => p.scenes.get(s)?.patterns.contains(&(g, pi)).then(|| head.position % plen),
@@ -556,7 +578,7 @@ fn pattern_span_handles(
         End,
         Body,
     }
-    let (g, pi) = (app.group, app.pattern);
+    let (g, pi) = (app.group, app.editor_pattern());
     let end_x = x0 + len as f32 * scale;
     let parts = [
         (Part::Start, Rect::from_min_max(Pos2::new(x0 - 4.0, tl.top()), Pos2::new(x0 + 5.0, tl.bottom()))),
@@ -620,7 +642,7 @@ fn pattern_span_handles(
         // The ends: a bright bar with a tab into the ruler.
         if !matches!(part, Part::Body) {
             let x = if matches!(part, Part::Start) { x0 } else { end_x };
-            let ink = if hovered { ink() } else { white(170) };
+            let ink = if hovered { PLAY_ON } else { Color32::from_rgba_unmultiplied(PLAY_ON.r(), PLAY_ON.g(), PLAY_ON.b(), 190) };
             painter.vline(x, tl.y_range(), Stroke::new(2.0, ink));
             let tab = if matches!(part, Part::Start) {
                 Rect::from_min_size(Pos2::new(x, tl.top()), Vec2::new(5.0, 6.0))
@@ -816,6 +838,8 @@ pub enum Act {
     /// Pattern `.1` of group `.0` to place `.2` (from 0); a pattern there swaps with it.
     MovePattern(usize, usize, usize),
     AddScene,
+    /// Create a new scene and immediately place it in the Song arrangement.
+    AddSceneToSong,
     /// A new empty group after the last one (the "+" after the groups), focused.
     AddGroup,
     /// Strips for plug-in extra outputs just heard: added outside the undo history.
@@ -1003,6 +1027,10 @@ pub enum Act {
     ConvertSectionToClips(usize),
     /// Clip `.1` of group `.0` (the Song view's clips).
     Clip(usize, usize, ClipAct),
+    /// Create an empty clip for the focused group at an absolute Song tick.
+    CreateClip(i64),
+    /// Create an empty clip in group `.0` at an absolute Song tick.
+    CreateClipIn(usize, i64),
     /// Render pattern `.1` of group `.0` (the group, or the focused sound in Keyboard
     /// view): to a file in the Export Audio folder, or (`true`) into the group's first
     /// empty sound (Sample to Sound).
@@ -1278,6 +1306,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             | Act::NewPatternAt(..)
             | Act::MovePattern(..)
             | Act::AddScene
+            | Act::AddSceneToSong
             | Act::AddGroup
             | Act::InsertScene(_)
             | Act::DuplicateScene(_)
@@ -1314,10 +1343,11 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                 // An Expression editor lane: what it shows goes from the sound's notes
                 // in the pattern, one undo step (BUGS #18).
                 if let (Some(doc), Some(dim)) = (app.doc.clone(), expr_lane::dim_of(l)) {
+                    let editor_pattern = app.editor_pattern();
                     let mut d = doc.borrow_mut();
                     let edits: Vec<(Note, deckard_model::Expression)> = {
                         let p = d.project();
-                        let pat = p.groups.get(app.group).and_then(|g| g.patterns.get(app.pattern));
+                        let pat = pattern_ref(p, app.group, editor_pattern);
                         pat.map_or(Vec::new(), |pt| {
                             pt.notes
                                 .iter()
@@ -1337,19 +1367,18 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                         })
                     };
                     if !edits.is_empty()
-                        && let Err(e) = d.set_expressions(app.group, app.pattern, &edits)
+                        && let Err(e) = d.set_expressions(app.group, editor_pattern, &edits)
                     {
                         app.status = format!("can't remove the lane: {e}");
                     }
                     continue;
                 }
                 let (Some(doc), Some(r)) = (app.doc.clone(), l.to_ref()) else { continue };
+                let editor_pattern = app.editor_pattern();
                 let mut d = doc.borrow_mut();
-                let events: Vec<MidiEvent> =
-                    d.project().groups.get(app.group).and_then(|g| g.patterns.get(app.pattern)).map_or(Vec::new(), |pt| {
-                        pt.midi.iter().filter(|m| m.sound == app.sound && Lane::of(&m.kind) == l).copied().collect()
-                    });
-                if let Err(e) = d.remove_lane(app.group, app.pattern, app.sound, r, &events) {
+                let events: Vec<MidiEvent> = pattern_ref(d.project(), app.group, editor_pattern)
+                    .map_or(Vec::new(), |pt| pt.midi.iter().filter(|m| m.sound == app.sound && Lane::of(&m.kind) == l).copied().collect());
+                if let Err(e) = d.remove_lane(app.group, editor_pattern, app.sound, r, &events) {
                     app.status = format!("can't remove the lane: {e}");
                 }
             }
@@ -1606,6 +1635,8 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::ConvertToClip => app.convert_focused_to_clip(),
             Act::ConvertSectionToClips(i) => app.convert_section_to_clips(i),
             Act::Clip(g, c, a) => app.clip_act(g, c, a),
+            Act::CreateClip(position) => app.create_empty_clip(position),
+            Act::CreateClipIn(g, position) => app.create_empty_clip_in(g, position),
             Act::PatternAudio(g, pi, to_sound) => app.pattern_audio(g, pi, to_sound),
             Act::ToggleWaveform => app.toggle_waveform(),
             Act::SetColor(..)
@@ -2981,7 +3012,7 @@ pub fn body(app: &mut App, ui: &mut Ui) {
             return;
         }
         if app.song_view {
-            song_view(ui, app, project, song, head, &mut acts);
+            song::song_view(ui, app, project, song, head, &mut acts);
         } else {
             ideas_view(ui, app, project, song, head, &mut acts);
         }
@@ -3645,10 +3676,6 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         acts.push(Act::InsertScene(s + 1));
         ui.close();
     }
-    if ui.button("Append to arrangement").clicked() {
-        acts.push(Act::AddSection(s));
-        ui.close();
-    }
     ui.separator();
     let last = p.scenes.len() <= 1;
     if ui
@@ -3911,7 +3938,7 @@ fn event_menu(ui: &mut Ui, app: &App, at: crate::clipboard::PasteAt, acts: &mut 
         ui,
         "Delete",
         !selected.is_empty(),
-        || Act::EditNotes { g: app.group, p: app.pattern, label: "Delete Notes", remove: selected, add: Vec::new() },
+        || Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Delete Notes", remove: selected, add: Vec::new() },
         acts,
     );
     ui.separator();
@@ -3931,7 +3958,7 @@ fn event_menu(ui: &mut Ui, app: &App, at: crate::clipboard::PasteAt, acts: &mut 
 pub(crate) fn ratchet_edit(app: &App, change: impl Fn(Ratchet) -> Ratchet) -> Option<Act> {
     let (remove, add): (Vec<Note>, Vec<Note>) =
         app.selected.iter().map(|n| (*n, Note { ratchet: change(n.ratchet), ..*n })).filter(|(a, b)| a != b).unzip();
-    (!remove.is_empty()).then_some(Act::EditNotes { g: app.group, p: app.pattern, label: "Ratchet", remove, add })
+    (!remove.is_empty()).then_some(Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Ratchet", remove, add })
 }
 
 /// A number in a menu, dragged or typed: its new value once the drag ends or the typing
@@ -4138,451 +4165,6 @@ fn rename_editor(ui: &mut Ui, r: Rect, target: Target, name: &str, acts: &mut Ve
         ui.data_mut(|d| d.remove::<String>(text_id));
     } else {
         ui.data_mut(|d| d.insert_temp(text_id, text));
-    }
-}
-
-fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Playhead>, acts: &mut Vec<Act>) {
-    view_switch(ui, app, rect, acts);
-    let col = Rect::from_min_size(Pos2::new(rect.left() + STRIP + 1.0, rect.top()), Vec2::new(COLUMN, rect.height()));
-    let ed = Rect::from_min_max(Pos2::new(col.right() + 1.0, rect.top()), rect.max);
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(col, 0.0, s05());
-    painter.rect_filled(ed, 0.0, s05());
-
-    // Column title: 32 + timeline 18.
-    let title = Rect::from_min_size(col.min, Vec2::new(COLUMN, 32.0));
-    label(&painter, title, 8.0, "Song", 15.0, white(245));
-    let rows_top = col.top() + 50.0;
-    let rows = Rect::from_min_max(Pos2::new(rect.left(), rows_top), rect.max);
-    let y0 = scroll(ui, "song-rows", rows, (p.groups.len() + 1) as f32 * ROW);
-    let row_painter = painter.with_clip_rect(Rect::from_min_max(Pos2::new(col.left(), rows_top), col.max));
-    for g in 0..p.groups.len() {
-        let r = Rect::from_min_size(Pos2::new(col.left(), rows_top + g as f32 * ROW - y0), Vec2::new(COLUMN, ROW));
-        if !r.intersects(rows) {
-            continue;
-        }
-        let gr = &p.groups[g];
-        group_row(
-            &row_painter,
-            r,
-            &group_id(g),
-            &group_name(p, g),
-            Some(group_color(p, g)),
-            g == app.group,
-            gr.muted,
-            app.lit.iter().any(|&(lg, _)| lg == g),
-            s05(),
-            app.meter(g, None),
-        );
-        row_input(ui, app, p, r, rows, Target::Group(g), &gr.name, Act::FocusGroup(g), acts);
-    }
-    // "+" after the last group: a new empty group.
-    let plus = Rect::from_min_size(Pos2::new(col.left(), rows_top + p.groups.len() as f32 * ROW - y0), Vec2::new(COLUMN, ROW));
-    if plus.intersects(rows) {
-        let resp = ui.interact(plus.intersect(rows), ui.id().with("song-add-group"), Sense::click());
-        if resp.hovered() {
-            row_painter.rect_filled(plus.shrink(1.0), 2.0, s03());
-        }
-        plus_glyph(&row_painter, Pos2::new(plus.left() + 16.0, plus.center().y), 16.0, white(if resp.hovered() { 245 } else { 142 }));
-        if resp.on_hover_text("New group").clicked() {
-            acts.push(Act::AddGroup);
-        }
-    }
-
-    // Editor: sections bar (32), timeline (18), tracks.
-    let bar = p.bar_length().max(1) as f32;
-    let clips_end = p.groups.iter().flat_map(|g| &g.clips).map(|c| c.position + c.length).max().unwrap_or(0);
-    let total = p.arrangement_length().max(clips_end) as f32 / bar;
-    let secs = Rect::from_min_size(ed.min, Vec2::new(ed.width(), 32.0));
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-sections"), secs));
-    let timeline = Rect::from_min_size(Pos2::new(ed.left(), secs.bottom()), Vec2::new(ed.width(), 18.0));
-    // Leave room for the "+" after the last section.
-    let ppb = ((ed.width() - 40.0) / total.max(16.0)).max(12.0);
-    let hx = hscroll(ui, "song-x", ed, total.max(16.0) * ppb);
-    let x_of = |ticks: f64| ed.left() + ticks as f32 / bar * ppb - hx;
-    let tl_resp = ui.interact(timeline, ui.id().with("song-timeline"), Sense::click());
-    if app.playing.is_none()
-        && tl_resp.clicked()
-        && let Some(pos) = tl_resp.interact_pointer_pos()
-    {
-        let free = ui.input(|i| i.modifiers.shift);
-        let raw = ((pos.x + hx - ed.left()) / ppb * bar).round() as i64;
-        let snap = app.grid.max(1);
-        let tick = if free { raw } else { (raw as f64 / snap as f64).round() as i64 * snap };
-        acts.push(Act::SeekArrangement(tick.max(0)));
-    }
-    let tracks = Rect::from_min_max(Pos2::new(ed.left(), rows_top), ed.max);
-    if app.looping && app.song_view {
-        let (loop_start, loop_end) = app.song_loop.unwrap_or((0, p.arrangement_length().max(0)));
-        let region = Rect::from_min_max(
-            Pos2::new(x_of(loop_start as f64).max(ed.left()), timeline.top()),
-            Pos2::new(x_of(loop_end as f64).min(ed.right()), timeline.bottom()),
-        );
-        let edge_zone = if region.width() < 48.0 { region.width() * 0.22 } else { 14.0 };
-        let region_fill = Color32::from_rgba_unmultiplied(PLAY_ON.r(), PLAY_ON.g(), PLAY_ON.b(), 38);
-        let region_outline = Color32::from_rgba_unmultiplied(PLAY_ON.r(), PLAY_ON.g(), PLAY_ON.b(), 255);
-        painter.rect_filled(region, 2.0, region_fill);
-        painter.rect_stroke(region, 2.0, Stroke::new(1.0, region_outline), egui::StrokeKind::Inside);
-        painter.hline(region.x_range(), region.top(), Stroke::new(1.0, region_outline));
-        painter.hline(region.x_range(), region.bottom() - 1.0, Stroke::new(1.0, region_outline));
-        let id = ui.id().with("song-loop-region");
-        let handle_y = 10.0;
-        let left_handle = Rect::from_min_max(
-            Pos2::new(region.left() - edge_zone, region.top() - handle_y),
-            Pos2::new(region.left() + edge_zone, region.bottom() + handle_y),
-        );
-        let right_handle = Rect::from_min_max(
-            Pos2::new(region.right() - edge_zone, region.top() - handle_y),
-            Pos2::new(region.right() + edge_zone, region.bottom() + handle_y),
-        );
-        let left_resp = ui.interact(left_handle, id.with("left"), Sense::click_and_drag());
-        let right_resp = ui.interact(right_handle, id.with("right"), Sense::click_and_drag());
-        let body_region =
-            Rect::from_min_max(Pos2::new(region.left() + edge_zone, region.top()), Pos2::new(region.right() - edge_zone, region.bottom()));
-        let body_resp = if body_region.width() > 0.0 {
-            ui.interact(body_region, id.with("body"), Sense::click_and_drag())
-        } else {
-            ui.interact(Rect::NOTHING, id.with("body"), Sense::click_and_drag())
-        };
-        if left_resp.hovered() || left_resp.dragged() || right_resp.hovered() || right_resp.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        }
-        let resp = if left_resp.dragged() || left_resp.drag_stopped() {
-            left_resp.clone()
-        } else if right_resp.dragged() || right_resp.drag_stopped() {
-            right_resp.clone()
-        } else {
-            body_resp.clone()
-        };
-        if (resp.dragged() || resp.drag_stopped())
-            && let Some(pos) = ui.ctx().pointer_latest_pos()
-        {
-            let raw = ((pos.x + hx - ed.left()) / ppb * bar).round() as i64;
-            let snap = p.bar_length().max(1);
-            let tick = (raw as f64 / snap as f64).round() as i64 * snap;
-            let length = loop_end - loop_start;
-            if resp.drag_started() {
-                let edge = if resp.id == left_resp.id {
-                    -1i8
-                } else if resp.id == right_resp.id {
-                    1
-                } else {
-                    0
-                };
-                ui.data_mut(|d| d.insert_temp(id.with("edge"), edge));
-                if edge == 0 {
-                    let grab = ((pos.x + hx - ed.left()) / ppb * bar).round() as i64;
-                    ui.data_mut(|d| d.insert_temp(id.with("grab"), grab - loop_start));
-                }
-            }
-            let edge = ui.data(|d| d.get_temp::<i8>(id.with("edge"))).unwrap_or(0);
-            let (start, end) = if edge < 0 {
-                (tick.min(loop_end - snap).max(0), loop_end)
-            } else if edge > 0 {
-                (loop_start, tick.max(loop_start + snap))
-            } else {
-                let grab = ui.data(|d| d.get_temp::<i64>(id.with("grab"))).unwrap_or(length / 2);
-                let pointer_tick = ((pos.x + hx - ed.left()) / ppb * bar).round() as i64;
-                let start = ((pointer_tick - grab) as f32 / snap as f32).round() as i64 * snap;
-                let start = start.clamp(0, p.arrangement_length() - length);
-                (start, start + length)
-            };
-            let vertical = resp.drag_delta().y.abs() > resp.drag_delta().x.abs();
-            if !vertical || edge != 0 {
-                acts.push(Act::SongLoop(start, end));
-            }
-        }
-    }
-    let ep = painter.with_clip_rect(ed);
-    ep.hline(timeline.x_range(), timeline.top(), Stroke::new(1.0, Color32::BLACK));
-    ep.hline(timeline.x_range(), timeline.bottom(), Stroke::new(1.0, Color32::BLACK));
-    if app.looping && app.song_view {
-        let (loop_start, loop_end) = app.song_loop.unwrap_or((0, p.arrangement_length().max(0)));
-        let loop_region = Rect::from_min_max(
-            Pos2::new(x_of(loop_start as f64).max(ed.left()), timeline.top()),
-            Pos2::new(x_of(loop_end as f64).min(ed.right()), timeline.bottom()),
-        );
-        let region_outline = Color32::from_rgba_unmultiplied(PLAY_ON.r(), PLAY_ON.g(), PLAY_ON.b(), 255);
-        ep.hline(loop_region.x_range(), loop_region.top(), Stroke::new(1.0, region_outline));
-        ep.hline(loop_region.x_range(), loop_region.bottom() - 1.0, Stroke::new(1.0, region_outline));
-    }
-    painter.hline(col.x_range(), rows_top - 0.5, Stroke::new(1.0, Color32::BLACK));
-    let end_x = x_of(p.arrangement_length() as f64);
-    ep.rect_filled(Rect::from_min_max(Pos2::new(end_x, tracks.top()), tracks.max), 0.0, s00());
-    // Bars and beats.
-    let step = (40.0 / ppb).ceil().max(1.0) as i64;
-    for b in 0..=(total.max(16.0) as i64) {
-        let x = x_of(b as f64 * bar as f64);
-        ep.vline(x, tracks.y_range(), Stroke::new(1.0, white(20)));
-        if b % step == 0 {
-            ep.vline(x, timeline.y_range(), Stroke::new(1.0, white(40)));
-            ep.text(Pos2::new(x + 6.0, timeline.center().y - 1.0), Align2::LEFT_CENTER, (b + 1).to_string(), font(12.0), white(142));
-        }
-    }
-    let tp = painter.with_clip_rect(tracks);
-    for g in 0..p.groups.len() {
-        let y = rows_top + g as f32 * ROW - y0;
-        if g == app.group {
-            tp.rect_filled(Rect::from_min_size(Pos2::new(ed.left(), y), Vec2::new(ed.width(), ROW)), 0.0, white(12));
-        }
-        tp.hline(ed.x_range(), y + ROW - 0.5, Stroke::new(1.0, white(10)));
-    }
-    if p.sections.is_empty() {
-        label(&ep, secs, 8.0, "(no arrangement: use the Ideas view)", 12.0, white(142));
-    }
-    let playing_section = head.filter(|h| h.mode == Mode::Arrangement).and_then(|h| section_at(p, h.position));
-    let queued = app.queued_section();
-    let time = ui.input(|i| i.time);
-    let mut start = 0i64;
-    for (i, sec) in p.sections.iter().enumerate() {
-        let (x0, x1) = (x_of(start as f64), x_of((start + sec.length) as f64));
-        start += sec.length;
-        if x1 < ed.left() || x0 > ed.right() {
-            continue;
-        }
-        let r = Rect::from_min_max(Pos2::new(x0, secs.top() + 4.0), Pos2::new(x1, secs.bottom() - 4.0));
-        let resp = ui.interact(r.intersect(secs), ui.id().with(("section", i)), Sense::click_and_drag());
-        ui.data_mut(|d| d.insert_temp(egui::Id::new(("deckard-section", i)), r));
-        // Drag the header to move the section; a line shows where it goes.
-        if (resp.dragged() || resp.drag_stopped())
-            && let Some(pos) = ui.ctx().pointer_latest_pos()
-        {
-            let mut acc = 0i64;
-            let mut to = p.sections.len() - 1;
-            for (k, sk) in p.sections.iter().enumerate() {
-                if pos.x < x_of((acc + sk.length) as f64) {
-                    to = k;
-                    break;
-                }
-                acc += sk.length;
-            }
-            if pos.x < x_of(0.0) {
-                to = 0;
-            }
-            if resp.drag_stopped() {
-                if to != i {
-                    acts.push(Act::MoveSection(i, to));
-                }
-            } else if to != i {
-                let edge: i64 = p.sections.iter().take(if to > i { to + 1 } else { to }).map(|x| x.length).sum();
-                ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("section-drop"))).vline(
-                    x_of(edge as f64),
-                    Rect::from_min_max(secs.min, tracks.max).y_range(),
-                    Stroke::new(2.0, ink()),
-                );
-            }
-        }
-        let scene = sec.scene.filter(|&s| s < p.scenes.len());
-        // The picked section is focused; a picked section waiting for the playing one
-        // to end blinks.
-        let blink = queued == Some(i) && (time * 4.0).sin() < 0.0;
-        let focused = (app.section == Some(i) || (app.section.is_none() && playing_section == Some(i))) && !blink;
-        ep.rect_filled(
-            r,
-            0.0,
-            if focused {
-                grey(0x46)
-            } else if resp.hovered() {
-                s03()
-            } else {
-                s02()
-            },
-        );
-        if queued == Some(i) {
-            ui.ctx().request_repaint_after(crate::BACKGROUND_PACE);
-        }
-        if playing_section == Some(i) {
-            triangle(&ep, Pos2::new(r.left() + 8.0, r.center().y), 3.5, white(245));
-        }
-        ep.vline(x1, r.y_range(), Stroke::new(1.0, Color32::BLACK));
-        if let Some(s) = scene {
-            if focused {
-                ep.rect_filled(Rect::from_min_max(Pos2::new(x0, r.bottom() - 3.0), r.max), 0.0, scene_color(p, s));
-            }
-            let indent = if playing_section == Some(i) { 16.0 } else { 7.0 };
-            // A double-click (which also picks the section) renames its scene.
-            if app.renaming == Some(Target::Scene(s)) && app.section == Some(i) {
-                let er = Rect::from_min_max(Pos2::new(r.left() + indent, r.top() + 1.0), Pos2::new(r.right() - 2.0, r.bottom() - 4.0));
-                rename_editor(ui, er.intersect(secs), Target::Scene(s), &p.scenes[s].name, acts);
-            } else {
-                label(&ep, r, indent, &scene_name(p, s), 12.0, white(245));
-            }
-            for &(g, pi) in &p.scenes[s].patterns {
-                let y = rows_top + g as f32 * ROW - y0;
-                let plen = pattern_len(p, g, pi);
-                let mut t = 0;
-                while t < sec.length {
-                    let c0 = x_of((start - sec.length + t) as f64);
-                    let c1 = x_of((start - sec.length + (t + plen).min(sec.length)) as f64);
-                    let clip = Rect::from_min_max(Pos2::new(c0 + 0.5, y + 1.0), Pos2::new(c1 - 0.5, y + ROW - 2.0));
-                    // The pattern's repeats are dark, as the patterns not in the scene
-                    // are in the Ideas view.
-                    // Under clips, patterns are dimmed (clips are fully coloured).
-                    let c = pattern_color(p, g, pi);
-                    let c = if p.groups[g].clips.is_empty() { c } else { dim(c, 0.6) };
-                    tp.rect_filled(clip, 3.0, if t == 0 { c } else { dim(c, 0.3) });
-                    if t == 0 {
-                        label(&tp, clip, 7.0, &p.groups[g].patterns[pi].name, 12.0, black(245));
-                    }
-                    let cr = ui.interact(clip.intersect(tracks), ui.id().with(("clip", i, g, t)), Sense::click());
-                    if cr.clicked() {
-                        acts.push(Act::FocusPattern(g, pi));
-                        acts.push(Act::LaunchSection(i));
-                    }
-                    t += plen;
-                }
-            }
-        }
-        let resp = resp.on_hover_text(
-            "Click to pick the section (while the song plays, it jumps there when the playing section ends); double-click to rename its scene; right-click for more",
-        );
-        if resp.double_clicked() {
-            if let Some(s) = scene {
-                acts.push(Act::StartRename(Target::Scene(s)));
-            }
-        } else if resp.clicked() {
-            acts.push(Act::LaunchSection(i));
-        }
-        resp.menu_on_right_click(|ui| section_menu(ui, p, i, acts));
-    }
-    clip_lanes(ui, app, p, tracks, rows_top - y0, &x_of, ppb, acts);
-    // Section ends, over the headers: drag to make a section longer or shorter.
-    let mut start = 0i64;
-    for (i, sec) in p.sections.iter().enumerate() {
-        let (x0, x1) = (x_of(start as f64), x_of((start + sec.length) as f64));
-        start += sec.length;
-        if x1 < ed.left() - 4.0 || x0 > ed.right() {
-            continue;
-        }
-        let r = Rect::from_min_max(Pos2::new(x0, secs.top() + 4.0), Pos2::new(x1, secs.bottom() - 4.0));
-        let edge = Rect::from_min_max(Pos2::new(x1 - 4.0, r.top()), Pos2::new(x1 + 4.0, r.bottom()));
-        let er = ui
-            .interact(edge.intersect(secs), ui.id().with(("section-end", i)), Sense::drag())
-            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        let er = if er.dragged() {
-            er.on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-        } else {
-            er.on_hover_text("Drag to change the section's length")
-        };
-        if (er.dragged() || er.drag_stopped())
-            && let Some(pos) = ui.ctx().pointer_latest_pos()
-        {
-            let section_start = start - sec.length;
-            let ticks_at = (pos.x - x_of(0.0)) / ppb * bar;
-            let bars = (((ticks_at as f64 - section_start as f64) / bar as f64).round() as i64).max(1);
-            let len = bars * bar as i64;
-            if er.drag_stopped() {
-                if len != sec.length {
-                    acts.push(Act::SectionLength(i, Some(len)));
-                }
-            } else {
-                // The new end, and the length, while dragging.
-                let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("section-len")));
-                let nx = x_of((section_start + len) as f64);
-                let ghost = Rect::from_min_max(Pos2::new(x0, secs.top() + 4.0), Pos2::new(nx, tracks.bottom()));
-                fg.rect_stroke(ghost, 0.0, Stroke::new(2.0, ink()), StrokeKind::Inside);
-                fg.text(
-                    Pos2::new(nx + 6.0, secs.center().y),
-                    Align2::LEFT_CENTER,
-                    format!("{bars} bar{}", if bars == 1 { "" } else { "s" }),
-                    font(12.0),
-                    ink(),
-                );
-            }
-        }
-    }
-    // "+" after the last section: a new section playing the focused scene.
-    if !p.sections.is_empty() && !p.scenes.is_empty() {
-        let plus = Rect::from_min_size(Pos2::new(end_x + 1.0, secs.top() + 4.0), Vec2::new(27.0, secs.height() - 8.0));
-        let resp = ui.interact(plus.intersect(secs), ui.id().with("add-section"), Sense::click());
-        ep.rect_filled(plus, 0.0, if resp.hovered() { s03() } else { s01() });
-        plus_glyph(&ep, plus.center(), 16.0, white(if resp.hovered() { 245 } else { 142 }));
-        if resp.on_hover_text(format!("New section playing {}", scene_name(p, app.scene.min(p.scenes.len() - 1)))).clicked() {
-            acts.push(Act::AddSection(app.scene.min(p.scenes.len() - 1)));
-        }
-    }
-    if let Some(h) = head.filter(|h| h.mode == Mode::Arrangement) {
-        let x = x_of(h.position);
-        ep.vline(x, Rect::from_min_max(timeline.min, ed.max).y_range(), Stroke::new(1.0, ink()));
-    }
-}
-
-/// The groups' clips over their rows (drawn over the patterns they replace), fully
-/// coloured: click to select, drag to move (by bars), drag the end to resize,
-/// right-click for Duplicate, Double, Delete.
-#[allow(clippy::too_many_arguments)]
-fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of: &dyn Fn(f64) -> f32, ppb: f32, acts: &mut Vec<Act>) {
-    let bar = p.bar_length().max(1);
-    let tp = ui.painter_at(tracks);
-    let snap = |ticks: f32| ((ticks / bar as f32).round() as i64 * bar).max(0);
-    for (g, grp) in p.groups.iter().enumerate() {
-        let y = top + g as f32 * ROW;
-        for (c, clip) in grp.clips.iter().enumerate() {
-            let r = Rect::from_min_max(
-                Pos2::new(x_of(clip.position as f64) + 0.5, y + 1.0),
-                Pos2::new(x_of((clip.position + clip.length) as f64) - 0.5, y + ROW - 2.0),
-            );
-            if !r.intersects(tracks) {
-                continue;
-            }
-            let color = inherit(grp.clip_patterns.get(clip.pattern).map_or(Color::Default, |x| x.color), group_color(p, g));
-            tp.rect_filled(r, 3.0, color);
-            if app.clip == Some((g, c)) {
-                tp.rect_stroke(r, 3.0, Stroke::new(2.0, ink()), StrokeKind::Inside);
-            }
-            let name = grp.clip_patterns.get(clip.pattern).map_or("", |x| x.name.as_str());
-            label(&tp, r, 7.0, if name.is_empty() { "Clip" } else { name }, 12.0, black(245));
-            let body = ui.interact(r.intersect(tracks), ui.id().with(("song-clip", g, c)), Sense::click_and_drag());
-            let edge = Rect::from_min_max(Pos2::new(r.right() - 4.0, r.top()), Pos2::new(r.right() + 4.0, r.bottom()));
-            let er = ui
-                .interact(edge.intersect(tracks), ui.id().with(("song-clip-end", g, c)), Sense::drag())
-                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-            let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("clip-ghost")));
-            if body.drag_started() || body.clicked() {
-                acts.push(Act::Clip(g, c, ClipAct::Select));
-            }
-            if (body.dragged() || body.drag_stopped())
-                && let (Some(pos), Some(from)) = (ui.ctx().pointer_latest_pos(), ui.ctx().input(|i| i.pointer.press_origin()))
-            {
-                let to = snap(clip.position as f32 + (pos.x - from.x) / ppb * bar as f32);
-                if body.drag_stopped() {
-                    if to != clip.position {
-                        acts.push(Act::Clip(g, c, ClipAct::Move(to)));
-                    }
-                } else {
-                    fg.rect_stroke(
-                        r.translate(Vec2::new(x_of(to as f64) - x_of(clip.position as f64), 0.0)),
-                        3.0,
-                        Stroke::new(2.0, ink()),
-                        StrokeKind::Inside,
-                    );
-                }
-            }
-            if (er.dragged() || er.drag_stopped())
-                && let Some(pos) = ui.ctx().pointer_latest_pos()
-            {
-                let end = snap((pos.x - x_of(0.0)) / ppb * bar as f32).max(clip.position + bar);
-                if er.drag_stopped() {
-                    if end - clip.position != clip.length {
-                        acts.push(Act::Clip(g, c, ClipAct::Length(end - clip.position)));
-                    }
-                } else {
-                    fg.rect_stroke(
-                        Rect::from_min_max(r.min, Pos2::new(x_of(end as f64), r.bottom())),
-                        3.0,
-                        Stroke::new(2.0, ink()),
-                        StrokeKind::Inside,
-                    );
-                }
-            }
-            body.on_hover_text("A clip: drag to move it, drag its end to resize, right-click for more").menu_on_right_click(|ui| {
-                ui.set_min_width(150.0);
-                item(ui, "Duplicate", true, || Act::Clip(g, c, ClipAct::Duplicate), acts);
-                item(ui, "Double", true, || Act::Clip(g, c, ClipAct::Double), acts);
-                ui.separator();
-                item(ui, "Delete", true, || Act::Clip(g, c, ClipAct::Delete), acts);
-            });
-        }
     }
 }
 
@@ -6774,8 +6356,9 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     painter.rect_filled(col, 0.0, field());
     painter.rect_filled(ed, 0.0, field());
     let Some(group) = p.groups.get(app.group) else { return };
+    let editor_pattern = app.editor_pattern();
     let gcol = group_color(p, app.group);
-    let pat = group.patterns.get(app.pattern);
+    let pat = pattern_ref(p, app.group, editor_pattern);
     // The Sampling view replaces the pattern editor; the sound list stays.
     if app.sampling_open {
         label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
@@ -6828,7 +6411,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             let mut x = r.right() + 14.0;
             sep(&painter, x);
             x += 14.0;
-            let len = pattern_len(p, app.group, app.pattern);
+            let len = pattern_len(p, app.group, editor_pattern);
             let beat = PPQ * 4 / p.denominator.max(1);
             let r = painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, "START", font(10.0), white(120));
             let r = painter.text(
@@ -6840,7 +6423,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             );
             x = r.right() + 14.0;
             // Length, grid and quantize: menus.
-            let (g, pi) = (app.group, app.pattern);
+            let (g, pi) = (app.group, editor_pattern);
             let r = painter.text(Pos2::new(x, y), Align2::LEFT_CENTER, "LENGTH", font(10.0), white(120));
             let at = Rect::from_min_size(Pos2::new(r.right() + 6.0, y - 10.0), Vec2::new(64.0, 20.0));
             // Auto (no length chosen): an empty pattern grows as it's recorded into.
@@ -6953,8 +6536,12 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
         None => label(&painter, header, 8.0, "No pattern", 12.0, white(142)),
     }
+    // Keep the Song clip header in its own lane below the ruler. The ruler is
+    // dedicated to loop gestures, while clips have their own drag/resize lane.
     let timeline = Rect::from_min_size(Pos2::new(ed.left(), header.bottom()), Vec2::new(ed.width(), 19.0));
+    let clip_header = Rect::from_min_size(Pos2::new(ed.left(), timeline.bottom()), Vec2::new(ed.width(), 19.0));
     painter.rect_filled(timeline, 0.0, Color32::BLACK);
+    painter.rect_filled(clip_header, 0.0, s00());
     // One lane at the bottom, showing what the list at its left picks: velocity,
     // probability or a MIDI controller, as Maschine 3 does.
     let lane = Rect::from_min_max(
@@ -6964,7 +6551,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // In the piano roll a keyboard sits at the left of the note area; the sound list
     // stays where it is.
     let keys_w = if app.piano_roll { KEYS_W } else { 0.0 };
-    let grid = Rect::from_min_max(Pos2::new(ed.left() + keys_w, timeline.bottom()), Pos2::new(ed.right() - ZOOM_BAR, lane.top() - 7.0));
+    let grid = Rect::from_min_max(Pos2::new(ed.left() + keys_w, clip_header.bottom()), Pos2::new(ed.right() - ZOOM_BAR, lane.top() - 7.0));
     let keys = Rect::from_min_max(Pos2::new(ed.left(), grid.top()), Pos2::new(grid.left(), grid.bottom()));
     let list = Rect::from_min_max(Pos2::new(col.left(), grid.top()), Pos2::new(col.right(), grid.bottom()));
     painter.hline(col.x_range(), list.top() - 0.5, Stroke::new(1.0, Color32::BLACK));
@@ -6976,13 +6563,34 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // Time: the pattern's own, from its tick 0 to two bars past the next whole bar after
     // its end (room to drag the end into); the pattern plays from `start` for `plen`
     // (the span marked on the timeline).
-    let (plen, start) = pat.map_or((app.default_pattern_length(p), 0), |pt| (pattern_len(p, app.group, app.pattern), pt.start));
+    let (plen, pattern_start) = pat.map_or((app.default_pattern_length(p), 0), |pt| (pattern_len(p, app.group, editor_pattern), pt.start));
+    // Pattern data is stored relative to its own start. In Song view a selected
+    // clip keeps that local data, but its editor origin follows the clip's
+    // absolute arrangement position. This is the same coordinate space used by
+    // the Song ruler and the engine's arrangement timeline.
+    let start = app
+        .clip
+        .filter(|(g, _)| *g == app.group)
+        .and_then(|(_, c)| p.groups.get(app.group)?.clips.get(c))
+        .map_or(pattern_start, |clip| clip.position);
+    let local_tick = |tick: i64| tick - start + pattern_start;
     let end = start + plen;
-    let view = (((end + bar - 1) / bar).max(1) + 2) * bar;
+    let clip_bounds = app
+        .clip
+        .filter(|(g, _)| *g == app.group)
+        .and_then(|(_, c)| p.groups.get(app.group)?.clips.get(c))
+        .map(|clip| (clip.position, clip.position + clip.length.max(1)));
+    let song_timeline = app.song_view;
+    let song_loop_end = app.song_loop.map_or(0, |(_, end)| end);
+    let view = if song_timeline {
+        (((p.arrangement_length().max(end).max(song_loop_end) + bar - 1) / bar).max(1) + 1) * bar
+    } else {
+        (((end + bar - 1) / bar).max(1) + 2) * bar
+    };
     // What of it is shown (horizontal zoom): from `shown_from` for `shown` ticks, kept as
     // fractions of the view so it survives the pattern's length changing.
     let width = grid.width() - 8.0;
-    let hkey = egui::Id::new(("pattern-hzoom", app.group, app.pattern));
+    let hkey = egui::Id::new(("pattern-hzoom", app.group, editor_pattern));
     let (mut from_f, mut len_f) = ui.data(|d| d.get_temp::<(f32, f32)>(hkey)).unwrap_or((0.0, 1.0));
     let min_shown = (PPQ as f32 / view as f32).min(1.0);
     let over_time = ui.rect_contains_pointer(grid) || ui.rect_contains_pointer(timeline) || ui.rect_contains_pointer(lane);
@@ -7003,12 +6611,20 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     if let Some((f, l)) = zoom_bar(ui, &painter, hkey.with("bar"), hbar, true, 1.0, (from_f, len_f), min_shown, true) {
         (from_f, len_f) = (f, l);
     }
-    // Follow playback: zoomed in, the view turns the page when the playhead leaves it.
+    // Follow playback: zoomed in, the view turns the page when the playhead
+    // leaves it. Song mode uses the absolute Arrangement head even when it is
+    // outside the selected clip; the editor timeline is an Arrangement view,
+    // not a clip-local viewport.
+    let follow_tick = if song_timeline {
+        head.filter(|h| h.mode == Mode::Arrangement).map(|h| h.position)
+    } else {
+        pat.and_then(|_| pattern_position(p, head, app.group, editor_pattern)).map(|t| start as f64 + t)
+    };
     if app.follow
         && len_f < 1.0
-        && let Some(t) = pat.and_then(|_| pattern_position(p, head, app.group, app.pattern))
+        && let Some(t) = follow_tick
     {
-        let at = ((start as f64 + t) / view as f64) as f32;
+        let at = (t / view as f64) as f32;
         if at < from_f || at >= from_f + len_f {
             from_f = ((at / len_f).floor() * len_f).clamp(0.0, 1.0 - len_f);
         }
@@ -7026,6 +6642,94 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let painter_all = painter.clone();
     let painter = painter.with_clip_rect(Rect::from_min_max(Pos2::new(grid.left(), rect.top()), Pos2::new(grid.right(), rect.bottom())));
     painter.rect_filled(Rect::from_min_max(Pos2::new(x_of(start as f64), tl.top()), Pos2::new(x_of(end as f64), tl.bottom())), 0.0, s01());
+    // The editor and Song arranger share one loop range. Use the same handles
+    // in Ideas and Song view; the old pattern-span widget is not a loop and is
+    // intentionally no longer drawn here.
+    if app.looping && app.song_view {
+        let (loop_start, loop_end) = app.song_loop.unwrap_or((0, p.arrangement_length().max(plen).max(bar)));
+        let region = Rect::from_min_max(
+            Pos2::new(x_of(loop_start as f64).max(tl.left()), tl.top()),
+            Pos2::new(x_of(loop_end as f64).min(tl.right()), tl.bottom()),
+        );
+        let edge_zone = if region.width() < 48.0 { region.width() * 0.22 } else { 14.0 };
+        let id = ui.id().with("editor-song-loop");
+        let left = ui.interact(
+            Rect::from_min_max(
+                Pos2::new(region.left() - edge_zone, region.top() - 8.0),
+                Pos2::new(region.left() + edge_zone, region.bottom() + 8.0),
+            ),
+            id.with("left"),
+            Sense::click_and_drag(),
+        );
+        let right = ui.interact(
+            Rect::from_min_max(
+                Pos2::new(region.right() - edge_zone, region.top() - 8.0),
+                Pos2::new(region.right() + edge_zone, region.bottom() + 8.0),
+            ),
+            id.with("right"),
+            Sense::click_and_drag(),
+        );
+        let body = if region.width() > 2.0 {
+            ui.interact(
+                Rect::from_min_max(
+                    Pos2::new(region.left() + edge_zone, region.top()),
+                    Pos2::new(region.right() - edge_zone, region.bottom()),
+                ),
+                id.with("body"),
+                Sense::click_and_drag(),
+            )
+        } else {
+            ui.interact(Rect::NOTHING, id.with("body"), Sense::click_and_drag())
+        };
+        // Match the Song arranger's edge affordance for the shared loop:
+        // hovering or dragging either endpoint shows the horizontal resize
+        // pointer, while the loop body keeps its normal pointer.
+        if left.hovered() || left.dragged() || right.hovered() || right.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let resp = if left.dragged() || left.drag_stopped() {
+            left
+        } else if right.dragged() || right.drag_stopped() {
+            right
+        } else {
+            body
+        };
+        if (resp.dragged() || resp.drag_stopped())
+            && let Some(pos) = ui.ctx().pointer_latest_pos()
+        {
+            let tick = tick_at(pos.x).round() as i64;
+            let snap = bar.max(1);
+            let tick = (tick as f64 / snap as f64).round() as i64 * snap;
+            let edge = if resp.id == ui.id().with("editor-song-loop").with("left") {
+                -1
+            } else if resp.id == ui.id().with("editor-song-loop").with("right") {
+                1
+            } else {
+                0
+            };
+            if resp.drag_started() && edge == 0 {
+                let grab = tick - loop_start;
+                ui.data_mut(|d| d.insert_temp(id.with("grab"), grab));
+            }
+            let (new_start, new_end) = if edge < 0 {
+                (tick.max(0).min(loop_end - snap), loop_end)
+            } else if edge > 0 {
+                (loop_start, tick.max(loop_start + snap))
+            } else {
+                let grab = ui.data(|d| d.get_temp::<i64>(id.with("grab"))).unwrap_or((loop_end - loop_start) / 2);
+                let start = (tick - grab).max(0);
+                (start, start + loop_end - loop_start)
+            };
+            acts.push(Act::SongLoop(new_start, new_end));
+        }
+        painter.rect_filled(region, 2.0, Color32::from_rgba_unmultiplied(PLAY_ON.r(), PLAY_ON.g(), PLAY_ON.b(), 28));
+        painter.rect_stroke(
+            region,
+            2.0,
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(PLAY_ON.r(), PLAY_ON.g(), PLAY_ON.b(), 220)),
+            egui::StrokeKind::Inside,
+        );
+    }
     let beat = PPQ * 4 / p.denominator.max(1);
     let step = app.grid.max(1);
     let bars_step = ((48.0 / (bar as f32 * scale)).ceil() as i64).max(1);
@@ -7053,10 +6757,133 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
         t += step;
     }
-    if pat.is_some() {
+    // Song clips have a second home here: the editor timeline mirrors the
+    // absolute arrangement position used by the Song arranger above the grid.
+    // They are drawn as a compact lane inside the ruler so selecting a clip in
+    // either view selects the same editable clip pattern.
+    if app.song_view {
+        let clip_lane = Rect::from_min_max(
+            Pos2::new(clip_header.left(), clip_header.top() + 1.0),
+            Pos2::new(clip_header.right(), clip_header.bottom() - 1.0),
+        );
+        let clip_painter = painter_all.with_clip_rect(clip_lane);
+        if let Some(grp) = p.groups.get(app.group) {
+            for (c, clip) in grp.clips.iter().enumerate() {
+                let r = Rect::from_min_max(
+                    Pos2::new(x_of(clip.position as f64), clip_lane.top() + 2.0),
+                    Pos2::new(x_of((clip.position + clip.length) as f64), clip_lane.bottom() - 2.0),
+                );
+                if !r.intersects(clip_lane) {
+                    continue;
+                }
+                let color = inherit(grp.clip_patterns.get(clip.pattern).map_or(Color::Default, |pt| pt.color), gcol);
+                clip_painter.rect_filled(r, 2.0, color);
+                if app.clip == Some((app.group, c)) {
+                    clip_painter.rect_stroke(r, 2.0, Stroke::new(1.5, ink()), StrokeKind::Inside);
+                }
+                let name =
+                    grp.clip_patterns.get(clip.pattern).map_or("Clip", |pt| if pt.name.is_empty() { "Clip" } else { pt.name.as_str() });
+                label(&clip_painter, r, 4.0, name, 9.0, black(245));
+                let edge = Rect::from_min_max(Pos2::new(r.right() - 4.0, r.top()), Pos2::new(r.right() + 4.0, r.bottom()));
+                // Keep the resize handle out of the body hit rectangle so the two
+                // live controls never compete for the same pointer gesture.
+                let body_rect = r.intersect(clip_lane).with_max_x(edge.left());
+                let body = ui.interact(body_rect, ui.id().with(("editor-clip", app.group, c)), Sense::click_and_drag());
+                let er = ui
+                    .interact(edge.intersect(clip_lane), ui.id().with(("editor-clip-end", app.group, c)), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                let resize_key = ui.id().with(("editor-clip-resize", app.group, c));
+                if er.drag_started() {
+                    ui.data_mut(|d| d.insert_temp(resize_key, clip.length));
+                }
+                let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("editor-clip-ghost")));
+                let drag_key = ui.id().with(("editor-clip-drag", app.group, c));
+                if body.drag_started()
+                    && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+                {
+                    ui.data_mut(|d| d.insert_temp(drag_key, (clip.position, origin, false)));
+                }
+                if body.clicked() || body.drag_started() {
+                    acts.push(Act::Clip(app.group, c, ClipAct::Select));
+                }
+                let released = body.drag_stopped()
+                    || (ui.input(|i| i.pointer.any_released())
+                        && ui.data(|d| d.get_temp::<(i64, Pos2, bool)>(drag_key).is_some_and(|(_, _, moved)| moved)));
+                if (body.dragged() || released)
+                    && let Some(pos) = ui.ctx().pointer_latest_pos()
+                    && let Some(from) = ui
+                        .ctx()
+                        .input(|i| i.pointer.press_origin())
+                        .or_else(|| ui.data(|d| d.get_temp::<(i64, Pos2, bool)>(drag_key).map(|(_, origin, _)| origin)))
+                {
+                    let base =
+                        ui.data(|d| d.get_temp::<(i64, Pos2, bool)>(drag_key).map(|(position, _, _)| position)).unwrap_or(clip.position);
+                    if body.dragged() {
+                        ui.data_mut(|d| d.insert_temp(drag_key, (base, from, true)));
+                    }
+                    let to = (base as f64 + tick_at(pos.x) - tick_at(from.x)).round().div_euclid(step as f64) * step as f64;
+                    let to = to.max(0.0) as i64;
+                    if released {
+                        ui.data_mut(|d| d.remove::<(i64, Pos2, bool)>(drag_key));
+                        if to != clip.position {
+                            acts.push(Act::Clip(app.group, c, ClipAct::Move(to)));
+                        }
+                    } else {
+                        fg.rect_stroke(
+                            r.translate(Vec2::new(x_of(to as f64) - x_of(clip.position as f64), 0.0)),
+                            2.0,
+                            Stroke::new(1.5, ink()),
+                            StrokeKind::Inside,
+                        );
+                    }
+                }
+                let released =
+                    er.drag_stopped() || (ui.input(|i| i.pointer.any_released()) && ui.data(|d| d.get_temp::<i64>(resize_key).is_some()));
+                if (er.dragged() || released)
+                    && let Some(pos) = ui.ctx().pointer_latest_pos()
+                {
+                    // Editor clip lengths follow the piano-roll/drum-grid
+                    // setting, rather than resizing freely to arbitrary ticks.
+                    // Keep the minimum one active grid step past the clip start.
+                    let end = (tick_at(pos.x).round() as i64).div_euclid(step).max(clip.position.div_euclid(step) + 1) * step;
+                    if released {
+                        ui.data_mut(|d| d.remove::<i64>(resize_key));
+                        if end - clip.position != clip.length {
+                            acts.push(Act::Clip(app.group, c, ClipAct::Length(end - clip.position)));
+                        }
+                    } else {
+                        fg.rect_stroke(
+                            Rect::from_min_max(r.min, Pos2::new(x_of(end as f64), r.bottom())),
+                            2.0,
+                            Stroke::new(1.5, ink()),
+                            StrokeKind::Inside,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // Register the broad timeline only after the clip widgets. This preserves
+    // clip selection, movement, and resizing in the shared Song/editor ruler.
+    let tl_resp = ui.interact(tl, ui.id().with("pattern-timeline"), Sense::click());
+    if app.song_view
+        && tl_resp.double_clicked()
+        && let Some(pos) = tl_resp.interact_pointer_pos()
+    {
+        let raw = tick_at(pos.x).round() as i64;
+        let t = (raw.div_euclid(step) * step).max(0);
+        acts.push(Act::CreateClip(t));
+    } else if app.song_view
+        && tl_resp.clicked()
+        && let Some(pos) = tl_resp.interact_pointer_pos()
+    {
+        let free = ui.input(|i| i.modifiers.shift);
+        let raw = tick_at(pos.x).round() as i64;
+        let t = if free { raw } else { (raw as f64 / step as f64).round() as i64 * step };
+        acts.push(Act::SeekArrangement(t.max(0)));
+    } else if !app.song_view && pat.is_some() && !app.clip.is_some_and(|(g, _)| g == app.group) {
         pattern_span_handles(ui, app, &painter, tl, start, plen, scale, x_of(start as f64), acts);
     } else if app.playing.is_none() {
-        let tl_resp = ui.interact(tl, ui.id().with("pattern-timeline"), Sense::click());
         if tl_resp.clicked()
             && let Some(pos) = tl_resp.interact_pointer_pos()
         {
@@ -7065,6 +6892,10 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             let t = if free { rel } else { (rel as f64 / step as f64).round() as i64 * step };
             acts.push(Act::SeekPattern(t.clamp(0, plen.saturating_sub(1))));
         }
+    }
+    if let Some(pos) = tl_resp.interact_pointer_pos() {
+        let tick = (tick_at(pos.x).round() as i64).div_euclid(step) * step;
+        tl_resp.menu_on_right_click(|ui| song::song_timeline_menu(ui, tick.max(0), acts));
     }
 
     // Rows of the note area: 16 sound slots (24 each), or in the piano roll every
@@ -7211,11 +7042,62 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
         t += step;
     }
+    // Song view keeps the scene patterns at their arrangement positions. Clips
+    // are an overlay on those lanes, so paint the scene content first and let
+    // the selected clip's editable notes be drawn below it.
+    if app.song_view {
+        let scene_note = |n: &Note, at: i64, pat_start: i64| -> Option<Rect> {
+            let row = if app.piano_roll {
+                (n.sound == app.sound && n.pitch >= lo && n.pitch <= hi).then(|| (hi - n.pitch) as usize)?
+            } else {
+                n.sound
+            };
+            let y = row_y(row);
+            let pos = at + n.position - pat_start;
+            let x = x_of(pos as f64);
+            Some(Rect::from_min_max(Pos2::new(x, y + 2.0), Pos2::new(note_right(x, x_of((pos + n.length) as f64)), y + row_h - 3.0)))
+        };
+        let clips = p.groups.get(app.group).map(|g| g.clips.as_slice()).unwrap_or(&[]);
+        let mut section_at = 0i64;
+        for section in &p.sections {
+            let Some(scene) = section.scene.and_then(|s| p.scenes.get(s)) else {
+                section_at += section.length;
+                continue;
+            };
+            let Some((_, pi)) = scene.patterns.iter().find(|(g, _)| *g == app.group) else {
+                section_at += section.length;
+                continue;
+            };
+            let Some(scene_pat) = p.groups.get(app.group).and_then(|g| g.patterns.get(*pi)) else {
+                section_at += section.length;
+                continue;
+            };
+            let pattern_len = pattern_len(p, app.group, *pi).max(1);
+            let mut repeat = 0i64;
+            while repeat < section.length {
+                for n in &scene_pat.notes {
+                    let pos = section_at + repeat + n.position - scene_pat.start;
+                    let note_end = pos + n.length.max(1);
+                    if pos < section_at
+                        || pos >= section_at + section.length
+                        || clips.iter().any(|c| pos < c.position + c.length && note_end > c.position)
+                    {
+                        continue;
+                    }
+                    if let Some(r) = scene_note(n, section_at + repeat, scene_pat.start) {
+                        gp.rect_filled(r, 1.5, group_color(p, app.group).gamma_multiply(0.28));
+                    }
+                }
+                repeat += pattern_len;
+            }
+            section_at += section.length;
+        }
+    }
     // Outside the span: dimmed (notes there don't play).
-    if start > 0 {
+    if start > 0 && clip_bounds.is_none() {
         gp.rect_filled(Rect::from_min_max(grid.min, Pos2::new(x_of(start as f64), grid.bottom())), 0.0, black(80));
     }
-    if end < view {
+    if end < view && clip_bounds.is_none() {
         gp.rect_filled(Rect::from_min_max(Pos2::new(x_of(end as f64), grid.top()), grid.max), 0.0, black(80));
     }
     let drag_id = ui.id().with("note-drag");
@@ -7299,7 +7181,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let (top, bottom) = if app.piano_roll { (1.0, 1.0) } else { (2.0, 3.0) };
     let note_rect = |n: &Note| -> Option<Rect> {
         let y = row_y(row_of(n)?);
-        let pos = n.position as f64;
+        let pos = (start + n.position - pattern_start) as f64;
         Some(Rect::from_min_max(
             Pos2::new(x_of(pos), y + top),
             Pos2::new(note_right(x_of(pos), x_of(pos + n.length as f64)), y + row_h - bottom),
@@ -7317,8 +7199,14 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             let s = usize::try_from(row).ok().filter(|r| *r < group.sounds.len())?;
             (s, notes.iter().find(|n| n.sound == s).map_or(60, |n| n.pitch))
         };
-        let rel = snapped(pos.x);
-        (0..view).contains(&rel).then_some(Note {
+        let rel = local_tick(snapped(pos.x));
+        let editable_start = pattern_start;
+        let editable_end = app
+            .clip
+            .filter(|(g, _)| *g == app.group)
+            .and_then(|(_, c)| p.groups.get(app.group)?.clips.get(c))
+            .map_or(pattern_start + view, |clip| pattern_start + clip.length.max(1));
+        (editable_start..editable_end).contains(&rel).then_some(Note {
             ratchet: Default::default(),
             expr: None,
             sound,
@@ -7345,6 +7233,12 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     };
     // Where dragged notes would go.
     let moved = |d: &NoteDrag| -> Vec<(Note, Note)> {
+        let editable_start = pattern_start;
+        let editable_end = app
+            .clip
+            .filter(|(g, _)| *g == app.group)
+            .and_then(|(_, c)| p.groups.get(app.group)?.clips.get(c))
+            .map_or(pattern_start + view, |clip| pattern_start + clip.length.max(1));
         match d {
             NoteDrag::Move { notes: ns, ticks, rows } => {
                 let ok_rows = |n: &Note| {
@@ -7358,7 +7252,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 ns.iter()
                     .map(|n| {
                         let mut m = *n;
-                        m.position = (n.position + ticks).clamp(0, view - 1);
+                        m.position = (n.position + ticks).clamp(editable_start, editable_end - 1);
                         if app.piano_roll {
                             m.pitch = n.pitch - rows;
                         } else {
@@ -7396,9 +7290,10 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             draw_tail(n);
         }
     }
-    for (_, n) in &moving {
-        draw_tail(n);
-    }
+    // Do not draw a wrapped carry for a note while it is being moved. The
+    // preview is temporary and drawing its loop tail at tick zero makes it
+    // look as though a second note has appeared at the start of the pattern.
+    // Once committed, ordinary long-note tails are rendered normally above.
     if let Some(NoteDrag::Paint { notes: ns }) = &drag {
         ns.iter().for_each(draw_tail);
     }
@@ -7573,17 +7468,17 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 if !pairs.is_empty() {
                     let label = if matches!(d, NoteDrag::Resize { .. }) { "Resize Notes" } else { "Move Notes" };
                     let (remove, add): (Vec<Note>, Vec<Note>) = pairs.into_iter().unzip();
-                    acts.push(Act::EditNotes { g: app.group, p: app.pattern, label, remove, add });
+                    acts.push(Act::EditNotes { g: app.group, p: app.editor_pattern(), label, remove, add });
                 }
             }
             Some(NoteDrag::Audio { sound, from, ticks, loop_ticks }) => {
                 let offset = audio_to(from, ticks, loop_ticks);
                 if offset != from {
-                    acts.push(Act::MoveAudio { g: app.group, p: app.pattern, s: sound, offset });
+                    acts.push(Act::MoveAudio { g: app.group, p: app.editor_pattern(), s: sound, offset });
                 }
             }
             Some(NoteDrag::Paint { notes: ns }) if !ns.is_empty() => {
-                acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: "Draw Notes", remove: Vec::new(), add: ns });
+                acts.push(Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Draw Notes", remove: Vec::new(), add: ns });
             }
             Some(NoteDrag::Select { origin, to }) => {
                 let r = Rect::from_two_pos(origin, to);
@@ -7604,7 +7499,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     {
         let all: Vec<Note> = notes.iter().map(|n| **n).collect();
         let selected: Vec<Note> = app.selected.iter().filter(|m| all.contains(m)).copied().collect();
-        let (g, p) = (app.group, app.pattern);
+        let (g, p) = (app.group, app.editor_pattern());
         match app.mouse {
             MouseMode::Erase => {
                 acts.push(Act::SelectNotes(Vec::new()));
@@ -7638,7 +7533,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     {
         match (hit(pos), app.draw_mode()) {
             (Some((n, _)), true) => {
-                acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: "Delete Note", remove: vec![n], add: Vec::new() })
+                acts.push(Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Delete Note", remove: vec![n], add: Vec::new() })
             }
             (Some((n, _)), false) => {
                 let mut sel = if shift { app.selected.clone() } else { Vec::new() };
@@ -7653,7 +7548,13 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             }
             (None, true) => {
                 if let Some(n) = note_at(pos) {
-                    acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: "Add Note", remove: Vec::new(), add: vec![n] });
+                    acts.push(Act::EditNotes {
+                        g: app.group,
+                        p: app.editor_pattern(),
+                        label: "Add Note",
+                        remove: Vec::new(),
+                        add: vec![n],
+                    });
                     acts.push(Act::FocusSound(n.sound));
                 }
             }
@@ -7675,7 +7576,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         && let Some(s) = loop_row(pos).filter(|_| hit(pos).is_none())
     {
         if pat.is_some() {
-            acts.push(Act::ToggleAudio(app.group, s, app.pattern));
+            acts.push(Act::ToggleAudio(app.group, s, app.editor_pattern()));
         }
     } else if resp.double_clicked()
         && !app.draw_mode()
@@ -7684,11 +7585,17 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     {
         match hit(pos) {
             Some((n, _)) => {
-                acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: "Delete Note", remove: vec![n], add: Vec::new() })
+                acts.push(Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Delete Note", remove: vec![n], add: Vec::new() })
             }
             None => {
                 if let Some(n) = note_at(pos) {
-                    acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: "Add Note", remove: Vec::new(), add: vec![n] });
+                    acts.push(Act::EditNotes {
+                        g: app.group,
+                        p: app.editor_pattern(),
+                        label: "Add Note",
+                        remove: Vec::new(),
+                        add: vec![n],
+                    });
                     acts.push(Act::FocusSound(n.sound));
                 }
             }
@@ -7715,7 +7622,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
     }
     let paste_at = ui.data(|d| d.get_temp::<Pos2>(menu_id)).map_or(crate::clipboard::PasteAt::Keys, |pos| {
-        crate::clipboard::PasteAt::Mouse { tick: tick_at(pos.x) as i64, pitch: app.piano_roll.then(|| hi - row_at(pos.y)) }
+        crate::clipboard::PasteAt::Mouse { tick: local_tick(tick_at(pos.x) as i64), pitch: app.piano_roll.then(|| hi - row_at(pos.y)) }
     });
     // (Stays open for Ratchet's numbers; its other items close it.)
     egui::Popup::context_menu(&resp)
@@ -7760,12 +7667,13 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         let shown: Vec<Note> = notes.iter().map(|n| **n).collect();
         let targets: Vec<Note> = app.selected.iter().filter(|n| shown.contains(n)).copied().collect();
         let targets = if targets.is_empty() { shown } else { targets };
-        let (remove, add) = deckard_doc::note_tools::nudge(&targets, if left { -amount } else { amount }, start, end);
+        let (remove, add) =
+            deckard_doc::note_tools::nudge(&targets, if left { -amount } else { amount }, pattern_start, pattern_start + plen);
         if !remove.is_empty() {
             if !app.selected.is_empty() {
                 acts.push(Act::SelectNotes(add.clone()));
             }
-            acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: "Nudge Notes", remove, add });
+            acts.push(Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Nudge Notes", remove, add });
         }
     }
     // Arrows alone move the selection by the step grid.
@@ -7778,10 +7686,19 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             0
         };
         if delta != 0 {
-            let moved: Vec<Note> =
-                app.selected.iter().map(|n| Note { position: (n.position + delta).clamp(start, start + view - 1), ..*n }).collect();
+            let moved: Vec<Note> = app
+                .selected
+                .iter()
+                .map(|n| Note { position: (n.position + delta).clamp(pattern_start, pattern_start + plen - 1), ..*n })
+                .collect();
             if moved != app.selected {
-                acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: "Nudge Notes", remove: app.selected.clone(), add: moved });
+                acts.push(Act::EditNotes {
+                    g: app.group,
+                    p: app.editor_pattern(),
+                    label: "Nudge Notes",
+                    remove: app.selected.clone(),
+                    add: moved,
+                });
             }
         }
     }
@@ -7790,7 +7707,13 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         && !ui.ctx().egui_wants_keyboard_input()
         && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
     {
-        acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: "Delete Notes", remove: app.selected.clone(), add: Vec::new() });
+        acts.push(Act::EditNotes {
+            g: app.group,
+            p: app.editor_pattern(),
+            label: "Delete Notes",
+            remove: app.selected.clone(),
+            add: Vec::new(),
+        });
     }
     if resp.hovered() {
         let edge = ui.input(|i| i.pointer.hover_pos()).and_then(hit).is_some_and(|(_, e)| e);
@@ -7807,7 +7730,10 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     }
 
     // ---- The lane: the focused sound's velocities, probabilities or MIDI events -----
-    let bar_x = |n: &Note| x_of(n.position as f64);
+    // Note and lane data remain in pattern-local coordinates; only their
+    // horizontal presentation is translated into the absolute Song timeline.
+    let display_tick = |tick: i64| start + tick - pattern_start;
+    let bar_x = |n: &Note| x_of(display_tick(n.position) as f64);
     let scol = sound_color(p, app.group, app.sound);
     let midi: Vec<MidiEvent> = pat.map_or(Vec::new(), |pt| pt.midi.iter().filter(|m| m.sound == app.sound).copied().collect());
     let lanes = lane_list(app, p, &midi);
@@ -7876,7 +7802,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // lane's own editing waits meanwhile.
     let spans = app.lane.note_kind().is_none() && pat.is_some();
     let span_step = app.grid.max(1);
-    let span_at = |x: f32| ((tick_at(x) as i64).clamp(start, end - 1) / span_step) * span_step;
+    let span_at = |x: f32| ((tick_at(x) as i64).clamp(pattern_start, end - 1) / span_step) * span_step;
     let span_of = |from: i64, to: i64| (from.min(to), from.max(to) + span_step);
     let spanning = spans
         && (matches!(&drag, Some(NoteDrag::Span { lane: l, .. }) if *l == app.lane)
@@ -7965,7 +7891,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 let pairs: Vec<(Note, Note)> = values.into_iter().map(|(n, v)| (n, kind.with(n, v))).filter(|(a, b)| a != b).collect();
                 if !pairs.is_empty() {
                     let (remove, add): (Vec<Note>, Vec<Note>) = pairs.into_iter().unzip();
-                    acts.push(Act::EditNotes { g: app.group, p: app.pattern, label: kind.label(), remove, add });
+                    acts.push(Act::EditNotes { g: app.group, p: app.editor_pattern(), label: kind.label(), remove, add });
                 }
             };
             if resp.drag_stopped()
@@ -7987,8 +7913,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         let area = expr_lane::Area {
             lane,
             inner: lane.shrink2(Vec2::new(0.0, 7.0)),
-            x_of: &|t| x_of(t),
-            tick_at: &|x| tick_at(x),
+            x_of: &|t| x_of(display_tick(t as i64) as f64),
+            tick_at: &|x| local_tick(tick_at(x).round() as i64) as f64,
             notes: &mine,
             editable: pat.is_some() && !spanning,
             color: scol,
@@ -8001,7 +7927,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         let y_of = |v: i64| lane_in.bottom() - lane_in.height() * v as f32 / max as f32;
         let value_at = |y: f32| (((lane_in.bottom() - y) / lane_in.height()) * max as f32).round().clamp(0.0, max as f32) as i64;
         let step = app.grid.max(1);
-        let step_at = |x: f32| ((tick_at(x) as i64).clamp(start, end - 1) / step) * step;
+        let step_at = |x: f32| ((local_tick(tick_at(x).round() as i64)).clamp(pattern_start, pattern_start + plen - 1) / step) * step;
         let (painting, erasing) = match &drag {
             Some(NoteDrag::Midi { lane: dl, steps, erase }) if *dl == l => (steps.clone(), *erase),
             _ => (Vec::new(), false),
@@ -8022,8 +7948,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
         let end_x = x_of(end as f64);
         for (i, (t, v, painted)) in shown.iter().enumerate() {
-            let x = x_of(*t as f64);
-            let x2 = shown.get(i + 1).map_or(end_x, |(t2, _, _)| x_of(*t2 as f64));
+            let x = x_of(display_tick(*t) as f64);
+            let x2 = shown.get(i + 1).map_or(end_x, |(t2, _, _)| x_of(display_tick(*t2) as f64));
             let y = y_of(*v);
             vp.rect_filled(Rect::from_two_pos(Pos2::new(x, y), Pos2::new(x2, base)), 0.0, scol.gamma_multiply(0.25));
             vp.hline(x..=x2, y, Stroke::new(1.5, scol));
@@ -8073,7 +7999,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 };
                 if remove != add && !(remove.is_empty() && add.is_empty()) {
                     let label = if erase { "Erase MIDI" } else { "Draw MIDI" };
-                    acts.push(Act::EditMidi { g: app.group, p: app.pattern, label, remove, add });
+                    acts.push(Act::EditMidi { g: app.group, p: app.editor_pattern(), label, remove, add });
                 }
             };
             if resp.drag_stopped()
@@ -8235,12 +8161,19 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         None => d.remove::<NoteDrag>(drag_id),
     });
 
-    // Playhead.
-    let playhead_pos = pat
-        .and_then(|_| pattern_position(p, head, app.group, app.pattern))
-        .or_else(|| head.filter(|_| app.playing.is_none()).map(|h| h.position.rem_euclid(plen as f64)));
-    if let Some(t) = playhead_pos {
-        let x = x_of(start as f64 + t);
+    // Playhead. Song view is an absolute Arrangement timeline, so its line is
+    // drawn at the Arrangement position regardless of the selected clip (and
+    // remains visible when the playhead is outside that clip). Ideas view keeps
+    // the pattern-local position behavior.
+    let playhead_tick = if app.song_view {
+        head.filter(|h| h.mode == Mode::Arrangement).map(|h| h.position)
+    } else {
+        pat.and_then(|_| pattern_position(p, head, app.group, app.editor_pattern()))
+            .or_else(|| head.filter(|_| app.playing.is_none()).map(|h| h.position.rem_euclid(plen as f64)))
+            .map(|t| start as f64 + t)
+    };
+    if let Some(t) = playhead_tick {
+        let x = x_of(t);
         painter.vline(x, Rect::from_min_max(tl.min, rect.max).y_range(), Stroke::new(1.0, ink()));
     }
 }
@@ -8439,11 +8372,26 @@ const EXPR_LANES: [Lane; 4] =
 /// notes starting there; one undo step.
 fn erase_span(app: &mut App, l: Lane, from: i64, to: i64) {
     let Some(doc) = app.doc.clone() else { return };
+    let (g, pi, s) = (app.group, app.editor_pattern(), app.sound);
+    let (pattern_start, display_start) = {
+        let d = doc.borrow();
+        let p = d.project();
+        let pattern_start = pattern_ref(p, g, pi).map_or(0, |pt| pt.start);
+        let display_start = app
+            .clip
+            .filter(|(cg, _)| *cg == g)
+            .and_then(|(_, c)| p.groups.get(g)?.clips.get(c))
+            .map_or(pattern_start, |clip| clip.position);
+        (pattern_start, display_start)
+    };
+    let from = from - display_start + pattern_start;
+    let to = to - display_start + pattern_start;
     let mut d = doc.borrow_mut();
-    let (g, pi, s) = (app.group, app.pattern, app.sound);
+    let from = from.max(pattern_start);
+    let to = to.max(from);
     let r = match expr_lane::dim_of(l) {
         None => {
-            let remove: Vec<MidiEvent> = d.project().groups.get(g).and_then(|x| x.patterns.get(pi)).map_or(Vec::new(), |pt| {
+            let remove: Vec<MidiEvent> = pattern_ref(d.project(), g, pi).map_or(Vec::new(), |pt| {
                 pt.midi.iter().filter(|m| m.sound == s && Lane::of(&m.kind) == l && (from..to).contains(&m.position)).copied().collect()
             });
             if remove.is_empty() { Ok(()) } else { d.edit_midi("Erase MIDI", g, pi, &remove, &[]) }
@@ -8451,7 +8399,7 @@ fn erase_span(app: &mut App, l: Lane, from: i64, to: i64) {
         Some(dim) => {
             let edits: Vec<(Note, deckard_model::Expression)> = {
                 let p = d.project();
-                let notes = p.groups.get(g).and_then(|x| x.patterns.get(pi)).map_or(&[][..], |pt| &pt.notes[..]);
+                let notes = pattern_ref(p, g, pi).map_or(&[][..], |pt| &pt.notes[..]);
                 notes
                     .iter()
                     .filter(|n| n.sound == s && n.expr.is_some())
@@ -8499,7 +8447,7 @@ pub(crate) fn lane_list_of(app: &App) -> Vec<Lane> {
     let Some(doc) = &app.doc else { return Vec::new() };
     let d = doc.borrow();
     let p = d.project();
-    let pat = p.groups.get(app.group).and_then(|g| g.patterns.get(app.pattern));
+    let pat = pattern_ref(p, app.group, app.editor_pattern());
     let midi: Vec<MidiEvent> = pat.map_or(Vec::new(), |pt| pt.midi.iter().filter(|m| m.sound == app.sound).copied().collect());
     lane_list(app, p, &midi)
 }
@@ -8533,7 +8481,7 @@ fn lane_list(app: &App, p: &Project, midi: &[MidiEvent]) -> Vec<Lane> {
     let saved = p.groups.get(app.group).and_then(|g| g.sounds.get(app.sound)).map_or(&[][..], |s| &s.lanes[..]);
     let mut out = vec![Lane::Velocity, Lane::Probability, Lane::Ratchet];
     // The Expression editor's lanes the sound's notes here have (BUGS #18).
-    let pat = p.groups.get(app.group).and_then(|g| g.patterns.get(app.pattern));
+    let pat = pattern_ref(p, app.group, app.editor_pattern());
     let exprs: Vec<deckard_model::Expression> = pat.map_or(Vec::new(), |pt| {
         pt.notes.iter().filter(|n| n.sound == app.sound && n.expr.is_some()).map(|n| expr_lane::expression_of(p, n)).collect()
     });
