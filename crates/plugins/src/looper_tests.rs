@@ -534,3 +534,49 @@ fn its_values_read_as_what_they_are() {
     assert_eq!(text(SPEED, 1.0), "2.00×");
     assert_eq!(text(SET_TEMPO, 1.0), "On");
 }
+
+/// A state from before the loop (an undo), or one naming another file, never takes a
+/// loop out of memory: only Clear does.
+#[test]
+fn an_older_state_keeps_the_loop_in_memory() {
+    let mut r = Rig::recorded(8 * 48_000, |i| (i as f32 * 0.001).sin() * 0.5);
+    let empty = Rig::new().inst.save();
+    r.inst.set_loop_file("Loop 2.wav");
+    let frames = r.loop_frames();
+    for name in ["", "Loop 1.wav"] {
+        let mut other = Rig::new();
+        other.inst.set_loop_file(name);
+        let old = if name.is_empty() { empty.clone() } else { other.inst.save() };
+        r.inst.load(&old).unwrap();
+        assert_eq!(r.state(), LooperState::Loaded, "{name:?}");
+        assert_eq!(r.loop_frames(), frames, "{name:?}");
+        assert_eq!(r.inst.loop_file(), "Loop 2.wav", "the file is still the one that holds this loop");
+        assert_eq!((r.view().bars, r.view().tempo), (4, 120.0));
+    }
+}
+
+/// The app writes a loop to a file when it isn't in one: a new loop, or one changed since.
+#[test]
+fn the_view_says_whether_the_loop_is_in_its_file() {
+    let mut r = Rig::recorded(2 * BAR, |_| 0.25);
+    assert!(!r.view().filed, "a new loop");
+    r.inst.set_loop_file("Loop 1.wav");
+    assert!(r.view().filed);
+    r.t.playing = true;
+    r.run(BAR + BAR / 2);
+    r.press(START);
+    r.run_with(BAR, |_| 0.5);
+    r.press(START);
+    r.run(BAR);
+    assert_eq!(r.state(), LooperState::Loaded);
+    assert!(!r.view().filed, "dubbed onto since");
+    // A loop read from its file is in it.
+    let (saved, frames) = (r.inst.save(), r.loop_frames());
+    let mut again = Rig::new();
+    again.inst.load(&saved).unwrap();
+    again.inst.loop_load(&frames, 48_000);
+    assert!(again.view().filed);
+    again.press(CLEAR);
+    assert!(!again.view().filed);
+    assert_eq!(again.inst.loop_file(), "");
+}

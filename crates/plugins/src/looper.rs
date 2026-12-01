@@ -175,6 +175,8 @@ pub struct Looper {
     turns: f64,
     requests: [Option<Request>; 4],
     version: u64,
+    /// The version the loop's file holds.
+    filed: Option<u64>,
     news: AtomicBool,
 }
 
@@ -219,6 +221,7 @@ impl Looper {
             turns: 0.0,
             requests: [None; 4],
             version: 0,
+            filed: None,
             news: AtomicBool::new(false),
         }
     }
@@ -259,7 +262,7 @@ impl Looper {
         match p {
             Press::Clear => {
                 self.tape.clear();
-                (self.state, self.armed, self.file) = (State::Empty, None, String::new());
+                (self.state, self.armed, self.file, self.filed) = (State::Empty, None, String::new(), None);
                 (self.bars, self.tempo, self.origin, self.made_tempo) = (0, 0.0, 0.0, false);
                 self.changed_now();
             }
@@ -569,6 +572,7 @@ impl Engine for Looper {
             tempo: self.tempo,
             seconds: if len > 0 { (len as f64 / self.sr) as f32 } else { (self.tape.recorded() as f64 / self.sr) as f32 },
             version: self.version,
+            filed: !self.file.is_empty() && self.filed == Some(self.version),
         })
     }
 
@@ -605,6 +609,7 @@ impl Engine for Looper {
         }
         (self.state, self.armed) = (State::Loaded, None);
         self.version += 1;
+        self.filed = Some(self.version);
     }
 
     fn loop_file(&self) -> String {
@@ -616,6 +621,7 @@ impl Engine for Looper {
             self.file = name.to_string();
             self.news.store(true, Ordering::Relaxed);
         }
+        self.filed = Some(self.version);
     }
 
     fn save(&self) -> Vec<u8> {
@@ -640,16 +646,14 @@ impl Engine for Looper {
             (version == 1).then(|| (name, u32::from_le_bytes(rest[..4].try_into().unwrap_or_default()), f(4), f(12), rest[20] != 0))
         })();
         let (name, bars, tempo, origin, made) = parsed.unwrap_or_default();
-        // The same loop named again (an undo of something else): what is in memory stays.
-        let same = name == self.file && self.tape.len() > 0;
-        if !same {
-            self.tape.clear();
-            (self.state, self.armed) = (State::Empty, None);
+        // A loop in memory (or being made) stays, whatever state is applied over it: an
+        // undo must never cost a loop that is in no file yet. Only Clear empties it.
+        if self.state != State::Empty {
+            return;
         }
-        if !same || tempo > 0.0 {
-            (self.bars, self.tempo, self.origin, self.made_tempo) = (bars, tempo, origin, made);
-        }
-        self.file = name;
+        self.tape.clear();
+        (self.bars, self.tempo, self.origin, self.made_tempo) = (bars, tempo, origin, made);
+        (self.file, self.filed, self.armed) = (name, None, None);
     }
 
     fn take_changed(&self) -> bool {

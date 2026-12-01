@@ -259,6 +259,8 @@ pub struct LooperView {
     pub seconds: f32,
     /// Goes up whenever the loop's audio has changed.
     pub version: u64,
+    /// The loop is in its file ([`Engine::loop_file`]) as it is now.
+    pub filed: bool,
 }
 
 /// What a synth's scope draws: the waveform of a held note and the note's amplitude
