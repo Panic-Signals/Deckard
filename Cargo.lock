@@ -2161,6 +2161,7 @@ dependencies = [
  "deckard-library",
  "deckard-link",
  "deckard-lua-host",
+ "deckard-mcp",
  "deckard-mikro",
  "deckard-mk3",
  "deckard-model",
