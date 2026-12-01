@@ -50,6 +50,7 @@ pub mod scrolling;
 mod scrolling_tests;
 pub mod spectrum;
 pub use ahead::Junk;
+mod looper_rt;
 pub mod sample;
 pub mod sampler;
 mod sampler_tables;
@@ -58,7 +59,6 @@ pub mod synth;
 pub mod vintage;
 #[cfg(test)]
 mod vintage_tests;
-mod looper_rt;
 mod zhora_rt;
 pub use zhora_rt::{ZhoraOut, project_takes_input, zhora_outs};
 
