@@ -110,4 +110,25 @@ impl App {
         }
         self.set_song_loop(start, end);
     }
+
+    /// Recording in the Song view with a clip of the focused group selected: what is
+    /// played goes into the clips, so REC makes no pattern for the scene (which would
+    /// take the editor away from the clip).
+    pub(crate) fn records_into_clips(&self) -> bool {
+        self.song_view && self.clip.is_some_and(|(g, _)| g == self.group)
+    }
+
+    /// A note was recorded into pattern `pi` of group `g`: when that is a clip's, of
+    /// the focused group, the clip is selected, so the editor shows what is played as
+    /// it is played.
+    pub(crate) fn show_recorded_clip(&mut self, g: usize, pi: usize) {
+        if g != self.group || pi < deckard_doc::CLIP {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let c = doc.borrow().project().groups.get(g).and_then(|x| x.clips.iter().position(|c| c.pattern == pi - deckard_doc::CLIP));
+        if let Some(c) = c {
+            self.clip = Some((g, c));
+        }
+    }
 }
