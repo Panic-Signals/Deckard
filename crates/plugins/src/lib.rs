@@ -21,6 +21,9 @@ pub mod tuner;
 pub mod zhora;
 /// Mutable Instruments' licence (Plaits), for the About box.
 pub use deckard_mi::LICENSE as MUTABLE_INSTRUMENTS_LICENSE;
+mod looper_tape;
+#[cfg(test)]
+mod looper_tape_tests;
 mod plaits;
 mod replicant;
 #[cfg(target_os = "linux")]
