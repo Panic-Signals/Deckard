@@ -5,9 +5,12 @@
 //! So what a client changes shows at once, plays at once and is undone by Undo.
 
 use crate::App;
+use crate::export::Offline;
+use crate::mcp_tools::export::{self, Begun};
 use deckard_mcp::{Info, Request, Server, ToolDef};
 use eframe::egui;
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -40,6 +43,9 @@ pub struct Mcp {
     wanted: Option<u16>,
     /// Why it couldn't start, for Preferences.
     error: Option<String>,
+    /// An export rendering for a client: the job, what to tell of it, and where the
+    /// answer goes when it ends.
+    export: Option<(Offline<Vec<PathBuf>>, Vec<String>, mpsc::Sender<Result<Value, String>>)>,
     #[cfg(test)]
     test_requests: Option<mpsc::Sender<Request>>,
 }
@@ -53,6 +59,11 @@ impl Mcp {
     /// Why the server isn't running though it is switched on.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Whether an export asked for by a client is rendering.
+    pub fn exporting(&self) -> bool {
+        self.export.is_some()
     }
 
     /// Queue a call as the listener would.
@@ -95,9 +106,31 @@ impl App {
         self.mcp.follow_setting(want, ctx);
         let waiting: Vec<Request> = self.mcp.requests.as_ref().map_or(Vec::new(), |r| r.try_iter().collect());
         for r in waiting {
+            // An export renders in the background, and is answered when it ends.
+            if r.tool == "export" {
+                match export::begin(self, &r.args) {
+                    Ok(Begun::Rendering(job, warnings)) => self.mcp.export = Some((job, warnings, r.reply)),
+                    Ok(Begun::Done(v)) => drop(r.reply.send(Ok(v))),
+                    Err(e) => drop(r.reply.send(Err(e))),
+                }
+                continue;
+            }
             let result = self.mcp_call(&r.tool, &r.args);
             // (The client may have given up waiting: the call was still made.)
             let _ = r.reply.send(result);
+        }
+        if let Some((job, ..)) = &self.mcp.export {
+            match job.poll() {
+                Some(result) => {
+                    let (_, warnings, reply) = self.mcp.export.take().expect("checked above");
+                    self.status = match &result {
+                        Ok(files) => format!("MCP: exported {} file(s)", files.len()),
+                        Err(e) => format!("MCP: can't export: {e}"),
+                    };
+                    let _ = reply.send(export::rendered(result, &warnings));
+                }
+                None => ctx.request_repaint_after(Duration::from_millis(100)),
+            }
         }
     }
 
