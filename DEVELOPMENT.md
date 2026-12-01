@@ -114,6 +114,7 @@ Run the full suite once, at the end of a branch. CI runs it on all three systems
 | `crates/mxprj` | `mxprj` | Reader and writer for `.mxprj`, `.mxgrp`, `.mxsnd`, `.mxinst`, `.mxfx` |
 | `crates/model` | `deckard-model` | Typed project model (songs, groups, sounds, patterns, scenes, sections, LFOs, routes) |
 | `crates/doc` | `deckard-doc` | The open project: one shared, editable copy with undo; the DECKARD block |
+| `crates/mcp` | `deckard-mcp` | The MCP server's protocol and local HTTP listener; the app supplies the tools |
 | `crates/engine` | `deckard-engine` | Audio engine: Sampler, drum synths, effects, LFOs, modulation, export |
 | `crates/plugins` | `deckard-plugins` | VST3 hosting, and DECKARD's own plug-ins (Replicant, Plaits, Zhora) |
 | `crates/mi` | `deckard-mi` | Mutable Instruments' Plaits, vendored C++ with a small bridge |
@@ -381,6 +382,56 @@ playback engine and the controller layers all share it (`Rc<RefCell<Document>>`)
   - Muted sounds fade out.
 - **Controllers:** parameter writes from the controller layers are document edits too.
   A tempo change made on the MK3 reaches the app and the engine, and can be undone.
+
+## MCP server (`crates/mcp`, `apps/viewer/src/mcp*.rs`)
+
+An AI assistant that speaks the [Model Context Protocol](https://modelcontextprotocol.io)
+can read and change the open project while DECKARD runs: Preferences ▸ General ▸ AI
+control (MCP). It is off by default and listens on this machine only (127.0.0.1, port
+7391 unless changed). The design is in
+[docs/superpowers/specs/2026-12-01-mcp-server-design.md](docs/superpowers/specs/2026-12-01-mcp-server-design.md).
+
+```
+MCP client ──HTTP POST /mcp──▶ listener threads ──channel──▶ UI thread (App::mcp_poll)
+            ◀──JSON answer──── (wait for the reply) ◀─reply──  runs the tool on the project
+```
+
+- **`crates/mcp`** knows the protocol and nothing of projects.
+  - `protocol.rs`: the messages, as pure functions. Both eras of the specification are
+    served from the one endpoint: the handshake one (`initialize`, 2025-11-25 and
+    before) and the stateless one (2026-07-28: the version in each request's `_meta`,
+    `server/discover`).
+  - `http.rs`: the listener. A request with an `Origin` that isn't this machine's is
+    refused (so no web page can reach it), a body over 4 MB too. Each request has its
+    own thread, which queues a tool call for the app and waits for its reply.
+- **`apps/viewer/src/mcp.rs`**: `App::mcp_poll` runs once a frame (from `App::logic`,
+  so with the window hidden too). It starts and stops the listener with the setting and
+  runs the queued calls on the UI thread, where the project and the plug-ins live.
+- **`mcp_tools.rs`** (the table and the tools that read), **`mcp_edit.rs`** (edits) and
+  **`mcp_export.rs`** (transport, undo, export).
+  - A tool has no way of its own to change the project: it makes the `Document` or
+    `App` calls the UI makes for the same action, inside `Document::transaction`. So
+    each call is one undo step, the engine takes the change up as it does a click's,
+    and a call that fails has changed nothing.
+  - An audio export renders in the background; `mcp_poll` answers it when it ends.
+
+**Adding a tool:** an entry in `TOOLS` (name, description, argument schema, function,
+status-line label), the function, and tests in `mcp_tests.rs`: that it changes the
+project, that one Undo takes it back, and that bad arguments are errors that change
+nothing (`one_step` and `refused` there do most of it). Write the description and the
+errors for a model to read: an error should say what to correct.
+
+**Trying it:** switch it on in Preferences, then
+
+```sh
+curl -s -X POST http://127.0.0.1:7391/mcp -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_project","arguments":{}}}'
+
+claude mcp add --transport http deckard http://127.0.0.1:7391/mcp   # then ask Claude Code
+```
+
+Not covered yet: recorded audio (slicing, samples, the Sampler's settings), the knobs
+of plug-ins (DECKARD's own and hosted ones), modulation, clips and sections.
 
 ## Playback (`crates/engine`, `apps/player`)
 

@@ -89,9 +89,22 @@ impl Mcp {
         let limit = |tool: &str| if tool == "export" { EXPORT_LIMIT } else { CALL_LIMIT };
         match Server::start(port, info(), wake, limit) {
             Ok((server, requests)) => (self.server, self.requests) = (Some(server), Some(requests)),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                self.error = Some(format!("Port {port} is in use by another program. Pick another port."))
+            }
             Err(e) => self.error = Some(format!("Can't listen on port {port}: {e}")),
         }
     }
+}
+
+/// Where a client connects to.
+pub(crate) fn url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/mcp")
+}
+
+/// The command that adds the server to Claude Code.
+pub(crate) fn claude_command(port: u16) -> String {
+    format!("claude mcp add --transport http deckard {}", url(port))
 }
 
 fn info() -> Info {
@@ -142,5 +155,47 @@ impl App {
             self.status = format!("MCP: {label}");
         }
         Ok(result)
+    }
+}
+
+impl App {
+    /// Preferences ▸ General: the server's switch, its port, and how a client connects.
+    pub(crate) fn mcp_preferences(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        ui.separator();
+        ui.label(egui::RichText::new("AI control (MCP)").strong());
+        ui.checkbox(&mut self.settings.mcp_enabled, "Let AI assistants control DECKARD (MCP server)").on_hover_text(
+            "An AI assistant that speaks MCP (Claude and others) can then read and change the open project. Programs on this computer only.",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Port");
+            ui.add(egui::DragValue::new(&mut self.settings.mcp_port).range(1024..=65535).speed(1.0));
+        });
+        if !self.settings.mcp_enabled {
+            return;
+        }
+        if let Some(e) = self.mcp.error() {
+            ui.label(egui::RichText::new(e).color(egui::Color32::from_rgb(0xff, 0x80, 0x60)));
+            return;
+        }
+        for (what, text) in [("Address", url(self.settings.mcp_port)), ("Claude Code", claude_command(self.settings.mcp_port))] {
+            ui.horizontal(|ui| {
+                ui.label(what);
+                ui.add(egui::Label::new(egui::RichText::new(&text).monospace()).wrap());
+                if ui.button("Copy").on_hover_text(format!("Copy the {}", if what == "Address" { "address" } else { "command" })).clicked()
+                {
+                    ui.ctx().copy_text(text.clone());
+                }
+            });
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "What an assistant changes shows at once, and Undo takes it back. Switch this off when you aren't using it.",
+                )
+                .weak(),
+            )
+            .wrap(),
+        );
     }
 }

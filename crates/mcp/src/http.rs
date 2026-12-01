@@ -48,7 +48,8 @@ impl Server {
         wake: Arc<dyn Fn() + Send + Sync>,
         limit: fn(&str) -> Duration,
     ) -> std::io::Result<(Server, mpsc::Receiver<Request>)> {
-        let http = tiny_http::Server::http((Ipv4Addr::LOCALHOST, port)).map_err(std::io::Error::other)?;
+        let http = tiny_http::Server::http((Ipv4Addr::LOCALHOST, port))
+            .map_err(|e| e.downcast::<std::io::Error>().map_or_else(std::io::Error::other, |io| *io))?;
         let address = http.server_addr().to_ip().ok_or_else(|| std::io::Error::other("not an IP listener"))?;
         let (requests, receiver) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));

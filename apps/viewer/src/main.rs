@@ -3562,6 +3562,7 @@ impl App {
             );
             ui.end_row();
         });
+        self.mcp_preferences(ui);
     }
 
     /// The icons to pick from, each drawn as it looks: the window, the taskbar and the Dock

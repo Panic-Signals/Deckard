@@ -746,3 +746,50 @@ fn export_nothing_to_export_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     refused(&mut blank(), "export", json!({"kind": "audio", "folder": dir.path()}), "nothing to export");
 }
+
+// ---- Preferences -----------------------------------------------------------------------
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+#[test]
+fn url_and_command_carry_the_port() {
+    assert_eq!(crate::mcp::url(7391), "http://127.0.0.1:7391/mcp");
+    assert_eq!(crate::mcp::claude_command(7391), "claude mcp add --transport http deckard http://127.0.0.1:7391/mcp");
+}
+
+fn preferences(app: App) -> Harness<'static, App> {
+    let mut h =
+        Harness::builder().with_size(eframe::egui::vec2(700.0, 300.0)).build_ui_state(|ui, app: &mut App| app.mcp_preferences(ui), app);
+    h.run();
+    h
+}
+
+const SWITCH: &str = "Let AI assistants control DECKARD (MCP server)";
+
+#[test]
+fn preferences_section_shows_the_switch_and_the_url() {
+    let mut h = preferences(blank());
+    assert!(h.query_by_label("http://127.0.0.1:7391/mcp").is_none(), "off: nothing to connect to");
+    h.get_by_label(SWITCH).click();
+    h.run();
+    assert!(h.state().settings.mcp_enabled, "the click switched it on");
+    h.get_by_label("http://127.0.0.1:7391/mcp");
+    h.get_by_label("claude mcp add --transport http deckard http://127.0.0.1:7391/mcp");
+    h.get_by_label(SWITCH).click();
+    h.run();
+    assert!(!h.state().settings.mcp_enabled);
+}
+
+#[test]
+fn preferences_shows_a_start_error() {
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut app = blank();
+    (app.settings.mcp_enabled, app.settings.mcp_port) = (true, port);
+    app.mcp_poll(&eframe::egui::Context::default());
+    assert_eq!(app.mcp.port(), None);
+    let h = preferences(app);
+    h.get_by_label(format!("Port {port} is in use by another program. Pick another port.").as_str());
+    assert!(h.query_by_label(crate::mcp::url(port).as_str()).is_none());
+}

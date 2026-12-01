@@ -26,7 +26,15 @@ fn briefly(_: &str) -> Duration {
 fn serving(limit: fn(&str) -> Duration, answer: bool) -> (Server, Arc<AtomicUsize>, Option<mpsc::Receiver<Request>>) {
     let woken = Arc::new(AtomicUsize::new(0));
     let w = woken.clone();
-    let (server, requests) = Server::start(0, info(), Arc::new(move || drop(w.fetch_add(1, Ordering::SeqCst))), limit).unwrap();
+    let (server, requests) = Server::start(
+        0,
+        info(),
+        Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }),
+        limit,
+    )
+    .unwrap();
     if !answer {
         return (server, woken, Some(requests));
     }
@@ -168,7 +176,8 @@ fn dropping_the_server_frees_the_port() {
 #[test]
 fn port_in_use_is_an_error() {
     let (server, ..) = serving(half_minute, true);
-    assert!(Server::start(server.port(), info(), Arc::new(|| ()), half_minute).is_err());
+    let e = Server::start(server.port(), info(), Arc::new(|| ()), half_minute).err().expect("the port is taken");
+    assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse);
 }
 
 #[test]
