@@ -7782,6 +7782,18 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
 
     // ---- The lane: the focused sound's velocities, probabilities or MIDI events -----
     if app.lane_collapsed {
+        // The lane is hidden, but the playhead still spans the editor.
+        let playhead_tick = if app.song_view {
+            head.filter(|h| h.mode == Mode::Arrangement).map(|h| h.position)
+        } else {
+            pat.and_then(|_| pattern_position(p, head, app.group, app.editor_pattern()))
+                .or_else(|| head.filter(|_| app.playing.is_none()).map(|h| h.position.rem_euclid(plen as f64)))
+                .map(|t| start as f64 + t)
+        };
+        if let Some(t) = playhead_tick {
+            let x = x_of(t);
+            painter.vline(x, Rect::from_min_max(tl.min, rect.max).y_range(), Stroke::new(1.0, ink()));
+        }
         return;
     }
     // Note and lane data remain in pattern-local coordinates; only their
