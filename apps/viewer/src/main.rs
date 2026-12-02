@@ -190,6 +190,8 @@ mod plugin_pictures;
 mod plugin_spectrum;
 #[cfg(test)]
 mod preferences_tests;
+#[cfg(test)]
+mod group_sound_color_tests;
 mod preset_load;
 #[cfg(test)]
 mod print_tests;
@@ -3565,6 +3567,10 @@ impl App {
             ui.label("Updates");
             ui.checkbox(&mut self.settings.check_updates, "Check for updates at launch")
                 .on_hover_text("Asks GitHub for DECKARD's latest release once per launch. Help ▸ About shows what it found.");
+            ui.end_row();
+            ui.label("Sound colors");
+            ui.checkbox(&mut self.settings.group_sound_auto_color, "Group sound auto color")
+                .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
             ui.end_row();
             ui.label("");
             ui.add(

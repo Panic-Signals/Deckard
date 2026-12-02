@@ -86,6 +86,9 @@ pub struct Settings {
     pub input_quantize: bool,
     /// Ask GitHub for a newer release at launch (default on).
     pub check_updates: bool,
+    /// Preferences ▸ General: colour each sound's row from the 16-colour palette,
+    /// by its position in the group (default off).
+    pub group_sound_auto_color: bool,
     /// The release that ran last: one newer at launch was just updated to, and offers
     /// its release notes.
     pub last_version: String,
@@ -402,6 +405,7 @@ impl Default for Settings {
             count_in_bars: 1,
             input_quantize: false,
             check_updates: true,
+            group_sound_auto_color: false,
             last_version: String::new(),
             app_icon: crate::icon::Style::default(),
             scan_on_start: false,
@@ -554,6 +558,7 @@ impl Settings {
                 "count_in_bars" => s.count_in_bars = v.parse().unwrap_or(1),
                 "input_quantize" => s.input_quantize = v == "true",
                 "check_updates" => s.check_updates = v != "false",
+                "group_sound_auto_color" => s.group_sound_auto_color = v == "true",
                 "last_version" => s.last_version = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
                 "input_device" => s.input_device = Some(v.to_string()),
@@ -961,8 +966,13 @@ impl Settings {
         );
         let (bars, beats, sixteenths) = self.pattern_length;
         out += &format!(
-            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\n",
-            self.reload_last, self.auto_backup, self.duplicate_patterns, self.link_duplicates, self.pattern_grow
+            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\ngroup_sound_auto_color = {}\n",
+            self.reload_last,
+            self.auto_backup,
+            self.duplicate_patterns,
+            self.link_duplicates,
+            self.pattern_grow,
+            self.group_sound_auto_color
         );
         if let Some(p) = &self.default_project {
             out += &format!("default_project = {}\n", p.display());
@@ -1717,6 +1727,15 @@ mod wine_tests {
         assert!(!Settings::parse("").relative_strips, "a settings file from before");
         s.relative_strips = true;
         assert!(Settings::parse(&s.to_text()).relative_strips);
+    }
+
+    #[test]
+    fn group_sound_auto_color_is_off_unless_switched_on() {
+        let mut s = Settings::default();
+        assert!(!s.group_sound_auto_color);
+        assert!(!Settings::parse("").group_sound_auto_color, "a settings file from before");
+        s.group_sound_auto_color = true;
+        assert!(Settings::parse(&s.to_text()).group_sound_auto_color);
     }
 
     /// only "off" is written, so other systems' settings files don't change.
