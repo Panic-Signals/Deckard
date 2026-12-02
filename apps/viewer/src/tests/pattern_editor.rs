@@ -158,14 +158,15 @@ fn collapsing_the_note_lane_expands_the_editor_grid() {
     let open = grid(&h);
     assert!(!h.state().lane_collapsed);
 
-    layout::apply_acts(h.state_mut(), vec![layout::Act::LaneCollapsed(true)]);
+    // The toggle is the bottom control in the left-hand Pattern Editor strip.
+    click(&mut h, Pos2::new(16.0, 915.0));
     h.run_steps(3);
     let collapsed = grid(&h);
     assert!(h.state().lane_collapsed);
     assert!(collapsed.bottom() > open.bottom(), "collapsed lane space is reused by the grid");
     assert!((collapsed.bottom() - open.bottom() - 145.0).abs() < 0.1);
 
-    layout::apply_acts(h.state_mut(), vec![layout::Act::LaneCollapsed(false)]);
+    click(&mut h, Pos2::new(16.0, 915.0));
     h.run_steps(3);
     assert!(!h.state().lane_collapsed);
     assert!((grid(&h).bottom() - open.bottom()).abs() < 0.1);
