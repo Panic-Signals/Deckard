@@ -150,6 +150,14 @@ pub struct Settings {
     pub mikro_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
     pub focus_follows: bool,
+    /// The pattern editor's Audition (the speaker over the sound list): clicking a
+    /// sound plays it, and so does selecting a note.
+    pub audition: bool,
+    /// The pattern editor shows the Pad view in place of the sound list.
+    pub pad_view: bool,
+    /// The pads' Focus mode is Pinned: a pad's hit doesn't focus its sound (On Trigger
+    /// does). The Pad view's On Focus and the controllers' PAD MODE Focus.
+    pub focus_pinned: bool,
     /// A JAM touchstrip moves a value by the distance the finger travels instead of setting it
     /// to where the finger lands (Preferences > Hardware).
     pub relative_strips: bool,
@@ -452,6 +460,9 @@ impl Default for Settings {
             pad_sensitivity: 50,
             metronome_volume: 100,
             focus_follows: true,
+            audition: true,
+            pad_view: false,
+            focus_pinned: false,
             relative_strips: false,
             pinned_pages: BTreeSet::new(),
             pinned_open: None,
@@ -655,6 +666,9 @@ impl Settings {
                     }
                 }
                 "focus_follows" => s.focus_follows = v != "false",
+                "audition" => s.audition = v != "false",
+                "pad_view" => s.pad_view = v == "true",
+                "focus_pinned" => s.focus_pinned = v == "true",
                 "relative_strips" => s.relative_strips = v == "true",
                 "show_overlay" => s.show_overlay = v == "true",
                 "pinned_page" if !v.is_empty() => {
@@ -945,6 +959,9 @@ impl Settings {
         }
         out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
+        out += &format!("audition = {}\n", self.audition);
+        out += &format!("pad_view = {}\n", self.pad_view);
+        out += &format!("focus_pinned = {}\n", self.focus_pinned);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);
         for p in &self.pinned_pages {
@@ -1701,6 +1718,19 @@ mod wine_tests {
     use super::Settings;
 
     /// Syncing Windows plug-ins before a rescan (Linux) is on unless switched off, and
+    /// The pattern editor's Audition is on, and its Pad view and the pads' pinned
+    /// focus off, unless set: also for a settings file from before them.
+    #[test]
+    fn audition_is_on_and_the_pad_view_and_pinned_focus_off_unless_set() {
+        let mut s = Settings::default();
+        assert!(s.audition && !s.pad_view && !s.focus_pinned);
+        let old = Settings::parse("");
+        assert!(old.audition && !old.pad_view && !old.focus_pinned, "a settings file from before");
+        (s.audition, s.pad_view, s.focus_pinned) = (false, true, true);
+        let back = Settings::parse(&s.to_text());
+        assert!(!back.audition && back.pad_view && back.focus_pinned);
+    }
+
     #[test]
     fn the_focus_follows_unless_switched_off() {
         let mut s = Settings::default();
