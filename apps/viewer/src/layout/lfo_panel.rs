@@ -435,6 +435,14 @@ fn cv_section(
     }
 }
 
+/// How tall the panel is with everything showing: the list of LFOs, or the wave, the
+/// controls and the MIDI CC and CV sections with their rows.
+pub fn content_height(p: &Project) -> f32 {
+    let section = |rows: usize| CC_TOP + CC_ROW * rows as f32 + 34.0;
+    let body = 12.0 + 180.0 + 100.0 + section(p.cc_routes.len()) + section(p.cv_routes.len()) + 8.0;
+    body.max(60.0 + 28.0 * p.lfos.len() as f32)
+}
+
 /// What a CV route that writes nothing says.
 const CV_NOTE: &str = "Not sent: this output isn't CV only, or an earlier route has it";
 
@@ -497,22 +505,34 @@ pub fn lfo_panel(ui: &mut Ui, app: &App, d: &deckard_doc::Document, r: Rect, act
     // The wave.
     painter.rect_filled(pic, 3.0, s01());
     painter.hline(pic.x_range(), pic.center().y, Stroke::new(1.0, white(20)));
-    // The window stays two beats (or two seconds). The wave travels so the rate shows.
+    // The window stays two beats (or two seconds).
+    // (Every frame: a wave shown twice where it stood reads as two waves to an eye
+    // following it.)
     if !lfo.env {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        ui.ctx().request_repaint();
     }
-    let samples = if lfo.env { lfo.picture(480) } else { lfo.picture_at(480, lfo.display_cycles(ui.input(|i| i.time), p.tempo)) };
-    let pts: Vec<Pos2> = samples
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let x = pic.left() + 6.0 + (pic.width() - 12.0) * i as f32 / 479.0;
-            Pos2::new(x, pic.bottom() - 8.0 - (pic.height() - 16.0) * v.clamp(0.0, 1.0))
-        })
-        .collect();
+    // An LFO's wave travels through the playhead at its rate: what is there is what it
+    // puts out now.
+    let now = app.lfo_cycles_now(lfo, p.tempo);
+    let samples = if lfo.env { lfo.picture(480) } else { lfo.picture_around(480, now) };
     // (Muted: dimmed, its shape still shown.)
     let ink = if lfo.muted { PLAY_ON.gamma_multiply(0.3) } else { PLAY_ON };
-    painter.add(egui::Shape::line(pts, Stroke::new(1.5, ink)));
+    let travel = if lfo.env { 0.0 } else { crate::surface_lfo::lfo_travel(crate::surface_lfo::Viewer::Window, lfo.pad, now) };
+    lfo_trace::draw(
+        &painter,
+        pic.shrink2(Vec2::new(6.0, 8.0)),
+        &samples,
+        &lfo.picture_smear(480, now, travel),
+        lfo.picture_blur(travel),
+        ink,
+    );
+    if !lfo.env {
+        let x = pic.left() + 6.0 + (pic.width() - 12.0) * deckard_model::lfo::PLAYHEAD;
+        painter.vline(x, (pic.top() + 4.0)..=(pic.bottom() - 4.0), Stroke::new(1.0, white(150)));
+        let y = pic.bottom() - 8.0 - (pic.height() - 16.0) * lfo.picture_value(now).clamp(0.0, 1.0);
+        painter.circle_filled(Pos2::new(x, y), 4.0, ink);
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-lfo-playhead"), Pos2::new(x, y)));
+    }
     // An envelope's note off: a dashed line where the release begins.
     if let Some(off) = lfo.picture_note_off() {
         let x = pic.left() + 6.0 + (pic.width() - 12.0) * off;
@@ -844,6 +864,8 @@ mod tests {
         doc.borrow_mut().set_lfo(Lfo::new(1)).unwrap();
         h.state_mut().midi_ports.1 = vec!["Port A".into()];
         h.state_mut().midi_ports_at = Some(std::time::Instant::now());
+        // The panel shares the page with the matrix: give it most of it, so the section shows.
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("deckard-matrix-split"), 0.85f32));
         h.run_steps(3);
         assert!(h.query_by_label("MIDI CC").is_some());
         h.get_by_label("+ Add CC").click();

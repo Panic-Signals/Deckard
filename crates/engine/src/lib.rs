@@ -2203,6 +2203,8 @@ pub struct Telemetry {
     pub mode: Option<Mode>,
     pub queued: Option<Mode>,
     pub finished: bool,
+    /// Where each LFO is in its wave, in cycles, by pad (1–16 at 0–15).
+    pub lfo_cycles: [Option<f64>; 16],
     pub active_voices: usize,
     /// Zones whose play position the UI wants, (group, sound, zone), and where each
     /// is playing.
@@ -6951,6 +6953,7 @@ impl Engine {
         t.cue_peak = (t.cue_peak.0.max(cp.0), t.cue_peak.1.max(cp.1));
         t.position = self.position();
         t.played = self.played();
+        t.lfo_cycles = self.lfo_cycles_now();
         // Recorded notes, handed over without allocating here.
         let room = RECORDED_ROOM.saturating_sub(t.recorded.len());
         t.recorded.extend(self.recorded.drain(..).take(room));

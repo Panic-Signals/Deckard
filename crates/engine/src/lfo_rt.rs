@@ -208,6 +208,18 @@ impl Engine {
         self.cv_smooth_left = self.cv_smooth_frames();
     }
 
+    /// Where each LFO is in its wave now, in cycles, by pad (1–16 at 0–15), for the
+    /// pictures' playheads: `None` for no LFO on the pad, and for an envelope.
+    pub(crate) fn lfo_cycles_now(&self) -> [Option<f64>; 16] {
+        let mut out = [None; 16];
+        for l in self.lfos.iter().filter(|l| !l.lfo.env) {
+            if let Some(x) = out.get_mut(usize::from(l.lfo.pad).wrapping_sub(1)) {
+                *x = Some(self.lfo_cycles_after(l, 0));
+            }
+        }
+        out
+    }
+
     /// LFO `pad`'s value now (0..1); `None` when there's no such LFO, or it's muted, or
     /// it's an envelope with no trigger (its routes leave their targets alone).
     pub fn lfo_value(&self, pad: u8) -> Option<f32> {
