@@ -1792,6 +1792,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                     app.status = format!("can't change {field}: {e}");
                     continue;
                 }
+                app.selection_follows_play_range(t, field);
                 if let Target::Sound(g, s) = t
                     && (field.starts_with("sequence_") || field == "base_key")
                 {

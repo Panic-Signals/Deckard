@@ -12,6 +12,7 @@ pub const TABS: [&str; 5] = ["RECORD", "EDIT", "SLICE", "ZONE", "LAYERS"];
 /// other), before ZONE.
 pub const TAB_ORDER: [usize; 5] = [0, 1, 2, 4, 3];
 
+mod follow;
 pub mod layers;
 
 /// Which of the tabs sound (`g`, `s`) offers, its sample a zone's (`zone`) or an Audio
