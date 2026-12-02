@@ -441,6 +441,12 @@ fn sampler_pages_edit_parameters() {
     let y = wf.center().y;
     drag(&mut h, egui::pos2(wf.left() + 1.0, y), egui::pos2(wf.left() + 100.0, y));
     assert!(smp(&h).zones[0].play_range.0 > before + 100, "{}", smp(&h).zones[0].play_range.0);
+    // With looping enabled, the loop endpoint is on top of the play endpoint.
+    let before_loop = smp(&h).zones[0].loop_range.0;
+    let sample_len = h.state().waveform.as_ref().expect("waveform loaded").len.max(1) as f32;
+    let loop_x = wf.left() + wf.width() * (before_loop as f32 / sample_len);
+    drag(&mut h, egui::pos2(loop_x, wf.bottom() - 9.0), egui::pos2(loop_x + 70.0, wf.bottom() - 9.0));
+    assert!(smp(&h).zones[0].loop_range.0 > before_loop, "loop start did not move");
     // Undo everything.
     for _ in 0..8 {
         h.state_mut().undo();

@@ -11,6 +11,7 @@ mod controller_pages;
 mod dialogs_and_menus;
 mod ideas_and_panels;
 mod layers_ui;
+mod loop_handles;
 mod menus_and_project;
 mod pattern_editor;
 mod plugin_menu;

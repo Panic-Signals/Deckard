@@ -1474,7 +1474,13 @@ fn wave(
     // tab, a slice; elsewhere a selection.
     let grab_at = |pos: Pos2| {
         let near = |f: f64| (fx(f) - pos.x).abs() < 6.0;
-        if flag_s.expand(1.0).contains(pos) {
+        // Loop edges win when they coincide with S/E. This keeps the active
+        // loop draggable instead of letting the play-range flags steal it.
+        if looped && near(la) {
+            Grab::LoopStart
+        } else if looped && near(lb) {
+            Grab::LoopEnd
+        } else if flag_s.expand(1.0).contains(pos) {
             Grab::Start
         } else if flag_e.expand(1.0).contains(pos) {
             Grab::End
@@ -1482,10 +1488,6 @@ fn wave(
             Grab::Start
         } else if near(hi) {
             Grab::End
-        } else if looped && near(la) {
-            Grab::LoopStart
-        } else if looped && near(lb) {
-            Grab::LoopEnd
         } else if looped && pos.y < w.top() + 12.0 && pos.x > fx(la) && pos.x < fx(lb) {
             Grab::Loop(xf(pos.x) - la)
         } else if slices && let Some(i) = st.slices.iter().position(|&s| (fx(s as f64) - pos.x).abs() < 4.0).filter(|&i| i > 0) {
