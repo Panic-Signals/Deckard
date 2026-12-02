@@ -6420,7 +6420,7 @@ impl Engine {
             } else if modded_plugins.len() < modded_plugins.capacity() {
                 modded_plugins.push((plugin.clone(), id, true));
             }
-            if let Ok(mut p) = plugin.try_lock() {
+            if let Ok(mut p) = plugin.try_briefly() {
                 let target = (p.knob_value(id) + dev).clamp(0.0, 1.0);
                 p.modulate(id, target);
             }

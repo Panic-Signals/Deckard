@@ -17,6 +17,8 @@
 //! parameters (missing ones load at their default) and drop them (ignored).
 
 use crate::{ParamInfo, Transport};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What an engine that listens wants to hear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,8 +279,9 @@ pub struct Instance {
     /// One second of the preview note at the current knob values: what the scope draws.
     preview: Option<Vec<f32>>,
     /// Counts the knob changes that dropped the preview: a render from older values
-    /// isn't kept.
-    preview_version: u64,
+    /// isn't kept. Shared, so the screens can tell a picture is still current without
+    /// taking the instance ([`crate::SharedPlugin::scope_rev`]).
+    preview_version: Arc<AtomicU64>,
     /// The Maschine chunk last applied.
     pub(crate) chunk: Vec<u8>,
 }
@@ -302,7 +305,7 @@ impl Instance {
             sample_rate,
             dirty: Default::default(),
             preview: None,
-            preview_version: 0,
+            preview_version: Default::default(),
             chunk: Vec::new(),
         }
     }
@@ -576,14 +579,14 @@ impl Instance {
             class: self.class,
             values: self.values.clone(),
             sample_rate: self.sample_rate,
-            version: self.preview_version,
+            version: self.preview_version.load(Ordering::Relaxed),
         })
     }
 
     /// Keep a rendered preview, unless a knob moved since its job was taken (the next
     /// look renders it again). Whether it was kept.
     pub(crate) fn set_preview(&mut self, rendered: Preview) -> bool {
-        let current = rendered.version == self.preview_version && std::ptr::eq(rendered.class, self.class);
+        let current = rendered.version == self.preview_version.load(Ordering::Relaxed) && std::ptr::eq(rendered.class, self.class);
         if current {
             self.preview = Some(rendered.mono);
         }
@@ -602,7 +605,12 @@ impl Instance {
     /// The preview no longer shows the knobs: the next look renders it again.
     fn drop_preview(&mut self) {
         self.preview = None;
-        self.preview_version += 1;
+        self.preview_version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The preview's version, for a plug-in with a scope.
+    pub(crate) fn scope_rev(&self) -> Option<Arc<AtomicU64>> {
+        self.class.scope.then(|| self.preview_version.clone())
     }
 
     pub(crate) fn changed(&self) -> bool {

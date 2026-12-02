@@ -3,11 +3,16 @@
 
 use crate::{Params, Plugin};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, LockResult, Mutex, MutexGuard, TryLockResult};
+use std::sync::{Arc, LockResult, Mutex, MutexGuard, TryLockError, TryLockResult};
+use std::time::{Duration, Instant};
 use vst3::ComPtr;
 use vst3::Steinberg::Vst::IEditController;
 
 pub type Shared = Arc<SharedPlugin>;
+
+/// How long the audio thread gives a reader to let an instance go
+/// ([`SharedPlugin::try_briefly`]): under 2 % of a 512-frame block at 48 kHz.
+const BRIEFLY: Duration = Duration::from_micros(200);
 
 /// UI-thread parameter/controller handle stored alongside the audio mutex so UI reads
 /// and writes never contend with the audio thread's `try_audio`.
@@ -23,6 +28,8 @@ pub struct SharedPlugin {
     ui_params: Option<UiParams>,
     faulted: Option<Arc<AtomicBool>>,
     cid: [u8; 16],
+    /// One of DECKARD's own plug-ins: its scope preview's version, if it has a scope.
+    native_scope: Option<Option<Arc<AtomicU64>>>,
     plugin: Mutex<Plugin>,
     offs: [AtomicU64; 2],
     stop: AtomicBool,
@@ -46,10 +53,15 @@ impl Plugin {
         let ui_params = self.params().map(UiParams);
         let faulted = self.faulted_flag();
         let cid = self.id.cid;
+        let native_scope = match &self.kind {
+            crate::Kind::Native(p) => Some(p.scope_rev()),
+            _ => None,
+        };
         Arc::new(SharedPlugin {
             ui_params,
             faulted,
             cid,
+            native_scope,
             plugin: Mutex::new(self),
             offs: Default::default(),
             stop: AtomicBool::new(false),
@@ -72,6 +84,13 @@ impl SharedPlugin {
     /// The plug-in's class id, without taking the instance.
     pub fn cid(&self) -> [u8; 16] {
         self.cid
+    }
+
+    /// For one of DECKARD's own plug-ins, without taking the instance: the version of
+    /// its scope's preview, which a knob change moves on (`Some(None)`: it has no
+    /// scope). `None` for a VST3 or an Audio Unit.
+    pub fn scope_rev(&self) -> Option<Option<u64>> {
+        self.native_scope.as_ref().map(|rev| rev.as_ref().map(|r| r.load(Ordering::Relaxed)))
     }
 
     /// A handle to read and change a VST3's or Audio Unit's parameters without locking
@@ -97,10 +116,30 @@ impl SharedPlugin {
         self.ui_params.as_ref().and_then(|p| p.0.is_dirty())
     }
 
+    /// The instance for the audio thread, which doesn't wait for it but does give a
+    /// reader a moment to finish. The screens take one of DECKARD's own plug-ins for a
+    /// few microseconds to read its knobs, and a block of silence (or a modulation that
+    /// misses its step) costs far more than that wait. Whoever holds it longer (an
+    /// editor being made) is not waited for.
+    pub fn try_briefly(&self) -> TryLockResult<MutexGuard<'_, Plugin>> {
+        match self.plugin.try_lock() {
+            Err(TryLockError::WouldBlock) => {}
+            r => return r,
+        }
+        let started = Instant::now();
+        loop {
+            std::hint::spin_loop();
+            match self.plugin.try_lock() {
+                Err(TryLockError::WouldBlock) if started.elapsed() < BRIEFLY => {}
+                r => return r,
+            }
+        }
+    }
+
     /// Acquire the instance without waiting, applying deferred releases and controls
     /// before accepting a fresh event or processing new audio.
     pub fn try_audio(&self) -> TryLockResult<MutexGuard<'_, Plugin>> {
-        let mut p = self.try_lock()?;
+        let mut p = self.try_briefly()?;
         if !self.pending.load(Ordering::Acquire) || !self.pending.swap(false, Ordering::AcqRel) {
             return Ok(p);
         }
@@ -184,5 +223,47 @@ mod tests {
         assert!(native.params().is_none());
         assert!(native.controller().is_none());
         assert!(native.is_dirty().is_none());
+    }
+
+    fn tuner() -> Shared {
+        let class = &crate::tuner::CLASS;
+        let id = crate::PluginId::parse(&class.plugin_id(), class.name).unwrap();
+        Plugin::native(class, id, class.name, 48_000.0).shared()
+    }
+
+    /// The screens hold one of DECKARD's own plug-ins for a few microseconds to read it:
+    /// the audio thread, arriving meanwhile, still gets it (and so plays its block).
+    #[test]
+    fn the_audio_thread_gets_an_instance_a_reader_lets_go_in_a_moment() {
+        let plugin = tuner();
+        let (rounds, mut got) = (200, 0);
+        for _ in 0..rounds {
+            let held = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let reading = plugin.lock().unwrap();
+                    held.wait();
+                    let started = Instant::now();
+                    while started.elapsed() < Duration::from_micros(20) {
+                        std::hint::spin_loop();
+                    }
+                    drop(reading);
+                });
+                held.wait();
+                got += usize::from(plugin.try_audio().is_ok());
+            });
+        }
+        // (A reader the system put to sleep mid-read is the rare round lost.)
+        assert!(got >= rounds * 9 / 10, "the audio thread got it {got} times of {rounds}");
+    }
+
+    /// Whoever keeps an instance (an editor being made) isn't waited for.
+    #[test]
+    fn the_audio_thread_gives_up_on_an_instance_that_is_kept() {
+        let plugin = tuner();
+        let _kept = plugin.lock().unwrap();
+        let started = Instant::now();
+        assert!(plugin.try_audio().is_err());
+        assert!(started.elapsed() < Duration::from_millis(5), "waited {:?}", started.elapsed());
     }
 }

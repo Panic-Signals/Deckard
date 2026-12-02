@@ -349,7 +349,7 @@ impl Engine {
                     }
                 }
                 RouteTarget::Plugin { plugin, id } => {
-                    if let Ok(mut p) = plugin.try_lock() {
+                    if let Ok(mut p) = plugin.try_briefly() {
                         if active {
                             let base = range.unwrap_or_else(|| p.knob_value(*id));
                             if base.is_finite() {
