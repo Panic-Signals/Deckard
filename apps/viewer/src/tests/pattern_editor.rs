@@ -148,6 +148,47 @@ fn zoom_bar_zooms_and_scrolls_the_pattern_editor() {
     assert!((window(&h).1 - 0.5).abs() < 0.01, "{:?}", window(&h));
 }
 
+/// The lane toggle hides the velocity/probability/ratchet pane and gives its
+/// space back to the note grid.
+#[test]
+fn collapsing_the_note_lane_expands_the_editor_grid() {
+    let Some(mut h) = harness(false, false) else { return };
+    h.run_steps(3);
+    let grid = |h: &Harness<'static, App>| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("deckard-grid"))).expect("grid drawn");
+    let open = grid(&h);
+    assert!(!h.state().lane_collapsed);
+
+    // The toggle is the bottom control in the left-hand Pattern Editor strip.
+    click(&mut h, Pos2::new(16.0, 915.0));
+    h.run_steps(3);
+    let collapsed = grid(&h);
+    assert!(h.state().lane_collapsed);
+    assert!(collapsed.bottom() > open.bottom(), "collapsed lane space is reused by the grid");
+    assert!((collapsed.bottom() - open.bottom() - 145.0).abs() < 0.1);
+
+    click(&mut h, Pos2::new(16.0, 915.0));
+    h.run_steps(3);
+    assert!(!h.state().lane_collapsed);
+    assert!((grid(&h).bottom() - open.bottom()).abs() < 0.1);
+}
+
+/// Notes can still be resized from their right edge while the note-settings
+/// lane is collapsed.
+#[test]
+fn collapsed_note_lane_keeps_note_resize_working() {
+    let Some(mut h) = harness(false, false) else { return };
+    let Some((sound, note)) = lone_note(&mut h) else { return };
+    layout::apply_acts(h.state_mut(), vec![layout::Act::LaneCollapsed(true)]);
+    h.run_steps(3);
+
+    let from = grid_pos(&h, sound, note.length) - egui::vec2(2.0, 0.0);
+    let to = grid_pos(&h, sound, note.length + 960) - egui::vec2(2.0, 0.0);
+    drag(&mut h, from, to);
+
+    let resized = notes_of(&h).into_iter().find(|n| n.sound == sound).expect("note remains");
+    assert_eq!(resized.length, note.length + 960);
+}
+
 /// Dragging on the pattern editor's timeline: the right end sets the length, the
 /// left end the start (the end stays), the span between them moves both.
 #[test]

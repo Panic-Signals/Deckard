@@ -1163,6 +1163,8 @@ pub struct App {
     /// for (a newly focused sound shows its saved lane), and whether the dialog to
     /// add or remove MIDI lanes is open.
     lane: layout::Lane,
+    /// Whether the velocity/probability/ratchet lane under the note editor is hidden.
+    lane_collapsed: bool,
     lane_of: Option<(usize, usize)>,
     lanes_dialog: bool,
     /// The span of a lane Shift-dragged (lane, from, to ticks): Delete erases it.

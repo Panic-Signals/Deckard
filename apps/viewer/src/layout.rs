@@ -1060,6 +1060,8 @@ pub enum Act {
     FocusSlot(usize, usize, usize),
     /// Show this lane under the note area.
     Lane(Lane),
+    /// Show or hide the lane under the note area.
+    LaneCollapsed(bool),
     LanesDialog(bool),
     AddLane(Lane),
     /// Take a MIDI lane off the list, deleting the focused sound's events in it.
@@ -1333,6 +1335,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             | Act::MoveAudio { .. }
             | Act::EditMidi { .. } => app.arrange(a),
             Act::Lane(l) => app.lane = l,
+            Act::LaneCollapsed(collapsed) => app.lane_collapsed = collapsed,
             Act::LanesDialog(open) => app.lanes_dialog = open,
             Act::AddLane(l) => {
                 app.lane = l;
@@ -6294,6 +6297,27 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         Some(4) => acts.push(Act::Sampling(sampling::SamplingAct::Open(!app.sampling_open))),
         _ => {}
     }
+    // The lane toggle lives at the bottom of the same mode strip as the drum
+    // grid, piano roll, draw, erase and sampling controls. It uses the same
+    // triangle treatment as the Master/Group/Sound assignment toggle.
+    {
+        let b = Rect::from_min_size(Pos2::new(strip_rect.left(), strip_rect.bottom() - 26.0), Vec2::new(STRIP, 22.0));
+        let resp = ui.interact(b, ui.id().with("lane-toggle"), Sense::click()).on_hover_text(if app.lane_collapsed {
+            "Show velocity, probability and ratchet lanes"
+        } else {
+            "Hide velocity, probability and ratchet lanes"
+        });
+        let ink = if resp.hovered() || app.lane_collapsed { white(220) } else { white(120) };
+        let (m, d) = (b.center(), if app.lane_collapsed { 1.0 } else { -1.0 });
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![m + Vec2::new(-5.0, -2.5 * d), m + Vec2::new(5.0, -2.5 * d), m + Vec2::new(0.0, 3.0 * d)],
+            ink,
+            Stroke::NONE,
+        ));
+        if resp.clicked() {
+            acts.push(Act::LaneCollapsed(!app.lane_collapsed));
+        }
+    }
     let col = Rect::from_min_size(Pos2::new(rect.left() + STRIP + 1.0, rect.top()), Vec2::new(COLUMN, rect.height()));
     let ed = Rect::from_min_max(Pos2::new(col.right() + 1.0, rect.top()), rect.max);
     let painter = ui.painter_at(rect);
@@ -6488,10 +6512,9 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     painter.rect_filled(clip_header, 0.0, s00());
     // One lane at the bottom, showing what the list at its left picks: velocity,
     // probability or a MIDI controller, as Maschine 3 does.
-    let lane = Rect::from_min_max(
-        Pos2::new(ed.left(), rect.bottom() - ZOOM_BAR - LANE_H),
-        Pos2::new(ed.right() - ZOOM_BAR, rect.bottom() - ZOOM_BAR - 1.0),
-    );
+    let lane_h = if app.lane_collapsed { 0.0 } else { LANE_H };
+    let lane_bottom = rect.bottom() - ZOOM_BAR - 1.0;
+    let lane = Rect::from_min_max(Pos2::new(ed.left(), rect.bottom() - ZOOM_BAR - lane_h), Pos2::new(ed.right() - ZOOM_BAR, lane_bottom));
     // In the piano roll a keyboard sits at the left of the note area; the sound list
     // stays where it is.
     let keys_w = if app.piano_roll { KEYS_W } else { 0.0 };
@@ -7759,6 +7782,32 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     }
 
     // ---- The lane: the focused sound's velocities, probabilities or MIDI events -----
+    if app.lane_collapsed {
+        // Note drags are handled above the lane, but normally persist here after
+        // the lane has been rendered. Keep the drag alive across frames when the
+        // lane is hidden so note moves and resizes can finish normally.
+        ui.data_mut(|d| match drag {
+            Some(nd) => {
+                d.insert_temp(drag_id, nd);
+            }
+            None => {
+                d.remove::<NoteDrag>(drag_id);
+            }
+        });
+        // The lane is hidden, but the playhead still spans the editor.
+        let playhead_tick = if app.song_view {
+            head.filter(|h| h.mode == Mode::Arrangement).map(|h| h.position)
+        } else {
+            pat.and_then(|_| pattern_position(p, head, app.group, app.editor_pattern()))
+                .or_else(|| head.filter(|_| app.playing.is_none()).map(|h| h.position.rem_euclid(plen as f64)))
+                .map(|t| start as f64 + t)
+        };
+        if let Some(t) = playhead_tick {
+            let x = x_of(t);
+            painter.vline(x, Rect::from_min_max(tl.min, rect.max).y_range(), Stroke::new(1.0, ink()));
+        }
+        return;
+    }
     // Note and lane data remain in pattern-local coordinates; only their
     // horizontal presentation is translated into the absolute Song timeline.
     let display_tick = |tick: i64| start + tick - pattern_start;
