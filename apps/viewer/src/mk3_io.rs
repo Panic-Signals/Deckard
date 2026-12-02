@@ -1001,6 +1001,26 @@ mod tests {
         assert!(px.iter().all(|p| *p == [0, 0, 0, 255]), "every pixel is black");
     }
 
+    #[test]
+    fn keyboard_route_exposes_the_focused_sound_and_tracks_changes() {
+        let io = Mk3Io::detached();
+        assert_eq!(io.last_used(), None);
+        assert_eq!(io.keyboard_key(0), None);
+
+        let mut initial = route(PadTouch::default());
+        initial.keys = Some((0, [60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75]));
+        io.set_route(initial);
+        assert_eq!(io.last_used(), None, "initial route setup is not user activity");
+        assert_eq!(io.keyboard_key(0), Some(60));
+        assert_eq!(io.keyboard_key(1), None);
+
+        let mut changed = route(PadTouch::default());
+        changed.keys = Some((0, [72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87]));
+        io.set_route(changed);
+        assert!(io.last_used().is_some());
+        assert_eq!(io.keyboard_key(0), Some(72));
+    }
+
     fn route(touch: PadTouch) -> PadRoute {
         let mut touches = [PadTouch::default(); 16];
         touches[0] = touch;
