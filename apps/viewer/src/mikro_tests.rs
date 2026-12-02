@@ -32,6 +32,29 @@ fn press(app: &mut crate::App, name: &'static str) {
 }
 
 #[test]
+fn mikro_keyboard_route_uses_physical_pad_one_and_tracks_changes() {
+    let io = crate::mikro_io::MikroIo::detached();
+    assert_eq!(io.last_used(), None);
+    assert_eq!(io.keyboard_key(0), None);
+    assert!(io.active_pitches(0, 0).is_empty());
+
+    let mut route = PadMap::default();
+    route.pads = vec![Vec::new(); 64];
+    route.pads[24] = vec![(0, 0, 60), (0, 1, 72)];
+    route.pads[0] = vec![(0, 0, 84)];
+    io.set_route(route.clone());
+    assert_eq!(io.last_used(), None, "initial route setup is not user activity");
+    assert_eq!(io.keyboard_key(0), Some(60));
+    assert_eq!(io.keyboard_key(1), Some(72));
+    assert_eq!(io.keyboard_key(2), None);
+
+    route.pads[24][0].2 = 72;
+    io.set_route(route);
+    assert!(io.last_used().is_some(), "a changed route records recent use");
+    assert_eq!(io.keyboard_key(0), Some(72));
+}
+
+#[test]
 fn mikro_coalesced_strip_moves() {
     let events = vec![Event::Strip(0, 0.1), Event::Strip(1, 0.2), Event::Strip(1, 0.3), Event::Strip(1, 0.4), Event::Strip(2, 0.4)];
     let c = coalesced(events);

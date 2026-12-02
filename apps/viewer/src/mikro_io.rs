@@ -28,6 +28,10 @@ struct Shared {
     events: Vec<Event>,
     /// Pad hits that came while no engine played: (group, sound, pitch, velocity).
     pending: Vec<(usize, usize, i64, i64)>,
+    /// Notes currently held by Mikro pads, for the piano-roll UI.
+    active: std::collections::HashSet<(usize, usize, i64)>,
+    /// Last time Mikro input changed the playable route or started a pad note.
+    last_used: Option<Instant>,
     output: Option<Sender>,
     route: Option<PadMap>,
     velocity_scaling: i8,
@@ -90,7 +94,39 @@ impl MikroIo {
     }
 
     pub fn set_route(&self, route: PadMap) {
-        self.shared.lock().unwrap().route = Some(route);
+        let mut s = self.shared.lock().unwrap();
+        if s.route.as_ref().is_some_and(|old| old != &route) {
+            s.last_used = Some(Instant::now());
+        }
+        s.route = Some(route);
+    }
+
+    /// When Mikro was most recently used as a playable input source.
+    pub fn last_used(&self) -> Option<Instant> {
+        self.shared.lock().unwrap().last_used
+    }
+
+    /// A current keyboard-mode pitch for the focused sound, if the Mikro's
+    /// route contains one. The keyboard octave controls are reflected here.
+    pub fn keyboard_key(&self, sound: usize) -> Option<i64> {
+        self.shared
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()?
+            .pads
+            // Pad 1 is the bottom-left physical pad. It is the canonical
+            // bottom note of Mikro's keyboard layout; the 8x8 map stores it
+            // at column 0, row 3 rather than at index 0.
+            .get(pad_map_index(1))?
+            .iter()
+            .find(|&&(_, s, pitch)| s == sound && (0..128).contains(&pitch))
+            .map(|&(_, _, pitch)| pitch)
+    }
+
+    /// Notes currently held by Mikro pads for the focused sound.
+    pub fn active_pitches(&self, group: usize, sound: usize) -> Vec<i64> {
+        self.shared.lock().unwrap().active.iter().filter_map(|&(g, s, pitch)| (g == group && s == sound).then_some(pitch)).collect()
     }
 
     /// Light the LEDs so (only what changed is sent).
@@ -289,7 +325,7 @@ fn run(shared: &Mutex<Shared>) {
                 s.events.clear();
                 s.closed = closing;
                 s.connected = false;
-                release(&s, &mut sounding);
+                release(&mut s, &mut sounding);
                 if closing {
                     return;
                 }
@@ -301,7 +337,7 @@ fn run(shared: &Mutex<Shared>) {
                 let mut s = shared.lock().unwrap();
                 s.status = format!("Maschine Mikro MK3: {e}");
                 s.connected = false;
-                release(&s, &mut sounding);
+                release(&mut s, &mut sounding);
                 break;
             }
 
@@ -315,18 +351,23 @@ fn run(shared: &Mutex<Shared>) {
                 for e in &events {
                     match *e {
                         Event::PadOn(pad, pressure) if (1..=16).contains(&pad) => {
+                            s.last_used = Some(Instant::now());
                             let (notes, velocity) = hit(route.as_ref(), pad, pressure, scaling);
+                            for note in std::mem::take(&mut sounding[pad - 1]) {
+                                s.active.remove(&note);
+                            }
                             last_vel[pad - 1] = Some(velocity);
                             if !notes.is_empty() {
                                 pad_flash.on_pad(pad, true);
                                 flash_dirty = true;
+                                s.active.extend(notes.iter().copied());
                             }
+                            sounding[pad - 1] = notes.clone();
                             match &out {
                                 Some(o) => {
                                     for &(group, sound, pitch) in &notes {
                                         o.live(Live::NoteOn { group, sound, pitch, velocity, length: i64::MAX });
                                     }
-                                    sounding[pad - 1] = notes;
                                 }
                                 None => s.pending.extend(notes.iter().map(|&(g, n, p)| (g, n, p, velocity))),
                             }
@@ -350,7 +391,12 @@ fn run(shared: &Mutex<Shared>) {
                             last_vel[pad - 1] = None;
                             if let Some(o) = &out {
                                 for (group, sound, pitch) in std::mem::take(&mut sounding[pad - 1]) {
+                                    s.active.remove(&(group, sound, pitch));
                                     o.live(Live::NoteRelease { group, sound, pitch });
+                                }
+                            } else {
+                                for note in std::mem::take(&mut sounding[pad - 1]) {
+                                    s.active.remove(&note);
                                 }
                             }
                         }
@@ -379,7 +425,7 @@ fn run(shared: &Mutex<Shared>) {
                 let mut s = shared.lock().unwrap();
                 s.status = format!("Maschine Mikro MK3: {e}");
                 s.connected = false;
-                release(&s, &mut sounding);
+                release(&mut s, &mut sounding);
                 break;
             }
 
@@ -395,7 +441,7 @@ fn run(shared: &Mutex<Shared>) {
                         let mut s = shared.lock().unwrap();
                         s.status = format!("Maschine Mikro MK3: {e}");
                         s.connected = false;
-                        release(&s, &mut sounding);
+                        release(&mut s, &mut sounding);
                         break;
                     }
                     shown_screen = Some(scr.buf);
@@ -423,8 +469,14 @@ pub(crate) fn coalesced(events: Vec<Event>) -> Vec<Event> {
 }
 
 /// Release any sounding notes when the Mikro MK3 disconnects or is turned off.
-fn release(s: &Shared, sounding: &mut [PadNotes]) {
-    let Some(o) = s.output.as_ref().filter(|o| o.has_engine()) else { return };
+fn release(s: &mut Shared, sounding: &mut [PadNotes]) {
+    s.active.clear();
+    let Some(o) = s.output.as_ref().filter(|o| o.has_engine()) else {
+        for notes in sounding {
+            notes.clear();
+        }
+        return;
+    };
     for notes in sounding {
         for (group, sound, pitch) in std::mem::take(notes) {
             o.live(Live::NoteRelease { group, sound, pitch });

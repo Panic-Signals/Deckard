@@ -257,6 +257,9 @@ struct Shared {
     pending: Vec<(usize, usize, i64, i64)>,
     output: Option<Sender>,
     route: Option<PadRoute>,
+    /// Last time the MK3 was used as a playable input source or its keyboard
+    /// route changed.
+    last_used: Option<Instant>,
     status: String,
     repaint: Option<eframe::egui::Context>,
     /// What the LEDs should show.
@@ -424,7 +427,28 @@ impl Mk3Io {
     }
 
     pub fn set_route(&self, route: PadRoute) {
-        self.shared.lock().unwrap().route = Some(route);
+        let mut s = self.shared.lock().unwrap();
+        if s.route.as_ref().is_some_and(|old| old.keys != route.keys) {
+            s.last_used = Some(Instant::now());
+        }
+        s.route = Some(route);
+    }
+
+    /// The first valid pitch in the MK3's current keyboard map for a sound.
+    pub fn keyboard_key(&self, sound: usize) -> Option<i64> {
+        self.shared
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()?
+            .keys
+            .filter(|(mapped_sound, _)| *mapped_sound == sound)
+            .and_then(|(_, keys)| keys.into_iter().find(|&key| (0..128).contains(&key)))
+    }
+
+    /// When the MK3 was most recently used as a playable input source.
+    pub fn last_used(&self) -> Option<Instant> {
+        self.shared.lock().unwrap().last_used
     }
 
     /// Light the LEDs so (sent when they change).
@@ -602,6 +626,9 @@ fn run(shared: &Mutex<Shared>) {
                     }
                 };
                 for e in &events {
+                    if matches!(e, Event::PadOn(..) | Event::PadOff(..)) {
+                        s.last_used = Some(Instant::now());
+                    }
                     if let Event::PadPressure(p, v) = *e {
                         let slot = p.checked_sub(1).and_then(|i| sounding.get(i)).copied().flatten();
                         if out.is_some() {
@@ -972,6 +999,26 @@ mod tests {
         let px = s.goodbye.as_deref().expect("a frame is queued");
         assert_eq!(px.len(), black_displays().len());
         assert!(px.iter().all(|p| *p == [0, 0, 0, 255]), "every pixel is black");
+    }
+
+    #[test]
+    fn keyboard_route_exposes_the_focused_sound_and_tracks_changes() {
+        let io = Mk3Io::detached();
+        assert_eq!(io.last_used(), None);
+        assert_eq!(io.keyboard_key(0), None);
+
+        let mut initial = route(PadTouch::default());
+        initial.keys = Some((0, [60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75]));
+        io.set_route(initial);
+        assert_eq!(io.last_used(), None, "initial route setup is not user activity");
+        assert_eq!(io.keyboard_key(0), Some(60));
+        assert_eq!(io.keyboard_key(1), None);
+
+        let mut changed = route(PadTouch::default());
+        changed.keys = Some((0, [72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87]));
+        io.set_route(changed);
+        assert!(io.last_used().is_some());
+        assert_eq!(io.keyboard_key(0), Some(72));
     }
 
     fn route(touch: PadTouch) -> PadRoute {
