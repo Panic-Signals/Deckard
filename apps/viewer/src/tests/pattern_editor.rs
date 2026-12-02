@@ -148,6 +148,29 @@ fn zoom_bar_zooms_and_scrolls_the_pattern_editor() {
     assert!((window(&h).1 - 0.5).abs() < 0.01, "{:?}", window(&h));
 }
 
+/// The lane toggle hides the velocity/probability/ratchet pane and gives its
+/// space back to the note grid.
+#[test]
+fn collapsing_the_note_lane_expands_the_editor_grid() {
+    let Some(mut h) = harness(false, false) else { return };
+    h.run_steps(3);
+    let grid = |h: &Harness<'static, App>| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("deckard-grid"))).expect("grid drawn");
+    let open = grid(&h);
+    assert!(!h.state().lane_collapsed);
+
+    layout::apply_acts(h.state_mut(), vec![layout::Act::LaneCollapsed(true)]);
+    h.run_steps(3);
+    let collapsed = grid(&h);
+    assert!(h.state().lane_collapsed);
+    assert!(collapsed.bottom() > open.bottom(), "collapsed lane space is reused by the grid");
+    assert!((collapsed.bottom() - open.bottom() - 145.0).abs() < 0.1);
+
+    layout::apply_acts(h.state_mut(), vec![layout::Act::LaneCollapsed(false)]);
+    h.run_steps(3);
+    assert!(!h.state().lane_collapsed);
+    assert!((grid(&h).bottom() - open.bottom()).abs() < 0.1);
+}
+
 /// Dragging on the pattern editor's timeline: the right end sets the length, the
 /// left end the start (the end stays), the span between them moves both.
 #[test]
