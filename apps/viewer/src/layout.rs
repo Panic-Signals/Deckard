@@ -23,6 +23,7 @@ mod lfo_panel;
 pub(crate) mod lfo_trace;
 pub(crate) mod matrix_panel;
 mod mixer;
+mod pad_view;
 pub(crate) mod other_clips;
 pub mod sampling;
 pub mod save_dialog;
@@ -918,6 +919,8 @@ pub enum Act {
     ModRoutes(usize, usize, Vec<deckard_model::mod_matrix::ModRoute>),
     /// Play a pitch while the mouse button is held.
     HoldPitch(usize, usize, i64),
+    /// The pattern editor's Audition and Pad view (`pad_view.rs`).
+    Pad(crate::pad_view::PadAct),
     StartRename(Target),
     Rename(Target, String),
     CancelRename,
@@ -1445,6 +1448,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             }
             Act::StartRename(t) => app.renaming = Some(t),
             Act::HoldPitch(g, snd, pitch) => app.hold_pitch(g, snd, pitch),
+            Act::Pad(a) => app.pad_act(a),
             Act::CancelRename => app.renaming = None,
             Act::Rename(t, name) => {
                 app.renaming = None;
@@ -6330,6 +6334,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // The Sampling view replaces the pattern editor; the sound list stays.
     if app.sampling_open {
         label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
+        pad_view::title_buttons(ui, app, col, acts);
         let list = Rect::from_min_max(Pos2::new(col.left(), col.top() + 57.0), col.max);
         painter.hline(col.x_range(), list.top() - 0.5, Stroke::new(1.0, Color32::BLACK));
         let lp = painter.with_clip_rect(list);
@@ -6358,6 +6363,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             );
             if r < group.sounds.len() {
                 row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
+                pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
             }
         }
         sampling::panel(ui, app, p, ed, acts);
@@ -6366,6 +6372,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
 
     // Titles: sound list 57 = editor header 38 + timeline 19.
     label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
+    pad_view::title_buttons(ui, app, col, acts);
     let header = Rect::from_min_size(ed.min, Vec2::new(ed.width(), 38.0));
     let bar = p.bar_length().max(1);
     match pat {
@@ -6946,11 +6953,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         );
         if r < group.sounds.len() {
             row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-            // Pressing the sound's number plays its root note while held.
-            let num = Rect::from_min_size(Pos2::new(rr.left() + 4.0, rr.top()), Vec2::new(28.0, rr.height())).intersect(list);
-            if ui.input(|i| i.pointer.primary_pressed() && i.pointer.press_origin().is_some_and(|o| num.contains(o))) {
-                acts.push(Act::HoldPitch(app.group, r, app.scale.0));
-            }
+            // Audition: pressing the sound plays it while held (not its mute box).
+            pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
         }
     }
     // Read the existing note drag state before painting the piano rows so the
@@ -7421,7 +7425,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let resp = ui.interact(grid, ui.id().with("grid"), Sense::click_and_drag());
     let pointer = resp.interact_pointer_pos();
     // Preview on press: the note under the pointer, or the one a click will draw.
-    if pressed(ui, &resp)
+    if app.settings.audition
+        && pressed(ui, &resp)
         && let Some(pos) = pointer
         && let Some(n) = hit(pos).map(|(n, _)| n).or_else(|| app.draw_mode().then(|| note_at(pos)).flatten())
     {
