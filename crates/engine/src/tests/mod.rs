@@ -11,6 +11,7 @@ mod extra_outs;
 mod midi_input_plugins;
 mod mixer;
 mod modulation;
+mod mute_playing;
 mod playback;
 mod sampler_playing;
 mod scenes_and_loops;

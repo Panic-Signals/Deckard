@@ -328,14 +328,13 @@ impl Player {
                 if let (Some(new), Some(o)) = (fresh.chain.as_mut(), old.chain.as_mut()) {
                     new.adopt(o);
                 }
-                if fresh.muted {
+                if fresh.muted && fresh.inst.is_none() {
                     if let Some(smp) = fresh.smp.as_mut() {
                         smp.all_notes_off();
                     }
-                    if let Some(inst) = fresh.inst.as_ref() {
-                        inst.plugin.audio_all_notes_off();
-                    }
                     self.offs.clear();
+                } else if fresh.muted {
+                    // A plug-in's notes play on to their own ends (it starts no more).
                 } else if !fresh.keep[1]
                     && let Some(old_inst) = old.inst.as_ref()
                 {
