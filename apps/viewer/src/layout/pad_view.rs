@@ -3,11 +3,22 @@
 //! Key, Choke, Link and the pads' Focus mode under them (software manual: "The Pad
 //! view", "Auditioning Sounds"; sizes in `docs/ui-layout.md` §6).
 
-use super::{Act, note_rect, s03, white};
+use super::{
+    Act, ContextMenu, DROP_ROWS, KeyFocus, font, grey, label, lcd_readable, lighter, menu_style, note_rect, s03, sound_color, sound_menu,
+    white,
+};
 use crate::App;
 use crate::pad_view::PadAct;
 use deckard_model::Project;
-use eframe::egui::{self, Color32, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+
+/// Choke's and Link's groups and modes, and the pads' Focus modes, as Maschine lists them.
+const GROUPS: [&str; 9] = ["None", "1", "2", "3", "4", "5", "6", "7", "8"];
+const MODES: [&str; 2] = ["Send", "Receive"];
+const FOCUS: [&str; 2] = ["On Trigger", "Pinned"];
+/// A settings row's height, and how far the pointer travels for a semitone of Key.
+const SETTING: f32 = 20.0;
+const KEY_STEP: f32 = 4.0;
 
 /// A loudspeaker: its box and cone, and two waves.
 fn speaker_icon(p: &Painter, r: Rect, c: Color32) {
@@ -70,4 +81,162 @@ pub(super) fn audition_press(ui: &Ui, app: &App, p: &Project, rect: Rect, sound:
     if ui.input(|i| i.pointer.primary_pressed() && i.pointer.press_origin().is_some_and(|o| rect.contains(o))) {
         acts.push(Act::HoldPitch(app.group, sound, key.clamp(0, 127)));
     }
+}
+
+/// Pad `i`'s place (0-based) in the 4 by 4 `grid`: pad 1 at the bottom left, 16 at the
+/// top right, as the controller's; 2 between pads and 1 round them.
+fn pad_rect(grid: Rect, i: usize) -> Rect {
+    let size = (grid.size() - Vec2::splat(2.0 + 3.0 * 2.0)) / 4.0;
+    let (col, row) = ((i % 4) as f32, (3 - i / 4) as f32);
+    Rect::from_min_size(grid.min + Vec2::splat(1.0) + Vec2::new(col, row) * (size + Vec2::splat(2.0)), size)
+}
+
+/// What a test reads to see a setting as the Pad view shows it.
+pub(crate) fn shown_id(setting: &str) -> egui::Id {
+    egui::Id::new(("pad-view-shown", setting))
+}
+
+/// The Pad view, in place of the sound list in `rect`: the group's sounds as pads, and
+/// the selected sounds' settings under them. Returns the list's rows left to draw: none.
+pub(super) fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut Vec<Act>) -> std::ops::Range<usize> {
+    let Some(group) = p.groups.get(app.group) else { return 0..0 };
+    // The pads fill the column's width, as tall as leaves room for the settings (square
+    // at most).
+    let height = (rect.height() - 4.0 * SETTING - 6.0).clamp(4.0 * 16.0, rect.width());
+    let grid = Rect::from_min_size(rect.min, Vec2::new(rect.width(), height));
+    let painter = ui.painter_at(rect);
+    for i in 0..16 {
+        let r = pad_rect(grid, i);
+        note_rect(ui, &format!("pad {}", i + 1), r);
+        let sound = group.sounds.get(i);
+        let used = sound.is_some_and(|s| !s.name.is_empty() || !s.instrument.is_empty());
+        let selected = sound.is_some() && app.is_sound_selected(app.group, i);
+        let lit = app.lit.contains(&(app.group, i));
+        let color = sound_color(p, app.group, i);
+        let fill = match sound {
+            _ if lit => lighter(if used { color } else { grey(0x9B) }),
+            Some(s) if s.muted && used => grey(0x40),
+            Some(_) if used && selected => color,
+            Some(_) if used => color.gamma_multiply(0.5),
+            _ => white(12),
+        };
+        painter.rect_filled(r, 2.0, fill);
+        if selected && !used {
+            painter.rect_stroke(r, 2.0, Stroke::new(1.0, white(142)), StrokeKind::Inside);
+        }
+        let ink = lcd_readable(fill).filter(|_| used || lit).unwrap_or(white(if selected { 245 } else { 142 }));
+        painter.text(r.left_bottom() + Vec2::new(4.0, -3.0), Align2::LEFT_BOTTOM, (i + 1).to_string(), font(11.0), ink);
+        if sound.is_some() {
+            pad_input(ui, app, p, r.intersect(rect), i, acts);
+        }
+    }
+    settings(ui, app, Rect::from_min_max(Pos2::new(rect.left(), grid.bottom() + 6.0), rect.max), acts);
+    0..0
+}
+
+/// A pad's clicks: as its row's in the sound list (focus, the selection, the sound's
+/// menu, a sample or sound dropped on it), and Audition's press.
+fn pad_input(ui: &mut Ui, app: &App, p: &Project, r: Rect, sound: usize, acts: &mut Vec<Act>) {
+    ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<(Rect, (usize, usize))>>(egui::Id::new(DROP_ROWS)).push((r, (app.group, sound))));
+    let over = app.file_drag.is_some_and(|at| r.contains(at))
+        || ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| r.contains(at))
+            && (egui::DragAndDrop::payload::<super::browser::Dragged>(ui.ctx()).is_some()
+                || egui::DragAndDrop::payload::<super::browser::DraggedFile>(ui.ctx()).is_some()
+                || egui::DragAndDrop::payload::<super::sampling::DraggedTake>(ui.ctx()).is_some()
+                || egui::DragAndDrop::payload::<crate::scrolling_sampler::DraggedSelection>(ui.ctx()).is_some());
+    if over {
+        ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, super::ink()), StrokeKind::Inside);
+    }
+    let resp = ui.interact(r, ui.id().with(("pad", sound)), Sense::click());
+    if resp.clicked() || resp.secondary_clicked() {
+        acts.push(Act::KeyFocus(KeyFocus::Sounds));
+    }
+    if resp.clicked() {
+        let (shift, toggle) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        acts.push(Act::ClickSound { sound, shift, toggle });
+    } else if resp.secondary_clicked() {
+        acts.push(Act::FocusSelectedSound(sound));
+    }
+    resp.menu_on_right_click(|ui| sound_menu(ui, app, p, app.group, sound, acts));
+    audition_press(ui, app, p, r, sound, acts);
+}
+
+/// A value of a settings row in `r`: what it shows, and its clicks.
+fn value(ui: &mut Ui, r: Rect, name: &str, shown: &str, sense: Sense) -> egui::Response {
+    ui.ctx().data_mut(|d| d.insert_temp(shown_id(name), shown.to_string()));
+    let resp = ui.interact(r, ui.id().with(("pad setting", name)), sense);
+    if resp.hovered() || resp.dragged() {
+        ui.painter().rect_filled(r, 2.0, white(20));
+    }
+    label(ui.painter(), r, 4.0, shown, 11.0, white(245));
+    resp
+}
+
+/// A value picked from `list` (`None` shown: the selected sounds differ, MULTI).
+fn choice(ui: &mut Ui, r: Rect, name: &str, list: &[&str], at: Option<i64>, acts: &mut Vec<Act>, act: impl Fn(i64) -> PadAct) {
+    let shown = at.map_or("MULTI", |i| list.get(i as usize).copied().unwrap_or("?"));
+    let resp = value(ui, r, name, shown, Sense::click());
+    egui::Popup::menu(&resp).style(menu_style).show(|ui| {
+        for (i, item) in list.iter().enumerate() {
+            if ui.selectable_label(at == Some(i as i64), *item).clicked() {
+                acts.push(Act::Pad(act(i as i64)));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// Key: a drag up or down moves it by semitones, a double-click types it. With several
+/// sounds of different keys (MULTI) the drag transposes them all, and shows by how much.
+fn key(ui: &mut Ui, app: &App, r: Rect, acts: &mut Vec<Act>) {
+    let at = app.pad_setting_shown("base_key");
+    let id = ui.id().with("pad key drag");
+    // Where the drag began and the semitones it has moved the key by since.
+    let drag: Option<(f32, i64)> = ui.data(|d| d.get_temp(id));
+    let shown = match (at, drag) {
+        (Some(key), _) => crate::keys::note_name(key),
+        (None, Some((_, by))) if by != 0 => format!("{by:+}"),
+        (None, _) => "MULTI".to_string(),
+    };
+    let resp = value(ui, r, "base_key", &shown, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    let y = resp.interact_pointer_pos().map(|at| at.y);
+    if resp.drag_started() {
+        ui.data_mut(|d| d.insert_temp(id, (y.unwrap_or(r.center().y), 0i64)));
+    } else if resp.dragged()
+        && let (Some((from, done)), Some(y)) = (drag, y)
+    {
+        let by = ((from - y) / KEY_STEP) as i64;
+        if by != done {
+            acts.push(Act::Pad(PadAct::KeyBy(by - done)));
+            ui.data_mut(|d| d.insert_temp(id, (from, by)));
+        }
+    } else if drag.is_some() && !resp.dragged() {
+        ui.data_mut(|d| d.remove::<(f32, i64)>(id));
+    }
+    if let Some(typed) = super::value_entry::entry(ui, &resp, &shown)
+        && let Some(key) = crate::pad_view::key_typed(&typed)
+    {
+        acts.push(Act::Pad(PadAct::Setting("base_key", key)));
+    }
+}
+
+/// The selected sounds' Key, Choke and Link, and the pads' Focus mode, in rows from
+/// the top of `rect`.
+fn settings(ui: &mut Ui, app: &App, rect: Rect, acts: &mut Vec<Act>) {
+    let painter = ui.painter_at(rect);
+    let row = |i: usize| Rect::from_min_size(Pos2::new(rect.left(), rect.top() + i as f32 * SETTING), Vec2::new(rect.width(), SETTING));
+    // A row's values: one over the rest of the row, or two side by side.
+    let (x, mid) = (rect.left() + 56.0, rect.left() + 56.0 + (rect.width() - 60.0) * 0.42);
+    let whole = |i: usize| Rect::from_min_max(Pos2::new(x, row(i).top() + 1.0), Pos2::new(rect.right() - 4.0, row(i).bottom() - 1.0));
+    let halves = |i: usize| (whole(i).with_max_x(mid - 2.0), whole(i).with_min_x(mid));
+    for (i, name) in ["Key", "Choke", "Link", "On Focus"].into_iter().enumerate() {
+        label(&painter, row(i), 8.0, name, 11.0, white(142));
+    }
+    key(ui, app, whole(0), acts);
+    for (i, group, mode) in [(1, "choke_group", "choke_mode"), (2, "link_group", "link_mode")] {
+        let (a, b) = halves(i);
+        choice(ui, a, group, &GROUPS, app.pad_setting_shown(group), acts, |v| PadAct::Setting(group, v));
+        choice(ui, b, mode, &MODES, app.pad_setting_shown(mode), acts, |v| PadAct::Setting(mode, v));
+    }
+    choice(ui, whole(3), "focus", &FOCUS, Some(i64::from(app.settings.focus_pinned)), acts, |v| PadAct::FocusPinned(v == 1));
 }

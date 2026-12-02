@@ -24,6 +24,7 @@ pub(crate) mod lfo_trace;
 pub(crate) mod matrix_panel;
 mod mixer;
 mod pad_view;
+pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
 pub mod sampling;
 pub mod save_dialog;
@@ -6339,6 +6340,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         painter.hline(col.x_range(), list.top() - 0.5, Stroke::new(1.0, Color32::BLACK));
         let lp = painter.with_clip_rect(list);
         let n = group.sounds.len().max(16);
+        // (The Pad view in the list's place: no rows.)
+        let n = if app.settings.pad_view { pad_view::panel(ui, app, p, list, acts).len() } else { n };
         let y0 = scroll(ui, "sampling-sound-list", list, n as f32 * ROW);
         for r in 0..n {
             let rr = Rect::from_min_size(Pos2::new(col.left(), list.top() + r as f32 * ROW - y0), Vec2::new(COLUMN, ROW));
@@ -6929,7 +6932,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // piano roll on its own, and clicking a sound shows its notes.
     let list_y0 = if app.piano_roll { scroll(ui, "sound-list", list, n_sounds as f32 * ROW) } else { y0 };
     let painter = painter_all;
-    for r in 0..n_sounds {
+    // (The Pad view in the list's place: no rows.)
+    for r in if app.settings.pad_view { pad_view::panel(ui, app, p, list, acts) } else { 0..n_sounds } {
         let y = list.top() + r as f32 * ROW - list_y0;
         if y + ROW < list.top() || y > list.bottom() {
             continue;
