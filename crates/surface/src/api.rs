@@ -1487,6 +1487,9 @@ fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
                 lt.set("retrigger", l.retrigger)?;
                 lt.set("name", l.name.as_str())?;
                 lt.set("points", lua.create_sequence_from(l.points.iter().copied())?)?;
+                lt.set("lo", lua.create_sequence_from(l.lo.iter().copied())?)?;
+                lt.set("hi", lua.create_sequence_from(l.hi.iter().copied())?)?;
+                lt.set("blur", l.blur)?;
                 lt.set("marks", lua.create_sequence_from(l.marks.iter().copied())?)?;
                 lt.set("note_off", l.note_off)?;
                 lfos.set(i + 1, lt)?;

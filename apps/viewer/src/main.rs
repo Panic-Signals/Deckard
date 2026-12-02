@@ -135,6 +135,8 @@ mod layers_tests;
 mod layout;
 #[cfg(test)]
 mod lfo_playhead_tests;
+#[cfg(test)]
+mod lfo_trace_tests;
 mod lock;
 #[cfg(test)]
 mod lock_hosted_tests;

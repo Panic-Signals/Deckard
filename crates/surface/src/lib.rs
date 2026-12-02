@@ -318,6 +318,12 @@ pub struct LfoView {
     /// Its wave (240 samples) across two beats or two seconds, the right edge now;
     /// an envelope's ADSR.
     pub points: Vec<f32>,
+    /// The lowest and highest the wave was in each column while it travelled since the
+    /// screen last showed it (as `points`, or empty), and how far that was (0..1 of the
+    /// width): the page draws the smear under a glowing line.
+    pub lo: Vec<f32>,
+    pub hi: Vec<f32>,
+    pub blur: f32,
     /// Unused. The time lines are gone, so this is empty.
     pub marks: Vec<f32>,
     /// Where an envelope's picture shows the note off (0..1 of its width).
