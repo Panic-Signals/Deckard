@@ -3473,6 +3473,7 @@ impl Engine {
             instruments.push(row);
         }
         let zhoras = zhora_rt::zhoras_of(project, cache);
+        looper_rt::load_loops(project, project_path, cache);
         let loopers = looper_rt::loopers_of(project, cache);
         let mod_routes = mod_rt::routes_of(project, &cache.plugins);
         let (faders, sound_faders, bus_faders) = channel_faders(project);

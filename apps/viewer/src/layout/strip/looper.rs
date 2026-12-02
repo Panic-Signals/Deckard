@@ -9,7 +9,7 @@ pub(super) const WIDTH: f32 = 236.0;
 /// The buttons' height and the waveform's.
 const BUTTON_H: f32 = 20.0;
 const WAVE_H: f32 = 26.0;
-/// How often the panel is drawn again while its Looper is shown.
+/// How often the panel is drawn again while its Looper records or plays.
 const PACE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Where a part of the panel was last drawn (for tests): `(group, sound, slot)`, and
@@ -123,7 +123,10 @@ pub(super) fn face(
         }
     }
     note("wave", wave);
-    ui.ctx().request_repaint_after(PACE);
+    // (Drawn again soon only while something on it moves.)
+    if recording || view.rate != 0.0 {
+        ui.ctx().request_repaint_after(PACE);
+    }
     let left = body.left() + WIDTH;
     (Rect::from_min_max(Pos2::new(left, body.top()), body.max), Rect::from_min_max(Pos2::new(left, inner.top()), inner.max))
 }

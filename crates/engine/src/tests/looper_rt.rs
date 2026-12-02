@@ -127,3 +127,38 @@ fn a_looper_follows_the_songs_transport() {
     assert!(quiet.iter().all(|&v| v == 0.0), "stopped again: silent");
     assert_eq!(plugin.lock().unwrap().looper().unwrap().state, LooperState::Loaded, "the loop is kept");
 }
+
+/// An engine built for a project (an export, a bounce, the song started before the
+/// app has looked) gives a Looper the loop its state names, from the project's
+/// Recordings folder.
+#[test]
+fn an_engine_gives_a_looper_its_loop_from_its_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("Recordings")).unwrap();
+    let spec = hound::WavSpec { channels: 2, sample_rate: SR, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+    let mut w = hound::WavWriter::create(tmp.path().join("Recordings").join("Loop 1.wav"), spec).unwrap();
+    for _ in 0..2 * 9_600 {
+        w.write_sample(0.25f32).unwrap();
+    }
+    w.finalize().unwrap();
+    let mut p = looper_project();
+    let id = deckard_plugins::state::PluginId::parse(&CLASS.plugin_id(), CLASS.name).unwrap();
+    let mut named = deckard_plugins::Plugin::native(&CLASS, id, CLASS.name, f64::from(SR));
+    named.set_loop_file("Loop 1.wav");
+    let chunk = named.save_chunk();
+    let snd = &mut p.groups[0].sounds[0];
+    snd.plugin.as_mut().unwrap().chunk = chunk.clone().into();
+    snd.slots[0].plugin.as_mut().unwrap().chunk = chunk.into();
+    let mut cache = SampleCache::default();
+    let (mut e, _) = Engine::new(&p, Some(&tmp.path().join("Song.mxprj")), SR, Mode::Arrangement, &mut cache);
+    let pr = p.groups[0].sounds[0].plugin.clone().unwrap();
+    let plugin = cache.loaded_plugin(Slot::Sound { group: 0, sound: 0 }, &pr.id, &pr.name).expect("the Looper's instance");
+    assert_eq!(plugin.lock().unwrap().looper().unwrap().state, LooperState::Loaded);
+    // And it plays with the song.
+    plugin.lock().unwrap().set_param(MONITOR, 0.0);
+    e.sequencing = true;
+    let mut out = vec![0f32; 4_096];
+    let mut ext = vec![vec![0f32; 4_096]; 16];
+    e.process_outputs(&mut out, &mut ext);
+    assert!(out[2_048..].iter().any(|&v| v != 0.0), "the loop is in what the engine plays");
+}

@@ -37,6 +37,29 @@ pub(crate) fn loopers_of(project: &Project, cache: &SampleCache) -> Vec<LooperRt
     out
 }
 
+/// Every Looper of `project` whose state names a loop it doesn't hold yet gets it from
+/// the Recordings folder beside the project (`path`: the project's file). The app does
+/// this for the instances it has; an engine built by itself (an export, a bounce) has
+/// only this. (Where an engine is built, never on the audio thread.) A file that can't
+/// be read leaves the Looper empty.
+pub(crate) fn load_loops(project: &Project, path: Option<&std::path::Path>, cache: &SampleCache) {
+    let Some(dir) = path.and_then(|p| p.parent()).map(|d| d.join("Recordings")) else { return };
+    for (g, grp) in project.groups.iter().enumerate() {
+        for (s, snd) in grp.sounds.iter().enumerate().filter(|(_, snd)| is_looper(snd)) {
+            let Some(pr) = &snd.plugin else { continue };
+            let Some(plugin) = cache.loaded_plugin(Slot::Sound { group: g, sound: s }, &pr.id, &pr.name) else { continue };
+            let Ok(mut p) = plugin.lock() else { continue };
+            let name = p.loop_file();
+            if name.is_empty() || p.looper().is_none_or(|v| v.state != deckard_plugins::native::LooperState::Empty) {
+                continue;
+            }
+            if let Ok(sample) = crate::sample::Sample::load(&dir.join(&name)) {
+                p.loop_load(&sample.frames, sample.rate);
+            }
+        }
+    }
+}
+
 /// Each Looper hears the first `frames` frames of `q`, at its sound's input gain. No
 /// allocating. (A Looper the screens hold at that moment misses the block.)
 pub(crate) fn hear(loopers: &[LooperRt], scratch: &mut (Vec<f32>, Vec<f32>), q: &VecDeque<[f32; 32]>, frames: usize) {

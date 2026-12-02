@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 /// How often a project with a Looper looks at it (its requests come from the audio thread).
 const PACE: std::time::Duration = std::time::Duration::from_millis(50);
+/// And while none of them is recording or playing.
+const IDLE_PACE: std::time::Duration = std::time::Duration::from_millis(250);
 /// The frames copied out of a loop each time its instance is held.
 const SLICE: usize = 8192;
 /// The folder (beside the project) the loops' files are in.
@@ -86,10 +88,11 @@ impl App {
             Some(Ok(out)) => (out.latency().as_secs_f64() * f64::from(out.rate)).round() as usize,
             _ => 0,
         };
-        let (mut requests, mut stored, mut wanted, mut any) = (Vec::new(), Vec::new(), Vec::new(), false);
+        let (mut requests, mut stored, mut wanted, mut any, mut busy) = (Vec::new(), Vec::new(), Vec::new(), false, false);
         for (slot, p) in self.samples.plugins.instances().filter(|(_, p)| is_looper(p)) {
             any = true;
             let Ok(mut g) = p.try_lock() else { continue };
+            busy |= g.looper().is_some_and(|v| v.rate != 0.0 || !matches!(v.state, LooperState::Empty | LooperState::Loaded));
             g.latency(latency);
             while let Some(r) = g.take_request() {
                 requests.push(r);
@@ -107,7 +110,9 @@ impl App {
         if !any {
             return;
         }
-        ctx.request_repaint_after(PACE);
+        // (Often while one records or plays; now and then otherwise, for a press that
+        // came by a note.)
+        ctx.request_repaint_after(if busy { PACE } else { IDLE_PACE });
         if let Some(doc) = self.doc.clone() {
             for (slot, chunk) in stored {
                 // (A Looper not in the project any more has nowhere to store it.)

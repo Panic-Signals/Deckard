@@ -32,6 +32,8 @@ fn press(h: &mut Harness<'static, App>, name: &str) {
 /// A new project with a Looper on its first sound, focused.
 fn looper_harness() -> Harness<'static, App> {
     let mut h = blank_harness(false);
+    // (No audio device: its thread would run the Looper too, at times of its own.)
+    h.state_mut().output = Some(Err("no audio in this test".into()));
     (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab) = (0, 0, layout::ChainTab::Sound);
     h.state_mut().add_slot(layout::AddWhat::Plugin(layout::native_entry(&deckard_plugins::looper::CLASS)));
     h.run_steps(4);
@@ -52,6 +54,29 @@ fn the_mixer_draws_a_loopers_cassette_beside_its_knobs() {
     assert!(rec.top() >= r.bottom() && wave.top() >= rec.bottom(), "{r:?} {rec:?} {wave:?}");
     assert!(part(&h, "double").right() <= wave.right() + 0.5, "the buttons fit the panel's left part");
     if let Some(dir) = render_dir() {
+        // (With a loop in it: four bars at 120, a decaying strum on each beat.)
+        let frames: Vec<[f32; 2]> = (0..8 * 48_000)
+            .map(|i| {
+                let t = (i % 24_000) as f32 / 48_000.0;
+                [(t * 880.0).sin() * (-t * 6.0).exp() * 0.8 * (0.5 + 0.5 * ((i / 24_000) % 4) as f32 / 3.0); 2]
+            })
+            .collect();
+        // Recorded the usual way, so it has its bars and tempo.
+        let inst = h.state_mut().slot_plugin(0, 0, 0).unwrap();
+        {
+            let mut g = inst.lock().unwrap();
+            let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+            g.set_param(deckard_plugins::looper::START, 1.0);
+            for block in frames.chunks(256) {
+                let x: Vec<f32> = block.iter().map(|f| f[0]).collect();
+                g.input(&x, &x);
+                g.process(block.len(), &t);
+            }
+            g.set_param(deckard_plugins::looper::STOP, 1.0);
+            g.process(256, &t);
+            while g.take_request().is_some() {}
+        }
+        h.run_steps(4);
         h.render().unwrap().save(dir.join("looper-mix.png")).unwrap();
     }
 }
@@ -119,8 +144,8 @@ fn the_waveform_drags_out_as_a_take() {
     h.state_mut().path = Some(tmp.path().join("Song.mxprj"));
     h.state_mut().mixer = true;
     let inst = h.state_mut().slot_plugin(0, 0, 0).unwrap();
-    let frames: Vec<[f32; 2]> = (0..48_000).map(|i| [(i as f32 * 0.01).sin() * 0.5; 2]).collect();
-    inst.lock().unwrap().loop_load(&frames, 48_000);
+    let frames: Vec<[f32; 2]> = (0..44_100).map(|i| [(i as f32 * 0.01).sin() * 0.5; 2]).collect();
+    inst.lock().unwrap().loop_load(&frames, 44_100);
     h.run_steps(4);
     let wave = part(&h, "wave");
     let slot = deckard_plugins::Slot::Sound { group: 0, sound: 0 };
@@ -128,7 +153,7 @@ fn the_waveform_drags_out_as_a_take() {
     let take = h.state().loop_take(slot).expect("a take written");
     assert!(take.starts_with(tmp.path().join("Recordings")), "{take:?}");
     let written = deckard_engine::sample::Sample::load(&take).unwrap();
-    assert_eq!((written.rate, written.frames.len()), (48_000, 48_000));
+    assert_eq!((written.rate, written.frames.len()), (44_100, 44_100));
     assert!(written.frames.iter().zip(&frames).skip(2_000).take(40_000).all(|(a, b)| a == b), "the loop, sample for sample");
     // A drag from the waveform carries a take.
     h.hover_at(wave.center());
