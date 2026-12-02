@@ -153,6 +153,10 @@ impl Engine {
 }
 
 #[cfg(test)]
+#[path = "zhora_held_tests.rs"]
+mod zhora_held_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::{project, split_plugin};
@@ -412,9 +416,10 @@ mod tests {
         assert!(env[0] > 0.5 * held && env[0] < held && env.windows(2).all(|w| w[1] < w[0]), "envelope: {held} then {env:?}");
     }
 
-    /// Stop waits for a Zhora the screens hold at that moment, so its gate never stays up.
+    /// Stop drops the gate of a Zhora another thread holds at that moment (on its next
+    /// block, if it's held past a moment), so its gate never stays up.
     #[test]
-    fn stopping_waits_for_a_zhora_held_elsewhere() {
+    fn stopping_drops_the_gate_of_a_zhora_held_elsewhere() {
         let p = zhora_project(&[(GATE, on(3))]);
         let mut cache = SampleCache::default();
         let mut e = engine(&p, &mut cache, 0b1000);

@@ -4833,15 +4833,9 @@ impl Engine {
             a.driver.wake();
         }
         for i in self.instruments.iter().flatten().flatten() {
-            // A Zhora is waited for (the screens hold it only for moments): a gate left
-            // up on a modular drones.
-            if i.cv_only {
-                if let Ok(mut p) = i.plugin.lock() {
-                    p.all_notes_off();
-                }
-            } else {
-                i.plugin.audio_all_notes_off();
-            }
+            // A Zhora too: a reader is given a moment (`try_briefly`), and one holding it
+            // longer has its gate dropped on its next block, not waited for.
+            i.plugin.audio_all_notes_off();
         }
         if let Some(r) = &mut self.repeater {
             r.clear();
@@ -7793,7 +7787,9 @@ fn render_sound(
         {
             let n = (frames - done).min(MAX_BLOCK);
             let started = std::time::Instant::now();
-            match inst.plugin.lock() {
+            // Not waited for past a moment (a plain `lock` stalled every sound while
+            // another thread held it): its block is skipped, as any instrument's.
+            match inst.plugin.try_audio() {
                 Ok(mut p) => {
                     p.process(n, &at_frame(done));
                     timed(&inst.plugin, started);
