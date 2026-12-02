@@ -6873,6 +6873,7 @@ impl App {
             output_spectrum: Vec::new(),
             zhora: None,
             tuner: None,
+            looper: None,
             scope: None,
             euclid: self.euclid_view(c.level, c.page, head),
             random: self.random_view(c.level, c.page, head),
@@ -6953,6 +6954,7 @@ impl App {
             if self.surface.page() == "control" {
                 v.control.zhora = self.zhora_view(p);
                 v.control.tuner = self.tuner_view();
+                v.control.looper = self.focused_cassette();
                 v.control.scope = self.scope_view();
             }
         }

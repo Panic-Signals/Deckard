@@ -8,6 +8,8 @@ use super::*;
 mod drum;
 pub(crate) mod editor;
 mod editors;
+mod looper;
+pub(crate) use looper::drawn_id as looper_drawn;
 mod sampler;
 mod synth_editors;
 
@@ -437,6 +439,7 @@ fn panel_width(slot: &deckard_model::SlotInfo) -> f32 {
         m if slot.plugin.is_none() && crate::drum_ui::is_drum(m) => drum::width(),
         "PolySynth" if slot.plugin.is_none() => drum::poly_width(),
         m if slot.plugin.is_none() && editor::editor(m).is_some() => editor::width(editor::editor(m).unwrap()),
+        _ if looper::is(slot) => 330.0 + looper::WIDTH,
         _ => 330.0,
     }
 }
@@ -605,6 +608,8 @@ fn panel(
     }
     super::mod_routes::set_bases(ui, bases);
     let slot: &deckard_model::SlotInfo = &live;
+    // (A Looper's cassette takes the panel's left; its knobs the rest.)
+    let (body, inner) = looper::face(ui, app, painter, slot, (g, s, i), color, body, inner, acts);
     match (slot.module.as_str(), &slot.plugin) {
         ("Compressor", None) => {
             let m = app.fx_meter_view.get(&(g, s, i)).copied().unwrap_or_default();

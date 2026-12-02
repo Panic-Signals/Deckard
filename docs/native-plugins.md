@@ -56,3 +56,42 @@ random phases on each note; Super Detune spreads them (the JP-8000's curve, as m
 by Adam Szabo: gentle for most of the knob, about ±1.8 semitones at full) and Super Mix
 sets the side copies against the centre one. Off by default, so older sounds are
 unchanged. Its pages are Oscillators, Filter, Amp, Modulation and Super.
+
+## Looper
+
+The Looper is an instrument that records what its Sound hears (the Sound's audio input)
+into a loop and plays it back in time with the song, as a tape would. The design is in
+`docs/superpowers/specs/2026-12-01-looper-design.md`.
+
+**Start and Stop are for recording only.** The loop sounds while the song plays, at the
+song's place (counted from where the loop was made), and is silent while it is stopped.
+Start, Stop and Clear are triggers: they act on a press, are never stored, and can be
+MIDI-learned like any knob (a foot switch); the notes C3, D3 and E3 press them too.
+
+- With the song stopped, Start records and Stop closes the loop. With **Set Tempo** on
+  the loop is taken for 1, 2, 4, 8 or 16 bars, whichever puts the tempo nearest 120, and
+  that tempo becomes the project's; the song then starts with the loop. **Bars ÷2** and
+  **×2** correct the guess.
+- With the song playing, Start and Stop wait for the next bar line.
+- Start on a loop dubs onto it: **Overdub** adds, **Replace** overwrites, **Tape** adds
+  while what was there fades by **Fade** each time round. **Length** fixes the first
+  pass at a number of bars.
+- **Speed** (0.5× to 2×) pulls the tape with **Inertia**, **Warble** adds wow and
+  flutter, **Monitor** passes the input through, and **Offset** (±50 ms) shifts what is
+  recorded against what was heard.
+
+This is phase 1: the Sound's input must be an external input. A Group, another Sound or
+the Master as the source is to come.
+
+**For the engine:** the framework gained what the Looper needs and nothing else uses
+yet: `Engine::momentary` (a parameter that is a trigger), `Engine::take_request` (the
+engine asks the app for a tempo or for the song to start; `apps/viewer/src/looper.rs`
+carries them out), and `Engine::looper` with the `loop_*` calls (what its screens show,
+and its audio in and out).
+
+**Where the loop is kept:** not in the project. At a save, a loop that is new or has
+changed is written as a 32-bit float WAV to `Recordings` beside the project, and the
+plug-in's state names the file. A loop's file is never removed by DECKARD: a changed
+loop goes to a new file, so a backup of the project still finds the one it names. A
+loop in memory is never replaced by a state applied over it (an undo): only Clear
+empties it.

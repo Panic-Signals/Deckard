@@ -6,8 +6,9 @@
 //! the one before stays (the project's backup may still name it).
 
 use crate::App;
-use deckard_plugins::native::{LooperState, Request};
+use deckard_plugins::native::{LooperState, LooperView, Request};
 use deckard_plugins::{Shared, Slot};
+use deckard_surface::widget::cassette::Cassette;
 use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -196,4 +197,96 @@ fn store_loop(p: &Shared, dir: &Path, from: &Path) -> Result<(), String> {
         g.set_loop_file(&name);
     }
     Ok(())
+}
+
+/// How long an armed Looper's light is on, and off.
+const BLINK: f64 = 0.25;
+
+thread_local! {
+    /// Each Looper's view as last read: shown while the audio thread has its instance.
+    static SHOWN: std::cell::RefCell<std::collections::HashMap<Slot, LooperView>> = Default::default();
+    /// Each Looper's waveform as last read: the loop's version, and its columns.
+    static WAVES: std::cell::RefCell<std::collections::HashMap<Slot, (u64, Vec<(f32, f32)>)>> = Default::default();
+}
+
+/// What a Looper's cassette shows of `v`, `seconds` on the app's clock (an armed
+/// Looper's light blinks by it).
+pub(crate) fn cassette_of(v: &LooperView, seconds: f64) -> Cassette {
+    let label = match v.state {
+        LooperState::Empty | LooperState::Armed if v.tempo <= 0.0 => String::new(),
+        LooperState::Recording => format!("{:.1} s", v.seconds),
+        _ if v.bars == 1 => format!("1 bar · {:.2}", v.tempo),
+        _ if v.bars > 1 => format!("{} bars · {:.2}", v.bars, v.tempo),
+        _ => format!("{:.1} s", v.seconds),
+    };
+    Cassette {
+        loaded: v.state == LooperState::Recording || v.tempo > 0.0,
+        place: v.place,
+        turns: v.turns,
+        lit: match v.state {
+            LooperState::Recording | LooperState::Dubbing => true,
+            LooperState::Armed => (seconds / BLINK) as u64 % 2 == 0,
+            _ => false,
+        },
+        label,
+    }
+}
+
+impl App {
+    /// What the Looper in `slot` is doing, when one is there. Read without waiting on
+    /// the audio thread: while it has the instance, the last view read stays.
+    pub(crate) fn looper_shown(&self, slot: Slot) -> Option<LooperView> {
+        let p = self.samples.plugins.existing(slot).filter(is_looper)?;
+        if let Ok(g) = p.try_lock() {
+            let v = g.looper()?;
+            SHOWN.with(|s| s.borrow_mut().insert(slot, v));
+            return Some(v);
+        }
+        SHOWN.with(|s| s.borrow().get(&slot).copied())
+    }
+
+    /// The cassette of the Looper in `slot`, when one is there.
+    pub(crate) fn cassette(&self, slot: Slot) -> Option<Cassette> {
+        let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        self.looper_shown(slot).map(|v| cassette_of(&v, seconds))
+    }
+
+    /// The loop of the Looper in `slot` as `columns` of (lowest, highest), read again
+    /// only when the loop has changed (or the width has). Empty while there is none.
+    pub(crate) fn loop_wave(&self, slot: Slot, columns: usize) -> Vec<(f32, f32)> {
+        let Some(view) = self.looper_shown(slot) else { return Vec::new() };
+        let cached =
+            WAVES.with(|w| w.borrow().get(&slot).filter(|(v, cols)| *v == view.version && cols.len() == columns).map(|(_, c)| c.clone()));
+        if let Some(wave) = cached {
+            return wave;
+        }
+        let Some(p) = self.samples.plugins.existing(slot) else { return Vec::new() };
+        let Ok(g) = p.try_lock() else { return Vec::new() };
+        let mut wave = Vec::with_capacity(columns);
+        g.loop_peaks(columns, &mut wave);
+        drop(g);
+        if wave.len() == columns {
+            WAVES.with(|w| w.borrow_mut().insert(slot, (view.version, wave.clone())));
+        }
+        wave
+    }
+
+    /// A copy of the loop of the Looper in `slot` as a new take in the project's
+    /// Recordings folder (to drag to another sound): its file. A later change to the
+    /// loop leaves it as it was.
+    pub(crate) fn loop_take(&self, slot: Slot) -> Option<PathBuf> {
+        let p = self.samples.plugins.existing(slot).filter(is_looper)?;
+        let (frames, rate, _) = copy_loop(&p)?;
+        let dir = self.sample_dir(FOLDER);
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(free_name(&dir));
+        write_wav(&path, &frames, rate).ok()?;
+        Some(path)
+    }
+
+    /// The focused slot's cassette, when it is a Looper (for the controller's screens).
+    pub(crate) fn focused_cassette(&self) -> Option<Cassette> {
+        let i = self.slot.filter(|_| !self.channel)?;
+        self.cassette(self.plugin_slot_key(self.chain(), i))
+    }
 }

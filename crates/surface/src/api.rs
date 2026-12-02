@@ -1798,6 +1798,16 @@ fn control(lua: &Lua, c: &crate::ControlView) -> mlua::Result<Table> {
         t.set("muted", tv.muted)?;
         ct.set("tuner", t)?;
     }
+    // The focused Looper's cassette (the `cassette` widget's inputs).
+    if let Some(k) = &c.looper {
+        let t = lua.create_table()?;
+        t.set("loaded", k.loaded)?;
+        t.set("place", k.place)?;
+        t.set("turns", k.turns)?;
+        t.set("lit", k.lit)?;
+        t.set("label", k.label.as_str())?;
+        ct.set("looper", t)?;
+    }
     // The focused synth's preview: the wave's low/high columns and the note's envelope.
     if let Some(s) = &c.scope {
         let t = lua.create_table()?;

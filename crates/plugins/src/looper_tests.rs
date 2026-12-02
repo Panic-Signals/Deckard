@@ -581,3 +581,26 @@ fn the_view_says_whether_the_loop_is_in_its_file() {
     assert!(!again.view().filed);
     assert_eq!(again.inst.loop_file(), "");
 }
+
+/// A trigger is shown as a choice of two: both have to read as something.
+#[test]
+fn a_triggers_two_values_have_names() {
+    let r = Rig::new();
+    for (id, press) in [(START, "Record"), (STOP, "Stop"), (CLEAR, "Clear"), (BARS_HALVE, "Halve"), (BARS_DOUBLE, "Double")] {
+        assert_eq!(r.inst.param_text(id, 0.0), "Ready");
+        assert_eq!(r.inst.param_text(id, 1.0), press);
+    }
+}
+
+/// The settings come first; the triggers (for MIDI learn and the controller) are a page
+/// of their own at the end.
+#[test]
+fn the_triggers_have_their_own_page_after_the_settings() {
+    let triggers = [START, STOP, CLEAR, BARS_HALVE, BARS_DOUBLE];
+    let pages = CLASS.pages;
+    assert_eq!(pages.iter().map(|p| p.name).collect::<Vec<_>>(), ["LOOPER", "TAPE", "TRIGGERS"]);
+    assert!(pages[..2].iter().all(|p| p.knobs.iter().all(|k| !triggers.contains(&k.0))));
+    assert_eq!(pages[2].knobs.iter().map(|k| k.0).collect::<Vec<_>>(), triggers);
+    // Every parameter is on a page.
+    assert!(CLASS.params.iter().all(|p| pages.iter().any(|pg| pg.knobs.iter().any(|k| k.0 == p.id))));
+}

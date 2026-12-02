@@ -631,6 +631,8 @@ pub struct ControlView {
     pub zhora: Option<ZhoraView>,
     /// The focused Tuner effect: its dial on the right screen.
     pub tuner: Option<TunerView>,
+    /// The focused Looper: its cassette on the right screen.
+    pub looper: Option<widget::cassette::Cassette>,
     /// The focused built-in synth (Replicant, Plaits, an internal instrument): its
     /// patch's preview beside its picture.
     pub scope: Option<ScopeView>,
@@ -2233,6 +2235,8 @@ mod device_tests;
 mod jam_tests;
 #[cfg(test)]
 mod launchpad_tests;
+#[cfg(test)]
+mod looper_tests;
 #[cfg(test)]
 mod mikro_tests;
 #[cfg(test)]

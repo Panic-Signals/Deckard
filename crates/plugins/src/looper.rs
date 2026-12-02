@@ -71,12 +71,20 @@ static PARAMS: &[Param] = &[
 static PAGES: &[Page] = &[
     Page {
         name: "LOOPER",
-        knobs: &[(START, "RECORD"), (STOP, ""), (CLEAR, ""), (MODE, "LOOP"), (LENGTH, ""), (FADE, ""), (SET_TEMPO, "SONG"), (MONITOR, "")],
+        knobs: &[
+            (MODE, "LOOP"),
+            (LENGTH, ""),
+            (FADE, ""),
+            (SET_TEMPO, "SONG"),
+            (MONITOR, ""),
+            (SPEED, "TAPE"),
+            (INERTIA, ""),
+            (WARBLE, ""),
+        ],
     },
-    Page {
-        name: "TAPE",
-        knobs: &[(SPEED, "TAPE"), (INERTIA, ""), (WARBLE, ""), (LEVEL, ""), (OFFSET, "TIMING"), (BARS_HALVE, ""), (BARS_DOUBLE, "")],
-    },
+    Page { name: "TAPE", knobs: &[(LEVEL, "OUTPUT"), (OFFSET, "TIMING")] },
+    // The triggers, for MIDI learn and the controller (the app's panel has buttons).
+    Page { name: "TRIGGERS", knobs: &[(START, "RECORD"), (STOP, ""), (CLEAR, ""), (BARS_HALVE, "BARS"), (BARS_DOUBLE, "")] },
 ];
 
 /// The bar counts Length offers after Free.
@@ -427,7 +435,13 @@ impl Engine for Looper {
             SET_TEMPO | MONITOR => on(value),
             SPEED => format!("{:.2}×", speed_of(value)),
             OFFSET => format!("{:+.0} ms", offset_ms(value)),
-            START | STOP | CLEAR | BARS_HALVE | BARS_DOUBLE => String::new(),
+            // A trigger reads as what a press of it does.
+            START | STOP | CLEAR | BARS_HALVE | BARS_DOUBLE if value <= 0.5 => "Ready".into(),
+            START => "Record".into(),
+            STOP => "Stop".into(),
+            CLEAR => "Clear".into(),
+            BARS_HALVE => "Halve".into(),
+            BARS_DOUBLE => "Double".into(),
             _ => format!("{:.0} %", value * 100.0),
         }
     }
