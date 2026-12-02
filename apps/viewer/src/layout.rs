@@ -7782,6 +7782,17 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
 
     // ---- The lane: the focused sound's velocities, probabilities or MIDI events -----
     if app.lane_collapsed {
+        // Note drags are handled above the lane, but normally persist here after
+        // the lane has been rendered. Keep the drag alive across frames when the
+        // lane is hidden so note moves and resizes can finish normally.
+        ui.data_mut(|d| match drag {
+            Some(nd) => {
+                d.insert_temp(drag_id, nd);
+            }
+            None => {
+                d.remove::<NoteDrag>(drag_id);
+            }
+        });
         // The lane is hidden, but the playhead still spans the editor.
         let playhead_tick = if app.song_view {
             head.filter(|h| h.mode == Mode::Arrangement).map(|h| h.position)
