@@ -359,9 +359,9 @@ pub fn waveform(
     if loop_start_hit.as_ref().is_some_and(|r| r.hovered() || r.dragged())
         || loop_end_hit.as_ref().is_some_and(|r| r.hovered() || r.dragged())
     {
-        // egui clears PlatformOutput each frame, so only set the bitmap when a
-        // loop handle is active; another renderer must not clear it here.
         ui.ctx().set_cursor_image(Some(crate::loop_cursor::image(ui.ctx())));
+    } else {
+        ui.ctx().set_cursor_image(None);
     }
     let id = ui.id().with("sampler-waveform-marker");
     if loop_start_hit.as_ref().is_some_and(egui::Response::drag_started)
@@ -369,14 +369,9 @@ pub fn waveform(
         || play_start_hit.drag_started()
         || play_end_hit.drag_started()
     {
-        // Pick the field by position: loop strips come first, so they win
-        // when they overlap a play-range strip (the hit responses alone do
-        // not reliably say which of two overlapping strips was grabbed).
-        let pressed = ui.input(|i| i.pointer.press_origin());
-        let near = |x: f32| pressed.is_some_and(|p| (p.x - x).abs() <= 10.0);
-        let field = if loop_handles && near(x_of(zone.loop_range.0)) {
+        let field = if loop_start_hit.as_ref().is_some_and(egui::Response::drag_started) {
             Some("loop_range/low")
-        } else if loop_handles && near(x_of(zone.loop_range.1)) {
+        } else if loop_end_hit.as_ref().is_some_and(egui::Response::drag_started) {
             Some("loop_range/high")
         } else if play_start_hit.drag_started() {
             Some("play_range/low")

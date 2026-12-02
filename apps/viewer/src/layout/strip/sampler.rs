@@ -449,9 +449,9 @@ fn waveform(
     if loop_start_hit.as_ref().is_some_and(|r| r.hovered() || r.dragged())
         || loop_end_hit.as_ref().is_some_and(|r| r.hovered() || r.dragged())
     {
-        // egui clears PlatformOutput each frame; do not clear another
-        // renderer's bitmap here.
         ui.ctx().set_cursor_image(Some(crate::loop_cursor::image(ui.ctx())));
+    } else {
+        ui.ctx().set_cursor_image(None);
     }
     let marker = id.with("marker");
     if (loop_start_hit.as_ref().is_some_and(egui::Response::drag_started)
@@ -459,12 +459,9 @@ fn waveform(
         || play_start_hit.drag_started()
         || play_end_hit.drag_started())
     {
-        // Pick by position so active loop edges win over coincident S/E.
-        let pressed = ui.input(|i| i.pointer.press_origin());
-        let near = |x: f32| pressed.is_some_and(|p| (p.x - x).abs() <= 12.0);
-        let near_field = if loop_handles && near(x_of(zone.loop_range.0)) {
+        let near = if loop_start_hit.as_ref().is_some_and(egui::Response::drag_started) {
             Some("loop_range/low")
-        } else if loop_handles && near(x_of(zone.loop_range.1)) {
+        } else if loop_end_hit.as_ref().is_some_and(egui::Response::drag_started) {
             Some("loop_range/high")
         } else if play_start_hit.drag_started() {
             Some("play_range/low")
@@ -473,7 +470,7 @@ fn waveform(
         } else {
             None
         };
-        ui.data_mut(|d| d.insert_temp::<Option<&'static str>>(marker, near_field));
+        ui.data_mut(|d| d.insert_temp::<Option<&'static str>>(marker, near));
     }
     if (loop_start_hit.as_ref().is_some_and(egui::Response::dragged)
         || loop_end_hit.as_ref().is_some_and(egui::Response::dragged)
