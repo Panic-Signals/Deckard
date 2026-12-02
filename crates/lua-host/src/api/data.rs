@@ -96,7 +96,7 @@ pub fn install(lua: &Lua, impl_t: &Table) -> mlua::Result<()> {
             .project()
             .as_deref()
             .and_then(|p| p.groups.get(g)?.sounds.get(s))
-            .is_some_and(|s| !s.instrument.is_empty() || !s.name.is_empty());
+            .is_some_and(|s| !s.instrument.is_empty() || s.has_own_name());
         Ok(enabled)
     })?;
 
