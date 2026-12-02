@@ -24,6 +24,7 @@ pub(crate) mod lfo_trace;
 pub(crate) mod matrix_panel;
 mod mixer;
 mod pad_view;
+#[cfg(test)]
 pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
 pub mod sampling;
