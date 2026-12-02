@@ -7006,12 +7006,16 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 || mikro_pitches.contains(&pitch)
                 || dragged_pitches.contains(&pitch)
                 || app.hits.contains(&(app.group, app.sound, pitch));
+            // Start each lane with the piano key's black/white surface so the
+            // keyboard pattern remains visible beneath the scale and octave
+            // overlays.
+            gp.rect_filled(band, 0.0, if black_key { s00() } else { grey(0x9B) });
             gp.rect_filled(band, 0.0, with_alpha(sound_colour, if root_note { 38 } else { 26 }));
             if !in_scale {
                 gp.rect_filled(band, 0.0, black(if root_note { 22 } else { 52 }));
             }
             if !working_octave {
-                gp.rect_filled(band, 0.0, black(72));
+                gp.rect_filled(band, 0.0, black(48));
             }
             if pitch_active {
                 active_lane_painter.rect_filled(band, 0.0, with_alpha(sound_colour, 51));
