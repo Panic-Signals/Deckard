@@ -142,6 +142,9 @@ mod lock;
 mod lock_hosted_tests;
 #[cfg(test)]
 mod lock_tests;
+mod loop_cursor;
+#[cfg(test)]
+mod loop_cursor_tests;
 mod loops;
 #[cfg(test)]
 mod macro_surface_tests;
