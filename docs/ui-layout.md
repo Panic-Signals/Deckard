@@ -201,6 +201,15 @@ item at the end.
 - **Pad view (alternative to the list):** 4×4 grid with 2px spacing and 1px margin.
   - Pad colour: group colour at 50%. A selected, focused pad uses the full colour. Muted pads use the palette-4 colour.
   - Pad settings text is font 11, #FFFFFF/a142 for labels and a245 for values.
+  - In DECKARD (`apps/viewer/src/layout/pad_view.rs`): the speaker (Audition) and Pad
+    View buttons sit in the title's bottom strip, and are kept in the app's settings.
+    The pads fill the column's width and are as tall as the list leaves room for
+    (square at most). Under them: Key (drag, or double-click to type a note or number),
+    Choke and Link (group None/1–8, mode Send/Receive) for every selected sound, MULTI
+    where they differ, and On Focus (On Trigger/Pinned), which is the controllers'
+    PAD MODE Focus. Audition on: pressing a sound's row or pad plays it at its base
+    key, and selecting or drawing a note plays it. Sounds can't be moved by dragging
+    yet, in the list or the pads.
 - **Column footer:** grid toggle 24×24, snap value 40 wide (font 12 #FFFFFF), pencil 24×24.
 - **Pattern editor header** (`m_pPatternEditorHeader`):
   - **38 high**, bg #181818, font 10.

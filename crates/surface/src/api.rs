@@ -329,6 +329,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("volume", (level: f64) => Action::Volume(level.clamp(0.0, 1.0)));
     request!("volume_db", (db: f64) => Action::VolumeDb(db.min(MAX_DB)));
     request!("fixed_velocity", (on: bool) => Action::FixedVelocity(on));
+    request!("focus_pinned", (on: bool) => Action::FocusPinned(on));
     request!("prob_lock", (on: bool) => Action::ProbLock(on));
     request!("velocity", (v: i64) => Action::VelocityValue(v.clamp(0, 127)));
     request!("add_group", () => Action::AddGroup);
@@ -1414,6 +1415,7 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
     t.set("strip_position", v.strip_position)?;
     t.set("touch_auto_write", v.touch_auto_write)?;
     t.set("keep_focus", v.keep_focus)?;
+    t.set("focus_pinned", v.focus_pinned)?;
     t.set("relative_strips", v.relative_strips)?;
     t.set("fixed_velocity", v.fixed_velocity)?;
     t.set("velocity", v.velocity)?;
@@ -2010,6 +2012,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         strip_position,
         touch_auto_write,
         keep_focus,
+        focus_pinned,
         relative_strips,
         fixed_velocity,
         velocity,
@@ -2075,6 +2078,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         && *strip_position == new.strip_position
         && *touch_auto_write == new.touch_auto_write
         && *keep_focus == new.keep_focus
+        && *focus_pinned == new.focus_pinned
         && *relative_strips == new.relative_strips
         && *fixed_velocity == new.fixed_velocity
         && *velocity == new.velocity
