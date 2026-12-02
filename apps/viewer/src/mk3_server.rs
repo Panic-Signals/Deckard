@@ -81,6 +81,11 @@ const MK3_JS: &str = include_str!("../assets/mk3/mk3.js");
 const BOTH_HTML: &str = include_str!("../assets/both/both.html");
 const BOTH_CSS: &str = include_str!("../assets/both/both.css");
 const BOTH_JS: &str = include_str!("../assets/both/both.js");
+/// The page's touch policy — the double tap refused, the first touch asking for the screen — and
+/// the manifest that makes an installed launch chrome-free: one gesture is the most a browser
+/// allows, and the manifest is what a home-screen shortcut reads (see `touch.js`).
+const TOUCH_JS: &str = include_str!("../assets/touch.js");
+const MANIFEST: &str = include_str!("../assets/manifest.webmanifest");
 /// The panel's label face: the same Roboto Bold the painter draws caps in
 /// (`deckard-mk3`), so the page sets type in it instead of the browser default.
 /// Apache 2.0 (see `crates/surface/fonts/LICENSE-Roboto.txt`).
@@ -113,6 +118,31 @@ pub struct Server {
     clients: Arc<AtomicUsize>,
     /// What the listener bound: loopback without a token, all interfaces with one.
     addr: SocketAddr,
+}
+
+/// Bind, waiting out a port that a stopping view has not released yet.
+///
+/// `stop` only signals the serving thread: the listener lives on that thread, so it closes a few
+/// milliseconds later. Binding the tablet's fixed port immediately after a stop would otherwise
+/// fail with `AddrInUse` and the view would fall back to an ephemeral port — the one thing a saved
+/// tablet address cannot survive.
+fn bind_soon(addr: &str, port: Option<u16>) -> io::Result<TcpListener> {
+    let Some(port) = port else {
+        // A free port cannot collide: the system picks one that is not in use.
+        return TcpListener::bind((addr, 0));
+    };
+    let mut last = None;
+    for _ in 0..20 {
+        match TcpListener::bind((addr, port)) {
+            Ok(listener) => return Ok(listener),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, format!("port {port} is in use"))))
 }
 
 impl Server {
@@ -148,7 +178,7 @@ impl Server {
         if session.paired_token().is_none() && !ip.is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a pairing token is required to serve beyond loopback"));
         }
-        let listener = TcpListener::bind((addr, port.unwrap_or(0)))?;
+        let listener = bind_soon(addr, port)?;
         listener.set_nonblocking(true)?;
         let local = listener.local_addr()?;
         let bound = local.port();
@@ -305,22 +335,32 @@ fn run(
             }
         }
         // Drain the outbox: encode off the frame thread, retain, broadcast.
-        while let Ok(msg) = rx.try_recv() {
-            if let Some((n, px)) = msg.screens
-                && let Some(png) = encode_png(&px)
-            {
-                let framed = frame(n, KIND_SCREEN, &png);
-                broadcast(&mut clients, &mut panels, &inbox, &framed);
-                screen = Some((n, framed));
-            }
-            // Either half may travel alone: a turn-only frame still paints the rims, and a
-            // lights-only frame still paints the caps. The retained frame is the whole
-            // message, so a client that joins mid-turn sees the trail too.
-            if msg.leds.is_some() || !msg.turns.is_empty() {
-                let json = lights_json(msg.leds.as_ref(), &msg.turns, Instant::now());
-                let framed = frame(msg.count, KIND_LIGHTS, &json);
-                broadcast(&mut clients, &mut panels, &inbox, &framed);
-                lights = Some((msg.count, framed));
+        let mut dropped = false;
+        loop {
+            match rx.try_recv() {
+                Ok(msg) => {
+                    if let Some((n, px)) = msg.screens
+                        && let Some(png) = encode_png(&px)
+                    {
+                        let framed = frame(n, KIND_SCREEN, &png);
+                        broadcast(&mut clients, &mut panels, &inbox, &framed);
+                        screen = Some((n, framed));
+                    }
+                    // Either half may travel alone: a turn-only frame still paints the rims, and a
+                    // lights-only frame still paints the caps. The retained frame is the whole
+                    // message, so a client that joins mid-turn sees the trail too.
+                    if msg.leds.is_some() || !msg.turns.is_empty() {
+                        let json = lights_json(msg.leds.as_ref(), &msg.turns, Instant::now());
+                        let framed = frame(msg.count, KIND_LIGHTS, &json);
+                        broadcast(&mut clients, &mut panels, &inbox, &framed);
+                        lights = Some((msg.count, framed));
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    dropped = true;
+                    break;
+                }
             }
         }
         poll_clients(&mut clients, &mut panels, &inbox);
@@ -351,10 +391,18 @@ fn run(
         // A burned session ends the view completely: later upgrades are refused by the
         // handshake, and the sockets still open drop here — through the same removal
         // as a dead client, so nothing stays held. A poisoned lock keeps serving.
-        if session.lock().map(|s| s.is_burned()).unwrap_or(false) {
+        // A burned session ends its sockets; a dropped server ends the thread. The two are not the
+        // same thing: `burn` kills the secrets while the owner may still be alive (its port keeps
+        // answering 403), and only the app dropping the server frees the listener. That return is
+        // what releases the tablet's port — without it the thread outlived every stop and held it
+        // for the rest of the session, so a restart could never take it back.
+        if dropped || session.lock().map(|s| s.is_burned()).unwrap_or(false) {
             for i in (0..clients.len()).rev() {
                 remove_client(&mut clients, &mut panels, &inbox, i);
             }
+        }
+        if dropped {
+            return;
         }
         // What the tablet view's live count reads: a browser on the page is a client,
         // a listener nobody joined is not.
@@ -599,9 +647,16 @@ fn serve_http(stream: TcpStream) {
         Some("/both") => ("200 OK", "text/html; charset=utf-8", BOTH_HTML.replace("{{OWN}}", "mk3").into_bytes()),
         Some("/both.css") => ("200 OK", "text/css; charset=utf-8", BOTH_CSS.as_bytes().to_vec()),
         Some("/both.js") => ("200 OK", "application/javascript; charset=utf-8", BOTH_JS.as_bytes().to_vec()),
+        Some("/touch.js") => ("200 OK", "application/javascript; charset=utf-8", TOUCH_JS.as_bytes().to_vec()),
+        Some("/manifest.webmanifest") => ("200 OK", "application/manifest+json", MANIFEST.as_bytes().to_vec()),
         _ => ("404 Not Found", "text/plain; charset=utf-8", b"not found".to_vec()),
     };
-    let head = format!("HTTP/1.1 {status}\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+    // `no-store`: the tablet holds these sheets across reloads, and a stale one looks exactly like a
+    // bug in the page, so every asset is re-fetched instead of revalidated.
+    let head = format!(
+        "HTTP/1.1 {status}\r\ncontent-type: {mime}\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&body);
     let _ = stream.flush();

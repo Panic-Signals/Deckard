@@ -37,7 +37,7 @@ fn mdns_advertises_the_view_while_it_is_live() {
     let browse = daemon.browse("_deckard._tcp.local.").expect("the browse starts");
     let mut view = View::<crate::jam_server::Server>::closed();
     let port = view.start().expect("the view starts");
-    let resolved = resolve_named(&browse, "Jam", MDNS_WAIT).expect("the live view answers mDNS");
+    let resolved = resolve_port(&browse, "Jam", Some(port), MDNS_WAIT).expect("the live view answers mDNS on its own port");
     assert_eq!(resolved.get_port(), port, "the answer carries the bound port");
     assert!(!resolved.get_addresses().is_empty(), "the answer carries addresses");
     view.stop();
@@ -144,6 +144,18 @@ fn closed_views_link_nothing() {
 
 /// The resolved service with this instance name, or `None` on deadline.
 fn resolve_named(browse: &mdns_sd::Receiver<mdns_sd::ServiceEvent>, want: &str, wait: Duration) -> Option<Box<mdns_sd::ResolvedService>> {
+    resolve_port(browse, want, None, wait)
+}
+
+/// The same, but only for the port asked for. Every view advertises the same instance name
+/// (`Jam`, `MK3`) and the suite runs its tests in parallel, so a `Jam` answering is not proof that
+/// *this* `Jam` answered — without the filter the test compared our bound port with a neighbour's.
+fn resolve_port(
+    browse: &mdns_sd::Receiver<mdns_sd::ServiceEvent>,
+    want: &str,
+    port: Option<u16>,
+    wait: Duration,
+) -> Option<Box<mdns_sd::ResolvedService>> {
     let end = Instant::now() + wait;
     loop {
         let left = end.saturating_duration_since(Instant::now());
@@ -151,7 +163,11 @@ fn resolve_named(browse: &mdns_sd::Receiver<mdns_sd::ServiceEvent>, want: &str, 
             return None;
         }
         match browse.recv_timeout(left) {
-            Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) if info.get_fullname().contains(want) => return Some(info),
+            Ok(mdns_sd::ServiceEvent::ServiceResolved(info))
+                if info.get_fullname().contains(want) && port.is_none_or(|port| info.get_port() == port) =>
+            {
+                return Some(info);
+            }
             Ok(_) => continue,
             Err(_) => return None,
         }
@@ -227,4 +243,61 @@ fn the_live_view_lends_its_server_for_feeding() {
     assert!(view.server_mut().is_some(), "a live view lends its server");
     view.stop();
     assert!(view.server_mut().is_none(), "a stopped view lends nothing");
+}
+
+/// One setting, two servers: the tablet's saved address names a port per panel, so the MK3 takes
+/// the one above the Jam. Zero asks the system for free ports, and the top of the range has no
+/// port above it — the MK3 must go free rather than wrap to zero and tell nobody.
+#[test]
+fn the_two_panels_take_the_base_port_and_the_one_above() {
+    assert_eq!(crate::tablet_view::tablet_ports(8787), (Some(8787), Some(8788)));
+    assert_eq!(crate::tablet_view::tablet_ports(0), (None, None), "zero: free ports for both");
+    assert_eq!(
+        crate::tablet_view::tablet_ports(u16::MAX),
+        (Some(u16::MAX), None),
+        "no room above the top: the MK3 goes free instead of wrapping"
+    );
+}
+
+/// A port somebody else holds is not a reason to refuse to serve: the view still runs, and says
+/// which port it fell back to, because the saved tablet address will not reach it.
+#[test]
+fn a_taken_port_still_serves_and_says_so() {
+    let taken = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("a port to hold");
+    let port = taken.local_addr().expect("the held port").port();
+    let mut view = View::<crate::jam_server::Server>::closed();
+    let bound = view.start_at(Some(port)).expect("the view serves anyway");
+    assert_ne!(bound, port, "it took a different port");
+    let notice = view.notice().expect("the fallback is said, not silent");
+    assert!(notice.contains(&port.to_string()), "the notice names the port it could not take: {notice}");
+}
+
+/// Stop, then start again on the same fixed port: the restart must take it back.
+///
+/// The serving thread owns the listener, so `stop` only signals it. Binding the same fixed port
+/// immediately afterwards used to lose that race, fall back to an ephemeral port, and tell the
+/// user a saved tablet address would not reach it — the very thing the fixed port exists for.
+#[test]
+fn restarting_the_view_takes_the_same_port_back() {
+    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a free port to name");
+    let port = probe.local_addr().expect("the probe's port").port();
+    drop(probe);
+    let mut view = View::<crate::jam_server::Server>::closed();
+    assert_eq!(view.start_at(Some(port)).expect("the first start takes it"), port);
+    view.stop();
+    let again = view.start_at(Some(port)).expect("the restart serves");
+    assert_eq!(again, port, "a stop must not block the port for the next start");
+    assert!(view.notice().is_none(), "no fallback was needed: {:?}", view.notice());
+}
+
+/// The choice travels as a word in the settings file, so every panel must survive the round trip
+/// and an unknown word must fall back rather than invent a fourth option.
+#[test]
+fn every_panel_round_trips_through_its_key() {
+    for panel in crate::tablet_view::Panel::ALL {
+        assert_eq!(crate::tablet_view::Panel::from_key(panel.key()), Some(panel), "{panel:?} did not survive");
+    }
+    assert_eq!(crate::tablet_view::Panel::from_key("MK3"), None, "keys are lowercase");
+    assert_eq!(crate::tablet_view::Panel::from_key(""), None, "no word is no choice");
+    assert_eq!(crate::tablet_view::Panel::default(), crate::tablet_view::Panel::Jam, "the Jam opens first");
 }

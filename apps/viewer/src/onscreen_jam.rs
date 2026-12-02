@@ -36,9 +36,10 @@ use deckard_jam::{Event, Touch};
 use eframe::egui;
 use std::collections::HashMap;
 
-/// The panel's own size: the table's stage, which includes its border and padding.
+/// The panel's own size: the canvas both panels are drawn on, which is the MK3's stage. The Jam's
+/// own stage is shorter and is drawn top-aligned in it; the rest is moulding.
 pub fn surface_size() -> egui::Vec2 {
-    egui::vec2(jam_layout::WIDTH, jam_layout::HEIGHT)
+    egui::vec2(jam_layout::WIDTH, jam_layout::CANVAS_HEIGHT)
 }
 
 /// Drag swallowed before the encoder starts turning: small jitters are not turns, and a press is a

@@ -143,6 +143,21 @@ pub fn cap(id: &str) -> Cap {
     Cap::Silicon
 }
 
+/// The small glyph NI prints to the left of a transport cap's word: the play triangle, the record
+/// dot and the stop square. `None` on every cap whose print is words alone.
+///
+/// Both painters read this, so the three marks live here once rather than in each of them — and
+/// the served page gets them through `as_json`, so the two surfaces cannot disagree about which
+/// button carries which mark.
+pub fn glyph(id: &str) -> Option<&'static str> {
+    match id {
+        "BUTTON_TRANSPORT_PLAY" => Some("▶"),
+        "BUTTON_TRANSPORT_RECORD" => Some("●"),
+        "BUTTON_TRANSPORT_STOP" => Some("■"),
+        _ => None,
+    }
+}
+
 /// One control both painters draw: its driver id, its drawn shape, its label, its rect.
 #[derive(Debug, Clone, Copy)]
 pub struct Control {
@@ -177,7 +192,7 @@ static TABLE: [Control; 90] = [
     // Macro are 7.642% x 2.750%; Arranger/Mixer/Browser/Sampling are double tall.
     Control { id: "BUTTON_CHANNEL", kind: Kind::Button, label: "Channel", sub: "MIDI", rect: pct(3.096, 3.256, 7.642, 2.750) },
     Control { id: "BUTTON_PLUGIN", kind: Kind::Button, label: "Plug-in", sub: "Instance", rect: pct(11.925, 3.256, 7.642, 2.750) },
-    Control { id: "BUTTON_ARRANGE", kind: Kind::Button, label: "Ideas", sub: "Song", rect: pct(3.096, 8.756, 7.642, 4.920) },
+    Control { id: "BUTTON_ARRANGE", kind: Kind::Button, label: "Arranger", sub: "Song", rect: pct(3.096, 8.756, 7.642, 4.920) },
     Control { id: "BUTTON_MIX", kind: Kind::Button, label: "Mixer", sub: "", rect: pct(11.925, 8.756, 7.642, 4.920) },
     Control { id: "BUTTON_BROWSE", kind: Kind::Button, label: "Browser", sub: "+Plug-In", rect: pct(3.096, 14.979, 7.642, 4.920) },
     Control { id: "BUTTON_SAMPLE", kind: Kind::Button, label: "Sampling", sub: "", rect: pct(11.925, 14.979, 7.642, 4.920) },
@@ -246,8 +261,8 @@ static TABLE: [Control; 90] = [
     Control { id: "BUTTON_TAP", kind: Kind::Button, label: "Tap", sub: "Metro", rect: pct(20.686, 88.133, 7.642, 2.750) },
     Control { id: "BUTTON_FOLLOW", kind: Kind::Button, label: "Follow", sub: "Grid", rect: pct(29.448, 88.133, 7.642, 2.750) },
     Control { id: "BUTTON_TRANSPORT_PLAY", kind: Kind::Button, label: "Play", sub: "", rect: pct(3.096, 92.330, 7.642, 4.920) },
-    Control { id: "BUTTON_TRANSPORT_STOP", kind: Kind::Button, label: "Stop", sub: "", rect: pct(11.925, 92.330, 7.642, 4.920) },
-    Control { id: "BUTTON_TRANSPORT_RECORD", kind: Kind::Button, label: "Rec", sub: "Count-In", rect: pct(20.686, 92.330, 7.642, 4.920) },
+    Control { id: "BUTTON_TRANSPORT_RECORD", kind: Kind::Button, label: "Rec", sub: "Count-In", rect: pct(11.925, 92.330, 7.642, 4.920) },
+    Control { id: "BUTTON_TRANSPORT_STOP", kind: Kind::Button, label: "Stop", sub: "", rect: pct(20.686, 92.330, 7.642, 4.920) },
     Control { id: "BUTTON_SHIFT", kind: Kind::Button, label: "Shift", sub: "", rect: pct(29.448, 92.330, 7.642, 4.920) },
     // The jog: the fork's `.encoder.mk3-jog` (7.115%, 44.356%, 8.301%, 9.117%).
     Control { id: "jog", kind: Kind::Jog, label: "", sub: "", rect: pct(7.115, 44.356, 8.301, 9.117) },
@@ -359,6 +374,7 @@ pub fn as_json() -> serde_json::Value {
                 "cap": cap(c.id).as_str(),
                 "label": c.label,
                 "sub": c.sub,
+                "glyph": glyph(c.id),
                 "rect": {"x": c.rect.min.x, "y": c.rect.min.y, "w": c.rect.width(), "h": c.rect.height()},
             }))
             .collect::<Vec<_>>(),
@@ -374,6 +390,11 @@ pub(crate) fn knob_json() -> serde_json::Value {
         "disc": {"wall": [11, 11, 10], "edge": [44, 44, 42],
             "metal": [29, 29, 28], "light": [37, 37, 35]}})
 }
+
+/// How far out the jog's four detent dots sit, as a multiple of the wheel's half-size: past the
+/// disc's rim, so they read as the ring the wheel sits inside rather than as marks on its face.
+/// Served as `style.wheel.ring`, so the served page draws them where the panel does.
+pub(crate) const JOG_DOTS_RING: f32 = 1.15;
 
 /// The [`as_json`] style block: `{finishes, ink, knob, wheel, trail, strip}`.
 fn style() -> serde_json::Value {
@@ -401,12 +422,12 @@ fn style() -> serde_json::Value {
         // The machined face lives in `knob_json`: one part across both panels.
         "knob": knob_json(),
         "labelSize": LABEL_SIZE,
-        // jog_dots: four detent dots on the ring at 0.92 of the half-size, compass points,
-        // at the strip's own dot size (percentages of the stage); the wheel's turn light
-        // orbits at `rim`, inside the dots' ring. The page's dots read larger than the
-        // strip's, and keep a moulding grey of their own: direction indicators the eye
-        // finds without a lit LED behind them.
-        "wheel": {"dots": 4, "ring": 0.92, "rim": 0.76, "dot_w_pct": 0.82, "dot_h_pct": 0.9,
+        // jog_dots: four detent dots around the wheel at JOG_DOTS_RING of its half-size —
+        // past the rim, not on the disc — at the strip's own dot size (percentages of the
+        // stage); the wheel's turn light orbits at `rim`, inside the dots' ring. The page's
+        // dots read larger than the strip's, and keep a moulding grey of their own: direction
+        // indicators the eye finds without a lit LED behind them.
+        "wheel": {"dots": 4, "ring": JOG_DOTS_RING, "rim": 0.76, "dot_w_pct": 0.82, "dot_h_pct": 0.9,
             "dot_off": [122, 122, 120]},
         // paint_turn/turn_trail: speed x 0.085 s of persistence, 16-130 degrees, 0.18
         // dots per degree kept to 8-26, dot 0.15 of radius, head glow 2.4 x at 0.18,

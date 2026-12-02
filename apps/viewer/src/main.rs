@@ -15541,7 +15541,20 @@ impl App {
             midi_monitor::window(ctx, &mut self.midi_monitor, &monitor, &mut self.monitor_view);
         }
         if self.show_tablet {
-            crate::tablet_view::window(ctx, &mut self.show_tablet, &mut self.tablet_link, &mut self.tablet_jam, &mut self.tablet_mk3);
+            let saved = crate::tablet_view::window(
+                ctx,
+                &mut self.show_tablet,
+                &mut self.tablet_link,
+                &mut self.tablet_jam,
+                &mut self.tablet_mk3,
+                &mut self.settings.tablet_port,
+                &mut self.settings.tablet_panel,
+            );
+            // The port and the panel are remembered for the next launch: a saved tablet icon
+            // depends on the port surviving, so an unsaved change is a broken promise.
+            if saved {
+                self.settings.save();
+            }
         }
         monitor.set_open(self.midi_monitor && !self.monitor_view.paused);
         self.poll_export();

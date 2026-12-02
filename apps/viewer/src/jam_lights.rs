@@ -109,14 +109,14 @@ fn from_level(byte: u8, id: &str) -> Option<Light> {
     Some(Light { rgb: single(id), drive: (f32::from(byte) / f32::from(leds::BRIGHT)).clamp(0.0, 1.0) })
 }
 
-/// The two LEDs at the top of each meter bar are red on the glass; the six below them are white.
+/// The topmost LED of each meter bar is red on the glass; the rest are white.
 ///
 /// The scripts cannot say this. `light_meters` sends the same `1` for every lit segment (`led <= count
 /// and 1 or 0`), so the byte carries no colour at all — the colour is a property of the *hardware*,
 /// like PLAY's green or REC's red, and the panel is what knows it. Painting every segment white is why
 /// the meters never showed their peak: a bar that fills white to the top reads as loudness, not as
-/// clipping, and the top two pips are exactly where a meter says "into the red".
-pub const METER_RED_FROM_TOP: usize = 2;
+/// clipping, and the single top pip is exactly where a meter says "into the red".
+pub const METER_RED_FROM_TOP: usize = 1;
 
 /// The light one meter segment is: on or off, never a ramp — and red at the top of the bar.
 ///

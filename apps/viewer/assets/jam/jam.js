@@ -62,19 +62,14 @@ function place(el, r, scale) {
 }
 
 function fitSurface() {
-  // Same-size panels: the Jam frame carries a vertical match factor (the user
-  // approved a small stretch over mismatched panels), and the stretch is always
-  // on — never toggled by orientation. Rotation fires several resizes with
-  // intermediate sizes, and a width-bound switch flips mid-flight and lands as
-  // a discrete jump after the frame settles; a constant stretch keeps every
-  // fit a pure scale on both panels. The fit accounts for it, so the stretched
-  // surface still fills the frame exactly and never overflows it.
-  const match = parseFloat(new URLSearchParams(location.search).get("vscale") || "1") || 1;
-  const scale = match !== 1
-    ? Math.min(window.innerWidth / layout.width, window.innerHeight / (layout.height * match))
-    : Math.min(window.innerWidth / layout.width, window.innerHeight / layout.height);
-  surface.style.width = layout.width * scale + "px";
-  surface.style.height = layout.height * scale + "px";
+  // Both panels are drawn on one canvas — the MK3's stage. The Jam's own stage is a
+  // little shorter, so the spare height below it is moulding, never a stretch of
+  // anything drawn. Sizing the box to the canvas is what lets the two pages sit side
+  // by side at one scale, with no vertical match factor to fight rotation.
+  const canvas = layout.canvas || { width: layout.width, height: layout.height };
+  const scale = Math.min(window.innerWidth / canvas.width, window.innerHeight / canvas.height);
+  surface.style.width = canvas.width * scale + "px";
+  surface.style.height = canvas.height * scale + "px";
   for (const b of built) {
     place(b.el, b.rect, scale);
     // The trail paints from these, never the layout: reading clientWidth inside
@@ -87,15 +82,6 @@ function fitSurface() {
     bar.el.style.gap = layout.dressing.segGap * scale + "px";
   }
   fitLabels();
-  // No vscale, no transform: an unstretched single page never moves.
-  // Pointer mapping needs no change: tablePoint reads the transformed box.
-  if (match !== 1) {
-    surface.style.transform = "scaleY(" + match + ")";
-    surface.style.transformOrigin = "center top";
-  } else {
-    surface.style.transform = "";
-    surface.style.transformOrigin = "";
-  }
 }
 
 // Every label the build leaves behind: shrink-to-fit after layout (and on every
@@ -240,8 +226,8 @@ function buildSurface(table) {
 function tablePoint(e) {
   const r = surface.getBoundingClientRect();
   return {
-    x: (e.clientX - r.left) * (layout.width / r.width),
-    y: (e.clientY - r.top) * (layout.height / r.height),
+    x: (e.clientX - r.left) * ((layout.canvas || layout).width / r.width),
+    y: (e.clientY - r.top) * ((layout.canvas || layout).height / r.height),
   };
 }
 
@@ -507,7 +493,8 @@ function openSocket() {
   const url = urlToken();
   const token = joinToken();
   if (token === null) {
-    showJoin("");
+    // Keep whatever the join screen already says: a retry must not wipe the reason it appeared.
+    showJoin(null);
     return;
   }
   const wsPath = "/ws?t=" + encodeURIComponent(token);
@@ -536,12 +523,17 @@ function openSocket() {
     // socket). With a URL token the hint names it; without one the remembered
     // token died or the view stopped, so the join screen replaces the hint.
     if (fails >= 3) {
+      // A token from the address bar that fails thrice is stale: a saved home-screen icon,
+      // or a restart, always leaves one behind. Drop it and ask for the laptop's current
+      // code — telling someone to edit a URL on a tablet is a dead end.
       if (url !== null) {
-        setStatus("Can't reach the Jam: check the pairing token in the URL (?t=...).");
-      } else {
-        forgetToken();
-        showJoin("That session ended \u2014 enter the laptop's current code.");
+        const clean = new URL(location.href);
+        clean.searchParams.delete("t");
+        history.replaceState(null, "", clean);
       }
+      forgetToken();
+      showJoin("That session ended \u2014 enter the laptop's current code.");
+      return;
     }
     window.setTimeout(openSocket, 1000);
   };
@@ -597,7 +589,7 @@ function typedCode() {
 }
 function showJoin(message) {
   byId("join-host").textContent = location.host;
-  byId("join-error").textContent = message;
+  if (message !== null) byId("join-error").textContent = message;
   byId("join").hidden = false;
 }
 function hideJoin() {

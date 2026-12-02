@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Deckard Jam</title>
+<!-- A controller, not a document: the metas let an installed launch run without browser chrome, and
+     `fullscreen.js` asks for the same on the first touch where the API exists. -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#101010">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/jam.css">
 </head>
 <body>
@@ -26,5 +33,6 @@
   </div>
 </div>
 <script src="/jam.js"></script>
+<script src="/touch.js"></script>
 </body>
 </html>

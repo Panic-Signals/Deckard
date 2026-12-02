@@ -73,6 +73,11 @@ const JAM_JS: &str = include_str!("../assets/jam/jam.js");
 const BOTH_HTML: &str = include_str!("../assets/both/both.html");
 const BOTH_CSS: &str = include_str!("../assets/both/both.css");
 const BOTH_JS: &str = include_str!("../assets/both/both.js");
+/// The page's touch policy — the double tap refused, the first touch asking for the screen — and
+/// the manifest that makes an installed launch chrome-free: one gesture is the most a browser
+/// allows, and the manifest is what a home-screen shortcut reads (see `touch.js`).
+const TOUCH_JS: &str = include_str!("../assets/touch.js");
+const MANIFEST: &str = include_str!("../assets/manifest.webmanifest");
 
 /// One frame's worth of work for the server thread: the lights and the encoder's turn to send,
 /// and the sequence number the frame carries so a repeated frame reads the same.
@@ -104,6 +109,31 @@ pub struct Server {
     /// How many browsers are on it right now: the page is a client while one is, and the app's
     /// surface times its scripts' lifetime by that (see `App::jam_surface_live`).
     clients: Arc<AtomicUsize>,
+}
+
+/// Bind, waiting out a port that a stopping view has not released yet.
+///
+/// `stop` only signals the serving thread: the listener lives on that thread, so it closes a few
+/// milliseconds later. Binding the tablet's fixed port immediately after a stop would otherwise
+/// fail with `AddrInUse` and the view would fall back to an ephemeral port — the one thing a saved
+/// tablet address cannot survive.
+fn bind_soon(addr: &str, port: Option<u16>) -> io::Result<TcpListener> {
+    let Some(port) = port else {
+        // A free port cannot collide: the system picks one that is not in use.
+        return TcpListener::bind((addr, 0));
+    };
+    let mut last = None;
+    for _ in 0..20 {
+        match TcpListener::bind((addr, port)) {
+            Ok(listener) => return Ok(listener),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, format!("port {port} is in use"))))
 }
 
 impl Server {
@@ -139,7 +169,7 @@ impl Server {
         if session.paired_token().is_none() && !ip.is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a pairing token is required to serve beyond loopback"));
         }
-        let listener = TcpListener::bind((addr, port.unwrap_or(0)))?;
+        let listener = bind_soon(addr, port)?;
         listener.set_nonblocking(true)?;
         let local = listener.local_addr()?;
         let bound = local.port();
@@ -275,11 +305,21 @@ fn run(
             }
         }
         // Drain the outbox: resolve and frame off the frame thread, retain, broadcast.
-        while let Ok(msg) = rx.try_recv() {
-            let json = lights_json(Some(&msg.leds), &msg.turns);
-            let framed = frame(msg.seq, KIND_LIGHTS, &json);
-            broadcast(&mut clients, &mut panels, &inbox, &framed);
-            lights = Some((msg.seq, framed));
+        let mut dropped = false;
+        loop {
+            match rx.try_recv() {
+                Ok(msg) => {
+                    let json = lights_json(Some(&msg.leds), &msg.turns);
+                    let framed = frame(msg.seq, KIND_LIGHTS, &json);
+                    broadcast(&mut clients, &mut panels, &inbox, &framed);
+                    lights = Some((msg.seq, framed));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    dropped = true;
+                    break;
+                }
+            }
         }
         poll_clients(&mut clients, &mut panels, &inbox);
         // Each tablet's own drags light its own encoder rim: a frame goes out only when
@@ -309,10 +349,18 @@ fn run(
         // A burned session ends the view completely: later upgrades are refused by the
         // handshake, and the sockets still open drop here — through the same removal
         // as a dead client, so nothing stays held. A poisoned lock keeps serving.
-        if session.lock().map(|s| s.is_burned()).unwrap_or(false) {
+        // A burned session ends its sockets; a dropped server ends the thread. The two are not the
+        // same thing: `burn` kills the secrets while the owner may still be alive (its port keeps
+        // answering 403), and only the app dropping the server frees the listener. That return is
+        // what releases the tablet's port — without it the thread outlived every stop and held it
+        // for the rest of the session, so a restart could never take it back.
+        if dropped || session.lock().map(|s| s.is_burned()).unwrap_or(false) {
             for i in (0..clients.len()).rev() {
                 remove_client(&mut clients, &mut panels, &inbox, i);
             }
+        }
+        if dropped {
+            return;
         }
         // What the app's surface times the scripts' lifetime by: a browser on the page is a
         // client, a listener nobody joined is not.
@@ -541,9 +589,16 @@ fn serve_http(stream: TcpStream) {
         Some("/both") => ("200 OK", "text/html; charset=utf-8", BOTH_HTML.replace("{{OWN}}", "jam").into_bytes()),
         Some("/both.css") => ("200 OK", "text/css; charset=utf-8", BOTH_CSS.as_bytes().to_vec()),
         Some("/both.js") => ("200 OK", "application/javascript; charset=utf-8", BOTH_JS.as_bytes().to_vec()),
+        Some("/touch.js") => ("200 OK", "application/javascript; charset=utf-8", TOUCH_JS.as_bytes().to_vec()),
+        Some("/manifest.webmanifest") => ("200 OK", "application/manifest+json", MANIFEST.as_bytes().to_vec()),
         _ => ("404 Not Found", "text/plain; charset=utf-8", b"not found".to_vec()),
     };
-    let head = format!("HTTP/1.1 {status}\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+    // `no-store`: the tablet holds these sheets across reloads, and a stale one looks exactly like a
+    // bug in the page, so every asset is re-fetched instead of revalidated.
+    let head = format!(
+        "HTTP/1.1 {status}\r\ncontent-type: {mime}\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&body);
     let _ = stream.flush();

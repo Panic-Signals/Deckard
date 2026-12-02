@@ -177,8 +177,9 @@ fn the_surface_fits_the_slot_it_is_offered() {
     let short = docked_scale(egui::vec2(2000.0, 400.0), surface);
     assert!((short - 400.0 / surface.y).abs() < 1e-6, "a short slot binds by height: {short}");
     assert!(surface.y * short <= 400.0 + 1e-3, "the panel fits the slot it is drawn in");
-    // The drum's own table is what the fit is measured against, not a copy of its numbers.
-    assert_eq!(surface, egui::vec2(crate::jam_layout::WIDTH, crate::jam_layout::HEIGHT));
+    // The canvas is what the fit is measured against: one box for both panels, so a Jam page and an
+    // MK3 page are the same shape and a frame needs no vertical factor.
+    assert_eq!(surface, egui::vec2(crate::jam_layout::WIDTH, crate::jam_layout::CANVAS_HEIGHT));
 }
 
 #[test]

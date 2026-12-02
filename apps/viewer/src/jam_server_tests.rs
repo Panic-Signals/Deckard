@@ -480,26 +480,27 @@ fn paired_connect(port: u16, secret: &str) -> Ws {
 }
 
 #[test]
-fn the_page_honours_a_vertical_match_factor() {
-    // A `?vscale=` query stretches the panel vertically (the combined page uses it
-    // to match the MK3's taller frame); without one the panel draws unscaled.
+fn the_page_draws_the_shared_canvas_and_stretches_nothing() {
+    // One canvas for both panels: the Jam's stage sits in the MK3's taller box, so the
+    // page has no vertical match factor to apply — the spare height is moulding.
     let (_server, port) = Server::start(Some(0)).expect("the server binds");
     let (status, js) = fetch(port, "/jam.js");
     assert_eq!(status, 200, "GET /jam.js is 200");
-    assert!(String::from_utf8_lossy(&js).contains("scaleY"), "the page stretches vertically");
+    let js = String::from_utf8_lossy(&js).into_owned();
+    assert!(!js.contains("scaleY"), "the page stretches nothing");
+    assert!(js.contains("canvas"), "it sizes the box to the canvas");
     drop(_server);
 }
 
 #[test]
 fn the_combined_page_matches_the_panels_size() {
-    // The two panels share a width but not a height: the Jam frame carries a
-    // vertical stretch factor so both render the same size, undistorted apart.
+    // The panels share a canvas, so neither frame carries a match factor: two frames,
+    // one box shape, nothing to distort.
     let (_server, port) = Server::start(Some(0)).expect("the server binds");
     let (status, body) = fetch(port, "/both.js");
     assert_eq!(status, 200, "GET /both.js is 200");
     let body = String::from_utf8_lossy(&body).into_owned();
-    assert!(body.contains("&vscale="), "the Jam frame carries the match factor");
-    assert!(body.contains("1382") && body.contains("1349.48"), "the factor matches the tables");
+    assert!(!body.contains("vscale"), "no match factor: the canvases are one shape");
     drop(_server);
 }
 

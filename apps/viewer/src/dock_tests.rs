@@ -11,8 +11,9 @@ use egui_kittest::Harness;
 
 /// The MK3's surface as height over width (`mk3_layout::WIDTH` x `HEIGHT`, landscape).
 const MK3: f32 = 1382.0 / 1518.0;
-/// The Jam's surface as height over width (`jam_layout::WIDTH` x `HEIGHT`).
-const JAM: f32 = crate::jam_layout::HEIGHT / crate::jam_layout::WIDTH;
+/// The Jam's surface as height over width: the canvas it is drawn on, which is the MK3's stage —
+/// so the two panels dock as one shape.
+const JAM: f32 = crate::jam_layout::CANVAS_HEIGHT / crate::jam_layout::WIDTH;
 
 /// The window the app opens with, before any controller column: 1500 x 930.
 const WINDOW: egui::Vec2 = egui::Vec2 { x: 1500.0, y: 930.0 };
@@ -23,7 +24,7 @@ fn the_column_opens_at_the_width_its_stack_draws_at_natural_size() {
     // so it opens that much narrower than it is tall — both panels drawn whole.
     let both = dock::width(WINDOW, &[MK3, JAM]);
     assert!((both - WINDOW.y / (MK3 + JAM)).abs() < 1e-3, "the seed fits both surfaces' heights: {both}");
-    assert!((both - 930.0 / 1.7993).abs() < 1.0, "a 1500 x 930 window opens the column at 517: {both}");
+    assert!((both - 930.0 / (2.0 * MK3)).abs() < 1.0, "a 1500 x 930 window opens the column at 511: {both}");
     assert!(both < WINDOW.x * 0.45, "and the body keeps its share of the width");
     // One panel alone wants less height, so it opens wider: the column is that panel's own.
     // (A window tall enough that the body's own cap does not bind either way.)
@@ -63,7 +64,7 @@ fn a_stack_too_tall_for_the_column_shrinks_both_by_one_factor() {
     assert!((shares[0] / shares[1] - MK3 / JAM).abs() < 1e-3, "both shrink by the same factor: {shares:?}");
     assert!(shares[0] < avail.x * MK3, "the MK3 gives up height to fit: {}", shares[0]);
     assert!(shares[1] < avail.x * JAM, "and so does the Jam: {}", shares[1]);
-    assert!(shares[0] > shares[1], "the taller surface still gets the taller slot");
+    assert!((shares[0] - shares[1]).abs() < 1e-2, "both canvases are one shape, so the slots are equal: {shares:?}");
 }
 
 #[test]

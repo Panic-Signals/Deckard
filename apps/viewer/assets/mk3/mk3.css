@@ -4,6 +4,18 @@
    browser client and the on-screen panel are one design. */
 html, body {
   height: 100%;
+  /* The page is a controller, not a document: a double tap must not zoom it. Mobile Safari and
+     Chrome ignore the viewport's `user-scalable=no`, so the gesture is refused here instead.
+     `manipulation` still allows scrolling and pinch, so a stray two-finger touch is not trapped. */
+  touch-action: manipulation;
+  /* A long press on iOS pops its callout menu, which on a controller page is an empty sheet: there
+     is nothing to select, copy or look up. `touch-callout` refuses the menu and `user-select`
+     removes the selection it would offer, so a held control stays a held control. */
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* No grey flash over a control that was touched: the panel's own light is the feedback. */
+  -webkit-tap-highlight-color: transparent;
 }
 body {
   margin: 0;
@@ -72,6 +84,13 @@ body {
   letter-spacing: .3px;
   line-height: 1.2;
   color: inherit;
+}
+/* The transport's small mark, ahead of its word: a step down in size, sized in `em` so it
+   follows whatever the label shrinks to. The panel draws the same glyph from `mk3_layout::glyph`. */
+.control.has-glyph .label::before {
+  content: attr(data-glyph);
+  font-size: .72em;
+  margin-right: .3em;
 }
 .control .corner {
   position: absolute;
@@ -190,6 +209,10 @@ body {
   width: .198%; height: .217%;
   background: #ddd;
   border-radius: 50%;
+  /* The dots' centres sit on the ring, as the panel places them (`from_center_size`): `left`/`top`
+     address the top-left corner, so without this every dot lands half its own size down-right and
+     the ring reads as a whole that is not centred on the wheel. */
+  transform: translate(-50%, -50%);
 }
 /* The DECKARD wordmark: the film's own letterforms once the logo face loads
    (deckard_logo_scaled's custom path, lowercase "deckard"), the panel's

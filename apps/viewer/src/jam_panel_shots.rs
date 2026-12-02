@@ -181,8 +181,9 @@ fn jam_panel_cap_levels() {
     }
 }
 
-/// A meter's peak pips are red in the pixels, not only in the decode: the top two segments of each bar
-/// light `#FF423E` and the six under them white, with every byte the scripts send being the same `1`.
+/// A meter's peak pip is red in the pixels, not only in the decode: the top segment of each bar
+/// lights `#FF423E` and the ones under it white, with every byte the scripts send being the same `1`.
+/// (One pip, as the glass has it — two read as a pair of lights rather than as a peak.)
 ///
 /// The colour is the hardware's, so a picture is the evidence that the panel knows it — the decode test
 /// in [`crate::jam_lights_tests`] guards the arithmetic and this one guards the paint.

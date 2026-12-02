@@ -164,6 +164,11 @@ fn the_jog_dots_are_sized_and_inked_to_read() {
     assert!((wheel["dot_w_pct"].as_f64().unwrap_or(0.0) - 0.82).abs() < 0.01, "dots read larger than the strip's: {:?}", wheel);
     assert!((wheel["dot_h_pct"].as_f64().unwrap_or(0.0) - 0.9).abs() < 0.01, "dots read larger than the strip's: {:?}", wheel);
     assert_eq!(wheel["dot_off"], serde_json::json!([122, 122, 120]), "their own moulding grey, never the strip's near-black");
+    // The ring is the same share the panel paints at, and it is past the rim (1.0): the page has
+    // no copy of its own, so a wheel whose dots moved cannot drift between the two surfaces.
+    let ring = wheel["ring"].as_f64().unwrap_or(0.0);
+    assert!((ring - f64::from(mk3_layout::JOG_DOTS_RING)).abs() < 1e-6, "the page's ring is the panel's: {ring}");
+    assert!(ring > 1.0, "the dots sit past the disc's rim, not on its face: {ring}");
 }
 
 /// The wheel's four directions are arms of the wheel, not dots: each target reaches from half a

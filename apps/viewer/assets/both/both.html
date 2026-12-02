@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Deckard Panels</title>
+<!-- A controller, not a document: the metas let an installed launch run without browser chrome, and
+     `fullscreen.js` asks for the same on the first touch where the API exists. It runs here, in the
+     top document, because the panels sit in frames and only this document owns the toolbars. -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#101010">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/both.css">
 </head>
 <body>
@@ -13,11 +21,11 @@
 <div id="both" hidden>
   <section class="panel" id="panel-jam">
     <h2>Jam</h2>
-    <iframe id="frame-jam" title="Jam panel"></iframe>
+    <iframe id="frame-jam" allow="fullscreen" title="Jam panel"></iframe>
   </section>
   <section class="panel" id="panel-mk3">
     <h2>MK3</h2>
-    <iframe id="frame-mk3" title="MK3 panel"></iframe>
+    <iframe id="frame-mk3" allow="fullscreen" title="MK3 panel"></iframe>
   </section>
 </div>
 <!-- Without a token in the address: one code field for the linked code, plus the
@@ -36,5 +44,6 @@
 </div>
 <script>window.BOTH_OWN="{{OWN}}";</script>
 <script src="/both.js"></script>
+<script src="/touch.js"></script>
 </body>
 </html>

@@ -7,6 +7,20 @@ html, body {
   background: #000;
   color: #e0e0e0;
   font-family: sans-serif;
+  /* A double tap must not zoom the panels. Mobile Safari and Chrome ignore the viewport's
+     `user-scalable=no`, so the gesture is refused here instead; the frames carry their own copy. */
+  touch-action: manipulation;
+  /* A long press on iOS pops its callout menu, an empty sheet on a controller page. The frames
+     carry the same rules for their own documents. */
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+/* The join field is the one place a finger must be able to select and place a caret. */
+input {
+  user-select: text;
+  -webkit-user-select: text;
 }
 #both {
   display: flex;

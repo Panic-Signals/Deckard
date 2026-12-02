@@ -704,6 +704,35 @@ fn the_served_page_signs_deckards_name() {
     assert!(!html.contains("MASCHINE"), "the fork's mark is gone");
 }
 
+/// The tablet page is a controller, so it must not zoom under a double tap and must not carry
+/// browser chrome where the browser lets it say so. Both are one line away from silently returning
+/// (a dropped meta, a dropped `touch-action`), and neither shows up until someone touches a tablet.
+#[test]
+fn the_served_pages_refuse_zoom_and_ask_for_the_screen() {
+    for html in
+        [include_str!("../assets/mk3/index.html"), include_str!("../assets/jam/index.html"), include_str!("../assets/both/both.html")]
+    {
+        assert!(html.contains("/touch.js"), "the page refuses the double tap and asks for the screen");
+        assert!(html.contains("/manifest.webmanifest"), "the page can be installed without chrome");
+        assert!(html.contains("apple-mobile-web-app-capable"), "iOS launches it without chrome");
+    }
+    for css in [include_str!("../assets/mk3/mk3.css"), include_str!("../assets/jam/jam.css"), include_str!("../assets/both/both.css")] {
+        assert!(css.contains("touch-action: manipulation"), "a double tap does not zoom the page");
+        assert!(css.contains("-webkit-touch-callout: none"), "a long press opens no iOS callout");
+    }
+}
+
+/// The wheel's four dots are centred on their ring, as the panel's `from_center_size` places them.
+/// `left`/`top` address the top-left corner, so a rule without the translate lands every dot half
+/// its own size down-right — which reads as a ring that is not centred on the wheel.
+#[test]
+fn the_page_centres_the_wheels_dots_like_the_panel() {
+    let css = include_str!("../assets/mk3/mk3.css");
+    let rule = css.split(".mk3-jdot {").nth(1).expect("the wheel's dot rule");
+    let rule = &rule[..rule.find('}').expect("a closed rule")];
+    assert!(rule.contains("translate(-50%, -50%)"), "the dot's centre sits on the ring, not its corner: {rule}");
+}
+
 #[test]
 fn the_served_page_paints_the_wheel_like_the_panel() {
     let script = include_str!("../assets/mk3/mk3.js");

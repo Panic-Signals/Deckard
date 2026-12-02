@@ -168,7 +168,10 @@ fn unlit_cap(face: Face, cap: Cap) -> egui::Color32 {
 /// stays dim whether or not its cap is lit, and everything else is dark silkscreen.
 fn ink(face: Face, light: Option<Light>) -> egui::Color32 {
     match face {
-        Face::Inverted => FACE_INK,
+        // A cut-out's print is backlit: grey on a dead cap, its own near-white when the LED is up,
+        // and the level in between — so an inactive button's word reads grey and only a lit one
+        // reads white. (Before this the ink was white either way, which made every button look on.)
+        Face::Inverted => mix(SILK_DIM, FACE_INK, light.map_or(0.0, |l| l.drive.clamp(0.0, 1.0).sqrt())),
         Face::Recessed => RECESSED_GLYPH,
         Face::Steel => {
             if light.is_some() {
@@ -384,6 +387,9 @@ fn paint_dpad_key(painter: &egui::Painter, r: egui::Rect, pad: egui::Pos2, away:
             // the pill's own edge, as a cap's bleed is wider than a cap.
             let led = egui::Color32::from_rgb(light.rgb[0], light.rgb[1], light.rgb[2]);
             let through_white = mix(egui::Color32::WHITE, led, 0.5);
+            // The pill is a white diffuser, not a tinted one, and its *level* is the palette's shade:
+            // a dim direction reads dim and the bright one reads white. Dropping the drive to make
+            // every lit pill bright was wrong — it flattened three dim arrows and one bright into four.
             painter.rect_filled(bar.expand(3.0 * scale), radius, led.gamma_multiply(0.55 * light.drive));
             painter.rect_filled(bar.expand(0.7 * scale), radius, led.gamma_multiply(0.9 * light.drive));
             painter.rect_filled(bar, radius, mix(DPAD_BAR_OFF, through_white, light.drive));

@@ -1952,6 +1952,7 @@ local function move_group_bank(s, by)
   if to >= 0 and to * 8 <= #s.groups then st.group_bank = to end
 end
 
+
 local function dpad(s, name)
   if browser_dpad(name) then
     browser_line()
@@ -1968,7 +1969,9 @@ local function dpad(s, name)
   end
   local by = name == "UP" and -1 or 1
   if st.view == "song" then
-    st.pattern_row = math.max(0, st.pattern_row + by)
+    -- A press moves a whole page of eight rows, as the hardware does. It is not clamped to the
+    -- project's own rows: an empty page is where you add clips, so paging into one is the point.
+    st.pattern_row = math.max(0, st.pattern_row + by * 8)
   elseif st.view == "keyboard" then
     st.octave = clamp(st.octave - by, -5, 4)
   elseif st.view == "roll" then
@@ -2821,18 +2824,17 @@ local function light_buttons(s)
   if st.browser or held("CONTROL") or st.view == "keyboard" or st.view == "roll" or st.view == "notes" then
     up, down = true, true
   elseif st.view == "song" then
-    local most = 0
-    for col = 1, 8 do
-      local group = s.groups[st.group_bank * 8 + col]
-      local last = group and group.patterns[#group.patterns]
-      if last then most = math.max(most, last.slot) end
-    end
-    up, down = st.pattern_row > 0, st.pattern_row + 8 < most + 1
+    -- South says "you can scroll down", and an empty page below is reachable to fill, so it stays
+    -- lit for as long as the grid can page — which in this view is always. North is dark at the top.
+    up, down = st.pattern_row > 0, true
   end
-  deckard.led("UP", up and "dim" or "off")
-  deckard.led("DOWN", down and "dim" or "off")
-  deckard.led("LEFT", (st.browser or st.group_bank > 0) and "dim" or "off")
-  deckard.led("RIGHT", (st.browser or (st.group_bank + 1) * 8 <= #s.groups) and "dim" or "off")
+  -- The hardware's d-pad LEDs have three states — off, dim, bright — and Maschine uses two: off where
+  -- no page exists that way, bright where one does. `"dark"` is a true 0; `"off"` is the Jam's
+  -- backlight (0x09), which is why an unavailable direction read as dim instead of dark.
+  deckard.led("UP", up and "on" or "dark")
+  deckard.led("DOWN", down and "on" or "dark")
+  deckard.led("LEFT", (st.browser or st.group_bank > 0) and "on" or "dark")
+  deckard.led("RIGHT", (st.browser or (st.group_bank + 1) * 8 <= #s.groups) and "on" or "dark")
 end
 
 function M.leds()

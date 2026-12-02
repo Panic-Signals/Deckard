@@ -4,6 +4,18 @@
    own width, so the sheet never hard-codes the panel's size. */
 html, body {
   height: 100%;
+  /* The page is a controller, not a document: a double tap must not zoom it. Mobile Safari and
+     Chrome ignore the viewport's `user-scalable=no`, so the gesture is refused here instead.
+     `manipulation` still allows scrolling and pinch, so a stray two-finger touch is not trapped. */
+  touch-action: manipulation;
+  /* A long press on iOS pops its callout menu, which on a controller page is an empty sheet: there
+     is nothing to select, copy or look up. `touch-callout` refuses the menu and `user-select`
+     removes the selection it would offer, so a held control stays a held control. */
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* No grey flash over a control that was touched: the panel's own light is the feedback. */
+  -webkit-tap-highlight-color: transparent;
 }
 body {
   margin: 0;
@@ -128,7 +140,9 @@ body {
 /* A cut-out face in a silicon rim: the side columns and the bottom row. */
 .control.face-inverted {
   background: #1a1a1a;
-  color: #e8e8e8;
+  /* An inactive cut-out's print is grey; only the .lit rule below reads white. The panel mirrors
+     this: `ink()` mixes SILK_DIM to the cap's near-white by the LED's own level. */
+  color: #8e8b88;
   box-shadow:
     inset 0 0 0 calc(2 * var(--u)) #7e7a76,
     0 1px 2px rgba(0,0,0,0.55);
@@ -165,6 +179,8 @@ body {
   border-radius: 9999px;
 }
 .dpad-pill.lit {
+  /* The pill's level is the palette's shade: a dim direction reads dim, the bright one reads white.
+     Flattening every lit pill to full brightness made four identical arrows out of three dim and one. */
   background: color-mix(in srgb, #4a4a4a calc((1 - var(--led-drive, 1)) * 100%), color-mix(in srgb, var(--led-color) 50%, white));
   box-shadow: 0 0 calc(2 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-drive, 1) * 40%), transparent);
 }

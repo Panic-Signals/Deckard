@@ -136,7 +136,6 @@ impl Link {
 /// One panel's view: closed, or serving with a live session and a cached QR.
 pub struct View<S: ViewServer> {
     server: Option<(S, u16)>,
-    qr: Option<egui::TextureHandle>,
     error: Option<String>,
     mdns: Option<MdnsAd>,
     /// The LAN IP shown when the mDNS name was refused: degradation, never silence.
@@ -155,7 +154,7 @@ impl<S: ViewServer> Default for View<S> {
 impl<S: ViewServer> View<S> {
     /// A view that serves nothing yet.
     pub fn closed() -> Self {
-        View { server: None, qr: None, error: None, mdns: None, degraded_ip: None, notice: None }
+        View { server: None, error: None, mdns: None, degraded_ip: None, notice: None }
     }
 
     /// Serve: bind an ephemeral LAN port with a fresh session. Starting a live view
@@ -182,7 +181,6 @@ impl<S: ViewServer> View<S> {
         if let Some((server, _)) = self.server.take() {
             server.burn();
         }
-        self.qr = None;
         if let Some(ad) = self.mdns.take() {
             let _ = ad.daemon.unregister(&ad.fullname);
             let _ = ad.daemon.shutdown();
@@ -261,54 +259,53 @@ impl<S: ViewServer> View<S> {
             }
         }
     }
+
+    /// Serve on `port` — the tablet's, from the app's settings — or a free one when it is taken.
+    ///
+    /// The port is fixed on purpose: a tablet's home-screen icon saves host, port and token
+    /// together, so an ephemeral port buries the icon on every restart. When the fixed port is
+    /// busy the view still serves — the saved address is what pays for it, and `notice` says so.
+    pub fn start_at(&mut self, port: Option<u16>) -> io::Result<u16> {
+        self.stop();
+        self.error = None;
+        self.notice = None;
+        let mut fell_back = None;
+        let (server, bound) = match S::start_paired(port) {
+            Ok(started) => started,
+            Err(e) if port.is_some() && e.kind() == io::ErrorKind::AddrInUse => {
+                let wanted = port.unwrap_or_default();
+                match S::start_paired(None) {
+                    Ok(started) => {
+                        fell_back = Some(format!(
+                            "port {wanted} is in use, so this view is on {} — a saved tablet address will not reach it",
+                            started.1
+                        ));
+                        started
+                    }
+                    Err(fallback) => {
+                        self.error = Some(format!("can't start the view: {fallback}"));
+                        return Err(fallback);
+                    }
+                }
+            }
+            Err(e) => {
+                self.error = Some(format!("can't start the view: {e}"));
+                return Err(e);
+            }
+        };
+        self.server = Some((server, bound));
+        self.advertise(bound);
+        // Both notices matter and the port one is the worse news: it outranks an mDNS degradation.
+        if fell_back.is_some() {
+            self.notice = fell_back;
+        }
+        Ok(bound)
+    }
+
     /// The URL the tablet opens: the mDNS name, the bound port, the session token.
     pub fn url(&self) -> Option<String> {
         let (server, port) = self.server.as_ref()?;
         Some(format!("http://{}:{port}/?t={}", self.advertised_host()?, server.token()?))
-    }
-
-    /// The panel's section, one card: start/stop, then the QR beside the address,
-    /// code and live count. Narrow enough for a small window. `name` is the
-    /// panel ("Jam", "MK3").
-    pub fn show(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, name: &str) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.heading(format!("{name} on a tablet"));
-            if self.is_live() {
-                if ui.button(format!("Stop the {name} view")).clicked() {
-                    self.stop();
-                }
-            } else if ui.button(format!("Start the {name} view")).clicked() {
-                let _ = self.start();
-            }
-            if let Some(error) = self.error() {
-                ui.colored_label(egui::Color32::RED, error.to_string());
-            }
-            if let Some(notice) = self.notice() {
-                ui.label(notice.to_string());
-            }
-            let Some(url) = self.url() else { return };
-            let port = self.port().unwrap_or(0);
-            if self.qr.is_none() {
-                if let Some(image) = qr_image(&url) {
-                    self.qr = Some(ctx.load_texture(format!("tablet-qr-{name}"), image, egui::TextureOptions::LINEAR));
-                }
-            }
-            ui.horizontal_top(|ui| {
-                if let Some(qr) = &self.qr {
-                    ui.image((qr.id(), egui::Vec2::splat(150.0)));
-                }
-                ui.vertical(|ui| {
-                    if let Some(host) = self.advertised_host() {
-                        ui.label(egui::RichText::new(format!("{host}:{port}")).size(14.0).monospace());
-                    }
-                    if let Some(code) = self.code() {
-                        ui.label(egui::RichText::new(format!("code {code}")).size(20.0).monospace());
-                    }
-                    let count = self.connected_count();
-                    ui.label(if count == 1 { "1 tablet connected".to_string() } else { format!("{count} tablets connected") });
-                });
-            });
-        });
     }
 }
 
@@ -319,87 +316,320 @@ pub fn both_url(host: &str, own_port: u16, sib_port: u16, linked: &str) -> Strin
     format!("http://{host}:{own_port}/both?t={}&sib={sib_port}", linked.replace(' ', ""))
 }
 
-/// The combined entry: while both views are live (and therefore linked — see
-/// `Link::ensure`), the laptop shows the one code and QR that join the tablet
-/// to both panels at once. The QR texture follows the link: a fresh code mints
-/// a fresh grid, and the entry vanishes with the link.
-fn show_both(
-    ctx: &egui::Context,
-    ui: &mut egui::Ui,
+/// What the tablet shows. One control, drawn as the devices themselves: three words would read
+/// like three settings, and the window already had three cards to make that mistake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Panel {
+    #[default]
+    Jam,
+    Mk3,
+    Both,
+}
+
+impl Panel {
+    /// The three choices, in the order the window draws them.
+    pub const ALL: [Panel; 3] = [Panel::Jam, Panel::Mk3, Panel::Both];
+
+    /// The setting's spelling.
+    pub fn key(self) -> &'static str {
+        match self {
+            Panel::Jam => "jam",
+            Panel::Mk3 => "mk3",
+            Panel::Both => "both",
+        }
+    }
+
+    /// The setting read back; an unknown word is no choice at all.
+    pub fn from_key(value: &str) -> Option<Panel> {
+        Panel::ALL.into_iter().find(|panel| panel.key() == value)
+    }
+
+    /// What the status line calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Panel::Jam => "Jam",
+            Panel::Mk3 => "MK3",
+            Panel::Both => "Both",
+        }
+    }
+}
+
+/// A QR texture, loaded once per address: the grid changes only when the address does, and a
+/// stopped view has no address to draw.
+fn qr_texture(ctx: &egui::Context, key: &str, url: &str) -> Option<egui::TextureHandle> {
+    // Keyed by panel, not by address: every start mints a new token, so an address key would
+    // strand one texture per session for the life of the app.
+    let id = egui::Id::new(("tablet-qr", key));
+    if let Some((cached, handle)) = ctx.data_mut(|data| data.get_temp::<(String, egui::TextureHandle)>(id)) {
+        if cached == url {
+            return Some(handle);
+        }
+    }
+    let image = qr_image(url)?;
+    let handle = ctx.load_texture(format!("tablet-qr-{key}"), image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(id, (url.to_string(), handle.clone())));
+    Some(handle)
+}
+
+/// One device, drawn small: the Jam is pads and a strip, the MK3 pads, screens and the wheel.
+/// A picture says "this is the thing that appears on the tablet" faster than any label.
+fn panel_glyph(ui: &mut egui::Ui, panel: Panel, selected: bool, enabled: bool) -> egui::Response {
+    let size = egui::vec2(64.0, 44.0);
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if ui.is_rect_visible(rect) {
+        let edge = if selected { egui::Color32::from_gray(190) } else { egui::Color32::from_gray(60) };
+        let housing = if selected { egui::Color32::from_gray(46) } else { egui::Color32::from_gray(28) };
+        let ink = if selected { egui::Color32::from_gray(205) } else { egui::Color32::from_gray(120) };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 6.0, edge);
+        painter.rect_filled(rect.shrink(1.0), 5.0, housing);
+        draw_panel_parts(painter, rect.shrink(7.0), panel, ink);
+    }
+    response
+}
+
+/// One glyph's controls: pads, then whatever makes that panel itself.
+fn draw_panel_parts(painter: &egui::Painter, rect: egui::Rect, panel: Panel, ink: egui::Color32) {
+    match panel {
+        Panel::Both => {
+            let half = rect.width() / 2.0 - 2.0;
+            let left = egui::Rect::from_min_size(rect.min, egui::vec2(half, rect.height()));
+            let right = egui::Rect::from_min_size(egui::pos2(left.right() + 4.0, rect.top()), left.size());
+            draw_panel_parts(painter, left, Panel::Jam, ink);
+            draw_panel_parts(painter, right, Panel::Mk3, ink);
+        }
+        Panel::Jam => {
+            let pads = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + rect.width() * 0.62, rect.bottom()));
+            pads_of(painter, pads, ink);
+            let strip = egui::Rect::from_min_max(egui::pos2(rect.left() + rect.width() * 0.72, rect.top()), rect.max);
+            painter.rect_filled(strip, 1.0, ink);
+        }
+        Panel::Mk3 => {
+            let pads = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + rect.width() * 0.54, rect.bottom()));
+            pads_of(painter, pads, ink);
+            let screens = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + rect.width() * 0.62, rect.top()),
+                egui::pos2(rect.right(), rect.top() + rect.height() * 0.30),
+            );
+            painter.rect_filled(screens, 1.5, ink);
+            let wheel = egui::pos2(rect.left() + rect.width() * 0.76, rect.top() + rect.height() * 0.70);
+            painter.circle_filled(wheel, rect.height() * 0.16, ink);
+        }
+    }
+}
+
+/// Six pads in two rows: enough to read as a pad grid at 64 px, and no more.
+fn pads_of(painter: &egui::Painter, area: egui::Rect, ink: egui::Color32) {
+    let (cols, rows) = (3.0, 2.0);
+    let cell = egui::vec2(area.width() / cols, area.height() / rows);
+    for row in 0..2 {
+        for col in 0..3 {
+            let min = area.min + egui::vec2(col as f32 * cell.x, row as f32 * cell.y);
+            let pad = egui::Rect::from_min_size(min, cell).shrink2(cell * 0.14);
+            painter.rect_filled(pad, 1.0, ink);
+        }
+    }
+}
+
+/// Start what the choice asks for: the Jam's server, the MK3's, or both.
+fn start_for(panel: Panel, jam: &mut View<crate::jam_server::Server>, mk3: &mut View<crate::mk3_server::Server>, base: u16) {
+    let (jam_port, mk3_port) = tablet_ports(base);
+    // A failed start already carries its reason: the window shows it as the error line.
+    let _ = match panel {
+        Panel::Jam => jam.start_at(jam_port).map(|_| ()),
+        Panel::Mk3 => mk3.start_at(mk3_port).map(|_| ()),
+        Panel::Both => match jam.start_at(jam_port) {
+            Ok(_) => match mk3.start_at(mk3_port) {
+                Ok(_) => Ok(()),
+                Err(e) => {
+                    jam.stop();
+                    Err(e)
+                }
+            },
+            Err(e) => Err(e),
+        },
+    };
+}
+
+/// The address and code a tablet joins with, for the choice on screen.
+fn pairing_for(
+    panel: Panel,
     link: &mut Link,
     jam: &mut View<crate::jam_server::Server>,
     mk3: &mut View<crate::mk3_server::Server>,
-) {
-    let clear_qr = || ctx.data_mut(|data| data.remove::<(String, egui::TextureHandle)>(egui::Id::new("tablet-both-qr")));
-    let Some(linked) = link.ensure(jam, mk3) else {
-        clear_qr();
-        return;
-    };
-    let (Some(host), Some(jam_port), Some(mk3_port)) = (jam.advertised_host(), jam.port(), mk3.port()) else {
-        clear_qr();
-        return;
-    };
-    let qr_id = egui::Id::new("tablet-both-qr");
-    let key = linked.replace(' ', "");
-    let cached: Option<(String, egui::TextureHandle)> = ctx.data_mut(|data| data.get_temp(qr_id));
-    let qr = match cached {
-        Some((code, handle)) if code == key => Some(handle),
-        _ => {
-            let url = both_url(&host, jam_port, mk3_port, &linked);
-            qr_image(&url).map(|image| {
-                let handle = ctx.load_texture("tablet-both-qr", image, egui::TextureOptions::LINEAR);
-                ctx.data_mut(|data| data.insert_temp(qr_id, (key.clone(), handle.clone())));
-                handle
-            })
-        }
-    };
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.heading("Both panels on a tablet");
-        ui.horizontal_top(|ui| {
-            if let Some(qr) = &qr {
-                ui.image((qr.id(), egui::Vec2::splat(150.0)));
-            }
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new(format!("code {linked}")).size(20.0).monospace());
-                ui.label("one code joins both panels");
-                if ui.button("Copy link").clicked() {
-                    ui.output_mut(|o| o.commands.push(egui::OutputCommand::CopyText(both_url(&host, jam_port, mk3_port, &linked))));
-                }
-                if ui.button("Open in browser").clicked() {
-                    ctx.open_url(egui::OpenUrl::new_tab(both_url(&host, jam_port, mk3_port, &linked)));
-                }
+) -> (Option<String>, Option<String>) {
+    match panel {
+        Panel::Jam => (jam.url(), jam.code()),
+        Panel::Mk3 => (mk3.url(), mk3.code()),
+        Panel::Both => {
+            let linked = link.ensure(jam, mk3);
+            let url = linked.as_ref().and_then(|code| {
+                let host = jam.advertised_host()?;
+                Some(both_url(&host, jam.port()?, mk3.port()?, code))
             });
-        });
-    });
+            (url, linked)
+        }
+    }
 }
 
-/// The Tablet View window: one card per panel, stacked so a small window never
-/// crops the codes. Mirrors `midi_monitor::window`'s shape: the flag owns the
-/// chrome, each view owns its section.
+/// The two panels' ports from the one setting: the Jam on `base`, the MK3 on the one above it.
+/// Zero asks the system for free ports, and a base with no room above it leaves the MK3 free too.
+pub fn tablet_ports(base: u16) -> (Option<u16>, Option<u16>) {
+    if base == 0 {
+        return (None, None);
+    }
+    (Some(base), base.checked_add(1))
+}
+
+/// The Tablet View window: what the tablet shows, one start/stop, one pairing block, and the
+/// plumbing behind a disclosure. Mirrors `midi_monitor::window`'s shape: the flag owns the chrome,
+/// the views own their sessions.
 pub fn window(
     ctx: &egui::Context,
     open: &mut bool,
     link: &mut Link,
     jam: &mut View<crate::jam_server::Server>,
     mk3: &mut View<crate::mk3_server::Server>,
-) {
-    egui::Window::new("Tablet View")
-        .open(open)
-        .resizable(true)
-        .collapsible(false)
-        // Wide enough that the headings, buttons and QR rows never wrap at first open:
-        // a narrow window clips the buttons and wraps the headings.
-        .default_width(380.0)
-        .show(ctx, |ui| {
-            crate::layout::dialog_style(ui);
+    port: &mut u16,
+    panel: &mut Panel,
+) -> bool {
+    let mut changed = false;
+    egui::Window::new("Tablet View").open(open).resizable(true).collapsible(false).default_width(430.0).show(ctx, |ui| {
+        crate::layout::dialog_style(ui);
+        let live = jam.is_live() || mk3.is_live();
+        let connected = jam.connected_count() + mk3.connected_count();
+        let pair_more_id = egui::Id::new("tablet-pair-more");
+        let pair_more = live && ctx.data_mut(|data| data.get_temp::<bool>(pair_more_id).unwrap_or(false));
+
+        ui.label(egui::RichText::new("Use your tablet as a second screen").strong());
+        ui.label(egui::RichText::new("The same panel, live, over your Wi-Fi.").weak());
+        ui.add_space(10.0);
+
+        // One choice, drawn as the devices, and the one button that acts on it.
+        ui.horizontal(|ui| {
+            for choice in Panel::ALL {
+                ui.vertical(|ui| {
+                    let glyph = panel_glyph(ui, choice, *panel == choice, !live);
+                    if glyph.clicked() && !live {
+                        *panel = choice;
+                    }
+                    if live {
+                        glyph.on_hover_text("Stop to change what the tablet shows");
+                    }
+                    let text = egui::RichText::new(choice.label());
+                    ui.label(if *panel == choice { text.strong() } else { text.weak() });
+                });
+            }
+            ui.add_space(6.0);
             ui.separator();
-            jam.show(ctx, ui, "Jam");
-            mk3.show(ctx, ui, "MK3");
-            show_both(ctx, ui, link, jam, mk3);
-            ui.separator();
-            ui.label(egui::RichText::new(format!("build {}", env!("DECKARD_GIT_HASH"))).small().weak());
+            ui.vertical(|ui| {
+                ui.add_space(8.0);
+                let label = if live { "Stop" } else { "Start" };
+                let button = egui::Button::new(egui::RichText::new(label).size(15.0)).min_size(egui::vec2(92.0, 34.0));
+                if ui.add(button).clicked() {
+                    if live {
+                        jam.stop();
+                        mk3.stop();
+                    } else {
+                        start_for(*panel, jam, mk3, *port);
+                    }
+                }
+                let status = if !live {
+                    "Not sharing".to_owned()
+                } else if connected == 0 {
+                    "Waiting for a tablet…".to_owned()
+                } else {
+                    format!("{connected} tablet{} connected", if connected == 1 { "" } else { "s" })
+                };
+                ui.label(egui::RichText::new(status).weak());
+            });
         });
+
+        if live && (connected == 0 || pair_more) {
+            ui.add_space(6.0);
+            ui.separator();
+            pairing_block(ctx, ui, *panel, link, jam, mk3);
+        }
+        if live && connected > 0 {
+            if ui.link(if pair_more { "Hide the code" } else { "Pair another tablet" }).clicked() {
+                ctx.data_mut(|data| data.insert_temp(pair_more_id, !pair_more));
+            }
+        }
+
+        for line in [jam.error(), mk3.error()].into_iter().flatten() {
+            ui.colored_label(egui::Color32::from_rgb(226, 122, 110), line);
+        }
+        for line in [jam.notice(), mk3.notice()].into_iter().flatten() {
+            ui.label(egui::RichText::new(line).small().weak());
+        }
+
+        ui.add_space(6.0);
+        ui.separator();
+        egui::CollapsingHeader::new("Advanced").default_open(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Network port");
+                ui.add(egui::DragValue::new(port).range(0..=65_533).speed(1.0));
+            });
+            ui.label(
+                egui::RichText::new(
+                    "The Jam takes this port and the MK3 the one above. It stays the same between runs, \
+                         so a tablet's Home Screen icon keeps working. Zero lets the system choose, and no \
+                         saved icon survives that.",
+                )
+                .small()
+                .weak(),
+            );
+            if let Some(address) = jam.url().or_else(|| mk3.url()) {
+                ui.label(egui::RichText::new(&address).small().monospace().weak());
+                if ui.button("Copy address").clicked() {
+                    ui.output_mut(|out| out.commands.push(egui::OutputCommand::CopyText(address)));
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(format!("build {}", env!("DECKARD_GIT_HASH"))).small().weak());
+    });
+    changed
 }
+
+/// The pairing block: one grid and one code for whichever panel is chosen.
+fn pairing_block(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    panel: Panel,
+    link: &mut Link,
+    jam: &mut View<crate::jam_server::Server>,
+    mk3: &mut View<crate::mk3_server::Server>,
+) {
+    let (url, code) = pairing_for(panel, link, jam, mk3);
+    ui.horizontal_top(|ui| {
+        match url.as_deref().and_then(|address| qr_texture(ctx, panel.key(), address)) {
+            Some(qr) => {
+                ui.image((qr.id(), egui::Vec2::splat(148.0)));
+            }
+            None => {
+                ui.label(egui::RichText::new("no address yet").weak());
+            }
+        }
+        ui.vertical(|ui| {
+            ui.label("Point your tablet's camera at this");
+            ui.label(egui::RichText::new("or, without a camera, type this code on the tablet").small().weak());
+            match &code {
+                Some(code) => {
+                    ui.label(egui::RichText::new(code).size(26.0).monospace().strong());
+                    if ui.button("Copy code").clicked() {
+                        ui.output_mut(|out| out.commands.push(egui::OutputCommand::CopyText(code.clone())));
+                    }
+                }
+                None => {
+                    ui.label(egui::RichText::new("pairing is starting…").weak());
+                }
+            }
+        });
+    });
+}
+
 /// The QR for a URL, black on white with the required quiet zone: one image pixel
 /// per module, so the panel scales it without touching the pattern.
 /// Exposed for the mapping test: the panel trusts this grid, so the grid is pinned.

@@ -264,11 +264,12 @@ fn a_meter_byte_is_a_level_and_never_a_colour() {
     }
 }
 
-/// The top two segments of each bar are red when they light, however the byte arrived: the scripts send
+/// The top segment of each bar is red when it lights, however the byte arrived: the scripts send
 /// the same `1` for every lit segment, so the peak is the panel's knowledge of the hardware, not the
 /// script's. A bar that fills white to the top says loudness; the red is what says "into the red".
+/// (One pip, as the glass has it — two read as a pair of lights rather than a peak.)
 #[test]
-fn a_meter_s_peak_pips_are_red() {
+fn a_meter_s_peak_pip_is_red() {
     let mut leds = Leds::default();
     // Every segment of column 0 lit, the way a clipped channel drives it.
     let base = 1 + deckard_jam::map::METER_LEDS;

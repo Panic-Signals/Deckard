@@ -75,6 +75,13 @@ pub struct Settings {
     pub last_version: String,
     /// Preferences ▸ General: the icon the window, the taskbar and the Dock show.
     pub app_icon: crate::icon::Style,
+    /// The tablet view's port: fixed, so a tablet's home-screen icon still points at a live server
+    /// after a restart. The MK3 takes the one above it. Zero asks the system for a free port, which
+    /// no saved address survives — that is the fallback when the fixed one is already taken.
+    pub tablet_port: u16,
+    /// What the tablet shows: the Tablet View window's one choice, kept between sessions so the
+    /// daily path is Start, not Start-and-choose-again.
+    pub tablet_panel: crate::tablet_view::Panel,
     /// Preferences ▸ Library: folders of sound packs listed under Factory.
     pub library_folders: Vec<PathBuf>,
     /// MIDI ports switched off (Preferences > MIDI): `in:<name>` and `out:<name>`.
@@ -270,6 +277,10 @@ pub const METRONOME_TICKS: [u32; 6] = [1, 2, 4, 8, 16, 32];
 /// Input and output channels: In/Out 1 L … 16 R.
 pub const CHANNELS: usize = 32;
 
+/// The tablet view's first port: the Jam binds it and the MK3 the one above it, so a tablet's
+/// home-screen icon keeps pointing at a live server across restarts.
+pub const DEFAULT_TABLET_PORT: u16 = 8787;
+
 /// A device's routing: each channel's interface channel (or not connected), and its
 /// alias (empty: none).
 #[derive(Debug, Clone, PartialEq)]
@@ -419,6 +430,8 @@ impl Default for Settings {
             check_updates: true,
             last_version: String::new(),
             app_icon: crate::icon::Style::default(),
+            tablet_port: DEFAULT_TABLET_PORT,
+            tablet_panel: crate::tablet_view::Panel::default(),
             scan_on_start: false,
             bridge_windows: true,
             dirs: Vec::new(),
@@ -565,6 +578,8 @@ impl Settings {
                 "check_updates" => s.check_updates = v != "false",
                 "last_version" => s.last_version = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
+                "tablet_port" => s.tablet_port = v.parse().unwrap_or(DEFAULT_TABLET_PORT),
+                "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
                 "input_device" => s.input_device = Some(v.to_string()),
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
                 "input_level_2" => s.input_levels[1] = v.parse().unwrap_or(0.75),
@@ -947,6 +962,12 @@ impl Settings {
         }
         if self.app_icon != crate::icon::Style::default() {
             out += &format!("app_icon = {}\n", self.app_icon.key());
+        }
+        if self.tablet_port != DEFAULT_TABLET_PORT {
+            out += &format!("tablet_port = {}\n", self.tablet_port);
+        }
+        if self.tablet_panel != crate::tablet_view::Panel::default() {
+            out += &format!("tablet_panel = {}\n", self.tablet_panel.key());
         }
         for d in &self.library_folders {
             out += &format!("library_folder = {}\n", d.display());
@@ -1589,6 +1610,31 @@ mod recording_tests {
         s.input_quantize = true;
         let back = super::Settings::parse(&s.to_text());
         assert_eq!((back.count_in_bars, back.input_quantize), (4, true));
+    }
+}
+
+#[cfg(test)]
+mod tablet_port_tests {
+    /// The tablet's port is remembered: a home-screen icon saves host, port and token together, so
+    /// a setting that did not survive a save would bury every saved address.
+    #[test]
+    fn the_tablet_port_survives_a_save() {
+        let mut s = super::Settings::default();
+        assert_eq!(s.tablet_port, super::DEFAULT_TABLET_PORT);
+        s.tablet_port = 9100;
+        assert_eq!(super::Settings::parse(&s.to_text()).tablet_port, 9100, "the port is written and read back");
+        // A default needs no line: the file stays as short as it was.
+        assert!(!super::Settings::default().to_text().contains("tablet_port"), "the default is implicit");
+    }
+
+    /// The choice of panel is remembered too: the daily path is press Start, not choose again.
+    #[test]
+    fn the_tablet_panel_survives_a_save() {
+        let mut s = super::Settings::default();
+        assert_eq!(s.tablet_panel, crate::tablet_view::Panel::default(), "the Jam is the default");
+        s.tablet_panel = crate::tablet_view::Panel::Both;
+        assert_eq!(super::Settings::parse(&s.to_text()).tablet_panel, crate::tablet_view::Panel::Both);
+        assert_eq!(super::Settings::parse("tablet_panel = nope\n").tablet_panel, crate::tablet_view::Panel::default());
     }
 }
 

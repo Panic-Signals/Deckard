@@ -79,6 +79,10 @@ pub const WIDTH: f32 = 1518.0;
 /// The panel's height in surface units, border and padding included: the design frame's 613.4
 /// units at the same 2.2x density, so the stage keeps the design's own proportions.
 pub const HEIGHT: f32 = 613.4 * DENSITY;
+/// The canvas both panels are drawn on: the MK3's stage, so the two windows are one shape and
+/// the two pages can be shown side by side at one scale. The Jam's own stage is shorter than
+/// this; the difference is moulding below it, never a stretch of anything drawn.
+pub const CANVAS_HEIGHT: f32 = crate::mk3_layout::HEIGHT;
 /// The stage the percentages below were transcribed at: the design's 559-unit frame at 690
 /// wide. Kept so the painter's absolute constants can name their transcribed numbers literally
 /// and scale them, instead of carrying pre-multiplied mysteries.
@@ -296,7 +300,10 @@ static TABLE: [Control; 124] = [
     Control { id: "BUTTON_GRP", kind: Kind::Button, label: "GRP", rect: pct(95.078, 25.579, 3.423, 3.22) },
     Control { id: "BUTTON_IN1", kind: Kind::Button, label: "IN 1", rect: pct(90.111, 30.793, 3.423, 3.216) },
     Control { id: "BUTTON_CUE", kind: Kind::Button, label: "CUE", rect: pct(95.078, 30.793, 3.423, 3.22) },
-    Control { id: "BUTTON_WHEEL", kind: Kind::Knob, label: "", rect: pct(91.656, 39.726, 5.299, 5.961) },
+    // The encoder with its push as one control, and it is the MK3 jog's size: one wheel across
+    // both panels, so a hand that turns one turns the other the same distance. The width is the
+    // jog's own 8.301% of the stage; the height share differs only because the stages differ.
+    Control { id: "BUTTON_WHEEL", kind: Kind::Knob, label: "", rect: pct(90.156, 38.038, 8.301, 9.337) },
     // The mid row: Note Repeat, the eight group buttons on the matrix track, Browse. The bank
     // runs A to H left to right — MJ1's `GROUP_BUTTONS` order, its index being the group — so
     // group A stands over matrix column A.
@@ -470,6 +477,9 @@ pub fn as_json() -> serde_json::Value {
     serde_json::json!({
         "width": WIDTH,
         "height": HEIGHT,
+        // The box the stage is drawn in: one canvas for both panels, so a page is the same shape
+        // whichever panel it serves. The stage is top-aligned in it, and the rest is moulding.
+        "canvas": {"width": WIDTH, "height": CANVAS_HEIGHT},
         "dressing": {
             "segW": SEGMENT_W,
             "segGap": SEGMENT_GAP,

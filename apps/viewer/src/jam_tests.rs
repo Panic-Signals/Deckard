@@ -694,7 +694,8 @@ fn the_strip_settles_when_the_platform_rounds_its_position() {
 #[test]
 fn a_panel_window_is_the_panel_and_nothing_else() {
     let jam = crate::onscreen_jam::surface_size();
-    assert_eq!((jam.x, jam.y), (crate::jam_layout::WIDTH, crate::jam_layout::HEIGHT), "the Jam's window is the Jam's stage");
+    assert_eq!(crate::jam_layout::CANVAS_HEIGHT, crate::mk3_layout::HEIGHT, "both panels are drawn on one canvas");
+    assert_eq!((jam.x, jam.y), (crate::jam_layout::WIDTH, crate::jam_layout::CANVAS_HEIGHT), "the Jam's window is the shared canvas");
     let landscape = crate::onscreen_mk3::surface_size(false);
     let portrait = crate::onscreen_mk3::surface_size(true);
     assert_eq!((landscape.x, landscape.y), (crate::mk3_layout::WIDTH, crate::mk3_layout::HEIGHT), "the MK3's window is the MK3's stage");
@@ -785,7 +786,7 @@ fn a_drag_in_the_corner_resizes_the_panel_at_its_shape() {
 
     // A drag names sizes that are already the panel's shape, so it can never leave a gap.
     let ratio = surface_size.x / surface_size.y;
-    let start = [690.0, 613.0];
+    let start = [690.0, 690.0 / ratio];
     for delta in [egui::vec2(60.0, 0.0), egui::vec2(-60.0, 0.0), egui::vec2(0.0, 40.0), egui::vec2(30.0, 30.0), egui::vec2(-200.0, 0.0)] {
         let asked = dragged_size(start, delta, ratio, 1920.0);
         assert!((asked[0] / asked[1] - ratio).abs() < 0.01, "the shape holds at {delta:?}: {asked:?}");
@@ -797,7 +798,8 @@ fn a_drag_in_the_corner_resizes_the_panel_at_its_shape() {
         };
         assert!((asked[0] - (start[0] + travel).max(crate::jam_window::MIN_WIDTH)).abs() <= 1.0, "{delta:?} -> {asked:?}");
     }
-    assert_eq!(dragged_size(start, egui::vec2(0.0, 0.0), ratio, 1920.0), [690.0, 613.0], "no drag, no resize");
+    // A zero drag returns the size it was given, rounded to whole points as every drag is.
+    assert_eq!(dragged_size(start, egui::vec2(0.0, 0.0), ratio, 1920.0), [690.0, 628.0], "no drag, no resize");
     let huge = dragged_size(start, egui::vec2(5000.0, 0.0), ratio, 1920.0);
     assert_eq!(huge[0], 1920.0, "no wider than the monitor: {huge:?}");
 }

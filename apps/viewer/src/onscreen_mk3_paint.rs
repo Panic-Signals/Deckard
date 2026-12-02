@@ -96,15 +96,17 @@ fn strip_dots() -> egui::Rect {
 /// The jog's four detent dots, the fork's `.mk3-jdot.jd1-4` at the strip row's size: LEDs,
 /// painted by [`led_dot`] like the strip's segments.
 fn jog_dots() -> [egui::Rect; 4] {
-    // On the ring, at its four compass points — not four hand-placed corners around it. The
-    // transcription put their mid 1.27% below the jog's centre and 0.39% right of it, with the
-    // bottom dot 3.2% clear of the ring and the top 0.8%: four dots that read as misaligned
-    // because they were.
+    // Around the wheel, not on it. The dots are the ring the wheel sits inside: their centres
+    // clear the disc's rim, so all four read as lights beside the chrome. Sitting them on the
+    // disc's own band — where a hand transcription put them, 1.27% below its centre and 3.2%
+    // clear at the bottom against 0.8% at the top — reads as a wheel that is not lined up,
+    // because half of each dot is hidden under the chrome.
     let jog = mk3_layout::control("jog").expect("the jog is in the table").rect;
     let c = jog.center();
-    let r = (jog.width().min(jog.height()) / 2.0) * 0.92;
     // The strip's own dot size, so the wheel's four lights and the ribbon's row are one family.
     let size = egui::vec2(0.5448 * mk3_layout::WIDTH / 100.0, 0.5984 * mk3_layout::HEIGHT / 100.0);
+    // One radius, from the layout table: the served page reads the same share (`wheel.ring`).
+    let r = (jog.width().min(jog.height()) / 2.0) * mk3_layout::JOG_DOTS_RING;
     [egui::vec2(0.0, -r), egui::vec2(-r, 0.0), egui::vec2(r, 0.0), egui::vec2(0.0, r)].map(|at| egui::Rect::from_center_size(c + at, size))
 }
 
@@ -642,7 +644,18 @@ impl Host {
                         // NI sets a cap's print at its top-left corner, inset a hair, not centred:
                         // the reference panel shows CHANNEL over MIDI against the cap's left edge.
                         let inset = egui::vec2(r.width() * 0.055, r.height() * 0.10);
-                        let corner = r.min + inset;
+                        let mut corner = r.min + inset;
+                        // NI prints a small glyph to the left of the transport's words — the play
+                        // triangle, the record dot, the stop square — a step down in size and ahead
+                        // of the label, so the word keeps the size the rest of the caps use.
+                        if let Some(g) = crate::mk3_layout::glyph(control.id) {
+                            let mark = egui::FontId::new(font.size * 0.72, label_family.clone());
+                            painter.text(corner, egui::Align2::LEFT_TOP, g, mark.clone(), ink);
+                            // A geometric mark is about an em wide, not the 0.56 em `fitted` assumes for
+                            // letters, so it gets its own advance and a hair of air: the word starts
+                            // clear of it rather than on top of it.
+                            corner.x += mark.size * 1.25;
+                        }
                         if control.sub.is_empty() {
                             painter.text(corner, egui::Align2::LEFT_TOP, control.label.to_uppercase(), font.clone(), ink);
                         } else {
@@ -778,8 +791,12 @@ mod jog_dot_tests {
         assert!((offsets[1] + offsets[2]).length() < 1.0, "the side dots are opposite each other");
         assert!((offsets[0] + offsets[3]).length() < 1.0, "the top and bottom dots are opposite each other");
         assert!((offsets[1].y - offsets[2].y).abs() < 0.5, "the side dots share a line");
-        // And they sit on the rim rather than floating clear of it.
+        // And they clear the disc rather than sitting on it: the wheel's face is the jog's own
+        // radius, so a centre inside it puts half of each dot under the chrome — which is what
+        // 'the dots are under the encoder' looks like.
         let radius = jog.width().min(jog.height()) / 2.0;
-        assert!(r < radius && r > radius * 0.85, "{r} is off the rim of {radius}");
+        assert!(r > radius, "{r} is inside the disc of {radius}");
+        let clear = r - radius - dots[0].height() / 2.0;
+        assert!(clear > 1.0, "the dots are {clear} clear of the rim");
     }
 }

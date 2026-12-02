@@ -223,6 +223,20 @@ fn a_point_lands_on_the_control_under_it() {
     assert!(jam_layout::at(gap).is_none(), "a point in the margin hits nothing");
 }
 
+/// The Jam's encoder is the MK3's jog: one wheel across both panels, so a hand that turns one
+/// turns the other the same distance. Both tables share a width and a density (`one point is one
+/// point`), so matching surface units is matching the size on screen.
+#[test]
+fn the_encoder_is_the_mk3_jog_s_size() {
+    let enc = jam_layout::control("BUTTON_WHEEL").expect("BUTTON_WHEEL").rect;
+    let jog = crate::mk3_layout::control("jog").expect("jog").rect;
+    assert!((enc.width() - jog.width()).abs() < 0.5, "the encoder is {} wide against the jog's {}", enc.width(), jog.width());
+    assert!((enc.height() - jog.height()).abs() < 0.5, "the encoder is {} high against the jog's {}", enc.height(), jog.height());
+    // And it keeps the surface's edge and its own middle.
+    assert!(enc.max.x <= jam_layout::WIDTH && enc.max.y <= jam_layout::HEIGHT, "the encoder ends on the surface");
+    assert_eq!(jam_layout::at(enc.center()).map(|c| c.id), Some("BUTTON_WHEEL"), "the wheel still wins its own middle");
+}
+
 /// A press always names exactly the control drawn there, so no two controls may stack.
 #[test]
 fn no_two_controls_overlap() {

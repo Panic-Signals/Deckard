@@ -177,6 +177,13 @@ function buildSurface(table) {
           label.className = "label";
           label.textContent = c.label.toUpperCase();
           el.appendChild(label);
+          // The small mark NI prints left of the transport's word (the panel draws it from the
+          // same table entry). A pseudo-element, so it scales with the label's fitted size and
+          // counts toward the width that shrink-to-fit measures.
+          if (c.glyph) {
+            label.dataset.glyph = c.glyph;
+            el.classList.add("has-glyph");
+          }
           main = { span: label, el: el, baseU: table.style.labelSize, roomU: c.rect.w * 0.92, floorPx: 5, of: null, place: null };
           labels.push(main);
         }
@@ -639,7 +646,8 @@ function openSocket() {
   const url = urlToken();
   const token = joinToken();
   if (token === null) {
-    showJoin("");
+    // Keep whatever the join screen already says: a retry must not wipe the reason it appeared.
+    showJoin(null);
     return;
   }
   const wsPath = "/ws?t=" + encodeURIComponent(token);
@@ -667,12 +675,17 @@ function openSocket() {
     // socket). With a URL token the hint names it; without one the remembered
     // token died or the view stopped, so the join screen replaces the hint.
     if (fails >= 3) {
+      // A token from the address bar that fails thrice is stale: a saved home-screen icon,
+      // or a restart, always leaves one behind. Drop it and ask for the laptop's current
+      // code — telling someone to edit a URL on a tablet is a dead end.
       if (url !== null) {
-        setStatus("Can't reach the MK3: check the pairing token in the URL (?t=...).");
-      } else {
-        forgetToken();
-        showJoin("That session ended \u2014 enter the laptop's current code.");
+        const clean = new URL(location.href);
+        clean.searchParams.delete("t");
+        history.replaceState(null, "", clean);
       }
+      forgetToken();
+      showJoin("That session ended \u2014 enter the laptop's current code.");
+      return;
     }
     window.setTimeout(openSocket, 1000);
   };
@@ -727,7 +740,7 @@ function typedCode() {
 }
 function showJoin(message) {
   byId("join-host").textContent = location.host;
-  byId("join-error").textContent = message;
+  if (message !== null) byId("join-error").textContent = message;
   byId("join").hidden = false;
 }
 function hideJoin() {
