@@ -6602,8 +6602,14 @@ impl App {
                             eprintln!("button {name} {} (page {top:?})", if down { "down" } else { "up" });
                         }
                     }
-                    Event::PadOn(pad, v) => c.pad_event(pad, true, mk3_io::pad_velocity(v, self.settings.velocity_scaling), requests),
-                    Event::PadOff(pad) => c.pad_event(pad, false, 0.0, requests),
+                    Event::PadOn(pad, v) => {
+                        c.last_input = Some(std::time::Instant::now());
+                        c.pad_event(pad, true, mk3_io::pad_velocity(v, self.settings.velocity_scaling), requests)
+                    }
+                    Event::PadOff(pad) => {
+                        c.last_input = Some(std::time::Instant::now());
+                        c.pad_event(pad, false, 0.0, requests)
+                    }
                     Event::PadPressure(..) => {}
                     Event::Knob(k, inc) => {
                         if log_knobs() {

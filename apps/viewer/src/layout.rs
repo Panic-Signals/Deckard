@@ -6929,6 +6929,49 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             }
         }
     }
+    // Read the existing note drag state before painting the piano rows so the
+    // key and lane previews follow a note while it is being moved or painted.
+    let drag_id = ui.id().with("note-drag");
+    let mut drag: Option<NoteDrag> = ui.data(|d| d.get_temp(drag_id));
+    // An Expression edit left behind (its lane gone, the button up) isn't shown or kept.
+    if !expr_lane::keep_drag(&drag, app.lane, pat.is_some(), ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())) {
+        drag = None;
+    }
+    let dragged_pitches = |drag: &Option<NoteDrag>| {
+        let mut pitches = Vec::new();
+        match drag {
+            Some(NoteDrag::Move { notes, rows, .. }) => {
+                pitches.extend(notes.iter().map(|n| if app.piano_roll { n.pitch - *rows } else { n.pitch }));
+            }
+            Some(NoteDrag::Resize { notes, .. } | NoteDrag::Paint { notes }) => {
+                pitches.extend(notes.iter().map(|n| n.pitch));
+            }
+            _ => {}
+        }
+        pitches
+    };
+    let dragged_pitches = dragged_pitches(&drag);
+    // Once a note drag has started, the press preview belongs to the drag, not
+    // to the note's original pitch. This prevents the pickup key lingering
+    // until the pointer is released.
+    let held_pitch =
+        drag.is_none().then(|| app.held).flatten().filter(|&(g, s, _)| g == app.group && s == app.sound).map(|(_, _, pitch)| pitch);
+    let midi_pitches = if drag.is_some() { &[][..] } else { app.held_pitches.get(&(app.group, app.sound)).map_or(&[][..], Vec::as_slice) };
+    let mikro_pitches = if drag.is_some() {
+        Vec::new()
+    } else {
+        app.mikro.as_ref().map_or_else(Vec::new, |mikro| mikro.active_pitches(app.group, app.sound))
+    };
+    // Lane tinting starts at timeline zero and ends at the active loop/clip
+    // boundary. This keeps the full lead-in visible while still stopping at
+    // the point where playback can no longer reach.
+    let lane_end = clip_bounds.map_or(end, |(_, clip_end)| clip_end);
+    let lane_clip = Rect::from_min_max(
+        Pos2::new(x_of(0.0).max(grid.left()), grid.top()),
+        Pos2::new(x_of(lane_end as f64).min(grid.right()), grid.bottom()),
+    )
+    .intersect(grid);
+    let active_lane_painter = gp.with_clip_rect(lane_clip);
     let kp = painter.with_clip_rect(keys);
     for r in 0..rows {
         let y = row_y(r);
@@ -6939,18 +6982,57 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         if app.piano_roll {
             let pitch = hi - r as i64;
             let black_key = matches!(pitch.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
-            gp.rect_filled(band, 0.0, if black_key { s00() } else { s05() });
+            let sound_colour = sound_color(p, app.group, app.sound);
+            let (root, bank, kind) = app.scale;
+            let in_scale = deckard_lua_host::api::scales::in_scale(bank, kind, root, pitch);
+            // Keyboard-mode octave/semitone buttons move the controller's
+            // per-pad note map, not the scale root or Sound base key. Anchor
+            // the working octave to that live map when it is available.
+            let qwerty = app.keys.last_used.map(|at| (at, app.keys.base));
+            let mikro = app.mikro.as_ref().and_then(|m| m.last_used().zip(m.keyboard_key(app.sound)));
+            let mk3 = app.mk3.as_ref().and_then(|m| m.last_used().zip(m.keyboard_key(app.sound)));
+            let controller = app
+                .controller
+                .as_ref()
+                .and_then(|c| c.as_ref().ok())
+                .and_then(|c| c.last_input().zip(c.host.keyboard_pads()))
+                .and_then(|(at, (sound, keys))| (sound == app.sound).then_some((at, keys.into_iter().find(|&key| key < 128)?)));
+            let keyboard_key = [qwerty, mikro, mk3, controller].into_iter().flatten().max_by_key(|(at, _)| *at).map(|(_, key)| key);
+            let working_key = keyboard_key.unwrap_or_else(|| group.sounds.get(app.sound).map_or(root, |s| s.channel.base_key));
+            let working_octave = pitch.div_euclid(12) == working_key.div_euclid(12);
+            let root_note = working_octave && pitch.rem_euclid(12) == root.rem_euclid(12);
+            let pitch_active = held_pitch == Some(pitch)
+                || midi_pitches.contains(&pitch)
+                || mikro_pitches.contains(&pitch)
+                || dragged_pitches.contains(&pitch)
+                || app.hits.contains(&(app.group, app.sound, pitch));
+            gp.rect_filled(band, 0.0, with_alpha(sound_colour, if root_note { 38 } else { 26 }));
+            if !in_scale {
+                gp.rect_filled(band, 0.0, black(if root_note { 22 } else { 52 }));
+            }
+            if !working_octave {
+                gp.rect_filled(band, 0.0, black(72));
+            }
+            if pitch_active {
+                active_lane_painter.rect_filled(band, 0.0, with_alpha(sound_colour, 51));
+            }
             if pitch.rem_euclid(12) == 0 {
                 gp.hline(grid.x_range(), band.bottom() - 0.5, Stroke::new(1.0, white(24)));
             }
             // The keyboard: white and black keys, C labelled; a click plays the pitch.
             let key = Rect::from_min_size(Pos2::new(keys.left(), y), Vec2::new(keys.width(), row_h));
             kp.rect_filled(key, 0.0, if black_key { s00() } else { grey(0x9B) });
-            // Out of the scale: red over the key and its row.
-            let (root, bank, kind) = app.scale;
-            if !deckard_lua_host::api::scales::in_scale(bank, kind, root, pitch) {
-                kp.rect_filled(key, 0.0, Color32::from_rgba_unmultiplied(220, 40, 40, 110));
-                gp.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(220, 40, 40, 28));
+            // The focused Sound's colour is the quiet key tint. Root notes are
+            // full colour; notes outside the scale are dulled relative to them.
+            kp.rect_filled(key, 0.0, with_alpha(sound_colour, if root_note { 255 } else { 26 }));
+            if !in_scale {
+                kp.rect_filled(key, 0.0, black(if root_note { 22 } else { 82 }));
+            }
+            if !working_octave {
+                kp.rect_filled(key, 0.0, black(110));
+            }
+            if pitch_active {
+                kp.rect_filled(key, 0.0, sound_colour);
             }
             kp.hline(key.x_range(), key.bottom() - 0.5, Stroke::new(1.0, s00()));
             if pitch.rem_euclid(12) == 0 {
@@ -7042,12 +7124,6 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     }
     if end < view && clip_bounds.is_none() {
         gp.rect_filled(Rect::from_min_max(Pos2::new(x_of(end as f64), grid.top()), grid.max), 0.0, black(80));
-    }
-    let drag_id = ui.id().with("note-drag");
-    let mut drag: Option<NoteDrag> = ui.data(|d| d.get_temp(drag_id));
-    // An Expression edit left behind (its lane gone, the button up) isn't shown or kept.
-    if !expr_lane::keep_drag(&drag, app.lane, pat.is_some(), ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())) {
-        drag = None;
     }
     // The grid; Shift snaps a quarter as fine.
     let snap = if ui.input(|i| i.modifiers.shift) { (app.grid / 4).max(1) } else { app.grid.max(1) };

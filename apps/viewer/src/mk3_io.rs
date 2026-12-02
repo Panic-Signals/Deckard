@@ -257,6 +257,9 @@ struct Shared {
     pending: Vec<(usize, usize, i64, i64)>,
     output: Option<Sender>,
     route: Option<PadRoute>,
+    /// Last time the MK3 was used as a playable input source or its keyboard
+    /// route changed.
+    last_used: Option<Instant>,
     status: String,
     repaint: Option<eframe::egui::Context>,
     /// What the LEDs should show.
@@ -424,7 +427,28 @@ impl Mk3Io {
     }
 
     pub fn set_route(&self, route: PadRoute) {
-        self.shared.lock().unwrap().route = Some(route);
+        let mut s = self.shared.lock().unwrap();
+        if s.route.as_ref().is_some_and(|old| old.keys != route.keys) {
+            s.last_used = Some(Instant::now());
+        }
+        s.route = Some(route);
+    }
+
+    /// The first valid pitch in the MK3's current keyboard map for a sound.
+    pub fn keyboard_key(&self, sound: usize) -> Option<i64> {
+        self.shared
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()?
+            .keys
+            .filter(|(mapped_sound, _)| *mapped_sound == sound)
+            .and_then(|(_, keys)| keys.into_iter().find(|&key| (0..128).contains(&key)))
+    }
+
+    /// When the MK3 was most recently used as a playable input source.
+    pub fn last_used(&self) -> Option<Instant> {
+        self.shared.lock().unwrap().last_used
     }
 
     /// Light the LEDs so (sent when they change).
@@ -602,6 +626,9 @@ fn run(shared: &Mutex<Shared>) {
                     }
                 };
                 for e in &events {
+                    if matches!(e, Event::PadOn(..) | Event::PadOff(..)) {
+                        s.last_used = Some(Instant::now());
+                    }
                     if let Event::PadPressure(p, v) = *e {
                         let slot = p.checked_sub(1).and_then(|i| sounding.get(i)).copied().flatten();
                         if out.is_some() {
