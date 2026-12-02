@@ -21,6 +21,12 @@ pub mod tuner;
 pub mod zhora;
 /// Mutable Instruments' licence (Plaits), for the About box.
 pub use deckard_mi::LICENSE as MUTABLE_INSTRUMENTS_LICENSE;
+pub mod looper;
+mod looper_tape;
+#[cfg(test)]
+mod looper_tape_tests;
+#[cfg(test)]
+mod looper_tests;
 mod plaits;
 mod replicant;
 #[cfg(target_os = "linux")]
@@ -616,6 +622,66 @@ impl Plugin {
         match &self.kind {
             Kind::Native(p) => p.input_source(),
             _ => None,
+        }
+    }
+
+    /// The next thing a native plug-in asks the app to do.
+    pub fn take_request(&mut self) -> Option<native::Request> {
+        match &mut self.kind {
+            Kind::Native(p) => p.take_request(),
+            _ => None,
+        }
+    }
+
+    /// What a Looper shows; `None` for anything else.
+    pub fn looper(&self) -> Option<native::LooperView> {
+        match &self.kind {
+            Kind::Native(p) => p.looper(),
+            _ => None,
+        }
+    }
+
+    /// A Looper's loop for drawing: its lowest and highest in each of `columns`.
+    pub fn loop_peaks(&self, columns: usize, out: &mut Vec<(f32, f32)>) {
+        if let Kind::Native(p) = &self.kind {
+            p.loop_peaks(columns, out);
+        }
+    }
+
+    /// A Looper's loop from frame `at` into `out`; how many frames there were.
+    pub fn loop_copy(&self, at: usize, out: &mut [[f32; 2]]) -> usize {
+        match &self.kind {
+            Kind::Native(p) => p.loop_copy(at, out),
+            _ => 0,
+        }
+    }
+
+    /// Give a Looper its loop back: `frames` at `rate`.
+    pub fn loop_load(&mut self, frames: &[[f32; 2]], rate: u32) {
+        if let Kind::Native(p) = &mut self.kind {
+            p.loop_load(frames, rate);
+        }
+    }
+
+    /// The file a Looper's loop is kept in (empty: none yet).
+    pub fn loop_file(&self) -> String {
+        match &self.kind {
+            Kind::Native(p) => p.loop_file(),
+            _ => String::new(),
+        }
+    }
+
+    /// Name the file a Looper's loop is kept in.
+    pub fn set_loop_file(&mut self, name: &str) {
+        if let Kind::Native(p) = &mut self.kind {
+            p.set_loop_file(name);
+        }
+    }
+
+    /// Tell a native plug-in the audio device's input and output latency, in frames.
+    pub fn latency(&mut self, frames: usize) {
+        if let Kind::Native(p) = &mut self.kind {
+            p.latency(frames);
         }
     }
 

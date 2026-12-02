@@ -50,6 +50,7 @@ pub mod scrolling;
 mod scrolling_tests;
 pub mod spectrum;
 pub use ahead::Junk;
+mod looper_rt;
 pub mod sample;
 pub mod sampler;
 mod sampler_tables;
@@ -2559,6 +2560,8 @@ pub struct Engine {
     /// `JOB_FRAMES` each), and the CV only channels they wrote this span.
     zhoras: Vec<zhora_rt::ZhoraRt>,
     zhora_in: (Vec<f32>, Vec<f32>),
+    /// The Loopers that hear an input.
+    loopers: Vec<looper_rt::LooperRt>,
     zhora_cv_owned: u32,
 }
 
@@ -2633,7 +2636,11 @@ fn input_routes(p: &Project) -> Vec<InRoute> {
             // A chain starting with an instrument plays that, not the input; Zhora's
             // return is its own (see `zhora_rt`). A muted sound takes no input: unlike
             // notes, nothing of it rings out (it still plays for strips it feeds).
-            if muting(p, g, s).muted || snd.slots.first().is_some_and(|x| x.is_instrument()) || zhora_rt::is_zhora(snd) {
+            if muting(p, g, s).muted
+                || snd.slots.first().is_some_and(|x| x.is_instrument())
+                || zhora_rt::is_zhora(snd)
+                || looper_rt::is_looper(snd)
+            {
                 continue;
             }
             let Some((l, r)) = ext_channels(n) else { continue };
@@ -3468,6 +3475,8 @@ impl Engine {
             instruments.push(row);
         }
         let zhoras = zhora_rt::zhoras_of(project, cache);
+        looper_rt::load_loops(project, project_path, cache);
+        let loopers = looper_rt::loopers_of(project, cache);
         let mod_routes = mod_rt::routes_of(project, &cache.plugins);
         let (faders, sound_faders, bus_faders) = channel_faders(project);
         // The playing timeline stays when the edit didn't change what makes it.
@@ -3524,6 +3533,8 @@ impl Engine {
                             || sound_buses[g][s]
                             // Its CV leaves with the outputs.
                             || zhora_rt::is_zhora(snd)
+                            // It records what comes in now, in time with what goes out.
+                            || looper_rt::is_looper(snd)
                     })
                     .collect()
             })
@@ -3776,6 +3787,7 @@ impl Engine {
             sync: sync::Sync::default(),
             zhoras,
             zhora_in: (vec![0.0; JOB_FRAMES], vec![0.0; JOB_FRAMES]),
+            loopers,
             zhora_cv_owned: 0,
         };
         (engine, report)
@@ -3914,6 +3926,7 @@ impl Engine {
         self.refresh_strips();
         std::mem::swap(&mut self.in_routes, &mut fresh.in_routes);
         std::mem::swap(&mut self.zhoras, &mut fresh.zhoras);
+        std::mem::swap(&mut self.loopers, &mut fresh.loopers);
         std::mem::swap(&mut self.sound_muted, &mut fresh.sound_muted);
         std::mem::swap(&mut self.silent, &mut fresh.silent);
         std::mem::swap(&mut self.pads, &mut fresh.pads);
@@ -6066,7 +6079,7 @@ impl Engine {
 
     /// Whether any sound takes audio from the interface, or a Zhora listens to it.
     pub fn takes_input(&self) -> bool {
-        !self.in_routes.is_empty() || !self.zhoras.is_empty()
+        !self.in_routes.is_empty() || !self.zhoras.is_empty() || !self.loopers.is_empty()
     }
 
     /// The interface input for the next `frames`, into the buffers of the sounds that
@@ -6088,6 +6101,7 @@ impl Engine {
             q.pop_front();
         }
         zhora_rt::hear(&self.zhoras, &mut self.bufs, &mut self.zhora_in, &q, frames);
+        looper_rt::hear(&self.loopers, &mut self.zhora_in, &q, frames);
         for &(g, s, ..) in &self.in_routes {
             if let Some(b) = self.bufs.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut) {
                 if b.inp.len() < frames * 2 {
