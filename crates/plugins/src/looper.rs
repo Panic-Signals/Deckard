@@ -8,7 +8,8 @@
 //!
 //! State (version 1, little-endian): `u8` version, `u16` length + the loop file's name
 //! (UTF-8), `u32` bars, `f64` tempo, `f64` origin in quarter notes, `u8` whether the
-//! loop set the tempo. The audio itself is the app's to keep ([`Engine::loop_copy`],
+//! loop set the tempo, then (since added: absent in older states) `u32` how often the
+//! loop's audio has changed. The audio itself is the app's to keep ([`Engine::loop_copy`],
 //! [`Engine::loop_load`]).
 
 use crate::Transport;
@@ -183,6 +184,8 @@ pub struct Looper {
     turns: f64,
     requests: [Option<Request>; 4],
     version: u64,
+    /// How often the loop's audio has changed (saved, so a dub is a change to store).
+    edits: u32,
     /// The version the loop's file holds.
     filed: Option<u64>,
     news: AtomicBool,
@@ -229,6 +232,7 @@ impl Looper {
             turns: 0.0,
             requests: [None; 4],
             version: 0,
+            edits: 0,
             filed: None,
             news: AtomicBool::new(false),
         }
@@ -249,7 +253,14 @@ impl Looper {
     /// The loop's audio or its facts changed: something for the app to store.
     fn changed_now(&mut self) {
         self.version += 1;
+        self.edits = self.edits.wrapping_add(1);
         self.news.store(true, Ordering::Relaxed);
+    }
+
+    /// How far behind the song what comes in is, in frames: the device's latency and
+    /// Offset, and never so little that a dub is read back as it is written.
+    fn behind(&self) -> f64 {
+        (self.latency as f64 + self.offset * self.sr / 1000.0).max(4.0)
     }
 
     /// The loop's length in quarter notes of the tempo it was made at.
@@ -270,7 +281,9 @@ impl Looper {
         match p {
             Press::Clear => {
                 self.tape.clear();
-                (self.state, self.armed, self.file, self.filed) = (State::Empty, None, String::new(), None);
+                // (Emptied in place: nothing is freed on the audio thread.)
+                self.file.clear();
+                (self.state, self.armed, self.filed) = (State::Empty, None, None);
                 (self.bars, self.tempo, self.origin, self.made_tempo) = (0, 0.0, 0.0, false);
                 self.changed_now();
             }
@@ -282,7 +295,8 @@ impl Looper {
             Press::Stop if t.playing => match self.state {
                 State::Recording if self.target > 0 => (self.writing, self.then_dub) = (false, false),
                 State::Recording | State::Dubbing => self.armed = (self.armed != Some(p)).then_some(p),
-                _ => {}
+                // (A Start that waits is taken back.)
+                State::Empty | State::Loaded => self.armed = None,
             },
             Press::Stop => self.stop(t, bar),
         }
@@ -301,6 +315,8 @@ impl Looper {
                     bars => ((f64::from(bars) * bar * 60.0 / t.tempo.max(1.0) * self.sr).round() as usize).min(self.tape.capacity()),
                 };
             }
+            // (A set length closes itself, and then dubs.)
+            State::Recording if self.target > 0 => (self.writing, self.then_dub) = (true, true),
             State::Recording => self.close(t, bar, true),
             State::Loaded => {
                 self.state = State::Dubbing;
@@ -344,6 +360,9 @@ impl Looper {
         (self.origin, self.made_tempo) = (self.with_song.unwrap_or(0.0), false);
         if self.with_song.is_some() {
             (self.tempo, self.bars) = (t.tempo, whole(t.tempo));
+            // What was played to the song was heard, and arrives, late: the pass belongs
+            // that much earlier in the song.
+            self.origin -= self.behind() / self.sr * t.tempo / 60.0;
         } else {
             if self.target > 0 {
                 (self.tempo, self.bars) = (t.tempo, self.length);
@@ -461,6 +480,9 @@ impl Engine for Looper {
     }
 
     fn input(&mut self, left: &[f32], right: &[f32]) {
+        // What an earlier block left untaken (the app had the instance) is stale by now:
+        // kept, it would stand in the ring as delay from then on.
+        (self.ring_at, self.ring_len) = (0, 0);
         for (&l, &r) in left.iter().zip(right) {
             let at = (self.ring_at + self.ring_len) % RING;
             self.ring[at] = [l, r];
@@ -497,7 +519,7 @@ impl Engine for Looper {
                 self.press(p, t, bar);
             }
         }
-        let playing = t.playing && self.tape.len() > 0 && self.tempo > 0.0;
+        let mut playing = t.playing && self.tape.len() > 0 && self.tempo > 0.0;
         if playing {
             // On the song's place while Speed leaves it there (wavering wanders a little).
             if self.speed != 1.0 || (self.motor.rate() - 1.0).abs() > 1e-3 {
@@ -505,12 +527,11 @@ impl Engine for Looper {
             } else if !self.free {
                 let (len, want) = (self.tape.len() as f64, self.place_at(t.quarters));
                 let off = (self.tape.place() - want).rem_euclid(len);
-                if off.min(len - off) > 16.0 + 800.0 * self.warble {
+                if off.min(len - off) > (16.0 + 800.0 * self.warble) * self.sr / 48_000.0 {
                     self.tape.seek(want);
                 }
             }
-            let offset = self.latency as f64 + self.offset * self.sr / 1000.0;
-            self.tape.set_offset(offset.max(0.0) as usize);
+            self.tape.set_offset(self.behind() as usize);
         } else {
             (self.rate, self.edge) = (0.0, 0.0);
         }
@@ -535,6 +556,15 @@ impl Engine for Looper {
                     }
                 }
                 self.last_bar = Some(b);
+            }
+            // A pass that just closed (at this bar line, or on the frame before): the loop
+            // plays from this very frame, where the song is.
+            if !playing && t.playing && self.state != State::Recording && self.tape.len() > 0 && self.tempo > 0.0 {
+                playing = true;
+                self.tape.set_offset(self.behind() as usize);
+                self.tape.seek_now(self.place_at(t.quarters + f as f64 * step));
+                self.motor.set(self.speed);
+                self.free = self.speed != 1.0;
             }
             let mut y = [0.0f32; 2];
             if self.state == State::Recording {
@@ -648,6 +678,7 @@ impl Engine for Looper {
         out.extend(self.tempo.to_le_bytes());
         out.extend(self.origin.to_le_bytes());
         out.push(u8::from(self.made_tempo));
+        out.extend(self.edits.to_le_bytes());
         out
     }
 
@@ -656,11 +687,13 @@ impl Engine for Looper {
             let (&version, rest) = data.split_first()?;
             let n = usize::from(u16::from_le_bytes(rest.get(..2)?.try_into().ok()?));
             let name = std::str::from_utf8(rest.get(2..2 + n)?).ok()?.to_string();
-            let rest = rest.get(2 + n..2 + n + 21)?;
+            let rest = rest.get(2 + n..)?;
+            let edits = rest.get(21..25).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap_or_default()));
+            let rest = rest.get(..21)?;
             let f = |at: usize| f64::from_le_bytes(rest[at..at + 8].try_into().unwrap_or_default());
-            (version == 1).then(|| (name, u32::from_le_bytes(rest[..4].try_into().unwrap_or_default()), f(4), f(12), rest[20] != 0))
+            (version == 1).then(|| (name, u32::from_le_bytes(rest[..4].try_into().unwrap_or_default()), f(4), f(12), rest[20] != 0, edits))
         })();
-        let (name, bars, tempo, origin, made) = parsed.unwrap_or_default();
+        let (name, bars, tempo, origin, made, edits) = parsed.unwrap_or_default();
         // A loop in memory (or being made) stays, whatever state is applied over it: an
         // undo must never cost a loop that is in no file yet. Only Clear empties it.
         if self.state != State::Empty {
@@ -668,7 +701,7 @@ impl Engine for Looper {
         }
         self.tape.clear();
         (self.bars, self.tempo, self.origin, self.made_tempo) = (bars, tempo, origin, made);
-        (self.file, self.filed, self.armed) = (name, None, None);
+        (self.file, self.filed, self.armed, self.edits) = (name, None, None, edits);
     }
 
     fn take_changed(&self) -> bool {

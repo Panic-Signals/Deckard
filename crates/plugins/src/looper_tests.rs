@@ -604,3 +604,117 @@ fn the_triggers_have_their_own_page_after_the_settings() {
     // Every parameter is on a page.
     assert!(CLASS.params.iter().all(|p| pages.iter().any(|pg| pg.knobs.iter().any(|k| k.0 == p.id))));
 }
+
+/// Input that wasn't taken (a block the audio thread skipped) is dropped when the next
+/// arrives: it never queues up as delay.
+#[test]
+fn input_left_over_is_dropped_not_delayed() {
+    let mut r = Rig::new();
+    r.inst.input(&[0.9; BLOCK], &[0.9; BLOCK]);
+    r.inst.input(&[0.3; BLOCK], &[0.3; BLOCK]);
+    let (l, _) = r.inst.process_input(BLOCK, &r.t.clone(), None);
+    assert!(l.iter().all(|&v| v == 0.3), "{:?}", &l[..4]);
+    r.inst.input(&[0.1; BLOCK], &[0.1; BLOCK]);
+    let (l, _) = r.inst.process_input(BLOCK, &r.t.clone(), None);
+    assert!(l.iter().all(|&v| v == 0.1), "{:?}", &l[..4]);
+}
+
+/// A pass that closes in the middle of a block plays on from that very frame.
+#[test]
+fn a_loop_closed_mid_block_plays_at_once() {
+    let mut r = Rig::new();
+    r.inst.set_param(MONITOR, 0.0);
+    r.t.playing = true;
+    // (A hundred frames into the song, so its bar lines fall inside blocks.)
+    r.t.quarters = 100.0 * 2.0 / 48_000.0;
+    r.press(START);
+    r.run_with(BAR, |_| 0.5);
+    assert_eq!(r.state(), LooperState::Recording);
+    r.press(STOP);
+    let out = r.run_with(BAR, |_| 0.5);
+    assert_eq!(r.state(), LooperState::Loaded);
+    // The song was 612 frames into bar 1 when `out` began: bar 2 is at BAR - 612 in it.
+    let k = BAR - 612;
+    // (The loop's first 5 ms fade in: 240 frames.)
+    assert!((out[k + 60] - 0.5 * 60.0 / 240.0).abs() < 0.02, "fading in from its first frame: {}", out[k + 60]);
+    assert!(out[k + 242..k + 256].iter().all(|v| (v - 0.5).abs() < 1e-3), "{:?}", &out[k + 242..k + 256]);
+}
+
+/// Stop takes a waiting Start back (the panel's one button sends Stop while it waits).
+#[test]
+fn stop_takes_a_waiting_start_back() {
+    let mut r = Rig::new();
+    r.t.playing = true;
+    r.press(START);
+    assert_eq!(r.state(), LooperState::Armed);
+    r.press(STOP);
+    assert_eq!(r.state(), LooperState::Empty);
+    r.run(BAR);
+    assert_eq!(r.state(), LooperState::Empty, "nothing started at the bar line");
+}
+
+/// With a set length, a second Start before it is up changes nothing: the pass closes
+/// at its length and goes on to dub.
+#[test]
+fn start_during_a_set_length_waits_for_the_length() {
+    let mut r = Rig::new();
+    r.inst.set_param(LENGTH, 2.0 / 5.0);
+    r.press(START);
+    r.run_with(BAR / 2, |_| 0.25);
+    r.press(START);
+    assert_eq!(r.state(), LooperState::Recording);
+    r.run_with(2 * BAR, |_| 0.25);
+    assert_eq!(r.state(), LooperState::Dubbing);
+    assert_eq!(r.loop_frames().len(), 2 * BAR);
+}
+
+/// What was played against the song is heard that much late: a pass made with the song
+/// playing is placed earlier by the latency, so it plays back where it was played.
+#[test]
+fn a_pass_with_the_song_allows_for_the_latency() {
+    let mut r = Rig::new();
+    r.inst.latency(480);
+    r.t.playing = true;
+    r.press(START);
+    r.run_with(BAR, |_| 0.5);
+    r.press(STOP);
+    r.run(BAR);
+    assert_eq!(r.state(), LooperState::Loaded);
+    // The song is 512 frames into bar 2: the loop is that and the latency into itself.
+    let place = f64::from(r.view().place) * BAR as f64;
+    assert!((place - 992.0).abs() < 24.0, "{place}");
+}
+
+/// A dub changes what the Looper saves, so the project knows it has changed.
+#[test]
+fn a_dub_changes_the_saved_state() {
+    let mut r = Rig::recorded(2 * BAR, |_| 0.25);
+    r.inst.take_dirty();
+    let before = r.inst.save();
+    r.t.playing = true;
+    r.run(BAR + BAR / 2);
+    r.press(START);
+    r.run_with(BAR, |_| 0.5);
+    r.press(START);
+    r.run(BAR);
+    assert_eq!(r.state(), LooperState::Loaded);
+    assert!(r.inst.take_dirty());
+    assert_ne!(r.inst.save(), before);
+    // An older state without the count still loads.
+    let mut old = Rig::new();
+    old.inst.load(&before).unwrap();
+    assert_eq!(old.view().bars, 2);
+}
+
+/// What is being dubbed isn't heard back through the loop on the same pass (it would
+/// double the monitored input).
+#[test]
+fn a_dub_is_not_heard_through_the_loop_as_it_is_made() {
+    let mut r = Rig::recorded(2 * BAR, |_| 0.0);
+    r.t.playing = true;
+    r.run(BAR + BAR / 2);
+    r.press(START);
+    let out = r.run_with(BAR, |_| 0.5);
+    assert_eq!(r.state(), LooperState::Dubbing);
+    assert!(out.iter().all(|v| v.abs() < 1e-6), "{:?}", out.iter().find(|v| v.abs() >= 1e-6));
+}
