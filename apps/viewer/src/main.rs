@@ -592,7 +592,7 @@ pub struct ViewPage {
 }
 
 impl ViewPage {
-    fn new(p: &deckard_plugins::Plugin, name: String, knobs: Vec<Option<ViewKnob>>) -> ViewPage {
+    fn new(p: &(impl plugin_macros::PageSource + ?Sized), name: String, knobs: Vec<Option<ViewKnob>>) -> ViewPage {
         // DECKARD's own plug-ins show their choices as selectors, as Maschine's modules.
         let choices = knobs
             .iter()
@@ -627,7 +627,7 @@ fn saved_page_name(pg: &deckard_model::PluginPage) -> String {
 /// controller scripts' `mappings/`) followed by Maschine's automatic ones: its first 128
 /// automatable parameters, eight per page.
 fn view_pages(
-    p: &deckard_plugins::Plugin,
+    p: &(impl plugin_macros::PageSource + ?Sized),
     saved: &[deckard_model::PluginPage],
     mapped: Option<&[deckard_surface::widget::mapping::PageParams]>,
 ) -> Vec<ViewPage> {
@@ -13532,7 +13532,7 @@ impl App {
             let cid = deckard_plugins::state::PluginId::parse(&pr.id, &pr.name).map(|i| i.cid);
             let (pages, sc) = match p.try_lock() {
                 // (Still the slot's old plug-in: once it's replaced.)
-                Ok(g) if Some(g.id.cid) == cid => (view_pages(&g, &saved, self.surface.mapping_pages(&g.name).as_deref()), sidechain(&g)),
+                Ok(g) if Some(g.id.cid) == cid => (view_pages(&*g, &saved, self.surface.mapping_pages(&g.name).as_deref()), sidechain(&g)),
                 Ok(_) | Err(std::sync::TryLockError::WouldBlock) => return None,
                 Err(_) => (Vec::new(), false),
             };
@@ -13551,7 +13551,7 @@ impl App {
                             let _ = g.load_chunk(&nks.chunk);
                             g.mark_saved(Vec::new());
                         }
-                        (view_pages(&g, &saved, self.surface.mapping_pages(&g.name).as_deref()), sidechain(&g))
+                        (view_pages(&*g, &saved, self.surface.mapping_pages(&g.name).as_deref()), sidechain(&g))
                     })
                     .unwrap_or_default();
                 Some(view(pages, sc, std::sync::Arc::downgrade(&p), None))
