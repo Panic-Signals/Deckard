@@ -757,7 +757,12 @@ impl Document {
         self.apply_with("Swing", ops, params)
     }
 
+    /// Name a group, sound, pattern or scene. A sound keeps its name when given a
+    /// blank one: Maschine's sounds are never unnamed.
     pub fn rename(&mut self, target: Target, name: &str) -> Result<(), String> {
+        if matches!(target, Target::Sound(..)) && name.trim().is_empty() {
+            return Ok(());
+        }
         self.set("Rename", target, "name", Value::Str(name.to_string()))
     }
 

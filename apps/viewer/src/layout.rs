@@ -6317,7 +6317,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 continue;
             }
             let sound = group.sounds.get(r);
-            let has = sound.is_some_and(|s| !s.name.is_empty() || !s.instrument.is_empty());
+            let has = sound.is_some_and(|s| s.has_own_name() || !s.instrument.is_empty());
             let name = sound.map_or("", |s| s.name.as_str());
             let color = has.then(|| sound_color(p, app.group, r));
             group_row(
@@ -6906,7 +6906,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
         let rr = Rect::from_min_size(Pos2::new(col.left(), y), Vec2::new(COLUMN, ROW));
         let sound = group.sounds.get(r);
-        let has = sound.is_some_and(|s| !s.name.is_empty() || !s.instrument.is_empty());
+        let has = sound.is_some_and(|s| s.has_own_name() || !s.instrument.is_empty());
         let name = sound.map_or("", |s| s.name.as_str());
         let color = has.then(|| sound_color(p, app.group, r));
         group_row(

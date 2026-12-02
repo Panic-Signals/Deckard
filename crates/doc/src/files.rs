@@ -1531,7 +1531,7 @@ mod tests {
         assert_eq!(back.project().scenes[0].patterns, vec![(0, 0)]);
 
         assert!(d.undo());
-        assert_eq!(d.project().groups[0].sounds[0].name, "");
+        assert_eq!(d.project().groups[0].sounds[0].name, "Sound 1");
     }
 
     #[test]
@@ -1583,7 +1583,7 @@ mod tests {
         check(&reload(&d));
 
         assert!(d.undo());
-        assert_eq!(d.project().groups[0].sounds[0].name, "");
+        assert_eq!(d.project().groups[0].sounds[0].name, "Sound 1");
     }
 
     /// A kit saved by an older Maschine (the factory 808 Kit's Group is version 14) is
