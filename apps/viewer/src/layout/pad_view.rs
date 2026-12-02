@@ -4,8 +4,8 @@
 //! view", "Auditioning Sounds"; sizes in `docs/ui-layout.md` §6).
 
 use super::{
-    Act, ContextMenu, DROP_ROWS, KeyFocus, font, grey, label, lcd_readable, lighter, menu_style, note_rect, s03, sound_color, sound_menu,
-    white,
+    Act, ContextMenu, DROP_ROWS, KeyFocus, font, grey, label, lcd_readable, lighter, menu_style, note_rect, rename_editor, s03,
+    sound_color, sound_menu, white,
 };
 use crate::App;
 use crate::pad_view::PadAct;
@@ -72,13 +72,16 @@ pub(super) fn title_buttons(ui: &mut Ui, app: &App, col: Rect, acts: &mut Vec<Ac
 }
 
 /// With Audition on, pressing `rect` plays `sound` at its base key while it's held.
-/// (It only reads the pointer: a click or a drag there goes where it went before.)
+/// (It only reads the pointer: a click or a drag there goes where it went before. A
+/// press on something over `rect`, a menu or a window, is that thing's; so is one in
+/// the box the sound's name is typed into.)
 pub(super) fn audition_press(ui: &Ui, app: &App, p: &Project, rect: Rect, sound: usize, acts: &mut Vec<Act>) {
-    if !app.settings.audition {
+    if !app.settings.audition || app.renaming == Some(deckard_doc::Target::Sound(app.group, sound)) {
         return;
     }
     let Some(key) = p.groups.get(app.group).and_then(|g| g.sounds.get(sound)).map(|s| s.channel.base_key) else { return };
-    if ui.input(|i| i.pointer.primary_pressed() && i.pointer.press_origin().is_some_and(|o| rect.contains(o))) {
+    let at = ui.input(|i| i.pointer.press_origin().filter(|o| i.pointer.primary_pressed() && rect.contains(*o)));
+    if at.is_some_and(|o| ui.ctx().layer_id_at(o) == Some(ui.layer_id())) {
         acts.push(Act::HoldPitch(app.group, sound, key.clamp(0, 127)));
     }
 }
@@ -126,7 +129,18 @@ pub(super) fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut 
         }
         let ink = lcd_readable(fill).filter(|_| used || lit).unwrap_or(white(if selected { 245 } else { 142 }));
         painter.text(r.left_bottom() + Vec2::new(4.0, -3.0), Align2::LEFT_BOTTOM, (i + 1).to_string(), font(11.0), ink);
-        if sound.is_some() {
+        let target = deckard_doc::Target::Sound(app.group, i);
+        if let Some(s) = sound.filter(|_| app.renaming == Some(target)) {
+            // (Rename, from the pad's menu or ⌘R: the name's box over the pad.)
+            let wide = Rect::from_center_size(r.center(), Vec2::new(r.width().max(96.0), 20.0));
+            rename_editor(
+                ui,
+                wide.translate(Vec2::new((rect.left() - wide.left()).max(0.0) + (rect.right() - wide.right()).min(0.0), 0.0)),
+                target,
+                &s.name,
+                acts,
+            );
+        } else if sound.is_some() {
             pad_input(ui, app, p, r.intersect(rect), i, acts);
         }
     }
@@ -164,6 +178,7 @@ fn pad_input(ui: &mut Ui, app: &App, p: &Project, r: Rect, sound: usize, acts: &
 /// A value of a settings row in `r`: what it shows, and its clicks.
 fn value(ui: &mut Ui, r: Rect, name: &str, shown: &str, sense: Sense) -> egui::Response {
     ui.ctx().data_mut(|d| d.insert_temp(shown_id(name), shown.to_string()));
+    note_rect(ui, &format!("pad setting {name}"), r);
     let resp = ui.interact(r, ui.id().with(("pad setting", name)), sense);
     if resp.hovered() || resp.dragged() {
         ui.painter().rect_filled(r, 2.0, white(20));
@@ -209,6 +224,8 @@ fn key(ui: &mut Ui, app: &App, r: Rect, acts: &mut Vec<Act>) {
         if by != done {
             acts.push(Act::Pad(PadAct::KeyBy(by - done)));
             ui.data_mut(|d| d.insert_temp(id, (from, by)));
+            // (What's shown was worked out before this: show the new value next frame.)
+            ui.ctx().request_repaint();
         }
     } else if drag.is_some() && !resp.dragged() {
         ui.data_mut(|d| d.remove::<(f32, i64)>(id));

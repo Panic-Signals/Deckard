@@ -322,3 +322,77 @@ fn on_focus_in_the_pad_view_is_the_controllers() {
     assert_eq!(shown(&h, "focus"), "Pinned");
     assert!(h.state().surface_view().focus_pinned);
 }
+
+/// Rename from a pad's menu opens the name's box over the pad: typing and Enter rename
+/// the sound, and the app isn't left renaming.
+#[test]
+fn a_pads_sound_is_renamed_over_the_pad() {
+    use crate::layout::{Act, apply_acts};
+    let mut h = pads();
+    let target = deckard_doc::Target::Sound(0, 2);
+    apply_acts(h.state_mut(), vec![Act::StartRename(target)]);
+    h.run_steps(3);
+    h.event(Event::Text("Rim".into()));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
+        h.step();
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().renaming, None, "not left renaming");
+    assert!(h.state().doc.as_ref().unwrap().borrow().project().groups[0].sounds[2].name.contains("Rim"));
+}
+
+/// A click on a menu's item lying over a sound's row is the menu's: it doesn't play
+/// the sound under it.
+#[test]
+fn a_menu_over_the_sounds_takes_its_own_clicks() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = editor();
+    if !audio(&mut h) {
+        return;
+    }
+    let g = grid(&h);
+    // (The menu opens upwards this low in the window: its last items lie over the rows above.)
+    click_with(&mut h, Pos2::new(g.left() - 155.0, g.top() + 5.0 * 24.0 + 12.0), PointerButton::Secondary, Default::default());
+    let reset = h.get_by_label("Reset").rect();
+    let item = Pos2::new(reset.left() + 4.0, reset.center().y);
+    assert!(item.y > g.top() && item.y < g.top() + 5.0 * 24.0 && item.x < g.left() - 40.0, "the menu lies over other rows: {item:?}");
+    assert_eq!(press_holds(&mut h, item), None);
+}
+
+/// Dragging Key up moves the base key a semitone every few points, as one undo step;
+/// with keys that differ (MULTI) it moves them all, and shows by how much.
+#[test]
+fn dragging_key_moves_the_base_keys() {
+    let mut h = pads();
+    set(&h, 1, "base_key", 72);
+    h.state_mut().click_sound(0, false, false);
+    h.run_steps(3);
+    let at = noted(&h, "pad setting base_key").expect("the Key value").center();
+    let drag = |h: &mut H, by: f32, let_go: bool| {
+        button(h, at, true);
+        for i in 1..=10 {
+            h.hover_at(at + egui::vec2(0.0, by * i as f32 / 10.0));
+            h.step();
+        }
+        if let_go {
+            button(h, at + egui::vec2(0.0, by), false);
+        }
+        h.step();
+    };
+    drag(&mut h, -24.0, true);
+    let key = channel(&h, 0).base_key;
+    assert!((64..=66).contains(&key), "about a semitone every 4 points: {key}");
+    assert_eq!(shown(&h, "base_key"), crate::keys::note_name(key));
+    let doc = h.state().doc.clone().unwrap();
+    assert!(doc.borrow_mut().undo());
+    assert_eq!(channel(&h, 0).base_key, 60, "one undo step");
+    h.state_mut().click_sound(1, true, false);
+    h.run_steps(3);
+    assert_eq!(shown(&h, "base_key"), "MULTI");
+    drag(&mut h, -24.0, false);
+    let by = channel(&h, 0).base_key - 60;
+    assert!((4..=6).contains(&by) && channel(&h, 1).base_key == 72 + by, "both moved by {by}");
+    assert_eq!(shown(&h, "base_key"), format!("{by:+}"), "MULTI shows the transposition while dragging");
+}

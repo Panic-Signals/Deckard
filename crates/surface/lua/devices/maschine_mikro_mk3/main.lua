@@ -1099,7 +1099,8 @@ function M.pad(col, row, down)
     if not st.sixteen_vel then
       local grp = s.groups and s.groups[s.group]
       local snd = grp and grp.sounds and grp.sounds[pad]
-      if snd and snd.used then
+      -- (Unless the pads' Focus mode is Pinned: the app's, its Pad view's On Focus.)
+      if snd and snd.used and not s.focus_pinned then
         deckard.focus_sound(pad)
       end
     end

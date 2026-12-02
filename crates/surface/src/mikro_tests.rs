@@ -744,6 +744,9 @@ fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_and_unselectable() {
 
     // Holding loaded pad 2 flashes SHADE_FLASH and returns to SHADE_DIM on release (after focus).
     let (c2, r2) = pad_rc(2);
+    let pinned = View { focus_pinned: true, ..v.clone() };
+    assert!(actions(d.pad(c2, r2, true, &pinned, now)).is_empty(), "Pinned (the app's Focus mode): a pad leaves the focus");
+    d.pad(c2, r2, false, &pinned, now);
     assert_eq!(actions(d.pad(c2, r2, true, &v, now)), vec![Action::FocusSound(1)]);
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_FLASH)));
     d.pad(c2, r2, false, &v, now);
