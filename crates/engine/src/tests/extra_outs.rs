@@ -19,11 +19,13 @@ fn sounds_play_their_audio_input() {
     assert!(live.lock().unwrap().is_empty());
 }
 
-/// A muted sound doesn't pass its external input (Audio Mute or not).
+/// A muted sound still passes its external input, as in Maschine (mute stops notes);
+/// with Audio Mute, or with its group muted, it passes none.
 #[test]
-fn a_muted_sound_plays_no_audio_input() {
-    for audio_mute in [false, true] {
+fn a_muted_sound_passes_its_audio_input_unless_audio_muted() {
+    for (audio_mute, group_muted, heard) in [(false, false, true), (true, false, false), (false, true, false)] {
         let mut p = project();
+        p.groups[0].muted = group_muted;
         let snd = &mut p.groups[0].sounds[0];
         (snd.channel.audio_in, snd.muted, snd.channel.audio_mute) = (deckard_model::AudioSource::Ext(1), true, audio_mute);
         let mut e = click_engine_for(&p, 1000);
@@ -35,7 +37,12 @@ fn a_muted_sound_plays_no_audio_input() {
         live.lock().unwrap().extend(std::iter::repeat_n(frame, 4));
         let mut out = vec![0f32; 8];
         e.process(&mut out);
-        assert!(out.iter().all(|v| *v == 0.0), "audio_mute {audio_mute}: {out:?}");
+        let said = format!("audio_mute {audio_mute}, group muted {group_muted}: {out:?}");
+        if heard {
+            assert!((out[0] - 0.5).abs() < 1e-4 && (out[1] + 0.25).abs() < 1e-4, "{said}");
+        } else {
+            assert!(out.iter().all(|v| *v == 0.0), "{said}");
+        }
     }
 }
 
