@@ -13,9 +13,6 @@ local pads = {
   chord_mode = 1,
   chord_types = { chromatic = 4, scale = 4, set = 1, user = 1 },
   chord_position = 10,
-  -- Focus (PAD MODE's second page): a pad's hit focuses its sound ("On Trigger"), or
-  -- the focused sound stays ("Pinned").
-  focus_pinned = false,
   -- User Chord Edit mode (USER CHD): Keyboard mode's pads add their notes to the user
   -- chord picked (`user_slot`, 1–12, in the set `chord_types.user`), or take them out;
   -- the octave and semitone buttons move the pads (`view`, semitones) and not the root.

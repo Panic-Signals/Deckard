@@ -308,7 +308,7 @@ function global.pad(n, velocity)
     deckard.solo_sound(n)
   elseif deckard.held("ERASE") then
     deckard.erase_sound(n)
-  elseif n ~= s.sound and not pads.focus_pinned then
+  elseif n ~= s.sound and not s.focus_pinned then
     deckard.focus_sound(n)
   end
   return true

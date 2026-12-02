@@ -73,7 +73,7 @@ local function second(n, amount)
     local steps = knobs.gather(n, amount)
     if steps == 0 then return end
     if n == 4 then
-      pads.focus_pinned = steps > 0
+      deckard.focus_pinned(steps > 0)
     elseif n == 1 and s.groups[s.group] then
       colour("group", s.groups[s.group], steps)
     elseif n == 2 and snd then
@@ -145,7 +145,7 @@ function page.draw(screen, theme)
       { name = "GROUP", value = colour_name(s.groups[s.group]) },
       { name = "SOUND", value = colour_name(snd) },
       { name = "VELOCITY", value = tostring(s.velocity) },
-      { name = "MODE", value = FOCUS[pads.focus_pinned and 2 or 1] },
+      { name = "MODE", value = FOCUS[s.focus_pinned and 2 or 1] },
     })
   else
     local params = {}

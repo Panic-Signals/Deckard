@@ -1439,8 +1439,12 @@ fn the_pad_mode_page_turns_its_second_page() {
     assert_eq!(s.event(&Event::Knob(0, 0.05), &v, now), [Action::Color { of: ColorOf::Group, color: Some(2) }]);
     assert_eq!(s.event(&Event::Knob(1, -0.1), &v, now), [Action::Color { of: ColorOf::Sound, color: None }]);
     assert_eq!(s.event(&Event::Knob(2, 0.01), &v, now), [Action::VelocityValue(101)]);
-    assert!(s.event(&Event::Knob(3, 0.1), &v, now).is_empty(), "Focus is the layer's own");
-    assert!(s.event(&Event::PadOn(5, 0.5), &v, now).is_empty(), "a pinned sound keeps the focus");
+    assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::FocusPinned(true)], "Focus is the app's");
+    assert_eq!(s.event(&Event::Knob(3, -0.1), &v, now), [Action::FocusPinned(false)]);
+    assert_eq!(s.event(&Event::PadOn(5, 0.5), &v, now), [Action::FocusSound(4)], "On Trigger: a pad focuses its sound");
+    v.focus_pinned = true;
+    assert!(s.screen_text(&v).contains(&"Pinned".to_string()), "the page shows the app's Focus mode");
+    assert!(s.event(&Event::PadOn(6, 0.5), &v, now).is_empty(), "a pinned sound keeps the focus");
     assert!(press(&mut s, &v, "BUTTON_RIGHT").is_empty(), "two pages");
     press(&mut s, &v, "BUTTON_LEFT");
     assert_eq!(s.event(&Event::Knob(0, 0.05), &v, now), [Action::SoundSetting("choke_group", 1)]);

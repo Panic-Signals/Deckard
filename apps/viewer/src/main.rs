@@ -173,6 +173,9 @@ mod ni_agent;
 mod ni_services;
 #[cfg(test)]
 mod pad_base_key_tests;
+mod pad_view;
+#[cfg(test)]
+mod pad_view_tests;
 #[cfg(test)]
 mod pad_blink_tests;
 #[cfg(test)]
@@ -6918,6 +6921,7 @@ impl App {
             strip_position: i64::from(self.settings.strip_position),
             touch_auto_write: self.settings.touch_auto_write,
             keep_focus: !self.settings.focus_follows,
+            focus_pinned: self.settings.focus_pinned,
             relative_strips: self.settings.relative_strips,
             follow: self.follow,
             position: head.map(|h| h.position as i64),
@@ -7614,6 +7618,7 @@ impl App {
                     self.control_request(R::Remove(i));
                 }
             }
+            A::FocusPinned(on) => self.pad_act(pad_view::PadAct::FocusPinned(on)),
             A::FixedVelocity(on) => {
                 let Some(doc) = self.doc.clone() else { return };
                 let mode = mxprj::decode::Value::Int(i64::from(on));
