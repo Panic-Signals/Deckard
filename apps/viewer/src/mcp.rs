@@ -171,43 +171,73 @@ impl App {
 }
 
 impl App {
-    /// Preferences ▸ General: the server's switch, its port, and how a client connects.
+    /// Preferences ▸ General: the server's switch (off until the user switches it on),
+    /// its port, whether it runs, and how to use it.
     pub(crate) fn mcp_preferences(&mut self, ui: &mut egui::Ui) {
+        let wrapped = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap());
         ui.add_space(12.0);
         ui.separator();
         ui.label(egui::RichText::new("AI control (MCP)").strong());
-        ui.checkbox(&mut self.settings.mcp_enabled, "Let AI assistants control DECKARD (MCP server)").on_hover_text(
-            "An AI assistant that speaks MCP (Claude and others) can then read and change the open project. Programs on this computer only.",
+        wrapped(
+            ui,
+            egui::RichText::new(
+                "An AI assistant that speaks MCP (Claude and others) can read and change the open project while you work: write notes, add effects, export. It is off until you switch it on, and only programs on this computer can reach it.",
+            )
+            .weak(),
         );
+        ui.checkbox(&mut self.settings.mcp_enabled, "Let AI assistants control DECKARD (MCP server)");
         ui.horizontal(|ui| {
             ui.label("Port");
             ui.add(egui::DragValue::new(&mut self.settings.mcp_port).range(1024..=65535).speed(1.0));
         });
-        if !self.settings.mcp_enabled {
-            return;
+        let port = self.settings.mcp_port;
+        let on = self.settings.mcp_enabled;
+        let error = self.mcp.error().filter(|_| on).map(str::to_string);
+        match &error {
+            Some(e) => wrapped(ui, egui::RichText::new(e).color(egui::Color32::from_rgb(0xff, 0x80, 0x60))),
+            None if on => ui.label(format!("On: listening on this computer, port {port}")),
+            None => ui.label("Off"),
+        };
+
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("How to use it").strong());
+        ui.label("1. Switch it on above.");
+        if on && error.is_none() {
+            ui.label("2. Connect your assistant, once:");
+            for (what, text, hint) in [
+                ("Claude Code", claude_command(port), "Copy the command, and run it in a terminal"),
+                ("Other assistants", url(port), "Copy the address, and add it as an MCP server (HTTP) in the assistant's settings"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(what);
+                    ui.add(egui::Label::new(egui::RichText::new(&text).monospace()).wrap());
+                    if ui.button("Copy").on_hover_text(hint).clicked() {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                });
+            }
+        } else {
+            wrapped(ui, "2. Connect your assistant. The address and the command to copy show here once it is on.".into());
         }
-        if let Some(e) = self.mcp.error() {
-            ui.label(egui::RichText::new(e).color(egui::Color32::from_rgb(0xff, 0x80, 0x60)));
-            return;
-        }
-        for (what, text) in [("Address", url(self.settings.mcp_port)), ("Claude Code", claude_command(self.settings.mcp_port))] {
+        ui.label("3. With a project open, ask the assistant for what you want:");
+        for ask in [
+            "“Copy pattern 1 and add a fill at the end.”",
+            "“Add a compressor and a delay to group A1, for a dub sound.”",
+            "“Make the bass line in pattern 2 busier.”",
+            "“Export every group as audio, to open in another program.”",
+        ] {
             ui.horizontal(|ui| {
-                ui.label(what);
-                ui.add(egui::Label::new(egui::RichText::new(&text).monospace()).wrap());
-                if ui.button("Copy").on_hover_text(format!("Copy the {}", if what == "Address" { "address" } else { "command" })).clicked()
-                {
-                    ui.ctx().copy_text(text.clone());
-                }
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new(ask).italics());
             });
         }
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(
-                    "What an assistant changes shows at once, and Undo takes it back. Switch this off when you aren't using it.",
-                )
-                .weak(),
+        wrapped(
+            ui,
+            egui::RichText::new(
+                "What the assistant changes shows at once, and each change is one step of Undo. Switch this off when you aren't using it.",
             )
-            .wrap(),
+            .weak(),
         );
     }
 }

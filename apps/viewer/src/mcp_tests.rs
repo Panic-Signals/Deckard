@@ -772,7 +772,7 @@ fn url_and_command_carry_the_port() {
 
 fn preferences(app: App) -> Harness<'static, App> {
     let mut h =
-        Harness::builder().with_size(eframe::egui::vec2(700.0, 300.0)).build_ui_state(|ui, app: &mut App| app.mcp_preferences(ui), app);
+        Harness::builder().with_size(eframe::egui::vec2(700.0, 520.0)).build_ui_state(|ui, app: &mut App| app.mcp_preferences(ui), app);
     h.run();
     h
 }
@@ -791,6 +791,22 @@ fn preferences_section_shows_the_switch_and_the_url() {
     h.get_by_label(SWITCH).click();
     h.run();
     assert!(!h.state().settings.mcp_enabled);
+}
+
+#[test]
+fn preferences_say_how_to_use_it_before_it_is_on() {
+    let mut h = preferences(blank());
+    assert!(!h.state().settings.mcp_enabled, "off until the user switches it on");
+    h.get_by_label("Off");
+    h.get_by_label("How to use it");
+    h.get_by_label("1. Switch it on above.");
+    h.get_by_label("2. Connect your assistant. The address and the command to copy show here once it is on.");
+    h.get_by_label("“Copy pattern 1 and add a fill at the end.”");
+    h.get_by_label(SWITCH).click();
+    h.run();
+    h.get_by_label("On: listening on this computer, port 7391");
+    h.get_by_label("2. Connect your assistant, once:");
+    h.get_by_label("“Copy pattern 1 and add a fill at the end.”");
 }
 
 #[test]
