@@ -223,6 +223,11 @@ impl App {
 
     /// Start exporting what the panel says (into its folder).
     pub fn start_export(&mut self) {
+        // One render at a time: an MCP client's export (`crate::mcp`) may be running.
+        if self.mcp.exporting() {
+            self.status = "an export is already running".into();
+            return;
+        }
         let Some(doc) = &self.doc else { return };
         let p = doc.borrow().project().clone();
         let name = self.export.settings.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| self.project_name());

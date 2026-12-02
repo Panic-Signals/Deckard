@@ -139,14 +139,39 @@ fn stateless_headers_reach_the_protocol() {
     assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["result"]["resultType"], "complete");
 }
 
+fn error_text(body: &str) -> String {
+    let a: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(a["result"]["isError"], true, "{body}");
+    a["result"]["content"][0]["text"].as_str().unwrap().to_string()
+}
+
 #[test]
-fn no_reply_in_time_is_an_error_result() {
-    let (server, _, _requests) = serving(briefly, false);
+fn a_call_not_taken_in_time_is_an_error_and_can_no_longer_be_run() {
+    let (server, _, requests) = serving(briefly, false);
     let (status, body) = http(server.port(), "POST", "/mcp", &[], &call("echo"));
     assert_eq!(status, 200);
-    let a: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(a["result"]["isError"], true);
-    assert_eq!(a["result"]["content"][0]["text"], "DECKARD did not answer in time");
+    assert_eq!(error_text(&body), crate::NOT_IN_TIME);
+    // The app gets to it late: it must not run it (the client may have sent it again).
+    let late = requests.unwrap().try_recv().expect("still queued");
+    assert!(!late.claim());
+}
+
+#[test]
+fn a_call_the_app_has_taken_is_waited_for_past_the_limit() {
+    let (server, _, requests) = serving(briefly, false);
+    let port = server.port();
+    let client = std::thread::spawn(move || http(port, "POST", "/mcp", &[], &call("echo")));
+    let r = requests.unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+    // (Taken at once in the app; here, as soon as the test's thread gets to it.)
+    if r.claim() {
+        std::thread::sleep(Duration::from_millis(300));
+        r.reply.send(Ok(json!({"done": true}))).unwrap();
+        let (_, body) = client.join().unwrap();
+        assert!(body.contains("done"), "{body}");
+        assert!(!r.claim(), "taken once");
+    } else {
+        assert_eq!(error_text(&client.join().unwrap().1), crate::NOT_IN_TIME);
+    }
 }
 
 #[test]

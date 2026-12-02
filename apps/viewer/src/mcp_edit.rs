@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 /// Run `f`'s edits as one undo step labelled `label`.
 fn step(app: &App, label: &str, f: impl FnOnce(&mut Document) -> Result<(), String>) -> Result<(), String> {
-    doc(app)?.borrow_mut().transaction(label, f)
+    // (While a take is being recorded, a client's edit is a step of its own, as the user's is.)
+    doc(app)?.borrow_mut().outside_take(|d| d.transaction(label, f))
 }
 
 fn text<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
@@ -68,10 +69,7 @@ pub(super) fn rename(app: &mut App, args: &Value) -> Result<Value, String> {
 
 pub(super) fn add_pattern(app: &mut App, args: &Value) -> Result<Value, String> {
     let (g, name, scene) = (index(args, "group")?, text(args, "name")?, opt_index(args, "scene")?);
-    let length = opt_index(args, "length")?.map(|l| l as i64);
-    if length == Some(0) {
-        return Err("`length` must be at least 1 tick".into());
-    }
+    let length = super::pattern_length(args, "length")?;
     let doc = doc(app)?;
     let (count, default_length) = {
         let d = doc.borrow();
@@ -110,12 +108,10 @@ pub(super) fn duplicate_pattern(app: &mut App, args: &Value) -> Result<Value, St
 }
 
 pub(super) fn set_pattern_length(app: &mut App, args: &Value) -> Result<Value, String> {
-    let (g, pi, length) = (index(args, "group")?, index(args, "pattern")?, index(args, "length")?);
-    if length == 0 {
-        return Err("`length` must be at least 1 tick".into());
-    }
+    let (g, pi) = (index(args, "group")?, index(args, "pattern")?);
+    let length = super::pattern_length(args, "length")?.ok_or("missing `length`")?;
     pattern(doc(app)?.borrow().project(), g, pi)?;
-    step(app, "Pattern Length", |d| d.set_pattern_length(g, pi, length as i64))?;
+    step(app, "Pattern Length", |d| d.set_pattern_length(g, pi, length))?;
     Ok(json!({}))
 }
 

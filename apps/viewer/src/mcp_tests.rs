@@ -84,8 +84,8 @@ fn every_tool_has_an_object_schema_and_a_description() {
 }
 
 fn queue(app: &mut App, tool: &str, args: Value) -> mpsc::Receiver<Result<Value, String>> {
-    let (reply, answer) = mpsc::channel();
-    app.mcp.queue_for_test(deckard_mcp::Request { tool: tool.into(), args, reply });
+    let (request, answer) = deckard_mcp::Request::new(tool, args);
+    app.mcp.queue_for_test(request);
     answer
 }
 
@@ -100,10 +100,22 @@ fn poll_answers_a_queued_request() {
 #[test]
 fn poll_survives_a_dropped_reply() {
     let mut app = blank();
-    drop(queue(&mut app, "get_project", json!({})));
+    drop(queue(&mut app, "add_group", json!({})));
     let after = queue(&mut app, "get_project", json!({}));
     app.mcp_poll(&eframe::egui::Context::default());
-    assert!(after.try_recv().unwrap().is_ok(), "the request after the abandoned one is answered");
+    let p = after.try_recv().unwrap().expect("the request after the abandoned one is answered");
+    assert_eq!(p["groups"].as_array().unwrap().len(), 2, "the call whose client went away was made, once");
+}
+
+#[test]
+fn a_call_given_up_on_is_never_run() {
+    let mut app = blank();
+    let (request, answer) = deckard_mcp::Request::new("add_group", json!({}));
+    assert!(request.give_up(), "the listener told the client it wasn't made");
+    app.mcp.queue_for_test(request);
+    app.mcp_poll(&eframe::egui::Context::default());
+    assert_eq!(app.doc.as_ref().unwrap().borrow().project().groups.len(), 1, "so it must not be made late");
+    assert!(answer.try_recv().is_err());
 }
 
 #[test]
@@ -316,7 +328,7 @@ fn set_pattern_length_in_ticks() {
     let mut app = blank();
     one_step(&mut app, "set_pattern_length", json!({"group": 0, "pattern": 0, "length": 1920}), "Pattern Length");
     assert_eq!(project(&app).groups[0].patterns[0].length, 1920);
-    refused(&mut app, "set_pattern_length", json!({"group": 0, "pattern": 0, "length": 0}), "at least 1 tick");
+    refused(&mut app, "set_pattern_length", json!({"group": 0, "pattern": 0, "length": 0}), "from 240 to 100000000 ticks");
     refused(&mut app, "set_pattern_length", json!({"group": 0, "pattern": 3, "length": 960}), "no pattern 3");
 }
 
@@ -375,11 +387,11 @@ fn edit_notes_rejects_bad_notes() {
         }
         json!({"group": 0, "pattern": 0, "add": [n]})
     };
-    refused(&mut app, "edit_notes", with(json!({"position": -1})), "`position` must be a whole number, 0 or more");
+    refused(&mut app, "edit_notes", with(json!({"position": -1})), "`position` must be a whole number from 0 to 100000000");
     refused(&mut app, "edit_notes", with(json!({"position": length})), &format!("the pattern is {length} ticks long"));
     refused(&mut app, "edit_notes", with(json!({"pitch": 128})), "`pitch` must be a whole number from 0 to 127");
     refused(&mut app, "edit_notes", with(json!({"pitch": -1})), "`pitch` must be a whole number from 0 to 127");
-    refused(&mut app, "edit_notes", with(json!({"length": 0})), "`length` must be a whole number, 1 or more");
+    refused(&mut app, "edit_notes", with(json!({"length": 0})), "`length` must be a whole number from 1 to 100000000");
     refused(&mut app, "edit_notes", with(json!({"sound": 16})), "no sound 16 in group 0");
     refused(&mut app, "edit_notes", with(json!({"pitch": 60.5})), "`pitch` must be a whole number");
     refused(&mut app, "edit_notes", json!({"group": 0, "pattern": 0, "add": [{"sound": 0}]}), "a note without `position`");
@@ -792,4 +804,75 @@ fn preferences_shows_a_start_error() {
     let h = preferences(app);
     h.get_by_label(format!("Port {port} is in use by another program. Pick another port.").as_str());
     assert!(h.query_by_label(crate::mcp::url(port).as_str()).is_none());
+}
+
+// ---- what the review found ---------------------------------------------------------------
+
+/// An export for a client, rendering (held up until `release` is dropped).
+fn rendering_for_a_client(app: &mut App) -> mpsc::Sender<()> {
+    let (release, held) = mpsc::channel::<()>();
+    let job = crate::export::Offline::start("Export", move |_, _| {
+        let _ = held.recv();
+        Ok(Vec::new())
+    });
+    app.mcp.set_export_for_test(job);
+    release
+}
+
+#[test]
+fn the_export_panel_waits_for_a_clients_export() {
+    let mut app = with_a_beat();
+    let release = rendering_for_a_client(&mut app);
+    app.start_export();
+    assert!(app.export.running.is_none(), "no second render beside the client's");
+    assert_eq!(app.status, "an export is already running");
+    let dir = tempfile::tempdir().unwrap();
+    refused(&mut app, "export", json!({"kind": "audio", "folder": dir.path()}), "an export is already running");
+    drop(release);
+}
+
+#[test]
+fn lengths_and_positions_have_sane_bounds() {
+    let mut app = with_notes();
+    let huge = 9_223_372_036_854_775_807i64;
+    let big = |key: &str, v: Value| {
+        let mut n = note_args(0, 0, 60);
+        n[key] = v;
+        json!({"group": 0, "pattern": 0, "add": [n]})
+    };
+    refused(&mut app, "edit_notes", big("length", json!(huge)), "`length` must be a whole number from 1 to 100000000");
+    refused(&mut app, "edit_notes", big("position", json!(huge)), "`position` must be a whole number from 0 to 100000000");
+    refused(
+        &mut app,
+        "edit_notes",
+        json!({"group": 0, "pattern": 0, "clear": {"from": 9_223_372_036_854_775_808u64}}),
+        "`from` is too large",
+    );
+    refused(
+        &mut app,
+        "set_pattern_length",
+        json!({"group": 0, "pattern": 0, "length": 9_223_372_036_854_775_808u64}),
+        "`length` is too large",
+    );
+    refused(&mut app, "set_pattern_length", json!({"group": 0, "pattern": 0, "length": 200_000_000}), "`length` is too large");
+    refused(&mut app, "set_pattern_length", json!({"group": 0, "pattern": 0, "length": 120}), "from 240 to 100000000 ticks");
+    refused(&mut app, "add_pattern", json!({"group": 0, "length": 120}), "from 240 to 100000000 ticks");
+    assert_eq!(project(&app).groups[0].patterns[0].notes.len(), 2);
+}
+
+#[test]
+fn an_edit_while_recording_is_its_own_undo_step() {
+    let mut app = blank();
+    let was = project(&app).tempo;
+    {
+        let mut d = app.doc.as_ref().unwrap().borrow_mut();
+        d.begin_take("Record");
+        d.add_note(0, 0, note(0, 0, 60)).unwrap();
+    }
+    call(&mut app, "set_tempo", json!({"bpm": 99}));
+    app.doc.as_ref().unwrap().borrow_mut().end_take();
+    assert_eq!(call(&mut app, "undo", json!({})), json!({"undone": "Tempo"}));
+    let p = project(&app);
+    assert_eq!(p.tempo, was, "the client's edit alone is undone");
+    assert_eq!(p.groups[0].patterns[0].notes.len(), 1, "what was recorded before it stays");
 }

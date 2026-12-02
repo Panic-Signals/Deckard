@@ -9,5 +9,5 @@ mod protocol;
 #[cfg(test)]
 mod protocol_tests;
 
-pub use http::{MAX_BODY, Request, Server};
+pub use http::{MAX_BODY, NOT_IN_TIME, Request, Server};
 pub use protocol::{Headers, Info, Reply, ToolDef, handle};

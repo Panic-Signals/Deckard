@@ -6,7 +6,7 @@ use crate::protocol::{Headers, Info, Reply, handle};
 use serde_json::Value;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,36 @@ pub struct Request {
     pub tool: String,
     pub args: Value,
     pub reply: mpsc::Sender<Result<Value, String>>,
+    /// Whether it is still waited for, being run, or given up on ([`Request::claim`]).
+    state: Arc<AtomicU8>,
+}
+
+const WAITING: u8 = 0;
+const RUNNING: u8 = 1;
+const GIVEN_UP: u8 = 2;
+
+impl Request {
+    /// A request and the end its answer comes out of (as the listener makes them).
+    pub fn new(tool: &str, args: Value) -> (Request, mpsc::Receiver<Result<Value, String>>) {
+        let (reply, answer) = mpsc::channel();
+        (Request { tool: tool.to_string(), args, reply, state: Arc::new(AtomicU8::new(WAITING)) }, answer)
+    }
+
+    /// Take the call to run it: false when the client was already told it wasn't
+    /// answered in time, and then it must not be run (the client may have sent it again).
+    /// Once taken, the listener waits for the answer however long it takes.
+    pub fn claim(&self) -> bool {
+        self.state.compare_exchange(WAITING, RUNNING, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    /// Give up on it, unless the app has taken it: true when it will now never be run.
+    pub fn give_up(&self) -> bool {
+        give_up(&self.state)
+    }
+}
+
+fn give_up(state: &AtomicU8) -> bool {
+    state.compare_exchange(WAITING, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst).is_ok()
 }
 
 /// The running listener. Dropping it stops listening and frees the port.
@@ -135,23 +165,34 @@ fn serve(shared: &Shared, mut request: tiny_http::Request) {
     respond(request, status, body);
 }
 
-/// Have the app run a tool, and wait for what it says.
+/// Have the app run a tool, and wait for what it says. A call given up on (the time
+/// limit, the server stopping) is never run afterwards; one the app has started is
+/// waited for until it answers.
 fn ask(shared: &Shared, tool: &str, args: Value) -> Result<Value, String> {
-    let (reply, answer) = mpsc::channel();
-    if shared.requests.send(Request { tool: tool.to_string(), args, reply }).is_err() {
+    let (request, answer) = Request::new(tool, args);
+    let state = request.state.clone();
+    if shared.requests.send(request).is_err() {
         return Err("DECKARD is not listening".into());
     }
     (shared.wake)();
     let until = Instant::now() + (shared.limit)(tool);
     loop {
-        match answer.recv_timeout(LOOK.min(until.saturating_duration_since(Instant::now()))) {
+        match answer.recv_timeout(LOOK) {
             Ok(r) => return r,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err("DECKARD dropped the request".into()),
-            Err(mpsc::RecvTimeoutError::Timeout) if shared.stop.load(Ordering::SeqCst) => {
-                return Err("the MCP server was switched off".into());
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let (stopped, late) = (shared.stop.load(Ordering::SeqCst), Instant::now() >= until);
+                if (stopped || late) && give_up(&state) {
+                    return Err(if stopped { "the MCP server was switched off: the call was not made" } else { NOT_IN_TIME }.into());
+                }
+                // Stopped while the app runs it: its answer can't be waited for.
+                if stopped {
+                    return Err("the MCP server was switched off while the call ran: read the project to see what it did".into());
+                }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= until => return Err("DECKARD did not answer in time".into()),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
 }
+
+/// What a client is told when the app didn't take its call within the limit.
+pub const NOT_IN_TIME: &str = "DECKARD did not answer in time (it may be busy with a dialog): the call was not made, and can be sent again";

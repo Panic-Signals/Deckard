@@ -116,7 +116,7 @@ static TOOLS: &[Tool] = &[
                 json!({
                     "group": whole("The group, from 0."),
                     "name": {"type": "string"},
-                    "length": {"type": "integer", "minimum": 1, "description": "Ticks (the app's default length when left out)."},
+                    "length": {"type": "integer", "minimum": 240, "description": "Ticks (the app's default length when left out)."},
                     "scene": whole("A scene that should play it."),
                 }),
                 &["group"],
@@ -142,7 +142,7 @@ static TOOLS: &[Tool] = &[
         description: "Set a pattern's length in ticks (3840 is one 4/4 bar).",
         schema: || {
             schema(
-                json!({"group": whole("The group, from 0."), "pattern": whole("The pattern."), "length": {"type": "integer", "minimum": 1}}),
+                json!({"group": whole("The group, from 0."), "pattern": whole("The pattern."), "length": {"type": "integer", "minimum": 240}}),
                 &["group", "pattern", "length"],
             )
         },
@@ -320,7 +320,26 @@ pub(crate) fn index(args: &Value, key: &str) -> Result<usize, String> {
 pub(crate) fn opt_index(args: &Value, key: &str) -> Result<Option<usize>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_u64().map(|n| Some(n as usize)).ok_or_else(|| format!("`{key}` must be a whole number, 0 or more")),
+        Some(v) => match v.as_u64() {
+            Some(n) if n <= MAX_TICKS as u64 => Ok(Some(n as usize)),
+            Some(_) => Err(format!("`{key}` is too large")),
+            None => Err(format!("`{key}` must be a whole number, 0 or more")),
+        },
+    }
+}
+
+/// The most ticks a position or a length may be (about 26,000 bars): past any song, and
+/// far inside what the arithmetic downstream holds.
+pub(crate) const MAX_TICKS: i64 = 100_000_000;
+
+/// The shortest pattern the document keeps (a sixteenth note).
+pub(crate) const MIN_PATTERN: i64 = 240;
+
+/// Argument `key` as a pattern's length in ticks, when given.
+pub(crate) fn pattern_length(args: &Value, key: &str) -> Result<Option<i64>, String> {
+    match opt_index(args, key)?.map(|l| l as i64) {
+        Some(l) if !(MIN_PATTERN..=MAX_TICKS).contains(&l) => Err(format!("`{key}` must be from {MIN_PATTERN} to {MAX_TICKS} ticks")),
+        l => Ok(l),
     }
 }
 
@@ -480,8 +499,8 @@ pub(crate) fn note_from(v: &Value) -> Result<Note, String> {
     };
     Ok(Note {
         sound: field("sound", 0, i64::MAX, None)? as usize,
-        position: field("position", 0, i64::MAX, None)?,
-        length: field("length", 1, i64::MAX, None)?,
+        position: field("position", 0, MAX_TICKS, None)?,
+        length: field("length", 1, MAX_TICKS, None)?,
         pitch: field("pitch", 0, 127, None)?,
         velocity: field("velocity", 1, 127, None)?,
         probability: field("probability", 0, 100, Some(100))?,

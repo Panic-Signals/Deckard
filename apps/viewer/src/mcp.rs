@@ -67,6 +67,12 @@ impl Mcp {
         self.export.is_some()
     }
 
+    /// As when a client's export is rendering (its answer goes nowhere).
+    #[cfg(test)]
+    pub(crate) fn set_export_for_test(&mut self, job: Offline<Vec<PathBuf>>) {
+        self.export = Some((job, Vec::new(), mpsc::channel().0));
+    }
+
     /// Queue a call as the listener would.
     #[cfg(test)]
     pub(crate) fn queue_for_test(&mut self, r: Request) {
@@ -120,6 +126,11 @@ impl App {
         self.mcp.follow_setting(want, ctx);
         let waiting: Vec<Request> = self.mcp.requests.as_ref().map_or(Vec::new(), |r| r.try_iter().collect());
         for r in waiting {
+            // A call the client was told wasn't made (it waited too long) must not be made
+            // now: it may have sent it again.
+            if !r.claim() {
+                continue;
+            }
             // An export renders in the background, and is answered when it ends.
             if r.tool == "export" {
                 match export::begin(self, &r.args) {
