@@ -203,6 +203,8 @@ mod sampler_ui;
 mod sampling_hw;
 #[cfg(test)]
 mod scene_tempo_tests;
+#[cfg(test)]
+mod scope_lock_tests;
 mod scrolling_sampler;
 mod session_backup;
 mod session_record;
@@ -1608,7 +1610,7 @@ pub struct App {
     /// The focused Tuner effect (chain, slot) as last shown, while the audio thread has it.
     tuner_shown: std::cell::RefCell<Option<((deckard_doc::Chain, usize), deckard_surface::TunerView)>>,
     /// The focused synth's scope (chain, slot) as last shown, while the audio thread has it.
-    scope_shown: std::cell::RefCell<Option<((deckard_doc::Chain, usize), deckard_surface::ScopeView)>>,
+    scope_shown: std::cell::RefCell<Option<zhora_ui::ScopeShown>>,
     /// A hosted plug-in's live output as its scope shows it: the slot, the instance tapped
     /// (a reload makes a new one) and the tap's reader, and the picture last made.
     live_scope: std::cell::RefCell<Option<zhora_ui::LiveScope>>,
