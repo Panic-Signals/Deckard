@@ -33,3 +33,13 @@
 
 - `docs/mikro-mk2-usb.md` (or equivalent) with verified descriptors, report maps, and test captures.
 - Capture summaries in `research/captures/`.
+
+## Community projects (verify on hardware, clean-room use only)
+
+- **digitui/mikrobe** (Python, MIT): https://github.com/digitui/mikrobe - Mikro MK2 HID bridge for Ableton Live. Key files: `bridge/mikrobe.py`, `docs/PROTOCOL.md`, `bridge/99-maschine-mikro-mk2.rules`. Good protocol summary (reports 0x01,0x20,0x80,0xE0).
+- **timsavage/rusty-maschine** (Rust): https://github.com/timsavage/rusty-maschine - Usermode USB HID driver for Mikro MK2. Key file: `src/devices/maschine_mikro_mk2.rs`.
+- **shaduzlabs/cabl** (C++, MIT): https://github.com/shaduzlabs/cabl - NI controller abstraction; includes `src/devices/ni/MaschineMikroMK2.h/.cpp` with VID/PID, LED/button enums, display write pattern.
+- **SamL98/NIProtocol** (C++): https://github.com/SamL98/NIProtocol - NI Maschine 2 app/Mikro MK2 protocol interaction; relevance to raw HID needs review.
+- Credited by mikrobe: **timsavage/maschine-rs** and **Ardour Maschine2** by Robin Gareus - follow up for button bit ordering cross-check.
+
+See `research/web-research-mk2.md` for consolidated findings.

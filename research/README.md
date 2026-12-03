@@ -7,9 +7,11 @@ Prepared on branch `maschine-mikro-mk2` before hardware arrival. This folder sep
 
 ## Files
 
+- `MK2-INTEGRATION-GUIDE.md` - **Single reference guide** for capture, implementation order, and validation.
 - `codebase-map.md` - Existing controller architecture and where MK2 fits (file/line referenced).
 - `implementation-checklist.md` - Ordered implementation plan with file touchpoints.
 - `mk2-hardware-unknowns.md` - Hardware/protocol questions to answer when the unit arrives.
+- `web-research-mk2.md` - Community web/GitHub research findings (verify on hardware).
 - `references.md` - Code references and external leads.
 - `captures/` - Place for raw hardware captures when the unit arrives (gitignored by default).
 
