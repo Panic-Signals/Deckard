@@ -56,7 +56,7 @@ pub(super) fn harness(scripts: bool, song_view: bool) -> Option<Harness<'static,
 
 /// [`harness`] on a new project (one group of 16 empty sounds, one scene), so the
 /// test runs anywhere, CI included: no library project needed.
-pub(super) fn blank_harness(song_view: bool) -> Harness<'static, App> {
+pub(crate) fn blank_harness(song_view: bool) -> Harness<'static, App> {
     let mut app = App {
         settings: settings::Settings::default(),
         model: "M3".into(),

@@ -40,6 +40,25 @@ fn another_controller_has_neither() {
     assert!(h.query_by_label("Display brightness").is_none());
 }
 
+/// The General tab exposes the group-sound auto-colour toggle, off by default.
+#[test]
+fn group_sound_auto_color_toggle_is_on_general_tab() {
+    let app = crate::App { prefs: Some(7), ..Default::default() };
+    let mut h = Harness::builder().with_size(egui::vec2(820.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut crate::App| {
+            let ctx = ui.ctx().clone();
+            app.preferences(&ctx);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Group sound auto color").is_some());
+    assert!(!h.state().settings.group_sound_auto_color);
+    h.get_by_label("Group sound auto color").click();
+    h.run_steps(3);
+    assert!(h.state().settings.group_sound_auto_color);
+}
+
 /// The pads' velocity curve is picked here too, as on the MK3's Settings page: Linear to
 /// begin with, and choosing another sets it.
 #[test]

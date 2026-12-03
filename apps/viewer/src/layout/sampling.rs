@@ -613,7 +613,11 @@ pub fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut Vec<Act
     let st = &app.sampling;
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::BLACK);
-    let gcol = sound_color(p, app.group, app.sound);
+    let gcol = if app.settings.group_sound_auto_color {
+        crate::layout::sound_colors::auto_color(app.sound)
+    } else {
+        sound_color(p, app.group, app.sound)
+    };
     // In Layers a take on no layer is edited before it has one: shown as a take is
     // (RECORD and EDIT), though no zone holds it.
     let edited = match app.shown_take() {

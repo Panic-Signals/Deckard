@@ -31,6 +31,7 @@ pub mod sampling;
 pub mod save_dialog;
 mod song;
 pub(crate) mod song_menus;
+pub(crate) mod sound_colors;
 pub(crate) mod strip;
 pub(crate) mod value_entry;
 pub(crate) use mixer::silent_master_note;
@@ -4695,7 +4696,14 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
     let assign_h = if app.remote.assign.is_some() { assign::ASSIGN_H } else { 0.0 };
     let group = p.groups.get(app.group);
     let sound = group.and_then(|g| g.sounds.get(app.sound));
-    let gcol = if group.is_some() { group_color(p, app.group) } else { white(245) };
+    let sound_auto = app.settings.group_sound_auto_color && app.chain_tab == ChainTab::Sound;
+    let gcol = if sound_auto {
+        sound_colors::auto_color(app.sound)
+    } else if group.is_some() {
+        group_color(p, app.group)
+    } else {
+        white(245)
+    };
 
     // Tabs.
     let mut x = col.left() + 6.0;
@@ -6352,7 +6360,11 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             let sound = group.sounds.get(r);
             let has = sound.is_some_and(|s| s.has_own_name() || !s.instrument.is_empty());
             let name = sound.map_or("", |s| s.name.as_str());
-            let color = has.then(|| sound_color(p, app.group, r));
+            let color = if app.settings.group_sound_auto_color {
+                Some(sound_colors::auto_color(r))
+            } else {
+                has.then(|| sound_color(p, app.group, r))
+            };
             group_row(
                 &lp,
                 rr,
@@ -6943,7 +6955,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         let sound = group.sounds.get(r);
         let has = sound.is_some_and(|s| s.has_own_name() || !s.instrument.is_empty());
         let name = sound.map_or("", |s| s.name.as_str());
-        let color = has.then(|| sound_color(p, app.group, r));
+        let color =
+            if app.settings.group_sound_auto_color { Some(sound_colors::auto_color(r)) } else { has.then(|| sound_color(p, app.group, r)) };
         group_row(
             &lp,
             rr,
@@ -7015,7 +7028,11 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         if app.piano_roll {
             let pitch = hi - r as i64;
             let black_key = matches!(pitch.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
-            let sound_colour = sound_color(p, app.group, app.sound);
+            let sound_colour = if app.settings.group_sound_auto_color {
+                sound_colors::auto_color(app.sound)
+            } else {
+                sound_color(p, app.group, app.sound)
+            };
             let (root, bank, kind) = app.scale;
             let in_scale = deckard_lua_host::api::scales::in_scale(bank, kind, root, pitch);
             // Keyboard-mode octave/semitone buttons move the controller's
@@ -7199,7 +7216,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             Some(NoteDrag::Audio { sound, from, ticks, loop_ticks }) if *sound == si => audio_to(*from, *ticks, *loop_ticks),
             _ => cue.map_or(0, |c| c.offset),
         } as f64;
-        let colour = sound_color(p, app.group, si);
+        let colour = if app.settings.group_sound_auto_color { sound_colors::auto_color(si) } else { sound_color(p, app.group, si) };
         let alpha = |rep: i64| -> u8 {
             match (cue.is_some(), app.piano_roll, rep) {
                 (false, ..) => 40,
@@ -7330,7 +7347,16 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // Selected notes (and previews) are lit and framed: a white wash, a dark inner
     // line and a white outer one, as Maschine marks a selection.
     let marks = std::cell::RefCell::new(Vec::new());
-    let colour = |n: &Note| if deckard_doc::note_tools::muted(n) { grey(128) } else { sound_color(p, app.group, n.sound) };
+    let auto_sound_colour = app.settings.group_sound_auto_color;
+    let colour = |n: &Note| {
+        if deckard_doc::note_tools::muted(n) {
+            grey(128)
+        } else if auto_sound_colour {
+            sound_colors::auto_color(n.sound)
+        } else {
+            sound_color(p, app.group, n.sound)
+        }
+    };
     let draw_tail = |n: &Note| {
         let length = n.ratchet.loop_tail(n.position, n.length, start..end);
         if length > 0
@@ -7822,7 +7848,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // horizontal presentation is translated into the absolute Song timeline.
     let display_tick = |tick: i64| start + tick - pattern_start;
     let bar_x = |n: &Note| x_of(display_tick(n.position) as f64);
-    let scol = sound_color(p, app.group, app.sound);
+    let scol = if app.settings.group_sound_auto_color { sound_colors::auto_color(app.sound) } else { sound_color(p, app.group, app.sound) };
     let midi: Vec<MidiEvent> = pat.map_or(Vec::new(), |pt| pt.midi.iter().filter(|m| m.sound == app.sound).copied().collect());
     let lanes = lane_list(app, p, &midi);
     // The list at the left picks the lane; "+" adds or removes MIDI controller lanes.
