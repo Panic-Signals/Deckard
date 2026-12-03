@@ -117,6 +117,8 @@ mod expression_record_tests;
 #[cfg(test)]
 mod group_edit_tests;
 #[cfg(test)]
+mod group_sound_color_tests;
+#[cfg(test)]
 mod header_tests;
 mod input_levels;
 mod instrument_change;
@@ -190,8 +192,6 @@ mod plugin_pictures;
 mod plugin_spectrum;
 #[cfg(test)]
 mod preferences_tests;
-#[cfg(test)]
-mod group_sound_color_tests;
 mod preset_load;
 #[cfg(test)]
 mod print_tests;
