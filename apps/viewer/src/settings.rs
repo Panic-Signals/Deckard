@@ -158,6 +158,9 @@ pub struct Settings {
     pub audition: bool,
     /// The pattern editor shows the Pad view in place of the sound list.
     pub pad_view: bool,
+    /// The piano roll is folded to the scale: only its notes' rows (and any the sound
+    /// has notes on) are shown.
+    pub scale_fold: bool,
     /// The pads' Focus mode is Pinned: a pad's hit doesn't focus its sound (On Trigger
     /// does). The Pad view's On Focus and the controllers' PAD MODE Focus.
     pub focus_pinned: bool,
@@ -466,6 +469,7 @@ impl Default for Settings {
             focus_follows: true,
             audition: true,
             pad_view: false,
+            scale_fold: false,
             focus_pinned: false,
             relative_strips: false,
             pinned_pages: BTreeSet::new(),
@@ -673,6 +677,7 @@ impl Settings {
                 "focus_follows" => s.focus_follows = v != "false",
                 "audition" => s.audition = v != "false",
                 "pad_view" => s.pad_view = v == "true",
+                "scale_fold" => s.scale_fold = v == "true",
                 "focus_pinned" => s.focus_pinned = v == "true",
                 "relative_strips" => s.relative_strips = v == "true",
                 "show_overlay" => s.show_overlay = v == "true",
@@ -966,6 +971,7 @@ impl Settings {
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("audition = {}\n", self.audition);
         out += &format!("pad_view = {}\n", self.pad_view);
+        out += &format!("scale_fold = {}\n", self.scale_fold);
         out += &format!("focus_pinned = {}\n", self.focus_pinned);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);

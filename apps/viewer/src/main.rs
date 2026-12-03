@@ -130,6 +130,7 @@ mod jam_strip;
 mod jam_tests;
 mod jam_window;
 mod keep_running;
+mod key_scale;
 mod keys;
 mod layers;
 #[cfg(test)]
@@ -2708,6 +2709,7 @@ impl App {
             }
             C::SongView(v) => self.song_view = v,
             C::PianoRoll(v) => self.piano_roll = v,
+            C::ScaleFold => self.set_scale_fold(!self.settings.scale_fold),
             C::DrawMode => self.mouse = self.mouse.toggled(layout::MouseMode::Draw),
             C::Follow => self.follow = !self.follow,
             C::Waveform => self.toggle_waveform(),
@@ -9441,6 +9443,7 @@ impl App {
             }
             for (g, s, z, meta) in targets {
                 let _ = doc.borrow_mut().note_zone_meta(g, s, z, &meta);
+                self.scale_to_key(g, s, &meta);
             }
         }
         let revision = doc.borrow().revision();
@@ -10372,6 +10375,7 @@ impl App {
         {
             self.status = format!("can't change the zone: {e}");
         }
+        self.scale_to_key(self.group, self.sound, &m);
     }
 
     /// The focused zone's root and/or tempo as stem lane `lane` alone has them (the part

@@ -24,6 +24,7 @@ pub(crate) mod lfo_trace;
 pub(crate) mod matrix_panel;
 mod mixer;
 mod pad_view;
+pub(crate) mod scale_fold;
 #[cfg(test)]
 pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
@@ -805,6 +806,7 @@ pub enum Act {
     Exact(Box<Act>),
     SongView(bool),
     PianoRoll(bool),
+    ScaleFold(bool),
     /// The Ideas view has scrolled to the scene asked for.
     ScenesShown,
     ChainTab(ChainTab),
@@ -1219,6 +1221,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::FocusSelectedSound(s) => app.focus_selected_sound(s),
             Act::SongView(v) => app.song_view = v,
             Act::PianoRoll(v) => app.piano_roll = v,
+            Act::ScaleFold(on) => app.set_scale_fold(on),
             Act::ScenesShown => app.show_scenes = None,
             Act::ChainTab(t) => app.chain_tab = t,
             Act::Play => app.toggle_play(),
@@ -6287,28 +6290,26 @@ fn module_menu(
 
 fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Playhead>, acts: &mut Vec<Act>) {
     let strip_rect = Rect::from_min_size(rect.min, Vec2::new(STRIP, rect.height()));
-    match strip(
-        ui,
-        strip_rect,
-        field(),
-        6.0,
-        &[
-            (!app.piano_roll, "Drum grid", grid_icon),
-            (app.piano_roll, "Piano roll (focused sound)", piano_icon),
-            (app.draw_mode(), "Draw mode: click adds or removes notes, drag paints notes and lane values. Off: select mode.", pencil_icon),
-            (
-                app.mouse == MouseMode::Erase,
-                "Erase mode: click a note to delete it; click or drag in a lane to erase its values there. Off: select mode.",
-                eraser_icon,
-            ),
-            (app.sampling_open, "Sampling: record, edit, slice and map the sound's samples", wave_icon),
-        ],
-    ) {
+    // (Fold to Scale is the piano roll's.)
+    let buttons: [StripButton; 6] = [
+        (!app.piano_roll, "Drum grid", grid_icon),
+        (app.piano_roll, "Piano roll (focused sound)", piano_icon),
+        (app.draw_mode(), "Draw mode: click adds or removes notes, drag paints notes and lane values. Off: select mode.", pencil_icon),
+        (
+            app.mouse == MouseMode::Erase,
+            "Erase mode: click a note to delete it; click or drag in a lane to erase its values there. Off: select mode.",
+            eraser_icon,
+        ),
+        (app.sampling_open, "Sampling: record, edit, slice and map the sound's samples", wave_icon),
+        scale_fold::button(app),
+    ];
+    match strip(ui, strip_rect, field(), 6.0, &buttons[..5 + app.piano_roll as usize]) {
         Some(0) => acts.push(Act::PianoRoll(false)),
         Some(1) => acts.push(Act::PianoRoll(true)),
         Some(2) => acts.push(Act::DrawMode(!app.draw_mode())),
         Some(3) => acts.push(Act::SetMouse(app.mouse.toggled(MouseMode::Erase))),
         Some(4) => acts.push(Act::Sampling(sampling::SamplingAct::Open(!app.sampling_open))),
+        Some(5) => acts.push(Act::ScaleFold(!app.settings.scale_fold)),
         _ => {}
     }
     // The lane toggle lives at the bottom of the same mode strip as the drum
@@ -6892,24 +6893,26 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // pitch of the focused sound, top to bottom (it opens centred on its notes).
     let notes: Vec<&Note> = pat.map_or(Vec::new(), |pt| pt.notes.iter().collect());
     let n_sounds = group.sounds.len().max(16);
-    let (rows, lo, hi) = if app.piano_roll { (128, 0i64, 127i64) } else { (n_sounds, 0, 0) };
+    let mine = notes.iter().filter(|n| n.sound == app.sound).map(|n| n.pitch);
+    let roll = scale_fold::Rows::new(app.settings.scale_fold, app.scale, mine);
+    let rows = if app.piano_roll { roll.len() } else { n_sounds };
     let vbar = Rect::from_min_max(Pos2::new(grid.right(), grid.top()), Pos2::new(grid.right() + ZOOM_BAR, grid.bottom()));
     let (row_h, y0) = if app.piano_roll {
         // The pitches shown (vertical zoom): from row `first` for `count` rows; opens at
         // 12 px a row, centred on the sound's notes.
-        let vkey = egui::Id::new(("piano-zoom", app.group, app.sound));
+        let (vkey, all) = (scale_fold::zoom_id(app), rows as f32);
         let (mut first, mut count) = ui.data(|d| d.get_temp::<(f32, f32)>(vkey)).unwrap_or_else(|| {
             let mine: Vec<i64> = notes.iter().filter(|n| n.sound == app.sound).map(|n| n.pitch).collect();
             let centre = if mine.is_empty() { 60 } else { (mine.iter().min().unwrap() + mine.iter().max().unwrap()) / 2 };
-            let count = (grid.height() / PIANO_ROW).min(128.0);
-            (((hi - centre) as f32 - count / 2.0).clamp(0.0, 128.0 - count), count)
+            let count = (grid.height() / PIANO_ROW).min(all);
+            ((roll.near(centre) as f32 - count / 2.0).clamp(0.0, all - count), count)
         });
-        count = count.clamp(8.0_f32.min(128.0), 128.0);
+        count = count.clamp(8.0_f32.min(all), all);
         if ui.rect_contains_pointer(grid) || ui.rect_contains_pointer(keys) {
             first -= ui.input(|i| i.smooth_scroll_delta.y) / (grid.height() / count);
         }
-        first = first.clamp(0.0, 128.0 - count);
-        if let Some(w) = zoom_bar(ui, &painter_all, vkey.with("bar"), vbar, false, 128.0, (first, count), 8.0, true) {
+        first = first.clamp(0.0, all - count);
+        if let Some(w) = zoom_bar(ui, &painter_all, vkey.with("bar"), vbar, false, all, (first, count), 8.0, true) {
             (first, count) = w;
         }
         ui.data_mut(|d| d.insert_temp(vkey, (first, count)));
@@ -6987,7 +6990,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         let mut pitches = Vec::new();
         match drag {
             Some(NoteDrag::Move { notes, rows, .. }) => {
-                pitches.extend(notes.iter().map(|n| if app.piano_roll { n.pitch - *rows } else { n.pitch }));
+                pitches.extend(notes.iter().map(|n| if app.piano_roll { roll.moved(n.pitch, *rows).unwrap_or(n.pitch) } else { n.pitch }));
             }
             Some(NoteDrag::Resize { notes, .. } | NoteDrag::Paint { notes }) => {
                 pitches.extend(notes.iter().map(|n| n.pitch));
@@ -7026,7 +7029,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
         let band = Rect::from_min_size(Pos2::new(grid.left(), y), Vec2::new(grid.width(), row_h));
         if app.piano_roll {
-            let pitch = hi - r as i64;
+            let Some(pitch) = roll.pitch(r as i64) else { continue };
             let black_key = matches!(pitch.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
             let sound_colour = if app.settings.group_sound_auto_color {
                 sound_colors::auto_color(app.sound)
@@ -7060,9 +7063,9 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             // so the keyboard pattern remains subtly visible beneath the
             // scale and octave overlays.
             gp.rect_filled(band, 0.0, if black_key { s00() } else { s05() });
-            gp.rect_filled(band, 0.0, with_alpha(sound_colour, if root_note { 38 } else { 26 }));
+            // Rows in the scale are left plain; the rest take the Sound's colour.
             if !in_scale {
-                gp.rect_filled(band, 0.0, black(if root_note { 22 } else { 52 }));
+                gp.rect_filled(band, 0.0, with_alpha(sound_colour, 32));
             }
             if !working_octave {
                 gp.rect_filled(band, 0.0, black(48));
@@ -7070,7 +7073,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             if pitch_active {
                 active_lane_painter.rect_filled(band, 0.0, with_alpha(sound_colour, 51));
             }
-            if pitch.rem_euclid(12) == 0 {
+            let octave_base = roll.octave_base(r);
+            if octave_base {
                 gp.hline(grid.x_range(), band.bottom() - 0.5, Stroke::new(1.0, white(24)));
             }
             // The keyboard: white and black keys, C labelled; a click plays the pitch.
@@ -7089,8 +7093,10 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 kp.rect_filled(key, 0.0, sound_colour);
             }
             kp.hline(key.x_range(), key.bottom() - 0.5, Stroke::new(1.0, s00()));
-            if pitch.rem_euclid(12) == 0 {
-                label(&kp, key, 4.0, &note_name(pitch), 9.0, Color32::BLACK);
+            // Each octave's lowest key is named (C); folded, every key with room is.
+            if octave_base || (app.settings.scale_fold && row_h >= 10.0) {
+                let ink = if black_key && !pitch_active && !root_note { white(170) } else { Color32::BLACK };
+                label(&kp, key, 4.0, &note_name(pitch), 9.0, ink);
             }
             // Sounds on press, not release, as an instrument should.
             if pressed(ui, &ui.interact(key.intersect(keys), ui.id().with(("key", pitch)), Sense::click())) {
@@ -7126,11 +7132,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // the selected clip's editable notes be drawn below it.
     if app.song_view {
         let scene_note = |n: &Note, at: i64, pat_start: i64| -> Option<Rect> {
-            let row = if app.piano_roll {
-                (n.sound == app.sound && n.pitch >= lo && n.pitch <= hi).then(|| (hi - n.pitch) as usize)?
-            } else {
-                n.sound
-            };
+            let row = if app.piano_roll { roll.row(n.pitch).filter(|_| n.sound == app.sound)? } else { n.sound };
             let y = row_y(row);
             let pos = at + n.position - pat_start;
             let x = x_of(pos as f64);
@@ -7244,13 +7246,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // empty space box-selects, double-click adds, Delete removes. Draw mode: click
     // adds or removes; dragging paints notes along the rows. A drag in progress lives
     // in egui memory and shows as a preview until the button is released.
-    let row_of = |n: &Note| -> Option<usize> {
-        if app.piano_roll {
-            (n.sound == app.sound && n.pitch >= lo && n.pitch <= hi).then(|| (hi - n.pitch) as usize)
-        } else {
-            Some(n.sound)
-        }
-    };
+    let row_of =
+        |n: &Note| -> Option<usize> { if app.piano_roll { roll.row(n.pitch).filter(|_| n.sound == app.sound) } else { Some(n.sound) } };
     let (top, bottom) = if app.piano_roll { (1.0, 1.0) } else { (2.0, 3.0) };
     let note_rect = |n: &Note| -> Option<Rect> {
         let y = row_y(row_of(n)?);
@@ -7267,7 +7264,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let note_at = |pos: Pos2| -> Option<Note> {
         let row = row_at(pos.y);
         let (sound, pitch) = if app.piano_roll {
-            (app.sound, hi - row)
+            (app.sound, roll.pitch(row)?)
         } else {
             let s = usize::try_from(row).ok().filter(|r| *r < group.sounds.len())?;
             (s, notes.iter().find(|n| n.sound == s).map_or(60, |n| n.pitch))
@@ -7316,7 +7313,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             NoteDrag::Move { notes: ns, ticks, rows } => {
                 let ok_rows = |n: &Note| {
                     if app.piano_roll {
-                        (0..=127).contains(&(n.pitch - rows))
+                        roll.moved(n.pitch, *rows).is_some()
                     } else {
                         (0..group.sounds.len() as i64).contains(&(n.sound as i64 + rows))
                     }
@@ -7327,7 +7324,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                         let mut m = *n;
                         m.position = (n.position + ticks).clamp(editable_start, editable_end - 1);
                         if app.piano_roll {
-                            m.pitch = n.pitch - rows;
+                            m.pitch = roll.moved(n.pitch, rows).unwrap_or(n.pitch);
                         } else {
                             m.sound = (n.sound as i64 + rows) as usize;
                         }
@@ -7709,9 +7706,11 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             }
         }
     }
-    let paste_at = ui.data(|d| d.get_temp::<Pos2>(menu_id)).map_or(crate::clipboard::PasteAt::Keys, |pos| {
-        crate::clipboard::PasteAt::Mouse { tick: local_tick(tick_at(pos.x) as i64), pitch: app.piano_roll.then(|| hi - row_at(pos.y)) }
-    });
+    let paste_at =
+        ui.data(|d| d.get_temp::<Pos2>(menu_id)).map_or(crate::clipboard::PasteAt::Keys, |pos| crate::clipboard::PasteAt::Mouse {
+            tick: local_tick(tick_at(pos.x) as i64),
+            pitch: roll.pitch(row_at(pos.y)).filter(|_| app.piano_roll),
+        });
     // (Stays open for Ratchet's numbers; its other items close it.)
     egui::Popup::context_menu(&resp)
         .style(menu_style)
