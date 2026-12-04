@@ -22,37 +22,9 @@ use deckard_mk3::Event;
 use eframe::egui;
 use std::collections::HashMap;
 
-/// The presented surface's size: landscape it is the table itself (`WIDTH` x `HEIGHT`);
-/// portrait it is the whole surface turned 90° clockwise for a vertical monitor, so the
-/// axes flip (a 1280 x 800 surface becomes 800 x 1280). Rotation is a transform of the
-/// table's rects, never a re-layout: the painter and the hit test share it.
-pub fn surface_size(portrait: bool) -> egui::Vec2 {
-    if portrait { egui::vec2(mk3_layout::HEIGHT, mk3_layout::WIDTH) } else { egui::vec2(mk3_layout::WIDTH, mk3_layout::HEIGHT) }
-}
-
-/// A point on the presented surface back to landscape table space: the hit test.
-/// Landscape maps nothing; portrait undoes the clockwise turn (`to_portrait`).
-pub fn to_landscape(p: egui::Pos2, portrait: bool) -> egui::Pos2 {
-    if portrait { egui::pos2(p.y, mk3_layout::HEIGHT - p.x) } else { p }
-}
-
-/// A landscape point onto the presented surface: the painter's image of it.
-/// Landscape maps nothing; portrait turns it 90° clockwise.
-pub fn to_portrait(p: egui::Pos2, portrait: bool) -> egui::Pos2 {
-    if portrait { egui::pos2(mk3_layout::HEIGHT - p.y, p.x) } else { p }
-}
-
-/// A landscape rect's placement on the presented surface: the painter.
-/// Landscape places nothing; portrait turns the whole surface, corners and all.
-pub fn to_surface(rect: egui::Rect, portrait: bool) -> egui::Rect {
-    if portrait {
-        egui::Rect::from_min_max(
-            egui::pos2(mk3_layout::HEIGHT - rect.max.y, rect.min.x),
-            egui::pos2(mk3_layout::HEIGHT - rect.min.y, rect.max.x),
-        )
-    } else {
-        rect
-    }
+/// The presented surface's size: the table itself, [`mk3_layout::WIDTH`] by [`mk3_layout::HEIGHT`].
+pub fn surface_size() -> egui::Vec2 {
+    egui::vec2(mk3_layout::WIDTH, mk3_layout::HEIGHT)
 }
 /// Velocity a pad press reports when the caller has no pressure: full enough to sound, inside 0..=1.
 const FIXED_VELOCITY: f64 = 0.8;
@@ -504,10 +476,6 @@ pub struct Host {
     /// menu's choice, persisted in the settings. A closed host still sinks frames, so
     /// opening shows the current one.
     pub(crate) open: bool,
-    /// The whole surface turned 90° clockwise for a vertical monitor: the painter and
-    /// the hit test share the [`to_landscape`]/[`to_surface`] transform, and the
-    /// window's aspect follows it. The menu's portrait toggle, persisted in the settings.
-    pub portrait: bool,
     /// Touch contacts by `TouchId`: the finger each live touch drives, so two fingers
     /// hold two controls. The painter owns the mapping (it sees the touch events);
     /// `Panel` only ever sees per-finger contact, whatever its source.
@@ -561,27 +529,22 @@ impl Host {
         self.own_window = false;
     }
 
-    pub fn viewport(
-        ctx: &egui::Context,
-        host: &std::sync::Arc<std::sync::Mutex<Host>>,
-        portrait: bool,
-        pos: Option<[f32; 2]>,
-    ) -> Option<ViewportOutcome> {
+    pub fn viewport(ctx: &egui::Context, host: &std::sync::Arc<std::sync::Mutex<Host>>, pos: Option<[f32; 2]>) -> Option<ViewportOutcome> {
         let shared = std::sync::Arc::clone(host);
         let id = egui::ViewportId::from_hash_of("deckard-mk3-panel");
-        // The window's size is the panel's own on the frame it is created — from the orientation, so the
-        // flip is the one time it changes by itself — and the panel's *ratio* every frame after it. A
+        // The window's size is the panel's own on the frame it is created, and the panel's *ratio*
+        // every frame after it. A
         // window wider or taller than the surface is empty moulding the hardware does not have; the ratio
         // is restored once a resize comes to rest, because asking for a size every frame is a resize
         // command every frame, which is the flicker these windows had while they were being dragged.
-        let surface = surface_size(portrait);
+        let surface = surface_size();
         let (at, moved_to) = crate::jam_window::place_window(ctx, id, pos);
         // `resizable(false)`: the panel sizes itself, at its own ratio, on every platform — see the Jam's
         // builder for why the window manager must not be the one deciding.
         let mut builder = egui::ViewportBuilder::default().with_title("DECKARD MK3").with_resizable(false);
         // The window's own size is the panel's when it is created…
         // ...and it is not the window manager's to shape: the panel sizes its own window from a drag in
-        // its edge band, and only ever names the panel's shape — including after a portrait flip.
+        // its edge band, and only ever names the panel's shape.
         // Opens whole and small enough for a laptop: the MK3's natural 1518 x 1382 is taller than any
         // laptop panel, and a window that opens with its bottom row off the screen is a window the user
         // resizes before they can use it.
@@ -614,11 +577,10 @@ impl Host {
         &mut self,
         rect: egui::Rect,
         scale: f32,
-        portrait: bool,
         contacts: &[(egui::TouchId, egui::TouchPhase, egui::Pos2, Option<f32>)],
     ) {
         for &(id, phase, pos, force) in contacts {
-            let table = to_landscape(crate::onscreen_mk3_paint::table_point(rect, scale, pos), portrait);
+            let table = crate::onscreen_mk3_paint::table_point(rect, scale, pos);
             match phase {
                 egui::TouchPhase::Start => {
                     if !rect.contains(pos) {

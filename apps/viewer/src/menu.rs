@@ -45,8 +45,6 @@ pub enum Command {
     ShowController,
     /// Where the on-screen MK3 shows: docked in the right column, in its own window, or not at all.
     ShowMk3Panel(PanelPlace),
-    /// Turn the whole panel surface 90° clockwise for a vertical monitor.
-    Mk3Portrait,
     /// Where the on-screen Jam shows, with the same [`PanelPlace`] the MK3's entry uses, so one
     /// menu answers for both controller panels.
     ShowJamPanel(PanelPlace),
@@ -266,8 +264,6 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
                 cmd("Separate Window", Command::ShowMk3Panel(PanelPlace::Window))
                     .checked(app.mk3_sinks.panel_open() && app.settings.panel_viewport),
                 cmd("Hidden", Command::ShowMk3Panel(PanelPlace::Hidden)).checked(!app.mk3_sinks.panel_open()),
-                Item::Separator,
-                cmd("Portrait (vertical monitor)", Command::Mk3Portrait).checked(app.settings.panel_portrait),
             ],
         },
         Item::Submenu {

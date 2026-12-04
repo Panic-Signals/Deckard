@@ -188,8 +188,6 @@ pub struct Settings {
     /// The MK3 panel window's outer position, as it last reported it. There is no size: the window is
     /// the panel's own and cannot be resized, so a remembered one could only disagree with the surface.
     pub panel_pos: Option<[f32; 2]>,
-    /// The panel turned 90° clockwise, for a vertical monitor.
-    pub panel_portrait: bool,
     /// A Jam panel on screen beside the window (`--jam-panel`), docked under the MK3's or in a
     /// window of its own. The device is unaffected either way.
     pub jam_panel: bool,
@@ -526,7 +524,6 @@ impl Default for Settings {
             serve: None,
             panel_viewport: true,
             panel_pos: None,
-            panel_portrait: false,
             jam_panel: false,
             jam_serve: None,
             jam_serve_token: true,
@@ -774,7 +771,6 @@ impl Settings {
                         s.jam_panel_pos = Some([x, y]);
                     }
                 }
-                "panel_portrait" => s.panel_portrait = v == "true",
                 "serve_token" => s.serve_token = v == "true",
                 "panel_pos" => {
                     let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
@@ -1110,7 +1106,6 @@ impl Settings {
         if let Some([x, y]) = self.jam_panel_pos {
             out += &format!("jam_panel_pos = {x}, {y}\n");
         }
-        out += &format!("panel_portrait = {}\n", self.panel_portrait);
         out += &format!("serve_token = {}\n", self.serve_token);
         if let Some([x, y]) = self.panel_pos {
             out += &format!("panel_pos = {x}, {y}\n");

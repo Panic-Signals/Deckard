@@ -185,8 +185,8 @@ const DOCKED_MAX_WIDTH: f32 = 900.0;
 /// a nastier default (the interact size, about 18 px), which is the sliver the first dock
 /// shipped; the edge only changes the size of the mistake, not its shape. The width has to
 /// reach the panel, and only this function knows the surface's aspect.
-pub(crate) fn docked_width(avail: egui::Vec2, portrait: bool) -> f32 {
-    let surface = crate::onscreen_mk3::surface_size(portrait);
+pub(crate) fn docked_width(avail: egui::Vec2) -> f32 {
+    let surface = crate::onscreen_mk3::surface_size();
     (avail.y * surface.x / surface.y).min(avail.x * DOCKED_MAX_FRACTION)
 }
 /// The docked panel itself: the one construction the app and its regression test share,
@@ -443,11 +443,9 @@ impl Host {
         }
         refresh_screens(self, ui.ctx());
         let now = Instant::now();
-        // The presented surface: landscape it is the table itself, portrait the whole
-        // surface turned, so the window's aspect follows the toggle. One transform for
-        // the painter and the hit test, never a second layout.
-        let portrait = self.portrait;
-        let surface = crate::onscreen_mk3::surface_size(portrait);
+        // The presented surface is the table itself: one transform for the painter and the hit
+        // test, never a second layout.
+        let surface = crate::onscreen_mk3::surface_size();
         // Both dimensions bind the scale (see `docked_scale`): a short window fits
         // by height and letterboxes below, instead of losing the lower controls.
         // The picture keeps the surface's shape and is centred in what it is given: a window whose shape
@@ -468,7 +466,7 @@ impl Host {
             let under = ui
                 .input(|i| i.pointer.latest_pos())
                 .filter(|p| rect.contains(*p))
-                .and_then(|p| crate::mk3_layout::at(crate::onscreen_mk3::to_landscape(table_point(rect, scale, p), portrait)))
+                .and_then(|p| crate::mk3_layout::at(table_point(rect, scale, p)))
                 .is_some();
             let _ = crate::jam_window::grip_resize(ui, rect, scale, surface.x / surface.y, under);
         }
@@ -488,7 +486,7 @@ impl Host {
                 .collect()
         });
         if !contacts.is_empty() || !self.touches.is_empty() {
-            self.forward_touches(rect, scale, portrait, &contacts);
+            self.forward_touches(rect, scale, &contacts);
         // Pointer contact, in table coordinates: press, drag and release pair exactly
         // as the core's down/move/up do, so a click is a down then an up.
         } else {
@@ -505,7 +503,7 @@ impl Host {
             match contact_step(held, self.pointer_down) {
                 Contact::Down => {
                     if let Some(p) = at {
-                        let table = crate::onscreen_mk3::to_landscape(table_point(rect, scale, p), portrait);
+                        let table = table_point(rect, scale, p);
                         if trace {
                             let found = crate::mk3_layout::at(table).map(|c| c.id).unwrap_or("nothing");
                             crate::jam_window::trace_press("mk3", p, table, found);
@@ -516,7 +514,7 @@ impl Host {
                 }
                 Contact::Move => {
                     if let Some(p) = at {
-                        self.panel.pointer_move(0, crate::onscreen_mk3::to_landscape(table_point(rect, scale, p), portrait));
+                        self.panel.pointer_move(0, table_point(rect, scale, p));
                     }
                 }
                 Contact::Release => {
@@ -548,10 +546,9 @@ impl Host {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, SURFACE);
         let place = |t: egui::Rect| {
-            let s = crate::onscreen_mk3::to_surface(t, portrait);
             egui::Rect::from_min_size(
-                rect.min + egui::vec2(s.min.x * scale, s.min.y * scale),
-                egui::vec2(s.width() * scale, s.height() * scale),
+                rect.min + egui::vec2(t.min.x * scale, t.min.y * scale),
+                egui::vec2(t.width() * scale, t.height() * scale),
             )
         };
         // The display bezel behind the screens.

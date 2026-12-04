@@ -696,10 +696,8 @@ fn a_panel_window_is_the_panel_and_nothing_else() {
     let jam = crate::onscreen_jam::surface_size();
     assert_eq!(crate::jam_layout::CANVAS_HEIGHT, crate::mk3_layout::HEIGHT, "both panels are drawn on one canvas");
     assert_eq!((jam.x, jam.y), (crate::jam_layout::WIDTH, crate::jam_layout::CANVAS_HEIGHT), "the Jam's window is the shared canvas");
-    let landscape = crate::onscreen_mk3::surface_size(false);
-    let portrait = crate::onscreen_mk3::surface_size(true);
+    let landscape = crate::onscreen_mk3::surface_size();
     assert_eq!((landscape.x, landscape.y), (crate::mk3_layout::WIDTH, crate::mk3_layout::HEIGHT), "the MK3's window is the MK3's stage");
-    assert_eq!((portrait.x, portrait.y), (landscape.y, landscape.x), "and the flip is the same panel on its side");
 }
 
 /// The picture keeps the surface's shape and is centred in whatever space it is given, so a window
@@ -817,7 +815,7 @@ fn a_panel_opens_at_a_size_that_fits_a_laptop() {
     let opened = default_window_size(jam, laptop);
     assert!(opened[1] <= 956.0 * 0.7, "the Jam opens with room to spare: {opened:?}");
     assert!((opened[0] / opened[1] - jam.x / jam.y).abs() < 0.01, "and at its own shape: {opened:?}");
-    let mk3 = crate::onscreen_mk3::surface_size(false);
+    let mk3 = crate::onscreen_mk3::surface_size();
     let opened = default_window_size(mk3, laptop);
     assert!(opened[1] <= 956.0 * 0.7, "the MK3 opens with room to spare: {opened:?}");
     assert!((opened[0] / opened[1] - mk3.x / mk3.y).abs() < 0.01, "and at its own shape: {opened:?}");

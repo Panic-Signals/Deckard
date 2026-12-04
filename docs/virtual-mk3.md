@@ -19,8 +19,6 @@ its own window; Hidden closes it. `--mk3-panel`
 opens it at start-up. The window remembers its size and position across
 restarts; closing it hides the panel, so a restart honours that.
 
-Controller ▸ On-screen MK3 ▸ Portrait turns the surface 90° clockwise, so a
-vertical touch monitor becomes a bigger MK3 (1280 × 800 becomes 800 × 1280).
 Velocity comes from the touch; pressure if the screen reports it.
 
 ## Serving the page

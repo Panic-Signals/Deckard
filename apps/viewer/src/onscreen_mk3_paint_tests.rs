@@ -80,12 +80,10 @@ fn the_docked_panel_fits_a_short_window_by_height() {
 #[test]
 fn the_docked_width_follows_the_height_until_the_window_is_narrow() {
     use crate::mk3_layout::{HEIGHT, WIDTH};
-    let capped = docked_width(egui::vec2(1500.0, 930.0), false);
+    let capped = docked_width(egui::vec2(1500.0, 930.0));
     assert!((capped - 1500.0 * 0.45).abs() < 1e-3, "the default window caps the column at 45% of its width: {capped}");
-    let whole = docked_width(egui::vec2(2400.0, 930.0), false);
+    let whole = docked_width(egui::vec2(2400.0, 930.0));
     assert!((whole - 930.0 * WIDTH / HEIGHT).abs() < 1e-3, "a window wide enough takes the surface whole: {whole}");
-    let portrait = docked_width(egui::vec2(600.0, 1200.0), true);
-    assert!((portrait - 600.0 * 0.45).abs() < 1e-3, "portrait is narrower than the window is tall, so the cap binds: {portrait}");
 }
 
 /// Mount the host the way the app docks it and report the width the panel offered the

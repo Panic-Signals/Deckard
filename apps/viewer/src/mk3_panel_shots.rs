@@ -41,8 +41,8 @@ const SIZE: egui::Vec2 = egui::vec2(560.0, 900.0);
 /// from the table's coordinates; a surface that stopped being width-bound would need the panel
 /// rect rather than this.
 fn scale() -> f32 {
-    let s = crate::onscreen_mk3_paint::docked_scale(SIZE, crate::onscreen_mk3::surface_size(false));
-    assert!(s <= SIZE.y / crate::onscreen_mk3::surface_size(false).y, "width binds at {SIZE:?}");
+    let s = crate::onscreen_mk3_paint::docked_scale(SIZE, crate::onscreen_mk3::surface_size());
+    assert!(s <= SIZE.y / crate::onscreen_mk3::surface_size().y, "width binds at {SIZE:?}");
     s
 }
 

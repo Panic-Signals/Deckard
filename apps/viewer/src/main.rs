@@ -2867,17 +2867,6 @@ impl App {
                 self.mk3_sinks.set_panel_open(open);
                 self.settings.mk3_panel = open;
                 self.settings.panel_viewport = matches!(place, menu::PanelPlace::Window);
-                if let Some(mut panel) = self.mk3_sinks.panel_mut() {
-                    panel.portrait = self.settings.panel_portrait;
-                }
-                self.settings.save();
-            }
-            C::Mk3Portrait => {
-                self.settings.panel_portrait = !self.settings.panel_portrait;
-                // The window keeps its area but flips its aspect: 1280x800 becomes 800x1280.
-                if let Some(mut panel) = self.mk3_sinks.panel_mut() {
-                    panel.portrait = self.settings.panel_portrait;
-                }
                 self.settings.save();
             }
             C::ShowJamPanel(place) => {
@@ -6770,13 +6759,10 @@ impl App {
             server.show(&out);
         }
         if self.mk3_sinks.panel_open() && self.settings.panel_viewport {
-            // The panel's own window. Its size is the panel's and its orientation's — the viewport says
-            // so itself — so all that comes back is where it was moved to, and whether it was closed.
-            let portrait = self.settings.panel_portrait;
-            let outcome = self
-                .mk3_sinks
-                .panel_shared()
-                .and_then(|shared| crate::onscreen_mk3::Host::viewport(ctx, &shared, portrait, self.settings.panel_pos));
+            // The panel's own window. Its size is the panel's — the viewport says so itself — so all
+            // that comes back is where it was moved to, and whether it was closed.
+            let outcome =
+                self.mk3_sinks.panel_shared().and_then(|shared| crate::onscreen_mk3::Host::viewport(ctx, &shared, self.settings.panel_pos));
             if let Some(outcome) = outcome {
                 if outcome.close_requested {
                     self.mk3_sinks.set_panel_open(false);
@@ -15779,9 +15765,7 @@ impl App {
             // split come from what the stack needs, so neither panel carries a width of its own.
             let mut aspects: Vec<f32> = Vec::with_capacity(2);
             if mk3_docked {
-                let portrait =
-                    self.mk3_sinks.panel_shared().is_some_and(|shared| shared.lock().unwrap_or_else(|e| e.into_inner()).portrait);
-                let surface = crate::onscreen_mk3::surface_size(portrait);
+                let surface = crate::onscreen_mk3::surface_size();
                 aspects.push(surface.y / surface.x);
             }
             if jam_docked {
