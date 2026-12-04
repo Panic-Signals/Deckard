@@ -769,6 +769,29 @@ mod opened {
     type Key = (PathBuf, u64, Option<SystemTime>);
     static RECENT: Mutex<Vec<(Key, Vec<u8>)>> = Mutex::new(Vec::new());
     const KEEP: usize = 4;
+    static UI_PRIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Initialize Kontakt's process-global Qt/QML subsystem before the first `LOAD_BY_PATH`.
+    /// Calling `LOAD_BY_PATH` on a modern Kontakt 7 snapshot (e.g. Session Bassist - Prime Bass)
+    /// before any Kontakt editor view has ever been created leaves Kontakt's Qt/QML state
+    /// half-initialized, causing subsequent `IEditController::createView("editor")` calls on
+    /// *any* Kontakt instance in the process to dereference null (0xc0000005 / 0xc000041d).
+    fn prime_ui_once(plugin: &crate::Shared, name: &str) {
+        use std::sync::atomic::Ordering;
+        use vst3::ComPtr;
+        use vst3::Steinberg::IPlugView;
+        use vst3::Steinberg::Vst::IEditControllerTrait;
+        if UI_PRIMED.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(c) = plugin.controller()
+            && let Ok(raw) = crate::seh::guard(name, "createView(prime)", || unsafe { c.createView(c"editor".as_ptr()) })
+            && let Some(view) = unsafe { ComPtr::<IPlugView>::from_raw(raw) }
+        {
+            let _ = crate::seh::guard(name, "IPlugView::Release(prime)", || drop(view));
+            UI_PRIMED.store(true, Ordering::Release);
+        }
+    }
 
     pub fn state(path: &Path, file: &[u8], plugin_id: &str, name: &str) -> Result<Vec<u8>, String> {
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -785,6 +808,7 @@ mod opened {
         // command.
         let mut host = crate::Host::default();
         let plugin = host.instance(crate::Slot::Sound { group: 0, sound: 0 }, plugin_id, name, &[], 48_000.0)?;
+        prime_ui_once(&plugin, name);
         let empty = plugin.park(crate::Why::Library).save_chunk();
         let payload = super::nks_load_payload(&text, super::preset_id(file));
         let sent = {
@@ -1301,5 +1325,58 @@ mod tests {
         assert_eq!(grown.len(), program.len() + 23);
         spans(&grown).unwrap();
         assert_eq!(chunks(&grown).unwrap().1, parts);
+    }
+
+    /// Loading modern Kontakt 7 snapshots (e.g. Session Bassist - Prime Bass) through
+    /// `state_opened_by_kontakt` (`LOAD_BY_PATH`) before any Kontakt editor has been
+    /// opened used to leave Kontakt 7's process-global Qt/QML state half-initialized,
+    /// crashing any subsequent `Editor::open` at `Kontakt 7.vst3 + 0x28fac3f`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "loads live Kontakt 7 VST3 and Session Bassist - Prime Bass"]
+    fn session_bass_snapshots_open_kontakt_editor_after_load_by_path() {
+        use std::time::Duration;
+        let first = Path::new(r"C:\Users\Public\Documents\Session Bassist - Prime Bass Library\Snapshots\Prime Bass\Funk Machine.nksn");
+        let second = Path::new(r"C:\Users\Public\Documents\Session Bassist - Prime Bass Library\Snapshots\Prime Bass\8th Bass.nksn");
+        if !Path::new(r"C:\Program Files\Common Files\VST3\Kontakt 7.vst3").exists() || !first.exists() || !second.exists() {
+            return;
+        }
+        crate::mark_main_thread();
+        let kontakt = crate::scan::Entry {
+            kind: crate::scan::Kind::Vst3,
+            vendor: "Native Instruments".into(),
+            name: "Kontakt 7".into(),
+            instrument: true,
+            location: String::new(),
+            cid: "4E5453564B696B376F6E74616B742037".into(),
+        };
+        let id = kontakt.maschine_id().unwrap();
+        let transport = crate::Transport::default();
+        let mut host = crate::Host::default();
+
+        let load_and_open = |host: &mut crate::Host, slot: crate::Slot, path: &Path| {
+            let chunk = state_opened_by_kontakt(path, &id, "Kontakt 7").expect("state_opened_by_kontakt");
+            let inst = host.instance(slot, &id, "Kontakt 7", &chunk, 48_000.0).expect("load Kontakt 7");
+            inst.park(crate::Why::Test).note_on(60, 100);
+            for _ in 0..380 {
+                crate::editor::serve_timers();
+                let mut p = inst.park(crate::Why::Test);
+                p.process(256, &transport);
+                drop(p);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let ed = crate::editor::Editor::open_hidden(&inst, "Kontakt 7 test").expect("open editor");
+            ed.pump_messages();
+            ed.tick();
+            drop(ed);
+            inst
+        };
+
+        let inst1 = load_and_open(&mut host, crate::Slot::Sound { group: 0, sound: 0 }, first);
+        let _inst2 = load_and_open(&mut host, crate::Slot::Sound { group: 0, sound: 1 }, second);
+        let ed_again = crate::editor::Editor::open_hidden(&inst1, "Kontakt 7 reopen").expect("reopen editor");
+        ed_again.pump_messages();
+        ed_again.tick();
+        drop(ed_again);
     }
 }
