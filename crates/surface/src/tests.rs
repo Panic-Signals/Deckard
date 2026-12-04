@@ -1761,7 +1761,7 @@ fn settings_shows_the_settings_tabs() {
     press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
     press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
     assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_6") && !lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"), "HARDWARE, the last");
-    assert!(!lit(&s, &v, "LED_RIGHT"), "one knob page");
+    assert!(lit(&s, &v, "LED_RIGHT"), "two knob pages: the second, Pad mode's");
     press(&mut s, &v, "BUTTON_SCREEN_5");
     assert!(lit(&s, &v, "LED_RIGHT"), "MIDI: two knob pages");
     press(&mut s, &v, "BUTTON_SETTINGS");
@@ -1807,6 +1807,9 @@ fn the_settings_knobs_change_the_settings() {
     assert_eq!(s.event(&Event::Knob(2, -0.01), &v, now), [Action::Setting("led_brightness", 0, -1)], "LEDs BRIGHTNESS");
     assert_eq!(s.event(&Event::Knob(3, -0.1), &v, now), [Action::Setting("strip_position", 0, -1)], "SHOW POSITION");
     assert_eq!(s.event(&Event::Knob(6, 0.1), &v, now), [Action::Setting("touch_auto_write", 0, 1)], "AUTO-WRITE");
+    // Page 2: Pad mode's pictures, on and off.
+    press(&mut s, &v, "BUTTON_RIGHT");
+    assert_eq!(s.event(&Event::Knob(0, -0.1), &v, now), [Action::Setting("pad_pictures", 0, -1)], "PICTURES");
 }
 
 #[test]

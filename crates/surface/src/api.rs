@@ -482,7 +482,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         d.set(
             "setting",
             lua.create_function(move |_, (name, step, index): (String, i64, Option<usize>)| {
-                const NAMES: [&str; 35] = [
+                const NAMES: [&str; 36] = [
                     "count_in",
                     "numerator",
                     "denominator",
@@ -506,6 +506,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "led_brightness",
                     "strip_position",
                     "touch_auto_write",
+                    "pad_pictures",
                     "metronome_ticks",
                     "reload_last",
                     "auto_backup",
@@ -796,6 +797,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
             })?,
         )?;
     }
+    crate::pad_pictures::install(lua, &d, shared)?;
     indexed!("focus_sound", "a sound", Action::FocusSound);
     {
         let sh = shared.clone();
@@ -2055,6 +2057,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         sampling,
         loading,
         groups,
+        pad_pictures: _,
         master_meter: _,
         cue_meter: _,
         input_meters: _,

@@ -407,6 +407,7 @@ pub(crate) fn apply(
                 old.release_routes();
                 new.take_unroutes(old);
                 new.take_cv(old);
+                new.take_pad_scope(old);
                 new.take_midi_inputs(old);
             }
             engine.replace(new).map(Command::Play)
