@@ -67,7 +67,12 @@ function fitSurface() {
   // anything drawn. Sizing the box to the canvas is what lets the two pages sit side
   // by side at one scale, with no vertical match factor to fight rotation.
   const canvas = layout.canvas || { width: layout.width, height: layout.height };
-  const scale = Math.min(window.innerWidth / canvas.width, window.innerHeight / canvas.height);
+  // The visual viewport, not the layout one: iOS keeps a pinch-zoom across reloads, and the
+  // panel must fit what is actually visible rather than draw off the edge of it.
+  const view = window.visualViewport;
+  const viewWidth = view ? view.width : window.innerWidth;
+  const viewHeight = view ? view.height : window.innerHeight;
+  const scale = Math.min(viewWidth / canvas.width, viewHeight / canvas.height);
   surface.style.width = canvas.width * scale + "px";
   surface.style.height = canvas.height * scale + "px";
   for (const b of built) {

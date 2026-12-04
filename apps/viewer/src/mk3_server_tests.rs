@@ -717,7 +717,13 @@ fn the_served_pages_refuse_zoom_and_ask_for_the_screen() {
         assert!(html.contains("apple-mobile-web-app-capable"), "iOS launches it without chrome");
     }
     for css in [include_str!("../assets/mk3/mk3.css"), include_str!("../assets/jam/jam.css"), include_str!("../assets/both/both.css")] {
-        assert!(css.contains("touch-action: manipulation"), "a double tap does not zoom the page");
+        // Scoped to the `html, body` rule: a bare `contains("touch-action: none")` was already
+        // satisfied by `#surface`, so it would have stayed green with the stage back on the
+        // half-honoured `manipulation` — the exact regression this pins.
+        let stage = css.split("html, body {").nth(1).expect("the stage rule");
+        let stage = &stage[..stage.find('}').expect("a closed rule")];
+        assert!(stage.contains("touch-action: none"), "the stage refuses the gestures with the panel: {stage}");
+        assert!(!css.contains("touch-action: manipulation"), "nothing falls back to the half-honoured value");
         assert!(css.contains("-webkit-touch-callout: none"), "a long press opens no iOS callout");
     }
 }

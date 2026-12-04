@@ -15548,6 +15548,7 @@ impl App {
                 &mut self.tablet_jam,
                 &mut self.tablet_mk3,
                 &mut self.settings.tablet_port,
+                &mut self.settings.tablet_port_mk3,
                 &mut self.settings.tablet_panel,
             );
             // The port and the panel are remembered for the next launch: a saved tablet icon

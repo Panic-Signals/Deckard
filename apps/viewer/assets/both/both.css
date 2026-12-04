@@ -9,7 +9,10 @@ html, body {
   font-family: sans-serif;
   /* A double tap must not zoom the panels. Mobile Safari and Chrome ignore the viewport's
      `user-scalable=no`, so the gesture is refused here instead; the frames carry their own copy. */
-  touch-action: manipulation;
+  /* `none`, not `manipulation`: nothing on this page scrolls, and `none` is the one value
+     Safari honours. On the panel it already refused a pinch; the grey stage behind the
+     panel still zoomed, because there the page was only `manipulation`. */
+  touch-action: none;
   /* A long press on iOS pops its callout menu, an empty sheet on a controller page. The frames
      carry the same rules for their own documents. */
   -webkit-touch-callout: none;

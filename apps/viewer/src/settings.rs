@@ -79,6 +79,9 @@ pub struct Settings {
     /// after a restart. The MK3 takes the one above it. Zero asks the system for a free port, which
     /// no saved address survives — that is the fallback when the fixed one is already taken.
     pub tablet_port: u16,
+    /// The MK3's own number. Two servers, two numbers: deriving one from the other put a number
+    /// on screen that did not match the address under it.
+    pub tablet_port_mk3: u16,
     /// What the tablet shows: the Tablet View window's one choice, kept between sessions so the
     /// daily path is Start, not Start-and-choose-again.
     pub tablet_panel: crate::tablet_view::Panel,
@@ -280,6 +283,8 @@ pub const CHANNELS: usize = 32;
 /// The tablet view's first port: the Jam binds it and the MK3 the one above it, so a tablet's
 /// home-screen icon keeps pointing at a live server across restarts.
 pub const DEFAULT_TABLET_PORT: u16 = 8787;
+/// The MK3's own: the two panels are independent servers, so neither is derived from the other.
+pub const DEFAULT_TABLET_MK3_PORT: u16 = 8788;
 
 /// A device's routing: each channel's interface channel (or not connected), and its
 /// alias (empty: none).
@@ -431,6 +436,7 @@ impl Default for Settings {
             last_version: String::new(),
             app_icon: crate::icon::Style::default(),
             tablet_port: DEFAULT_TABLET_PORT,
+            tablet_port_mk3: DEFAULT_TABLET_MK3_PORT,
             tablet_panel: crate::tablet_view::Panel::default(),
             scan_on_start: false,
             bridge_windows: true,
@@ -579,6 +585,7 @@ impl Settings {
                 "last_version" => s.last_version = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
                 "tablet_port" => s.tablet_port = v.parse().unwrap_or(DEFAULT_TABLET_PORT),
+                "tablet_port_mk3" => s.tablet_port_mk3 = v.parse().unwrap_or(DEFAULT_TABLET_MK3_PORT),
                 "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
                 "input_device" => s.input_device = Some(v.to_string()),
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
@@ -965,6 +972,9 @@ impl Settings {
         }
         if self.tablet_port != DEFAULT_TABLET_PORT {
             out += &format!("tablet_port = {}\n", self.tablet_port);
+        }
+        if self.tablet_port_mk3 != DEFAULT_TABLET_MK3_PORT {
+            out += &format!("tablet_port_mk3 = {}\n", self.tablet_port_mk3);
         }
         if self.tablet_panel != crate::tablet_view::Panel::default() {
             out += &format!("tablet_panel = {}\n", self.tablet_panel.key());

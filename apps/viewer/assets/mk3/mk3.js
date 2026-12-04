@@ -57,7 +57,12 @@ function send(msg) {
 // Size the surface and every control from the table: the scale derives from
 // the viewport against the table's own width and height.
 function fitSurface() {
-  const scale = Math.min(window.innerWidth / layout.width, window.innerHeight / layout.height);
+  // The visual viewport, not the layout one: iOS keeps a pinch-zoom across reloads, and the
+  // panel must fit what is actually visible rather than draw off the edge of it.
+  const view = window.visualViewport;
+  const viewWidth = view ? view.width : window.innerWidth;
+  const viewHeight = view ? view.height : window.innerHeight;
+  const scale = Math.min(viewWidth / layout.width, viewHeight / layout.height);
   fitGen++;
   surface.style.width = layout.width * scale + "px";
   surface.style.height = layout.height * scale + "px";

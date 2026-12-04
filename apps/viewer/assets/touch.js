@@ -22,8 +22,11 @@ let lastTap = 0;
 // on Join would do nothing. The panel's own surfaces read pointer events and lose nothing.
 const INTERACTIVE = "input,button,a,select,textarea,label";
 
+// Refused on touchend, not touchstart: that is the event Safari honours for the double-tap zoom,
+// and by then the press has already reached the page as a pointer event, so no control loses a tap.
+// Only this listener may touch `lastTap` — two would keep refreshing it and refuse every tap.
 addEventListener(
-  "touchstart",
+  "touchend",
   function (event) {
     const now = Date.now();
     const onControl = event.target instanceof Element && event.target.closest(INTERACTIVE) !== null;
@@ -33,7 +36,43 @@ addEventListener(
   { passive: false }
 );
 
+// Pinch, and the last lever there is for it. Safari ignores `user-scalable=no` and only half honours
+// `touch-action`, but it does fire its own gesture events — refusing those is what stops a zoom the
+// page never asked for. The touchmove guard covers the same gesture where the events do not fire.
+for (const gesture of ["gesturestart", "gesturechange", "gestureend"]) {
+  addEventListener(gesture, function (event) { event.preventDefault(); }, { passive: false });
+}
+addEventListener(
+  "touchmove",
+  function (event) {
+    // Two fingers are a gesture, never a play: pointer events still reach the controls, so this
+    // takes the zoom and nothing else.
+    if (event.touches.length > 1) event.preventDefault();
+  },
+  { passive: false }
+);
+
+// A pinch that survives a reload shrinks the visible area without firing `resize`, so the page
+// would keep its old fit and draw past the edge. Re-fit whenever the visible area changes.
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", function () {
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+// iOS/iPadOS is excluded on purpose. In Safari's fullscreen, "drag down to exit" is a system
+// gesture, and a downward drag is how a hand turns the Jam's encoder — so fullscreen would be left
+// by playing a knob. The chrome-free route there is Add to Home Screen, which has no such gesture;
+// Android and the desktop keep the request.
+function appleTouch() {
+  const ua = navigator.userAgent;
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  // iPadOS reports itself as a Mac; touch points are what give it away.
+  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+}
+
 function ask() {
+  if (appleTouch()) return;
   const el = document.documentElement;
   const enter = el.requestFullscreen || el.webkitRequestFullscreen;
   if (!enter) return;

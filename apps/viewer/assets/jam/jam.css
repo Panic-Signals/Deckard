@@ -7,7 +7,10 @@ html, body {
   /* The page is a controller, not a document: a double tap must not zoom it. Mobile Safari and
      Chrome ignore the viewport's `user-scalable=no`, so the gesture is refused here instead.
      `manipulation` still allows scrolling and pinch, so a stray two-finger touch is not trapped. */
-  touch-action: manipulation;
+  /* `none`, not `manipulation`: nothing on this page scrolls, and `none` is the one value
+     Safari honours. On the panel it already refused a pinch; the grey stage behind the
+     panel still zoomed, because there the page was only `manipulation`. */
+  touch-action: none;
   /* A long press on iOS pops its callout menu, which on a controller page is an empty sheet: there
      is nothing to select, copy or look up. `touch-callout` refuses the menu and `user-select`
      removes the selection it would offer, so a held control stays a held control. */

@@ -277,7 +277,8 @@ impl<S: ViewServer> View<S> {
                 match S::start_paired(None) {
                     Ok(started) => {
                         fell_back = Some(format!(
-                            "port {wanted} is in use, so this view is on {} — a saved tablet address will not reach it",
+                            "{wanted} is in use by another app, so this session is on {}. Close the other \
+                             app and press Start again to go back to {wanted}.",
                             started.1
                         ));
                         started
@@ -371,76 +372,209 @@ fn qr_texture(ctx: &egui::Context, key: &str, url: &str) -> Option<egui::Texture
     Some(handle)
 }
 
-/// One device, drawn small: the Jam is pads and a strip, the MK3 pads, screens and the wheel.
-/// A picture says "this is the thing that appears on the tablet" faster than any label.
+/// One device, drawn small. The shapes are the hardware's, not a generic pad grid: the Jam is an
+/// 8×8 pad field with its eight touch strips beneath, a jog at the right and the d-pad at the left;
+/// the MK3 is two screens on top, a row of eight knobs, a 4×4 pad field at the right and the jog at
+/// the left. The pads keep their real row tints — that colour run is what says "Jam" or "MK3"
+/// faster than any label.
 fn panel_glyph(ui: &mut egui::Ui, panel: Panel, selected: bool, enabled: bool) -> egui::Response {
-    let size = egui::vec2(64.0, 44.0);
+    let size = egui::vec2(84.0, 52.0);
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     if ui.is_rect_visible(rect) {
-        let edge = if selected { egui::Color32::from_gray(190) } else { egui::Color32::from_gray(60) };
-        let housing = if selected { egui::Color32::from_gray(46) } else { egui::Color32::from_gray(28) };
-        let ink = if selected { egui::Color32::from_gray(205) } else { egui::Color32::from_gray(120) };
+        let edge = if selected { egui::Color32::from_gray(190) } else { egui::Color32::from_gray(58) };
+        let housing = if selected { egui::Color32::from_gray(44) } else { egui::Color32::from_gray(26) };
         let painter = ui.painter();
         painter.rect_filled(rect, 6.0, edge);
         painter.rect_filled(rect.shrink(1.0), 5.0, housing);
-        draw_panel_parts(painter, rect.shrink(7.0), panel, ink);
+        let dim = if selected { 1.0 } else { 0.5 };
+        draw_panel_parts(painter, rect.shrink(6.0), panel, dim);
     }
     response
 }
 
-/// One glyph's controls: pads, then whatever makes that panel itself.
-fn draw_panel_parts(painter: &egui::Painter, rect: egui::Rect, panel: Panel, ink: egui::Color32) {
+/// One glyph's hardware: `dim` fades the satin parts when the glyph is not the chosen one, while
+/// the pads keep enough colour to stay identifiable.
+fn draw_panel_parts(painter: &egui::Painter, rect: egui::Rect, panel: Panel, dim: f32) {
+    let satin = egui::Color32::from_gray(150).gamma_multiply(dim);
     match panel {
         Panel::Both => {
-            let half = rect.width() / 2.0 - 2.0;
-            let left = egui::Rect::from_min_size(rect.min, egui::vec2(half, rect.height()));
-            let right = egui::Rect::from_min_size(egui::pos2(left.right() + 4.0, rect.top()), left.size());
-            draw_panel_parts(painter, left, Panel::Jam, ink);
-            draw_panel_parts(painter, right, Panel::Mk3, ink);
+            // One tablet showing both panels, not two devices squeezed side by side: a single screen
+            // split down the middle, each half drawn reduced so it still reads at this width.
+            let mid = rect.center().x;
+            let left = egui::Rect::from_min_max(rect.min, egui::pos2(mid - 2.0, rect.bottom()));
+            let right = egui::Rect::from_min_max(egui::pos2(mid + 2.0, rect.top()), rect.max);
+            // The Jam's half: a 4×4 field and three strips beneath it.
+            let field = egui::Rect::from_min_max(
+                egui::pos2(left.left(), left.top() + left.height() * 0.06),
+                egui::pos2(left.right() - left.width() * 0.04, left.top() + left.height() * 0.62),
+            );
+            pad_field(painter, field, 4, 4, jam_tints(), dim);
+            let strips = egui::Rect::from_min_max(
+                egui::pos2(field.left(), left.top() + left.height() * 0.72),
+                egui::pos2(field.right(), left.bottom()),
+            );
+            let slot = strips.width() / 3.0;
+            for i in 0..3 {
+                let min = egui::pos2(strips.left() + i as f32 * slot, strips.top());
+                let bar = egui::Rect::from_min_size(min, egui::vec2(slot * 0.60, strips.height()));
+                painter.rect_filled(bar, 1.0, egui::Color32::from_gray(90).gamma_multiply(dim));
+            }
+            // The MK3's half: one screen bar, a 2×2 field, the jog.
+            let screen = egui::Rect::from_min_max(
+                egui::pos2(right.left() + right.width() * 0.04, right.top() + right.height() * 0.04),
+                egui::pos2(right.right(), right.top() + right.height() * 0.24),
+            );
+            painter.rect_filled(screen, 1.5, egui::Color32::from_rgb(70, 92, 104).gamma_multiply(dim));
+            let pads =
+                egui::Rect::from_min_max(egui::pos2(right.left() + right.width() * 0.30, right.top() + right.height() * 0.34), right.max);
+            pad_field(painter, pads, 2, 2, mk3_tints(), dim);
+            let jog = egui::pos2(right.left() + right.width() * 0.13, right.top() + right.height() * 0.62);
+            painter.circle_filled(jog, right.height() * 0.15, egui::Color32::from_gray(70).gamma_multiply(dim));
+            painter.circle_stroke(jog, right.height() * 0.15, egui::Stroke::new(1.0, satin));
+            // The split itself: one tablet, two halves.
+            let seam = egui::Rect::from_center_size(egui::pos2(mid, rect.center().y), egui::vec2(1.5, rect.height() * 0.84));
+            painter.rect_filled(seam, 0.0, egui::Color32::from_gray(80).gamma_multiply(dim));
         }
         Panel::Jam => {
-            let pads = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + rect.width() * 0.62, rect.bottom()));
-            pads_of(painter, pads, ink);
-            let strip = egui::Rect::from_min_max(egui::pos2(rect.left() + rect.width() * 0.72, rect.top()), rect.max);
-            painter.rect_filled(strip, 1.0, ink);
+            // The d-pad, then the 8×8 field with its strips beneath, then the jog.
+            let pad_centre = egui::pos2(rect.left() + rect.width() * 0.055, rect.top() + rect.height() * 0.42);
+            cross(painter, pad_centre, rect.height() * 0.16, satin);
+            let field = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + rect.width() * 0.14, rect.top() + rect.height() * 0.04),
+                egui::pos2(rect.left() + rect.width() * 0.72, rect.top() + rect.height() * 0.62),
+            );
+            pad_field(painter, field, 8, 8, jam_tints(), dim);
+            // Eight touch strips under the field.
+            let strips = egui::Rect::from_min_max(
+                egui::pos2(field.left(), rect.top() + rect.height() * 0.70),
+                egui::pos2(field.right(), rect.bottom()),
+            );
+            let slot = strips.width() / 8.0;
+            for i in 0..8 {
+                let min = egui::pos2(strips.left() + i as f32 * slot, strips.top());
+                let bar = egui::Rect::from_min_size(min, egui::vec2(slot * 0.62, strips.height()));
+                painter.rect_filled(bar, 1.0, egui::Color32::from_gray(90).gamma_multiply(dim));
+            }
+            // The jog, and the button column beside it.
+            let jog = egui::pos2(rect.right() - rect.width() * 0.10, rect.top() + rect.height() * 0.30);
+            painter.circle_filled(jog, rect.height() * 0.17, egui::Color32::from_gray(70).gamma_multiply(dim));
+            painter.circle_stroke(jog, rect.height() * 0.17, egui::Stroke::new(1.0, satin));
+            for i in 0..3 {
+                let y = rect.top() + rect.height() * (0.58 + i as f32 * 0.12);
+                let btn = egui::Rect::from_min_size(
+                    egui::pos2(jog.x - rect.width() * 0.055, y),
+                    egui::vec2(rect.width() * 0.11, rect.height() * 0.07),
+                );
+                painter.rect_filled(btn, 1.0, satin);
+            }
         }
         Panel::Mk3 => {
-            let pads = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + rect.width() * 0.54, rect.bottom()));
-            pads_of(painter, pads, ink);
+            // Two screens along the top, eight knobs beneath them.
             let screens = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + rect.width() * 0.62, rect.top()),
-                egui::pos2(rect.right(), rect.top() + rect.height() * 0.30),
+                egui::pos2(rect.left() + rect.width() * 0.20, rect.top()),
+                egui::pos2(rect.right(), rect.top() + rect.height() * 0.24),
             );
-            painter.rect_filled(screens, 1.5, ink);
-            let wheel = egui::pos2(rect.left() + rect.width() * 0.76, rect.top() + rect.height() * 0.70);
-            painter.circle_filled(wheel, rect.height() * 0.16, ink);
+            let half = screens.width() / 2.0 - screens.height() * 0.18;
+            let left_screen = egui::Rect::from_min_size(screens.min, egui::vec2(half, screens.height()));
+            let right_screen =
+                egui::Rect::from_min_size(egui::pos2(left_screen.right() + screens.height() * 0.36, screens.top()), left_screen.size());
+            for screen in [left_screen, right_screen] {
+                painter.rect_filled(screen, 1.5, egui::Color32::from_rgb(70, 92, 104).gamma_multiply(dim));
+            }
+            let knobs = egui::Rect::from_min_max(
+                egui::pos2(screens.left(), screens.bottom() + rect.height() * 0.03),
+                egui::pos2(screens.right(), screens.bottom() + rect.height() * 0.15),
+            );
+            let pitch = knobs.width() / 8.0;
+            for i in 0..8 {
+                let centre = egui::pos2(knobs.left() + pitch * (i as f32 + 0.5), knobs.center().y);
+                painter.circle_filled(centre, knobs.height() * 0.42, satin);
+            }
+            // The 4×4 field at the right, the jog at the left, transport under it.
+            let field = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + rect.width() * 0.52, rect.top() + rect.height() * 0.42),
+                egui::pos2(rect.right(), rect.bottom()),
+            );
+            pad_field(painter, field, 4, 4, mk3_tints(), dim);
+            let jog = egui::pos2(rect.left() + rect.width() * 0.14, rect.top() + rect.height() * 0.66);
+            painter.circle_filled(jog, rect.height() * 0.16, egui::Color32::from_gray(70).gamma_multiply(dim));
+            painter.circle_stroke(jog, rect.height() * 0.16, egui::Stroke::new(1.0, satin));
+            for i in 0..2 {
+                let x = rect.left() + rect.width() * (0.28 + i as f32 * 0.12);
+                let btn = egui::Rect::from_min_size(
+                    egui::pos2(x, rect.top() + rect.height() * 0.86),
+                    egui::vec2(rect.width() * 0.08, rect.height() * 0.08),
+                );
+                painter.rect_filled(btn, 1.0, satin);
+            }
         }
     }
 }
 
-/// Six pads in two rows: enough to read as a pad grid at 64 px, and no more.
-fn pads_of(painter: &egui::Painter, area: egui::Rect, ink: egui::Color32) {
-    let (cols, rows) = (3.0, 2.0);
-    let cell = egui::vec2(area.width() / cols, area.height() / rows);
-    for row in 0..2 {
-        for col in 0..3 {
+/// A pad field: `cols` × `rows`, each row taking its own tint from `rows` (the last tint repeats if
+/// there are more rows than tints).
+fn pad_field(painter: &egui::Painter, area: egui::Rect, cols: usize, rows: usize, tints: Vec<egui::Color32>, dim: f32) {
+    let cell = egui::vec2(area.width() / cols as f32, area.height() / rows as f32);
+    let gap = (cell.x.min(cell.y) * 0.14).max(0.3);
+    for row in 0..rows {
+        let tint = tints[row.min(tints.len() - 1)].gamma_multiply(dim);
+        for col in 0..cols {
             let min = area.min + egui::vec2(col as f32 * cell.x, row as f32 * cell.y);
-            let pad = egui::Rect::from_min_size(min, cell).shrink2(cell * 0.14);
-            painter.rect_filled(pad, 1.0, ink);
+            let pad = egui::Rect::from_min_size(min, cell).shrink(gap);
+            painter.rect_filled(pad, 1.0, tint);
         }
     }
+}
+
+/// The Jam's pads, row by row: two creams, two greens, two cyans, a violet, a pink.
+fn jam_tints() -> Vec<egui::Color32> {
+    use egui::Color32;
+    vec![
+        Color32::from_rgb(236, 232, 214),
+        Color32::from_rgb(226, 220, 198),
+        Color32::from_rgb(132, 196, 128),
+        Color32::from_rgb(116, 186, 126),
+        Color32::from_rgb(104, 190, 196),
+        Color32::from_rgb(96, 176, 200),
+        Color32::from_rgb(150, 132, 200),
+        Color32::from_rgb(206, 128, 196),
+    ]
+}
+
+/// The MK3's pads run a diagonal wash: pinks and creams at the top left, greens and cyans through
+/// the middle, violets at the bottom right.
+fn mk3_tints() -> Vec<egui::Color32> {
+    use egui::Color32;
+    vec![
+        Color32::from_rgb(228, 140, 168),
+        Color32::from_rgb(226, 208, 132),
+        Color32::from_rgb(126, 196, 132),
+        Color32::from_rgb(120, 146, 214),
+    ]
+}
+
+/// The Jam's d-pad: a small cross, the same shape the panel paints.
+fn cross(painter: &egui::Painter, centre: egui::Pos2, arm: f32, ink: egui::Color32) {
+    let thin = arm * 0.38;
+    painter.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(arm * 2.0, thin)), 1.0, ink);
+    painter.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(thin, arm * 2.0)), 1.0, ink);
 }
 
 /// Start what the choice asks for: the Jam's server, the MK3's, or both.
-fn start_for(panel: Panel, jam: &mut View<crate::jam_server::Server>, mk3: &mut View<crate::mk3_server::Server>, base: u16) {
-    let (jam_port, mk3_port) = tablet_ports(base);
+fn start_for(
+    panel: Panel,
+    jam: &mut View<crate::jam_server::Server>,
+    mk3: &mut View<crate::mk3_server::Server>,
+    jam_port: u16,
+    mk3_port: u16,
+) {
     // A failed start already carries its reason: the window shows it as the error line.
     let _ = match panel {
-        Panel::Jam => jam.start_at(jam_port).map(|_| ()),
-        Panel::Mk3 => mk3.start_at(mk3_port).map(|_| ()),
-        Panel::Both => match jam.start_at(jam_port) {
-            Ok(_) => match mk3.start_at(mk3_port) {
+        Panel::Jam => jam.start_at(fixed_port(jam_port)).map(|_| ()),
+        Panel::Mk3 => mk3.start_at(fixed_port(mk3_port)).map(|_| ()),
+        Panel::Both => match jam.start_at(fixed_port(jam_port)) {
+            Ok(_) => match mk3.start_at(fixed_port(mk3_port)) {
                 Ok(_) => Ok(()),
                 Err(e) => {
                     jam.stop();
@@ -452,34 +586,20 @@ fn start_for(panel: Panel, jam: &mut View<crate::jam_server::Server>, mk3: &mut 
     };
 }
 
-/// The address and code a tablet joins with, for the choice on screen.
-fn pairing_for(
-    panel: Panel,
-    link: &mut Link,
-    jam: &mut View<crate::jam_server::Server>,
-    mk3: &mut View<crate::mk3_server::Server>,
-) -> (Option<String>, Option<String>) {
-    match panel {
-        Panel::Jam => (jam.url(), jam.code()),
-        Panel::Mk3 => (mk3.url(), mk3.code()),
-        Panel::Both => {
-            let linked = link.ensure(jam, mk3);
-            let url = linked.as_ref().and_then(|code| {
-                let host = jam.advertised_host()?;
-                Some(both_url(&host, jam.port()?, mk3.port()?, code))
-            });
-            (url, linked)
-        }
+/// Take a click on a panel glyph. Returns whether the settings changed, so the window can save
+/// them: a choice that is not marked dirty dies with the app, which happened once because the
+/// assignment and the flag were separate statements.
+pub fn panel_chosen(panel: &mut Panel, choice: Panel, live: bool) -> bool {
+    if live || *panel == choice {
+        return false;
     }
+    *panel = choice;
+    true
 }
 
-/// The two panels' ports from the one setting: the Jam on `base`, the MK3 on the one above it.
-/// Zero asks the system for free ports, and a base with no room above it leaves the MK3 free too.
-pub fn tablet_ports(base: u16) -> (Option<u16>, Option<u16>) {
-    if base == 0 {
-        return (None, None);
-    }
-    (Some(base), base.checked_add(1))
+/// A panel's own number as the binder wants it: zero asks the system to choose.
+pub fn fixed_port(port: u16) -> Option<u16> {
+    (port != 0).then_some(port)
 }
 
 /// The Tablet View window: what the tablet shows, one start/stop, one pairing block, and the
@@ -491,7 +611,8 @@ pub fn window(
     link: &mut Link,
     jam: &mut View<crate::jam_server::Server>,
     mk3: &mut View<crate::mk3_server::Server>,
-    port: &mut u16,
+    jam_port: &mut u16,
+    mk3_port: &mut u16,
     panel: &mut Panel,
 ) -> bool {
     let mut changed = false;
@@ -502,8 +623,8 @@ pub fn window(
         let pair_more_id = egui::Id::new("tablet-pair-more");
         let pair_more = live && ctx.data_mut(|data| data.get_temp::<bool>(pair_more_id).unwrap_or(false));
 
-        ui.label(egui::RichText::new("Use your tablet as a second screen").strong());
-        ui.label(egui::RichText::new("The same panel, live, over your Wi-Fi.").weak());
+        ui.label(egui::RichText::new("Play on your tablet").strong());
+        ui.label(egui::RichText::new("The same pads, knobs and screens, live over Wi-Fi.").weak());
         ui.add_space(10.0);
 
         // One choice, drawn as the devices, and the one button that acts on it.
@@ -511,8 +632,8 @@ pub fn window(
             for choice in Panel::ALL {
                 ui.vertical(|ui| {
                     let glyph = panel_glyph(ui, choice, *panel == choice, !live);
-                    if glyph.clicked() && !live {
-                        *panel = choice;
+                    if glyph.clicked() {
+                        changed |= panel_chosen(panel, choice, live);
                     }
                     if live {
                         glyph.on_hover_text("Stop to change what the tablet shows");
@@ -532,13 +653,17 @@ pub fn window(
                         jam.stop();
                         mk3.stop();
                     } else {
-                        start_for(*panel, jam, mk3, *port);
+                        start_for(*panel, jam, mk3, *jam_port, *mk3_port);
                     }
                 }
+                // Two panels can carry two tablets: say which is where, not just a total.
+                let (jam_on, mk3_on) = (jam.connected_count(), mk3.connected_count());
                 let status = if !live {
                     "Not sharing".to_owned()
                 } else if connected == 0 {
                     "Waiting for a tablet…".to_owned()
+                } else if jam.is_live() && mk3.is_live() {
+                    format!("{jam_on} on Jam · {mk3_on} on MK3")
                 } else {
                     format!("{connected} tablet{} connected", if connected == 1 { "" } else { "s" })
                 };
@@ -549,11 +674,27 @@ pub fn window(
         if live && (connected == 0 || pair_more) {
             ui.add_space(6.0);
             ui.separator();
-            pairing_block(ctx, ui, *panel, link, jam, mk3);
+            pairing_block(ctx, ui, link, jam, mk3);
         }
         if live && connected > 0 {
-            if ui.link(if pair_more { "Hide the code" } else { "Pair another tablet" }).clicked() {
+            if ui.link(if pair_more { "Hide the codes" } else { "Show the codes again" }).clicked() {
                 ctx.data_mut(|data| data.insert_temp(pair_more_id, !pair_more));
+            }
+        }
+        // The other panel is one press away. Pairing a second tablet for the other controller must
+        // not mean stopping the first one — that would drop the tablet already on it.
+        if jam.is_live() && !mk3.is_live() {
+            if ui.button("Also serve the MK3").clicked() && mk3.start_at(fixed_port(*mk3_port)).is_ok() {
+                // Both now serve, so the choice says so: otherwise Stop and Start would drop the
+                // panel just added.
+                *panel = Panel::Both;
+                changed = true;
+            }
+        }
+        if mk3.is_live() && !jam.is_live() {
+            if ui.button("Also serve the Jam").clicked() && jam.start_at(fixed_port(*jam_port)).is_ok() {
+                *panel = Panel::Both;
+                changed = true;
             }
         }
 
@@ -567,67 +708,125 @@ pub fn window(
         ui.add_space(6.0);
         ui.separator();
         egui::CollapsingHeader::new("Advanced").default_open(false).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Network port");
-                ui.add(egui::DragValue::new(port).range(0..=65_533).speed(1.0));
-            });
+            ui.label(egui::RichText::new("Each panel is its own little server, so each has its own number.").small().weak());
+            for (label, number, default, url) in [
+                ("Jam", jam_port, crate::settings::DEFAULT_TABLET_PORT, jam.url()),
+                ("MK3", mk3_port, crate::settings::DEFAULT_TABLET_MK3_PORT, mk3.url()),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    // Dirty on a typed edit or at the end of a drag, never on every frame of one:
+                    // otherwise the settings file is rewritten at frame rate while a number is dragged.
+                    let edited = ui.add(egui::DragValue::new(number).range(0..=65_533).speed(1.0));
+                    if edited.drag_stopped() || (edited.changed() && !edited.dragged()) {
+                        changed = true;
+                    }
+                    if *number != default && ui.button("Reset").clicked() {
+                        *number = default;
+                        changed = true;
+                    }
+                    if let Some(url) = url {
+                        ui.label(egui::RichText::new(&url).small().monospace().weak());
+                        if ui.button("Copy").clicked() {
+                            ui.output_mut(|out| out.commands.push(egui::OutputCommand::CopyText(url)));
+                        }
+                    }
+                });
+            }
             ui.label(
                 egui::RichText::new(
-                    "The Jam takes this port and the MK3 the one above. It stays the same between runs, \
-                         so a tablet's Home Screen icon keeps working. Zero lets the system choose, and no \
-                         saved icon survives that.",
+                    "The tablet finds Deckard at this number: the Jam uses it, and the MK3 the one after \
+                     it — the addresses below are the ones to type. There is no reason to change it unless \
+                     another app on this computer is already using it. If you ever added Deckard to your \
+                     tablet's Home Screen, that shortcut uses the number too — change it and the shortcut \
+                     will need adding again.",
                 )
                 .small()
                 .weak(),
             );
-            if let Some(address) = jam.url().or_else(|| mk3.url()) {
-                ui.label(egui::RichText::new(&address).small().monospace().weak());
-                if ui.button("Copy address").clicked() {
-                    ui.output_mut(|out| out.commands.push(egui::OutputCommand::CopyText(address)));
-                }
-            }
         });
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(format!("build {}", env!("DECKARD_GIT_HASH"))).small().weak());
+        // Commit, a `+` when the tree is uncommitted, and the build's clock: a panel rebuilt many
+        // times between commits has to be able to say which build a screenshot came from.
+        let mut stamp = format!("build {}{}", env!("DECKARD_GIT_HASH"), env!("DECKARD_BUILD_MARK"));
+        let time = env!("DECKARD_BUILD_TIME");
+        if !time.is_empty() {
+            stamp.push_str(" · ");
+            stamp.push_str(time);
+        }
+        ui.label(egui::RichText::new(stamp).small().weak());
     });
     changed
 }
 
-/// The pairing block: one grid and one code for whichever panel is chosen.
+/// The pairing block: a door per panel that is actually serving, so adding a tablet follows what
+/// is live rather than the mode chosen before the first one joined.
 fn pairing_block(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
-    panel: Panel,
     link: &mut Link,
     jam: &mut View<crate::jam_server::Server>,
     mk3: &mut View<crate::mk3_server::Server>,
 ) {
-    let (url, code) = pairing_for(panel, link, jam, mk3);
-    ui.horizontal_top(|ui| {
-        match url.as_deref().and_then(|address| qr_texture(ctx, panel.key(), address)) {
-            Some(qr) => {
-                ui.image((qr.id(), egui::Vec2::splat(148.0)));
-            }
-            None => {
-                ui.label(egui::RichText::new("no address yet").weak());
-            }
-        }
-        ui.vertical(|ui| {
-            ui.label("Point your tablet's camera at this");
-            ui.label(egui::RichText::new("or, without a camera, type this code on the tablet").small().weak());
-            match &code {
-                Some(code) => {
-                    ui.label(egui::RichText::new(code).size(26.0).monospace().strong());
-                    if ui.button("Copy code").clicked() {
-                        ui.output_mut(|out| out.commands.push(egui::OutputCommand::CopyText(code.clone())));
+    match (jam.is_live(), mk3.is_live()) {
+        (true, true) => {
+            ui.label(egui::RichText::new("Add each tablet to the panel it should show").small().weak());
+            ui.columns(2, |columns| {
+                one_door(ctx, &mut columns[0], "Jam", jam.url(), jam.code());
+                one_door(ctx, &mut columns[1], "MK3", mk3.url(), mk3.code());
+            });
+            // And the one-tablet-two-panels page, for whoever would rather have both on one screen.
+            if let Some(linked) = link.ensure(jam, mk3) {
+                if let Some(host) = jam.advertised_host() {
+                    if let (Some(own), Some(sib)) = (jam.port(), mk3.port()) {
+                        let url = both_url(&host, own, sib, &linked);
+                        ui.separator();
+                        ui.label(egui::RichText::new("Or one tablet showing both").small().weak());
+                        if ui.button("Copy that link").clicked() {
+                            ui.output_mut(|out| out.commands.push(egui::OutputCommand::CopyText(url)));
+                        }
                     }
                 }
-                None => {
-                    ui.label(egui::RichText::new("pairing is starting…").weak());
-                }
             }
-        });
-    });
+        }
+        (true, false) => one_door(ctx, ui, "Jam", jam.url(), jam.code()),
+        (false, true) => one_door(ctx, ui, "MK3", mk3.url(), mk3.code()),
+        (false, false) => {}
+    }
+}
+
+/// One panel's door: the grid for a camera, the address for a tablet without one, and the code
+/// either way. The address is shown, not hidden: without a camera it is the only way in.
+fn one_door(ctx: &egui::Context, ui: &mut egui::Ui, label: &str, url: Option<String>, code: Option<String>) {
+    ui.label(egui::RichText::new(label).strong());
+    match url.as_deref().and_then(|address| qr_texture(ctx, label, address)) {
+        Some(qr) => {
+            ui.image((qr.id(), egui::Vec2::splat(120.0)));
+        }
+        None => {
+            ui.label(egui::RichText::new("no address yet").weak());
+        }
+    }
+    if let Some(url) = url {
+        ui.label(egui::RichText::new("Camera: point it at the code.").small().weak());
+        ui.label(egui::RichText::new("No camera: open this in the tablet's browser").small().weak());
+        ui.label(egui::RichText::new(&url).small().monospace().strong());
+        if ui.button("Copy address").clicked() {
+            ui.output_mut(|out| out.commands.push(egui::OutputCommand::CopyText(url)));
+        }
+    }
+    match code {
+        Some(code) => {
+            ui.label(egui::RichText::new("then type this code").small().weak());
+            ui.label(egui::RichText::new(&code).size(21.0).monospace().strong());
+            if ui.button("Copy code").clicked() {
+                ui.output_mut(|out| out.commands.push(egui::OutputCommand::CopyText(code)));
+            }
+        }
+        None => {
+            ui.label(egui::RichText::new("pairing is starting…").weak());
+        }
+    }
 }
 
 /// The QR for a URL, black on white with the required quiet zone: one image pixel
