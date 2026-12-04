@@ -49,20 +49,22 @@ fn shift_erase_and_a_group_button_delete_it() {
     assert_eq!(names(&app), ["", "Group C1"]);
 }
 
-/// Double-clicking a group (its tile in the Ideas view, its row in the group list)
-/// mutes it, and again unmutes it (BUGS.md #23); renaming is in its menu.
+/// A group's ID badge (A1, B1 …), on its tile in the Ideas view and its row in the
+/// group list: a click mutes it and again unmutes it, a right-click solos it, as in
+/// Maschine. Anywhere else, a click focuses the group and a double-click doesn't mute
+/// it (it did before, BUGS.md #23).
 #[test]
-fn double_clicking_a_group_mutes_it() {
-    use eframe::egui::{Event, PointerButton, Pos2};
+fn the_group_badge_mutes_and_solos() {
+    use eframe::egui::{Event, PointerButton, Pos2, Rect, vec2};
     use egui_kittest::Harness;
-    fn double_click(h: &mut Harness<'static, crate::App>, pos: Pos2) {
-        // (Apart from the clicks before: not a triple-click.)
+    fn press(h: &mut Harness<'static, crate::App>, pos: Pos2, button: PointerButton, times: usize) {
+        // (Apart from the clicks before: not a double- or triple-click.)
         h.run_steps(40);
         h.hover_at(pos);
         h.step();
-        for _ in 0..2 {
+        for _ in 0..times {
             for pressed in [true, false] {
-                h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() });
+                h.event(Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
                 h.step();
             }
         }
@@ -70,14 +72,22 @@ fn double_clicking_a_group_mutes_it() {
     }
     for (song_view, what) in [(false, "group tile 1"), (true, "group row 1")] {
         let Some(mut h) = crate::tests::harness(false, song_view) else { return };
-        let muted = |h: &Harness<'static, crate::App>| h.state().doc.as_ref().unwrap().borrow().project().groups[1].muted;
-        let at =
-            h.ctx.data(|d| d.get_temp::<eframe::egui::Rect>(crate::layout::header_rect(what))).unwrap_or_else(|| panic!("{what} drawn"));
-        assert!(!muted(&h));
-        double_click(&mut h, at.left_center() + eframe::egui::vec2(12.0, 0.0));
-        assert!(muted(&h), "{what}: muted");
-        assert_eq!(h.state().renaming, None, "{what}: not renaming");
-        double_click(&mut h, at.left_center() + eframe::egui::vec2(12.0, 0.0));
-        assert!(!muted(&h), "{what}: unmuted");
+        let muted = |h: &Harness<'static, crate::App>, g: usize| h.state().doc.as_ref().unwrap().borrow().project().groups[g].muted;
+        let rect = |h: &Harness<'static, crate::App>, name: &str| {
+            h.ctx.data(|d| d.get_temp::<Rect>(crate::layout::header_rect(name))).unwrap_or_else(|| panic!("{name} drawn"))
+        };
+        let badge = rect(&h, "group badge 1").center();
+        let body = rect(&h, what).right_center() - vec2(40.0, 0.0);
+        assert!(!muted(&h, 1));
+        press(&mut h, badge, PointerButton::Primary, 1);
+        assert!(muted(&h, 1), "{what}: the badge mutes");
+        press(&mut h, badge, PointerButton::Primary, 1);
+        assert!(!muted(&h, 1), "{what}: and unmutes");
+        press(&mut h, body, PointerButton::Primary, 2);
+        assert!(!muted(&h, 1), "{what}: a double-click elsewhere doesn't mute");
+        assert_eq!(h.state().renaming, None, "{what}: nor rename");
+        assert_eq!(h.state().group, 1, "{what}: a click elsewhere focuses it");
+        press(&mut h, badge, PointerButton::Secondary, 1);
+        assert!(!muted(&h, 1) && muted(&h, 0), "{what}: a right-click solos it");
     }
 }
