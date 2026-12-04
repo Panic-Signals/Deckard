@@ -181,6 +181,9 @@ struct Vst3 {
     /// Parameters modulation drives (id, value, the knob's own value), room made with
     /// the plug-in.
     modded: Vec<(u32, f64, f64)>,
+    /// Times a parameter started being modulated (for a state read without the instance
+    /// to tell a modulation that began meanwhile).
+    mod_starts: u64,
     knob_bases: Arc<KnobBases>,
     params_out: ComWrapper<ParameterChanges>,
     /// [bus][channel] buffers of MAX_BLOCK frames, and pointers to them.
@@ -373,6 +376,16 @@ impl Plugin {
     /// thread read it while the plug-in processes): take it under the instance, read it
     /// after letting go. It reads the raw state: a modulated knob is saved at its
     /// modulated value, so only for a plug-in with none ([`Plugin::state`] otherwise).
+    /// For a VST3 none of whose parameters is modulated now, a mark that moves when one
+    /// starts to be: the same before and after a [`StateReader::read`], no modulated value
+    /// can have been read as a knob's own. `None` otherwise.
+    pub(crate) fn unmodulated_mark(&self) -> Option<u64> {
+        match &self.kind {
+            Kind::Vst3(v) if v.modded.is_empty() => Some(v.mod_starts),
+            _ => None,
+        }
+    }
+
     pub fn state_reader(&self) -> Option<StateReader> {
         let Kind::Vst3(p) = &self.kind else { return None };
         if p.faulted.load(Ordering::Relaxed) {
@@ -825,6 +838,7 @@ impl Vst3 {
             events: ComWrapper::new(EventList::default()),
             params_in: ComWrapper::new(ParameterChanges::default()),
             modded: Vec::with_capacity(MODDED),
+            mod_starts: 0,
             knob_bases: Arc::new(KnobBases::default()),
             params_out: ComWrapper::new(ParameterChanges::default()),
             inputs,
@@ -1023,19 +1037,7 @@ impl Vst3 {
 
     /// Whether the plug-in reports any `kCanAutomate` parameter.
     pub fn has_automatable_params(&self) -> bool {
-        let Some(c) = &self.controller else { return false };
-        let n = unsafe { c.getParameterCount() };
-        for i in 0..n {
-            let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
-            if unsafe { c.getParameterInfo(i, &mut info) } == kResultOk {
-                use ParameterInfo_::ParameterFlags_::*;
-                let f = info.flags;
-                if f & kCanAutomate != 0 && f & (kIsHidden | kIsReadOnly | kIsBypass | kIsProgramChange) == 0 {
-                    return true;
-                }
-            }
-        }
-        false
+        self.controller.as_ref().is_some_and(vst3_has_automatable_params)
     }
 
     /// A parameter's value (normalized 0..1).
@@ -1149,6 +1151,7 @@ impl Vst3 {
             // shows the modulation as its value.
             let knob = self.param_value(id);
             self.modded.push((id, v, knob));
+            self.mod_starts += 1;
             self.knob_bases.set(id, knob);
         }
     }
@@ -1555,6 +1558,23 @@ pub struct ParamInfo {
 fn string128(s: &[u16]) -> String {
     let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
     String::from_utf16_lossy(&s[..end])
+}
+
+/// Whether a VST3 controller has a parameter a host can automate that it shows (unlike
+/// [`vst3_parameter_list`], not counting the ones it falls back to without one).
+pub(crate) fn vst3_has_automatable_params(c: &ComPtr<IEditController>) -> bool {
+    let n = unsafe { c.getParameterCount() };
+    for i in 0..n {
+        let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+        if unsafe { c.getParameterInfo(i, &mut info) } == kResultOk {
+            use ParameterInfo_::ParameterFlags_::*;
+            let f = info.flags;
+            if f & kCanAutomate != 0 && f & (kIsHidden | kIsReadOnly | kIsBypass | kIsProgramChange) == 0 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn vst3_parameter_list(c: &ComPtr<IEditController>, automatable: bool) -> Vec<ParamInfo> {

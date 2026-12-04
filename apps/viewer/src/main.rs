@@ -13534,7 +13534,7 @@ impl App {
             if deckard_plugins::state::PluginId::parse(&pr.id, &pr.name).map(|i| i.cid) != Some(p.cid()) {
                 return None;
             }
-            let pages = self.instance_pages(&p, &saved, false)?;
+            let pages = self.instance_pages(&p, &pr.name, &saved, false)?;
             return Some(view(pages, sidechain(&p), std::sync::Arc::downgrade(&p), None));
         }
         match self.slot_plugin_in(key.0, key.1) {
@@ -13548,7 +13548,7 @@ impl App {
                     let _ = g.load_chunk(&nks.chunk);
                     g.mark_saved(Vec::new());
                 }
-                let pages = self.instance_pages(&p, &saved, true).unwrap_or_default();
+                let pages = self.instance_pages(&p, &pr.name, &saved, true).unwrap_or_default();
                 Some(view(pages, sidechain(&p), std::sync::Arc::downgrade(&p), None))
             }
             Err(e) => Some(view(Vec::new(), false, std::sync::Weak::new(), Some(e))),

@@ -71,3 +71,33 @@ fn a_changed_state_still_reaches_the_instance() {
     assert!(app.follow_plugin_chunk(KEY, &plugin, synced).is_some());
     assert!((plugin.park(deckard_plugins::Why::Test).knob_value(id) - 0.25).abs() < 1e-6, "the project's state is loaded");
 }
+
+/// The instance changing while its view isn't focused (a knob turned and stored), then
+/// that edit undone: on focus again it takes the project's state back, though that is
+/// the state last synced here.
+#[test]
+fn an_undo_after_an_unfocused_edit_reaches_the_instance() {
+    let (mut app, plugin, id) = setup();
+    let doc = app.doc.clone().unwrap();
+    let slot = deckard_plugins::Slot::Sound { group: 0, sound: 0 };
+    let store = |value: f64| {
+        let mut p = plugin.park(deckard_plugins::Why::Test);
+        p.set_param(id, value);
+        let chunk = p.save_chunk();
+        p.mark_saved(chunk.clone());
+        drop(p);
+        crate::store_chunk(&mut doc.borrow_mut(), slot, chunk.clone()).unwrap();
+        chunk
+    };
+    let first = store(0.25);
+    let synced = app.follow_plugin_chunk(KEY, &plugin, ChunkSync::NEVER).expect("synced");
+    // (Another edit between, so the two stores are two undo steps.)
+    doc.borrow_mut().set_pattern_length(0, 0, 17 * 240).unwrap();
+    // Not focused: turned and stored, nothing synced.
+    store(0.75);
+    assert!(doc.borrow_mut().undo());
+    let undone = doc.borrow().chain_slots(KEY.0).unwrap()[KEY.1].plugin.as_ref().unwrap().chunk.to_vec();
+    assert_eq!(undone, first, "the undo puts the first state back");
+    assert!(app.follow_plugin_chunk(KEY, &plugin, synced).is_some());
+    assert!((plugin.park(deckard_plugins::Why::Test).knob_value(id) - 0.25).abs() < 1e-6, "the instance took the undone state");
+}

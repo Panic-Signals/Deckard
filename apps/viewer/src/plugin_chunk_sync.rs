@@ -1,31 +1,25 @@
 //! The focused plug-in takes the project's state for its slot when that changed there
 //! (an undo, a redo): the engine does that once it runs, and nothing else did before.
 //!
-//! Checking means holding the instance, and while it's held the audio thread skips it
-//! (a block of silence: a click). So it's held only when the project's state for the
-//! slot is not the one last synced. Every other edit (a pattern's length, a note, a
-//! knob of another plug-in) leaves the state alone and the instance free.
-
-use std::hash::{Hash, Hasher};
+//! While the instance is held the audio thread skips it (a block of silence: a click).
+//! So it's held only to load a state: whether the project's state for the slot is the
+//! one the instance was last loaded from or saved as is told without it
+//! ([`deckard_plugins::SharedPlugin::chunk_is`]). Every other edit (a pattern's length,
+//! a note, a knob of another plug-in) leaves the instance free.
+//!
+//! The instance is asked each time, not what was last synced here: while the view
+//! wasn't focused the instance may have changed (its knob turned, then undone).
 
 /// What [`crate::App::follow_plugin_chunk`] last synced to a view's instance: the
-/// document revision, and a fingerprint of the slot's state in the project then.
+/// document revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChunkSync {
     rev: u64,
-    state: Option<u64>,
 }
 
 impl ChunkSync {
-    /// Nothing synced yet: the first check holds the instance.
-    pub(crate) const NEVER: ChunkSync = ChunkSync { rev: u64::MAX, state: None };
-}
-
-/// A fingerprint of a plug-in's saved state.
-fn fingerprint(chunk: &[u8]) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
-    chunk.hash(&mut h);
-    h.finish()
+    /// Nothing synced yet.
+    pub(crate) const NEVER: ChunkSync = ChunkSync { rev: u64::MAX };
 }
 
 impl crate::App {
@@ -46,20 +40,16 @@ impl crate::App {
             return Some(synced);
         }
         let pr = d.chain_slots(key.0).and_then(|s| s.get(key.1)).and_then(|s| s.plugin.as_ref())?;
-        let state = Some(fingerprint(&pr.chunk));
-        // An edit elsewhere: the slot's state is the one already synced.
-        if state == synced.state {
-            return Some(ChunkSync { rev, state });
-        }
-        // Already holding it (its own edit, stored): nothing to load, nothing to park.
+        // Already holding it (an edit elsewhere, or its own edit, stored): nothing to load,
+        // nothing to park.
         if p.chunk_is(&pr.chunk) {
-            return Some(ChunkSync { rev, state });
+            return Some(ChunkSync { rev });
         }
         let mut g = p.try_park(deckard_plugins::Why::LoadState)?;
         if let Err(e) = g.load_chunk(&pr.chunk) {
             self.status = format!("{}: {e}", pr.name);
         }
-        Some(ChunkSync { rev, state })
+        Some(ChunkSync { rev })
     }
 }
 

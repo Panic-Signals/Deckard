@@ -102,6 +102,6 @@ fn a_hosted_plugins_pages_are_read_while_the_audio_thread_holds_it() {
     let shared = plugin.shared();
     let app = crate::App::default();
     let _audio = shared.park(deckard_plugins::Why::Test);
-    let pages = app.instance_pages(&shared, &[], true).expect("read without the instance");
+    let pages = app.instance_pages(&shared, &info.name, &[], true).expect("read without the instance");
     assert!(!pages.is_empty() && pages[0].knobs.iter().any(Option::is_some));
 }

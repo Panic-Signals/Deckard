@@ -88,12 +88,18 @@ impl crate::App {
     /// controller answers slowly while its engine runs).
     fn view_pages_of(&self, chain: Chain, slot: usize) -> Vec<crate::ViewPage> {
         let Some(doc) = &self.doc else { return Vec::new() };
-        let saved = doc.borrow().chain_slots(chain).and_then(|s| Some(s.get(slot)?.plugin.as_ref()?.pages.clone())).unwrap_or_default();
+        let Some((name, saved)) =
+            doc.borrow().chain_slots(chain).and_then(|s| s.get(slot)?.plugin.as_ref().map(|p| (p.name.clone(), p.pages.clone())))
+        else {
+            return Vec::new();
+        };
         let Some(p) = self.samples.plugins.existing(self.plugin_slot_key(chain, slot)) else { return Vec::new() };
-        self.instance_pages(&p, &saved, false).unwrap_or_default()
+        self.instance_pages(&p, &name, &saved, false).unwrap_or_default()
     }
 
-    /// The pages of instance `p` (with the project's `saved` ones). A hosted plug-in's
+    /// The pages of instance `p`, named `name` in the project (its mapping's pages found
+    /// by that, as the instance is renamed: not by the name it was made with), with the
+    /// project's `saved` ones. A hosted plug-in's
     /// come from its controller: holding the instance while they're read (thousands of
     /// parameters for Kontakt or Reaktor, on focusing it) would make the audio thread
     /// skip it. DECKARD's own are read under the lock: waited for (`wait`), else `None`
@@ -101,10 +107,11 @@ impl crate::App {
     pub(crate) fn instance_pages(
         &self,
         p: &deckard_plugins::Shared,
+        name: &str,
         saved: &[deckard_model::PluginPage],
         wait: bool,
     ) -> Option<Vec<crate::ViewPage>> {
-        let mapped = self.surface.mapping_pages(p.name());
+        let mapped = self.surface.mapping_pages(name);
         if let Some(params) = p.params().filter(|h| h.controller().is_some()) {
             return Some(crate::view_pages(&params, saved, mapped.as_deref()));
         }

@@ -53,6 +53,8 @@ pub struct SharedPlugin {
     /// Its name when made, readable while the instance is busy (for diagnostics).
     name: Box<str>,
     native: bool,
+    /// A VST3 (not an Audio Unit or one of DECKARD's own).
+    vst3: bool,
     offs: [AtomicU64; 2],
     stop: AtomicBool,
     controls: [AtomicU16; 130],
@@ -92,6 +94,7 @@ impl Plugin {
         let ui_params = self.params().map(UiParams);
         let faulted = self.faulted_flag();
         let native = self.is_native();
+        let vst3 = matches!(self.kind, crate::Kind::Vst3(_));
         let cid = self.id.cid;
         let native_scope = match &self.kind {
             crate::Kind::Native(p) => Some(p.scope_rev()),
@@ -105,6 +108,7 @@ impl Plugin {
             ui_params,
             faulted,
             native,
+            vst3,
             name: self.name.as_str().into(),
             cid,
             native_scope,
@@ -220,10 +224,14 @@ impl SharedPlugin {
         self.faulted.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
     }
 
-    /// [`Plugin::has_automatable_params`], without taking the instance (through its
-    /// controller; main thread only: elsewhere, and for DECKARD's own, `true`).
+    /// [`Plugin::has_automatable_params`], without taking the instance (a VST3's through
+    /// its controller: `false` without one, as there; `true` off the main thread, where
+    /// the controller can't be asked, and for an Audio Unit or one of DECKARD's own).
     pub fn has_automatable_params(&self) -> bool {
-        self.controller().is_none_or(|_| self.params().and_then(|h| h.parameter_list(true)).is_some_and(|l| !l.is_empty()))
+        if !self.vst3 || !crate::on_main_thread() {
+            return true;
+        }
+        self.controller().is_some_and(|c| crate::vst3_has_automatable_params(&c))
     }
 
     /// [`Plugin::has_sidechain`], without taking the instance.
@@ -251,22 +259,23 @@ impl SharedPlugin {
             p.mark_saved(chunk.clone());
             return Some(chunk);
         }
-        let reader = match &p.kind {
-            crate::Kind::Vst3(v) if v.modded.is_empty() => p.state_reader(),
-            _ => None,
-        };
+        let mark = p.unmodulated_mark();
+        let reader = mark.and_then(|_| p.state_reader());
         let (format, cid) = (p.id.format, p.id.cid);
         drop(p);
-        let chunk = match reader {
-            Some(r) => crate::state::wrap_chunk(&r.read(), format, &cid),
-            None => {
-                let mut p = self.park(Why::SaveState);
-                let chunk = p.save_chunk();
+        if let Some(r) = reader {
+            let state = r.read();
+            let mut p = self.peek_wait();
+            // (A modulation that started during the read may be in it as a knob's value.)
+            if p.unmodulated_mark() == mark {
+                let chunk = crate::state::wrap_chunk(&state, format, &cid);
                 p.mark_saved(chunk.clone());
                 return Some(chunk);
             }
-        };
-        self.peek_wait().mark_saved(chunk.clone());
+        }
+        let mut p = self.park(Why::SaveState);
+        let chunk = p.save_chunk();
+        p.mark_saved(chunk.clone());
         Some(chunk)
     }
 
@@ -626,5 +635,32 @@ mod tests {
         params.set(b, if params.value(b) > 0.5 { 0.2 } else { 0.8 });
         let saved = shared.save_if_dirty().expect("edited: saved");
         assert_eq!(shared.park(crate::Why::Test).chunk(), saved.as_slice());
+    }
+
+    /// A VST3's automatable parameters are told without the instance as with it (only
+    /// ones a host can automate count: a plug-in showing only others takes a default
+    /// preset on focus); and a modulation starting moves the mark a state read without
+    /// the instance is checked against, so one that began during the read isn't saved.
+    #[test]
+    fn a_vst3s_automatable_params_and_modulation_mark_without_the_instance() {
+        let candidates = [r"C:\Program Files\Common Files\VST3\ValhallaSupermassive.vst3", r"C:\Program Files\Common Files\VST3\Raum.vst3"];
+        let Some(path) = candidates.iter().map(std::path::Path::new).find(|p| p.exists()) else {
+            return;
+        };
+        let Ok(module) = crate::module::Module::load(path).map(Arc::new) else { return };
+        let Some(info) = module.classes.iter().find(|c| c.category == "Audio Module Class") else { return };
+        let id = crate::PluginId { vendor: String::new(), format: crate::state::Format::Vst3, kind: "FX".into(), cid: info.cid };
+        let Ok(plugin) = Plugin::new(&module, id, &info.name, 48_000.0) else { return };
+        let shared = plugin.shared();
+        let with = shared.park(crate::Why::Test).has_automatable_params();
+        assert!(with);
+        assert_eq!(shared.has_automatable_params(), with);
+        let a = shared.params().unwrap().parameter_list(true).unwrap()[0].id;
+        let before = shared.peek_wait().unmodulated_mark().expect("not modulated");
+        shared.park(crate::Why::Test).modulate(a, 0.5);
+        assert_eq!(shared.peek_wait().unmodulated_mark(), None, "modulated");
+        shared.park(crate::Why::Test).unmodulate(a);
+        let after = shared.peek_wait().unmodulated_mark().expect("not modulated again");
+        assert_ne!(after, before, "a modulation came and went");
     }
 }
