@@ -254,6 +254,14 @@ scale).
 `"overview"` the whole sample, `"detail"` the frames shown (`sampling.sample.view`), as
 `min, max, min, max …` (-1–1). Empty without a sample.
 
+`deckard.pad_picture(n)` is pad `n`'s picture (1–16) in the focused group, while the
+`pad_mode` page shows (`nil` on other pages, and for a pad with nothing to show):
+`{ kind, wave, head }`. `kind` is `"sample"`, `"instrument"`, `"effect"` (an effect first in
+the sound's chain) or `"other"`. `wave` is 96 columns as `min, max, min, max …` (-1–1): a
+sample's frames played, its loudest at full height, or about the last second of the sound's
+signal with the newest column last. `head` is where a sample is playing, 0–1, or `nil`.
+`lib/pad_picture.lua` draws one in a pad's tile (a tile's `picture`).
+
 `deckard.chord(note, chord, auto)` is the chord a pad sending `note` plays in Chords mode,
 as Maschine voices it (`docs/scales.md`, "Chord voicings"), in the scale chosen:
 

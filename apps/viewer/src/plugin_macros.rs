@@ -81,12 +81,44 @@ impl crate::App {
     }
 
     /// The pages the plug-in in slot `slot` of `chain` would show (empty if it isn't
-    /// running, or busy).
+    /// running, or busy). A hosted VST3's are read through its controller without
+    /// holding the instance: the modulation matrix asks for them every frame it shows
+    /// while no view of the plug-in is built, and an instrument the audio thread
+    /// finds held past a moment plays a block of silence, a click (VCV Rack's
+    /// controller answers slowly while its engine runs).
     fn view_pages_of(&self, chain: Chain, slot: usize) -> Vec<crate::ViewPage> {
         let Some(doc) = &self.doc else { return Vec::new() };
-        let saved = doc.borrow().chain_slots(chain).and_then(|s| Some(s.get(slot)?.plugin.as_ref()?.pages.clone())).unwrap_or_default();
+        let Some((name, saved)) =
+            doc.borrow().chain_slots(chain).and_then(|s| s.get(slot)?.plugin.as_ref().map(|p| (p.name.clone(), p.pages.clone())))
+        else {
+            return Vec::new();
+        };
         let Some(p) = self.samples.plugins.existing(self.plugin_slot_key(chain, slot)) else { return Vec::new() };
-        p.try_lock().map(|p| crate::view_pages(&p, &saved, self.surface.mapping_pages(&p.name).as_deref())).unwrap_or_default()
+        self.instance_pages(&p, &name, &saved, false).unwrap_or_default()
+    }
+
+    /// The pages of instance `p`, named `name` in the project (its mapping's pages found
+    /// by that, as the instance is renamed: not by the name it was made with), with the
+    /// project's `saved` ones. A hosted plug-in's
+    /// come from its controller: holding the instance while they're read (thousands of
+    /// parameters for Kontakt or Reaktor, on focusing it) would make the audio thread
+    /// skip it. DECKARD's own are read under the lock: waited for (`wait`), else `None`
+    /// while the audio thread has it.
+    pub(crate) fn instance_pages(
+        &self,
+        p: &deckard_plugins::Shared,
+        name: &str,
+        saved: &[deckard_model::PluginPage],
+        wait: bool,
+    ) -> Option<Vec<crate::ViewPage>> {
+        let mapped = self.surface.mapping_pages(name);
+        if let Some(params) = p.params().filter(|h| h.controller().is_some()) {
+            return Some(crate::view_pages(&params, saved, mapped.as_deref()));
+        }
+        if wait {
+            return Some(crate::view_pages(&*p.peek_wait(), saved, mapped.as_deref()));
+        }
+        p.peek().map(|g| crate::view_pages(&*g, saved, mapped.as_deref()))
     }
 
     /// The plug-ins' parameters a macro of `level` can control (its own chain's, and
@@ -184,3 +216,53 @@ impl crate::App {
         }
     }
 }
+
+/// What [`crate::view_pages`] reads a plug-in's pages from: the instance (held), or a
+/// hosted plug-in's [`deckard_plugins::Params`] (not held). The names are the
+/// instance's own, so `view_pages` reads the same either way.
+pub(crate) trait PageSource {
+    /// The plug-in's own pages (DECKARD's plug-ins have them).
+    fn pages(&self) -> Vec<(String, Vec<(u32, String)>)>;
+    fn parameter_list(&self, automatable: bool) -> Vec<deckard_plugins::ParamInfo>;
+    fn parameters(&self) -> Vec<deckard_plugins::ParamInfo> {
+        self.parameter_list(true)
+    }
+    fn is_native(&self) -> bool;
+    fn param_text(&self, id: u32, v: f64) -> String;
+}
+
+impl PageSource for deckard_plugins::Plugin {
+    fn pages(&self) -> Vec<(String, Vec<(u32, String)>)> {
+        deckard_plugins::Plugin::pages(self)
+    }
+    fn parameter_list(&self, automatable: bool) -> Vec<deckard_plugins::ParamInfo> {
+        deckard_plugins::Plugin::parameter_list(self, automatable)
+    }
+    fn is_native(&self) -> bool {
+        deckard_plugins::Plugin::is_native(self)
+    }
+    fn param_text(&self, id: u32, v: f64) -> String {
+        deckard_plugins::Plugin::param_text(self, id, v)
+    }
+}
+
+/// A hosted plug-in through its controller: no pages of its own, and not native (its
+/// choices aren't listed), as the instance would say.
+impl PageSource for deckard_plugins::Params {
+    fn pages(&self) -> Vec<(String, Vec<(u32, String)>)> {
+        Vec::new()
+    }
+    fn parameter_list(&self, automatable: bool) -> Vec<deckard_plugins::ParamInfo> {
+        deckard_plugins::Params::parameter_list(self, automatable).unwrap_or_default()
+    }
+    fn is_native(&self) -> bool {
+        false
+    }
+    fn param_text(&self, id: u32, v: f64) -> String {
+        self.text(id, v)
+    }
+}
+
+#[cfg(test)]
+#[path = "plugin_macros_tests.rs"]
+mod plugin_macros_tests;

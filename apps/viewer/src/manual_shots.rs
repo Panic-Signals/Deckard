@@ -117,9 +117,9 @@ fn feed(app: &mut App, chain: Chain, slot: usize, hz: Option<f64>, hops: u32, ef
     let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
     let mut phase = 0.0f64;
     let deadline = Instant::now() + Duration::from_secs(30);
-    let start = inst.lock().unwrap().readout().unwrap().analysed;
+    let start = inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed;
     let mut sent = 0u32;
-    while inst.lock().unwrap().readout().unwrap().analysed.wrapping_sub(start) < hops {
+    while inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed.wrapping_sub(start) < hops {
         let mut b = [0f32; 1024];
         if let Some(hz) = hz {
             for s in &mut b {
@@ -128,7 +128,7 @@ fn feed(app: &mut App, chain: Chain, slot: usize, hz: Option<f64>, hops: u32, ef
             }
         }
         {
-            let mut p = inst.lock().unwrap();
+            let mut p = inst.park(deckard_plugins::Why::Inspect);
             if effect {
                 p.process_input(1024, &t, Some((&b, &b)));
             } else {
@@ -143,7 +143,7 @@ fn feed(app: &mut App, chain: Chain, slot: usize, hz: Option<f64>, hops: u32, ef
         assert!(Instant::now() < deadline, "never analysed");
     }
     // What it shows, now read.
-    let mut p = inst.lock().unwrap();
+    let mut p = inst.park(deckard_plugins::Why::Inspect);
     if effect {
         p.process_input(16, &t, Some((&[0.0; 16], &[0.0; 16])));
     }
@@ -160,14 +160,14 @@ fn tune(app: &mut App) {
         (per, r) = (per * 2, r / 2.0);
     }
     let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
-    inst.lock().unwrap().process(1024, &t);
-    let before = inst.lock().unwrap().readout().unwrap().analysed;
+    inst.park(deckard_plugins::Why::Inspect).process(1024, &t);
+    let before = inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed;
     app.zhora_press("tune");
     let deadline = Instant::now() + Duration::from_secs(240);
     let (mut hops, mut phase) = (0u32, 0f64);
     loop {
         {
-            let mut z = inst.lock().unwrap();
+            let mut z = inst.park(deckard_plugins::Why::Inspect);
             z.process(1024, &t);
             if z.readout().unwrap().state != TuneState::Tuning {
                 break;
@@ -185,7 +185,7 @@ fn tune(app: &mut App) {
             z.input(&b, &b);
         }
         hops += 1;
-        while inst.lock().unwrap().readout().unwrap().analysed != before.wrapping_add(hops / per) {
+        while inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed != before.wrapping_add(hops / per) {
             std::thread::sleep(Duration::from_millis(1));
             assert!(Instant::now() < deadline, "the analysis fell silent");
         }

@@ -121,6 +121,7 @@ impl App {
         set("led_brightness", format!("{}%", s.led_brightness));
         set("strip_position", STRIP_POSITIONS[usize::from(s.strip_position.min(2))].to_string());
         set("touch_auto_write", on_off(s.touch_auto_write));
+        set("pad_pictures", on_off(s.pad_pictures));
         set("display_brightness", s.display_brightness.to_string());
         // The Jam's pad layout, in the manual's own order (Keyboard mode, p. 98).
         // Indices are the plist's (`JamKeyboardLayout`, `JamIsoLayout`, ...); the
@@ -262,6 +263,7 @@ impl App {
             "led_brightness" => self.settings.led_brightness = (i64::from(self.settings.led_brightness) + step).clamp(0, 100) as u8,
             "strip_position" => self.settings.strip_position = (i64::from(self.settings.strip_position) + step).clamp(0, 2) as u8,
             "touch_auto_write" => self.settings.touch_auto_write = up,
+            "pad_pictures" => self.settings.pad_pictures = up,
             "sensitivity" => self.settings.pad_sensitivity = (i64::from(self.settings.pad_sensitivity) + step).clamp(0, 100) as u8,
             // The Jam's pad layout: clamped to each table, so a knob never lands on an
             // unnamed value and renders blank in a filled slot.

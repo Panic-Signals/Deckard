@@ -174,6 +174,13 @@ local TABS = {
           setting("AUTO-WRITE", "touch_auto_write"),
         },
       },
+      {
+        groups = { { text = "Pad Mode", at = 1 } },
+        knobs = {
+          -- (Each pad's sample or sound in its tile on the Pad mode page.)
+          setting("PICTURES", "pad_pictures"),
+        },
+      },
     },
   },
 }

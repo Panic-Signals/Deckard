@@ -144,10 +144,12 @@ impl App {
 
     /// Discard any stale editor touch recorded before Learn began.
     fn flush_plugin_touched(&self, chain: Chain, slot: usize) {
-        if let Some(p) = self.samples.plugins.existing(self.plugin_slot_key(chain, slot))
-            && let Ok(g) = p.try_lock()
-        {
-            let _ = g.take_touched();
+        if let Some(p) = self.samples.plugins.existing(self.plugin_slot_key(chain, slot)) {
+            if let Some(h) = p.params() {
+                let _ = h.take_touched();
+            } else if let Some(g) = p.peek() {
+                let _ = g.take_touched();
+            }
         }
     }
 
@@ -161,8 +163,11 @@ impl App {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(50));
-        let touched =
-            self.samples.plugins.existing(self.plugin_slot_key(chain, slot)).and_then(|p| p.try_lock().ok().and_then(|g| g.take_touched()));
+        let touched = self
+            .samples
+            .plugins
+            .existing(self.plugin_slot_key(chain, slot))
+            .and_then(|p| p.params().map(|h| h.take_touched()).unwrap_or_else(|| p.peek().and_then(|g| g.take_touched())));
         if let Some(param_id) = touched {
             self.plugin_param_touched(chain, slot, param_id);
         }
@@ -395,8 +400,9 @@ impl App {
             }
         }
         let Some(p) = self.samples.plugins.existing(self.plugin_slot_key(chain, slot)) else { return Vec::new() };
-        let Ok(g) = p.try_lock() else { return Vec::new() };
-        let list = g.parameter_list(false);
+        let Some(list) = p.params().and_then(|h| h.parameter_list(false)).or_else(|| p.peek().map(|g| g.parameter_list(false))) else {
+            return Vec::new();
+        };
         self.plugin_params.borrow_mut().insert((chain, slot), (plugin_id, list.clone()));
         list
     }

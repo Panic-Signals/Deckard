@@ -161,6 +161,9 @@ pub struct Settings {
     pub show_overlay: bool,
     /// DECKARD drives a Maschine Mikro MK3 plugged in (Preferences > MIDI).
     pub mikro_enabled: bool,
+    /// The MK3's Pad mode page shows each pad's sample or signal in its tile
+    /// (Preferences > Hardware).
+    pub pad_pictures: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
     pub focus_follows: bool,
     /// The pattern editor's Audition (the speaker over the sound list): clicking a
@@ -512,6 +515,7 @@ impl Default for Settings {
             jam_strip_pos: None,
             show_overlay: true,
             mikro_enabled: true,
+            pad_pictures: true,
             pad_sensitivity: 50,
             metronome_volume: 100,
             focus_follows: true,
@@ -863,6 +867,7 @@ impl Settings {
                     }
                 }
                 "mikro_enabled" => s.mikro_enabled = v != "false",
+                "pad_pictures" => s.pad_pictures = v != "false",
                 "render_ahead_ms" => {
                     if let Ok(n) = v.parse::<u32>() {
                         s.render_ahead_ms = n.min(200);
@@ -1085,6 +1090,8 @@ impl Settings {
         if let Some((x, y)) = self.jam_strip_pos {
             out += &format!("jam_strip_pos = {x},{y}\n");
         }
+        out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
+        out += &format!("pad_pictures = {}\n", self.pad_pictures);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("audition = {}\n", self.audition);
         out += &format!("pad_view = {}\n", self.pad_view);

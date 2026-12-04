@@ -503,6 +503,22 @@ module) play through the installed VST3, restored to the state Maschine saved.
   "Plug-in Edit". Plug-ins you didn't touch are saved byte for byte as they were.
 - **Main thread only:** plug-ins are only created on the main thread (NI's abort
   otherwise).
+- **Who holds an instance** (`shared.rs`, `held.rs`): the audio thread owns each
+  instance while it renders it and never waits for one (`try_audio`). Nothing else can
+  lock it: other threads read a hosted plug-in through its controller (`params()`),
+  and reach the instance only in one of two named ways, both timed:
+  - `peek()` / `peek_wait()`: a moment, to read or set a knob of one of DECKARD's own.
+    The audio thread waits up to 200 µs for it, then skips its block.
+  - `park(why)`: exclusive, for what can't run while it processes (loading a state,
+    Kontakt's and NKS libraries). The audio thread stands aside at once and skips it
+    by design.
+
+  While an instance is busy its notes, releases, controls and DECKARD's own knob
+  changes queue (`audio_note_on`, `set_param_soon`) and reach it, in order, before its
+  next block; a note-on that waited more than 20 ms is dropped instead (it would sound
+  out of time). Dropped and late note-ons are counted (`note_counts`), and every hold
+  over 1 ms is kept with where it was taken (`take_long_holds`); the `audio-stress`
+  example prints both for each of its phases.
 
 ```sh
 cargo run --release --offline -p deckard-plugins --example plugin-state file.mxprj   # load each one

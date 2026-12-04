@@ -4,6 +4,7 @@
 -- one starts at x = 480.
 
 local quick_edit = require("lib.quick_edit")
+local pad_picture = require("lib.pad_picture")
 
 local widgets = {}
 
@@ -300,7 +301,8 @@ end
 
 -- One tile (a group, or a pad): filled in its colour when `on`, else faint, with
 -- `big` (a group's letter) and `name` in the corner. `meter` ({ left, right }, dB) is its
--- level: two slim bars up its right edge while it sounds.
+-- level: two slim bars up its right edge while it sounds. `picture` (a pad's:
+-- lib/pad_picture.lua) goes under its name, which then keeps to one line.
 local function tile(screen, theme, x, y, w, h, t)
   if t.empty then
     screen:rect(x, y, w, h, "pad_empty", theme.corner)
@@ -320,11 +322,18 @@ local function tile(screen, theme, x, y, w, h, t)
     screen:label(x + 7, y + 33, w - 21, 18, t.name or "", style(theme, "default", text), "left", "top")
   else
     local st = style(theme, "pad_label", text)
-    local name_w = w - 9 - (t.meter and 7 or 0)
+    local pic = t.picture
+    local side = t.meter and 7 or 0
+    local name_w = w - 9 - side - (pic and pad_picture.icon_width(pic) or 0)
     local first, second = widgets.wrap(screen, t.name or "", st, name_w)
+    if pic then first, second = t.name or "", "" end
     screen:label(x + 7, y + 4, name_w, 16, first, st, "left", "top")
     if second ~= "" then
       screen:label(x + 7, y + 21, name_w, 16, second, st, "left", "top")
+    end
+    if pic then
+      pad_picture.icon(screen, x + 7 + name_w + 3, y + 7, pic, text)
+      pad_picture.wave(screen, x + 6, y + 23, w - 12 - side, h - 27, pic, text)
     end
   end
   if t.meter then

@@ -37,6 +37,7 @@ pub(crate) mod native_asio;
 pub mod note_echo;
 #[cfg(feature = "output")]
 pub mod output;
+pub mod pad_scope;
 pub mod pads;
 #[cfg(test)]
 mod performance_regressions;
@@ -2246,6 +2247,8 @@ pub struct Telemetry {
     /// Per-group bitmask (`1 << sound`, up to 64 sounds) of unmuted sounds currently
     /// playing a loop (`SamplerRt::loop_playing`).
     pub loop_playing: Vec<u64>,
+    /// The pads' pictures: the watched group's sounds' signals ([`pad_scope`]).
+    pub pad_scope: pad_scope::Shown,
 }
 
 /// Strips whose meters [`Engine::publish`] hands over without allocating (more: once,
@@ -2296,9 +2299,9 @@ fn owner_of(slot: Slot) -> Owner {
 
 /// The output pairs (bits, bus 1 and up, below 64) of `plugin`, as the plug-in
 /// `plugin_id` in `owner`'s slot, that have no strip in `project`: the ones to listen
-/// to. 0 for a plug-in with one pair. (Off the audio thread: it locks the plug-in.)
+/// to. 0 for a plug-in with one pair. (Never takes the instance: every edit asks.)
 fn scan_of(plugin: &Shared, owner: Owner, plugin_id: &str, project: &Project) -> u64 {
-    let count = plugin.lock().map_or(1, |p| p.output_count()).min(64);
+    let count = plugin.output_count().min(64);
     let mut bits = (1..count).fold(0u64, |b, bus| b | 1 << bus);
     for x in project.extra_outs.iter().filter(|x| x.owner == owner && x.plugin == plugin_id && x.bus < 64) {
         bits &= !(1 << x.bus);
@@ -2429,6 +2432,8 @@ pub struct Engine {
     /// Peak output level (left, right) of each sound, [group][sound], since the last
     /// `take_meters`.
     meters: Vec<Vec<(f32, f32)>>,
+    /// The watched group's sounds' signals, for the pads' pictures.
+    pad_scope: pad_scope::PadScope,
     /// An internal recording's tap, and what it collected that the recorder hasn't
     /// taken yet (when its buffer was busy).
     tap: Option<Tap>,
@@ -3695,6 +3700,7 @@ impl Engine {
             #[cfg(test)]
             fired: Vec::new(),
             meters: Vec::new(),
+            pad_scope: pad_scope::PadScope::new(),
             tap: None,
             tap_pending: Vec::new(),
             tap_total: 0,
@@ -4568,7 +4574,10 @@ impl Engine {
     }
 
     fn loop_range(&self) -> (i64, i64) {
-        let end = if self.loop_range.1 > self.loop_range.0 { self.loop_range.1 } else { self.timeline.length };
+        // An Ideas scene loops at its own cycle, which follows its patterns' lengths: a loop
+        // kept from before one got shorter would play silence past it.
+        let scene = matches!(self.mode, Mode::Scene(_));
+        let end = if self.loop_range.1 > self.loop_range.0 && !scene { self.loop_range.1 } else { self.timeline.length };
         (self.loop_range.0.min(end), end)
     }
 
@@ -4833,15 +4842,9 @@ impl Engine {
             a.driver.wake();
         }
         for i in self.instruments.iter().flatten().flatten() {
-            // A Zhora is waited for (the screens hold it only for moments): a gate left
-            // up on a modular drones.
-            if i.cv_only {
-                if let Ok(mut p) = i.plugin.lock() {
-                    p.all_notes_off();
-                }
-            } else {
-                i.plugin.audio_all_notes_off();
-            }
+            // A Zhora too: a reader is given a moment (`try_briefly`), and one holding it
+            // longer has its gate dropped on its next block, not waited for.
+            i.plugin.audio_all_notes_off();
         }
         if let Some(r) = &mut self.repeater {
             r.clear();
@@ -6430,7 +6433,7 @@ impl Engine {
             } else if modded_plugins.len() < modded_plugins.capacity() {
                 modded_plugins.push((plugin.clone(), id, true));
             }
-            if let Ok(mut p) = plugin.try_briefly() {
+            if let Ok(mut p) = plugin.try_audio() {
                 let target = (p.knob_value(id) + dev).clamp(0.0, 1.0);
                 p.modulate(id, target);
             }
@@ -6517,7 +6520,7 @@ impl Engine {
             }) {
                 return false;
             }
-            match plugin.try_lock() {
+            match plugin.try_audio_now() {
                 Ok(mut p) => p.unmodulate(*id),
                 Err(_) if unrouted.len() < unrouted.capacity() => unrouted.push((plugin.clone(), *id)),
                 Err(_) => {}
@@ -6866,15 +6869,13 @@ impl Engine {
             if inst.muted {
                 return;
             }
-            // Drop missed attacks so they do not sound late, while leaving any
-            // earlier note's release scheduled when the instance is busy.
-            if let Ok(mut p) = inst.plugin.try_audio() {
-                p.note_on(e.pitch, e.velocity);
-                self.note_offs.retain(|o| !(o.1 == e.group && o.2 == e.sound && o.3 == e.pitch));
-                if e.length != HELD {
-                    let gate = ((e.length.max(1) as f64) / tps).max(1.0) as u64;
-                    self.note_offs.push((self.time + gate, e.group, e.sound, e.pitch, 0));
-                }
+            // Busy, the note waits for it, unless that would sound late (then it's dropped
+            // and counted: deckard_plugins::note_counts); either way its release is scheduled.
+            inst.plugin.audio_note_on(e.pitch, e.velocity);
+            self.note_offs.retain(|o| !(o.1 == e.group && o.2 == e.sound && o.3 == e.pitch));
+            if e.length != HELD {
+                let gate = ((e.length.max(1) as f64) / tps).max(1.0) as u64;
+                self.note_offs.push((self.time + gate, e.group, e.sound, e.pitch, 0));
             }
             return;
         }
@@ -7004,6 +7005,11 @@ impl Engine {
             *pos = self.zone_position(g, s, z);
         }
         t.morph = t.morph_watch.and_then(|(g, s)| self.morph_position(g, s));
+        if self.pad_scope.publish(&mut t.pad_scope, self.time)
+            && let Some(g) = t.pad_scope.group
+        {
+            t.pad_scope.heads = std::array::from_fn(|s| self.zone_position(g, s, t.pad_scope.zones[s]));
+        }
     }
 
     /// Where the morph of sound `sound`'s layers is (0 to 1) for its newest note; `None`
@@ -7271,6 +7277,7 @@ impl Engine {
                 glide,
             );
         }
+        self.pad_scope.feed(g, s, self.time, src);
         let ramp = &mut b.ramps[kind as usize];
         ramp.aim(mul(gain, fader), glide);
         // Onto the master's output, or another (none: dropped).
@@ -7531,9 +7538,7 @@ fn plugin_kept(
         return true;
     }
     let (Some(a), Some(b)) = (old, new) else { return false };
-    a.id == b.id
-        && a.name == b.name
-        && plugins.existing(slot).is_some_and(|s| s.lock().ok().is_some_and(|p| p.chunk() == b.chunk.as_slice()))
+    a.id == b.id && a.name == b.name && plugins.existing(slot).is_some_and(|s| s.chunk_is(&b.chunk))
 }
 
 /// The synth a sound plays (its first slot's module, when on and one of
@@ -7793,7 +7798,9 @@ fn render_sound(
         {
             let n = (frames - done).min(MAX_BLOCK);
             let started = std::time::Instant::now();
-            match inst.plugin.lock() {
+            // Not waited for past a moment (a plain `lock` stalled every sound while
+            // another thread held it): its block is skipped, as any instrument's.
+            match inst.plugin.try_audio() {
                 Ok(mut p) => {
                     p.process(n, &at_frame(done));
                     timed(&inst.plugin, started);

@@ -4455,14 +4455,15 @@ fn set_plugin_param(app: &mut App, chain: deckard_doc::Chain, i: usize, id: u32,
         if let Some(h) = p.params() {
             h.set(id, v);
             new_text = Some(h.text(id, v));
-        } else if let Ok(mut g) = p.lock() {
-            // A Tune that just finished on it is its own undo step first, so this
-            // edit's undo can't take the new table back with it.
+        } else {
+            // One of DECKARD's own, for a moment. A Tune that just finished on it is its
+            // own undo step first, so this edit's undo can't take the new table back with it.
+            let mut g = p.peek_wait();
             if g.changed_by_itself() {
                 drop(g);
                 let key = app.plugin_slot_key(chain, i);
                 app.store_finished_tunes(|s| *s == key, true);
-                g = p.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                g = p.peek_wait();
             }
             g.set_param(id, v);
             new_text = Some(g.param_text(id, v));
@@ -4530,7 +4531,7 @@ fn plugin_knob(app: &App, doc: &deckard_doc::Document, chain: deckard_doc::Chain
             let list = if let Some(list) = p.params().and_then(|h| h.parameter_list(false)) {
                 list
             } else {
-                let g = p.try_lock().ok()?;
+                let g = p.peek()?;
                 let mut list = g.parameter_list(false);
                 // (Named as its page names them: a plug-in's own pages by the short names.)
                 if !g.pages().is_empty() {
@@ -4547,12 +4548,12 @@ fn plugin_knob(app: &App, doc: &deckard_doc::Document, chain: deckard_doc::Chain
         let v = h.value(param);
         (v, h.text(param, v))
     } else {
-        match p.try_lock() {
-            Ok(g) => {
+        match p.peek() {
+            Some(g) => {
                 let v = g.param_value(param);
                 (v, g.param_text(param, v))
             }
-            Err(_) => (info.default, String::new()),
+            None => (info.default, String::new()),
         }
     };
     let units = if info.units.is_empty() || text.ends_with(&info.units) { String::new() } else { format!(" {}", info.units) };

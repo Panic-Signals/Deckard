@@ -194,31 +194,31 @@ mod additive_routes {
         let mut cache = SampleCache::default();
         let mut e = engine(&p, &mut cache);
         let plugin = e.instruments[0][1].as_ref().unwrap().plugin.clone();
-        plugin.lock().unwrap().set_param(id, 0.3);
+        plugin.park(deckard_plugins::Why::Test).set_param(id, 0.3);
         for _ in 0..20 {
             e.apply_routes();
         }
-        near(plugin.lock().unwrap().modulated(id).unwrap(), 0.5);
-        plugin.lock().unwrap().set_param(id, 0.6);
+        near(plugin.park(deckard_plugins::Why::Test).modulated(id).unwrap(), 0.5);
+        plugin.park(deckard_plugins::Why::Test).set_param(id, 0.6);
         e.apply_routes();
-        near(plugin.lock().unwrap().modulated(id).unwrap(), 0.8);
+        near(plugin.park(deckard_plugins::Why::Test).modulated(id).unwrap(), 0.8);
         {
-            let _busy = plugin.lock().unwrap();
+            let _busy = plugin.park(deckard_plugins::Why::Test);
             e.lfo_clock.ticks = 480.0;
             e.apply_routes(); // returns without waiting
         }
         e.apply_routes();
-        near(plugin.lock().unwrap().modulated(id).unwrap(), 0.4);
+        near(plugin.park(deckard_plugins::Why::Test).modulated(id).unwrap(), 0.4);
         let old = p.clone();
         p.groups[0].sounds[1].mod_routes.clear();
         let fresh = Engine::new_after(&p, Some((&old, &[])), None, 48_000, Mode::Arrangement, &mut cache).0;
         {
-            let _busy = plugin.lock().unwrap();
+            let _busy = plugin.park(deckard_plugins::Why::Test);
             drop(e.adopt(fresh, &p));
         }
         e.retry_unroutes();
-        assert_eq!(plugin.lock().unwrap().modulated(id), None);
-        near(plugin.lock().unwrap().knob_value(id), 0.6);
+        assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), None);
+        near(plugin.park(deckard_plugins::Why::Test).knob_value(id), 0.6);
     }
 
     mod allocation {

@@ -199,7 +199,7 @@ fn dump(plugin: &str, state: Option<&Path>, installed: &[Entry]) -> Result<Value
     };
     let mut host = Host::default();
     let inst = host.instance(Slot::Sound { group: 0, sound: 0 }, &id, &name, &chunk, 44_100.0)?;
-    let p = inst.lock().map_err(|_| "plug-in lock poisoned".to_string())?;
+    let p = inst.park(deckard_plugins::Why::Inspect);
     let (all, shown) = (p.parameter_list(false), p.parameters());
     let params = p.params().ok_or("the plug-in has no parameter handle")?;
     Ok(dump_json(&name, &id, version.as_deref(), &all, &shown, &|id, v| params.text(id, v)))
@@ -215,7 +215,7 @@ fn run(args: Args) -> Result<(), String> {
             let (id, name, chunk) = identity(&plugin, state.as_deref(), &installed())?;
             let mut host = Host::default();
             let inst = host.instance(Slot::Sound { group: 0, sound: 0 }, &id, &name, &chunk, measure::RATE)?;
-            let mut p = inst.lock().map_err(|_| "plug-in lock poisoned".to_string())?;
+            let mut p = inst.park(deckard_plugins::Why::Inspect);
             (measure::run(&mut p, &name, &recipe)?, out)
         }
     };

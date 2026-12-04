@@ -902,23 +902,23 @@ mod tests {
         let mut host = Host::default();
         let a = host.instance(Slot::Sound { group: 0, sound: 0 }, &id, class.name, &[], 48_000.0).unwrap();
         let chunk = {
-            let mut p = a.lock().unwrap();
+            let mut p = a.park(crate::Why::Test);
             assert!(p.is_native());
             p.set_param(param, 0.123);
             assert!(p.take_dirty());
             p.save_chunk()
         };
         let b = host.instance(Slot::Sound { group: 0, sound: 1 }, &id, class.name, &chunk, 48_000.0).unwrap();
-        assert_eq!(b.lock().unwrap().param_value(param), 0.123);
-        assert_eq!(b.lock().unwrap().save_chunk(), chunk);
+        assert_eq!(b.park(crate::Why::Test).param_value(param), 0.123);
+        assert_eq!(b.park(crate::Why::Test).save_chunk(), chunk);
         let empty = [1u32.to_le_bytes(), 1u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
         let c = host.instance(Slot::Sound { group: 0, sound: 2 }, &id, class.name, &empty, 48_000.0).unwrap();
         let default = class.params.iter().find(|p| p.id == param).unwrap().default;
-        assert_eq!(c.lock().unwrap().param_value(param), default);
+        assert_eq!(c.park(crate::Why::Test).param_value(param), default);
         // The same slot with another chunk reloads in place.
         let again = host.instance(Slot::Sound { group: 0, sound: 2 }, &id, class.name, &chunk, 48_000.0).unwrap();
         assert!(Arc::ptr_eq(&c, &again));
-        assert_eq!(again.lock().unwrap().param_value(param), 0.123);
+        assert_eq!(again.park(crate::Why::Test).param_value(param), 0.123);
     }
 
     /// Modulation moves what the engine plays, not the knob (nor the saved state);
