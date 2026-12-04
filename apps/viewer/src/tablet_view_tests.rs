@@ -330,3 +330,66 @@ fn the_build_stamp_says_only_what_the_commit_cannot() {
     assert_eq!(build_stamp("abc1234", "?", "2026-12-02T15:18"), "build abc1234? · 2026-12-02T15:18", "git failed: says so");
     assert_eq!(build_stamp("abc1234", "?", ""), "build abc1234?", "git failed, no clock: still says so");
 }
+
+/// Two panels cannot share one number: Start refuses when both are asked for, and "Also serve"
+/// cannot create the clash either. Zero never collides, because it means "let the system choose".
+#[test]
+fn one_number_for_two_panels_is_refused() {
+    use crate::tablet_view::ports_clash;
+    assert!(ports_clash(8787, 8787), "the same number twice");
+    assert!(!ports_clash(8787, 8788), "the defaults are distinct");
+    assert!(!ports_clash(0, 0), "zero asks the system to choose, twice");
+    assert!(!ports_clash(0, 8788), "one chosen, one system-chosen");
+}
+
+/// An older settings file named only the JAM's number, and the MK3 was that number plus one. The
+/// migration keeps a saved tablet icon where it was instead of moving that panel to the default.
+#[test]
+fn an_old_file_keeps_its_mk3_number() {
+    use crate::settings::Settings;
+    let old = Settings::parse("tablet_port = 9100\n");
+    assert_eq!((old.tablet_port, old.tablet_port_mk3), (9100, 9101), "seeded from the JAM's number");
+    let explicit = Settings::parse("tablet_port = 9100\ntablet_port_mk3 = 9500\n");
+    assert_eq!(explicit.tablet_port_mk3, 9500, "an explicit number is never overridden");
+    let fresh = Settings::parse("");
+    assert_eq!(fresh.tablet_port_mk3, crate::settings::DEFAULT_TABLET_MK3_PORT, "a new file keeps the default");
+}
+
+/// The migration reads "no MK3 number" as "written before the MK3 had one", so a file this build
+/// writes must mention both numbers whenever it mentions either. Otherwise a panel left at its
+/// default 8788 would migrate itself to jam+1 on the next launch and break a saved icon.
+#[test]
+fn saving_one_number_never_moves_the_other() {
+    use crate::settings::{DEFAULT_TABLET_MK3_PORT, Settings};
+    let mut jam_moved = Settings::default();
+    jam_moved.tablet_port = 9100;
+    let back = Settings::parse(&jam_moved.to_text());
+    assert_eq!((back.tablet_port, back.tablet_port_mk3), (9100, DEFAULT_TABLET_MK3_PORT), "8788 stays 8788 across a save");
+
+    let mut both_moved = Settings::default();
+    both_moved.tablet_port = 9100;
+    both_moved.tablet_port_mk3 = 9200;
+    let back = Settings::parse(&both_moved.to_text());
+    assert_eq!((back.tablet_port, back.tablet_port_mk3), (9100, 9200), "both survive");
+}
+
+/// An old file that asked the system to choose, for a port that no longer exists as a pair, must not
+/// be seeded to port 1: bytes below 1024 need a privilege DECKARD does not have.
+#[test]
+fn an_old_system_chosen_number_stays_system_chosen() {
+    use crate::settings::Settings;
+    assert_eq!(Settings::parse("tablet_port = 0\n").tablet_port_mk3, 0, "zero stays zero, not port 1");
+    assert_eq!(Settings::parse("tablet_port = 65535\n").tablet_port_mk3, 0, "no next port at the top: the system chooses");
+}
+
+/// The marker is what makes "no MK3 number" trustworthy: without it, a file that lost that line —
+/// hand-edited, or written by an early build that elided the default — would be migrated and move
+/// that panel. With it, only a file predating two numbers is migrated.
+#[test]
+fn the_marker_protects_a_file_that_lost_a_line() {
+    use crate::settings::{DEFAULT_TABLET_MK3_PORT, Settings};
+    let old_file = Settings::parse("tablet_port = 9100\n");
+    assert_eq!(old_file.tablet_port_mk3, 9101, "no marker, no MK3 number: an old file, migrated");
+    let damaged = Settings::parse("tablet_ports = 2\ntablet_port = 9100\n");
+    assert_eq!(damaged.tablet_port_mk3, DEFAULT_TABLET_MK3_PORT, "the marker says this file knew better");
+}

@@ -17,14 +17,17 @@
 const DOUBLE_TAP_MS = 350;
 let lastTap = 0;
 
-// A control the browser itself acts on — a field, a button, a link — must keep its click: refusing
-// the default suppresses the compatibility mouse events, `click` among them, so a quick second tap
-// on Join would do nothing. The panel's own surfaces read pointer events and lose nothing.
-const INTERACTIVE = "input,button,a,select,textarea,label";
-
 // Refused on touchend, not touchstart: that is the event Safari honours for the double-tap zoom,
 // and by then the press has already reached the page as a pointer event, so no control loses a tap.
 // Only this listener may touch `lastTap` — two would keep refreshing it and refuse every tap.
+//
+// Controls keep their clicks. Refusing the default suppresses the compatibility mouse events, and
+// the join screen submits on a click: "tap the field, tap Join" quickly would lose the submit. The
+// trade is deliberate — a double tap on a field or a button can still zoom, but those live only on
+// the join screen, not on a panel anyone drums on. The panels' own controls are not elements the
+// browser acts on, so their fast taps are refused.
+const INTERACTIVE = "input,button,a,select,textarea,label";
+
 addEventListener(
   "touchend",
   function (event) {
@@ -53,11 +56,40 @@ addEventListener(
 );
 
 // A pinch that survives a reload shrinks the visible area without firing `resize`, so the page
-// would keep its old fit and draw past the edge. Re-fit whenever the visible area changes.
-if (window.visualViewport) {
-  window.visualViewport.addEventListener("resize", function () {
+// would keep its old fit and draw past the edge. Re-fit whenever the visible area changes — and
+// follow it when it is *panned*, not just zoomed: the fit sizes the surface inside the layout
+// viewport, which a zoom can leave showing a corner of the page rather than the panel.
+let visibleFrame = 0;
+let lastWidth = 0;
+let lastHeight = 0;
+
+function followVisibleArea() {
+  const view = window.visualViewport;
+  if (!view) return;
+  // Only a change in size needs a re-fit. The offsets are deliberately not acted on: these pages
+  // are `overflow: hidden`, so nothing can scroll to them, and re-issuing a scroll that cannot take
+  // would fight the pan on every event. The fit below sizes the surface to the visible area, which
+  // is the part that can be helped; a pan of a refused gesture is not.
+  if (view.width !== lastWidth || view.height !== lastHeight) {
+    lastWidth = view.width;
+    lastHeight = view.height;
     window.dispatchEvent(new Event("resize"));
+  }
+}
+
+function scheduleVisibleArea() {
+  if (visibleFrame) return;
+  visibleFrame = requestAnimationFrame(function () {
+    visibleFrame = 0;
+    followVisibleArea();
   });
+}
+
+if (window.visualViewport) {
+  lastWidth = window.visualViewport.width;
+  lastHeight = window.visualViewport.height;
+  window.visualViewport.addEventListener("resize", scheduleVisibleArea);
+  window.visualViewport.addEventListener("scroll", scheduleVisibleArea);
 }
 
 // iOS/iPadOS is excluded on purpose. In Safari's fullscreen, "drag down to exit" is a system

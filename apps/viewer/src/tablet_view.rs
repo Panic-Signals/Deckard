@@ -626,6 +626,8 @@ pub fn window(
         ui.label(egui::RichText::new("Play on your tablet").strong());
         ui.label(egui::RichText::new("The same pads, knobs and screens, live over Wi-Fi.").weak());
         ui.add_space(10.0);
+        // One number per panel: the same number twice cannot serve both.
+        let clash = ports_clash(*jam_port, *mk3_port);
 
         // One choice, drawn as the devices, and the one button that acts on it.
         ui.horizontal(|ui| {
@@ -648,7 +650,8 @@ pub fn window(
                 ui.add_space(8.0);
                 let label = if live { "Stop" } else { "Start" };
                 let button = egui::Button::new(egui::RichText::new(label).size(15.0)).min_size(egui::vec2(92.0, 34.0));
-                if ui.add(button).clicked() {
+                let blocked = !live && clash && matches!(*panel, Panel::Both);
+                if ui.add_enabled(!blocked, button).clicked() {
                     if live {
                         jam.stop();
                         mk3.stop();
@@ -683,8 +686,13 @@ pub fn window(
         }
         // The other panel is one press away. Pairing a second tablet for the other controller must
         // not mean stopping the first one — that would drop the tablet already on it.
+        // Said once, wherever it applies: a disabled Start and a greyed "Also serve" otherwise look
+        // like a bug rather than a number that needs changing.
+        if clash {
+            ui.colored_label(egui::Color32::from_rgb(226, 122, 110), "Both panels can't use the same number — change one under Advanced.");
+        }
         if jam.is_live() && !mk3.is_live() {
-            if ui.button("Also serve the MK3").clicked() && mk3.start_at(fixed_port(*mk3_port)).is_ok() {
+            if ui.add_enabled(!clash, egui::Button::new("Also serve the MK3")).clicked() && mk3.start_at(fixed_port(*mk3_port)).is_ok() {
                 // Both now serve, so the choice says so: otherwise Stop and Start would drop the
                 // panel just added.
                 *panel = Panel::Both;
@@ -692,7 +700,7 @@ pub fn window(
             }
         }
         if mk3.is_live() && !jam.is_live() {
-            if ui.button("Also serve the Jam").clicked() && jam.start_at(fixed_port(*jam_port)).is_ok() {
+            if ui.add_enabled(!clash, egui::Button::new("Also serve the Jam")).clicked() && jam.start_at(fixed_port(*jam_port)).is_ok() {
                 *panel = Panel::Both;
                 changed = true;
             }
@@ -735,11 +743,11 @@ pub fn window(
             }
             ui.label(
                 egui::RichText::new(
-                    "The tablet finds Deckard at this number: the Jam uses it, and the MK3 the one after \
-                     it — the addresses below are the ones to type. There is no reason to change it unless \
-                     another app on this computer is already using it. If you ever added Deckard to your \
-                     tablet's Home Screen, that shortcut uses the number too — change it and the shortcut \
-                     will need adding again.",
+                    "Each panel keeps its own number, and they have to differ — that is the only reason to \
+                     change one, unless another app on this computer has taken it. A tablet finds Deckard \
+                     at whichever number its panel uses. They stay the same between runs, so if you ever \
+                     added Deckard to your tablet's Home Screen, that shortcut depends on them: change a \
+                     number and the shortcut will need adding again.",
                 )
                 .small()
                 .weak(),
@@ -770,6 +778,14 @@ pub fn build_stamp(hash: &str, mark: &str, time: &str) -> String {
         (mark, "") => format!("build {hash}{mark}"),
         (mark, time) => format!("build {hash}{mark} · {time}"),
     }
+}
+
+/// Whether both panels have been given the same number. Serving both then cannot honour both —
+/// Start refuses rather than quietly letting one fall back to a system-chosen port, which would
+/// break a saved tablet icon with only a passing notice as explanation. Zero means "let the system
+/// choose" and never collides.
+pub fn ports_clash(jam_port: u16, mk3_port: u16) -> bool {
+    jam_port != 0 && jam_port == mk3_port
 }
 
 /// The pairing block: a door per panel that is actually serving, so adding a tablet follows what

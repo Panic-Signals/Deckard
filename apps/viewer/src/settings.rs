@@ -565,6 +565,11 @@ impl Settings {
         // Input routes saved before devices kept their own (`<channel>:<route>`, only
         // those not straight through).
         let mut legacy: Option<Vec<Option<usize>>> = None;
+        // A file written before the MK3 had a number of its own carries only the JAM's, and the
+        // MK3 was that number plus one. Seeding it keeps a saved tablet icon where it was rather
+        // than quietly moving that panel to the default.
+        let mut saw_tablet_port_mk3 = false;
+        let mut saw_tablet_ports = false;
         for line in text.lines() {
             let Some((k, v)) = line.split_once(" = ") else { continue };
             match k {
@@ -584,8 +589,14 @@ impl Settings {
                 "check_updates" => s.check_updates = v != "false",
                 "last_version" => s.last_version = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
+                "tablet_ports" => saw_tablet_ports = true,
                 "tablet_port" => s.tablet_port = v.parse().unwrap_or(DEFAULT_TABLET_PORT),
-                "tablet_port_mk3" => s.tablet_port_mk3 = v.parse().unwrap_or(DEFAULT_TABLET_MK3_PORT),
+                "tablet_port_mk3" => {
+                    if let Ok(n) = v.parse() {
+                        s.tablet_port_mk3 = n;
+                        saw_tablet_port_mk3 = true;
+                    }
+                }
                 "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
                 "input_device" => s.input_device = Some(v.to_string()),
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
@@ -829,6 +840,12 @@ impl Settings {
         // The devices in use, with their routings.
         s.load_routing("in");
         s.load_routing("out");
+        if !saw_tablet_port_mk3 && !saw_tablet_ports && s.tablet_port != DEFAULT_TABLET_PORT {
+            // Zero asked the system to choose for both panels, so it keeps doing that; otherwise the
+            // MK3 was this number plus one, and the top of the range has no next. Never port 1:
+            // bytes 0..1024 need a privilege DECKARD does not have.
+            s.tablet_port_mk3 = if s.tablet_port == 0 { 0 } else { s.tablet_port.checked_add(1).unwrap_or(0) };
+        }
         s
     }
 
@@ -970,10 +987,15 @@ impl Settings {
         if self.app_icon != crate::icon::Style::default() {
             out += &format!("app_icon = {}\n", self.app_icon.key());
         }
-        if self.tablet_port != DEFAULT_TABLET_PORT {
+        // Both or neither: the migration below reads an absent MK3 number as "written before the
+        // MK3 had one", so eliding it while the JAM's differs would make that reading wrong —
+        // a saved 8788 would migrate itself to jam+1 on the next launch.
+        if self.tablet_port != DEFAULT_TABLET_PORT || self.tablet_port_mk3 != DEFAULT_TABLET_MK3_PORT {
+            // The marker says "this file knows there are two numbers", so a missing MK3 number can
+            // only mean a file written before there were two — not a hand-edited one that lost a
+            // line, which would otherwise be migrated and move that panel.
+            out += "tablet_ports = 2\n";
             out += &format!("tablet_port = {}\n", self.tablet_port);
-        }
-        if self.tablet_port_mk3 != DEFAULT_TABLET_MK3_PORT {
             out += &format!("tablet_port_mk3 = {}\n", self.tablet_port_mk3);
         }
         if self.tablet_panel != crate::tablet_view::Panel::default() {
