@@ -4568,7 +4568,10 @@ impl Engine {
     }
 
     fn loop_range(&self) -> (i64, i64) {
-        let end = if self.loop_range.1 > self.loop_range.0 { self.loop_range.1 } else { self.timeline.length };
+        // An Ideas scene loops at its own cycle, which follows its patterns' lengths: a loop
+        // kept from before one got shorter would play silence past it.
+        let scene = matches!(self.mode, Mode::Scene(_));
+        let end = if self.loop_range.1 > self.loop_range.0 && !scene { self.loop_range.1 } else { self.timeline.length };
         (self.loop_range.0.min(end), end)
     }
 
