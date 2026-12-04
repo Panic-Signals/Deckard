@@ -180,6 +180,9 @@ mod pad_base_key_tests;
 mod pad_blink_tests;
 #[cfg(test)]
 mod pad_light_tests;
+mod pad_pictures;
+#[cfg(test)]
+mod pad_pictures_tests;
 mod pad_view;
 #[cfg(test)]
 mod pad_view_tests;
@@ -3765,6 +3768,7 @@ impl App {
                     ui.add(egui::Label::new(egui::RichText::new("The curve from pad pressure to velocity: Soft plays gentle hits louder, Hard needs harder ones. Maschine's curves, as in its Hardware > Pads.")
                             .weak()).wrap());
                     ui.end_row();
+                    pad_pictures::preference(ui, &mut self.settings);
                     // The two brightnesses are the MK3's own (its LEDs' level report, its
                     // displays' backlight byte), so they follow the model picked here rather
                     // than the cable: another controller has different lights
@@ -6449,11 +6453,18 @@ impl App {
         if self.plugin_spectrum.borrow().as_ref().is_some_and(plugin_spectrum::Focus::is_live) {
             return Some(pace.min(plugin_spectrum::FRAME_INTERVAL));
         }
-        Some(if self.surface.holding() || self.surface.animates() || self.filter_modulates() || self.picture_moves() {
-            pace.min(std::time::Duration::from_millis(30))
-        } else {
-            pace
-        })
+        Some(
+            if self.surface.holding()
+                || self.surface.animates()
+                || self.filter_modulates()
+                || self.picture_moves()
+                || pad_pictures::moving()
+            {
+                pace.min(std::time::Duration::from_millis(30))
+            } else {
+                pace
+            },
+        )
     }
 
     /// The focused Filter's Amount is driving its LFO, so the right screen has to keep
@@ -6938,6 +6949,7 @@ impl App {
             sound: self.sound,
             control,
             sampling: self.sampling_surface_view(),
+            pad_pictures: self.pad_pictures(),
             ..Default::default()
         };
         // (Only while BROWSE or Quick Browse's list shows, or the JAM / Mikro has the panel open:

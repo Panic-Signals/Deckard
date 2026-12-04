@@ -22,6 +22,7 @@ pub mod device;
 pub mod lcd;
 mod leds;
 mod names;
+pub mod pad_pictures;
 mod screen;
 mod sources;
 pub mod theme_file;
@@ -155,6 +156,8 @@ pub struct View {
     pub sampling: SamplingView,
     /// A group or sound is loading: the name, shown over both screens until it's in.
     pub loading: Option<String>,
+    /// The focused group's pads' pictures, while Pad mode's page shows ([`pad_pictures`]).
+    pub pad_pictures: Vec<pad_pictures::PadPicture>,
 }
 
 /// The app's sampler and recorder as the Sampling page's tabs show them.
@@ -2246,6 +2249,8 @@ mod jam_tests;
 mod launchpad_tests;
 #[cfg(test)]
 mod mikro_tests;
+#[cfg(test)]
+mod pad_pictures_tests;
 #[cfg(test)]
 mod sampling_tests;
 #[cfg(test)]

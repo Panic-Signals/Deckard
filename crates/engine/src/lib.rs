@@ -37,6 +37,7 @@ pub(crate) mod native_asio;
 pub mod note_echo;
 #[cfg(feature = "output")]
 pub mod output;
+pub mod pad_scope;
 pub mod pads;
 #[cfg(test)]
 mod performance_regressions;
@@ -2246,6 +2247,8 @@ pub struct Telemetry {
     /// Per-group bitmask (`1 << sound`, up to 64 sounds) of unmuted sounds currently
     /// playing a loop (`SamplerRt::loop_playing`).
     pub loop_playing: Vec<u64>,
+    /// The pads' pictures: the watched group's sounds' signals ([`pad_scope`]).
+    pub pad_scope: pad_scope::Shown,
 }
 
 /// Strips whose meters [`Engine::publish`] hands over without allocating (more: once,
@@ -2429,6 +2432,8 @@ pub struct Engine {
     /// Peak output level (left, right) of each sound, [group][sound], since the last
     /// `take_meters`.
     meters: Vec<Vec<(f32, f32)>>,
+    /// The watched group's sounds' signals, for the pads' pictures.
+    pad_scope: pad_scope::PadScope,
     /// An internal recording's tap, and what it collected that the recorder hasn't
     /// taken yet (when its buffer was busy).
     tap: Option<Tap>,
@@ -3695,6 +3700,7 @@ impl Engine {
             #[cfg(test)]
             fired: Vec::new(),
             meters: Vec::new(),
+            pad_scope: pad_scope::PadScope::new(),
             tap: None,
             tap_pending: Vec::new(),
             tap_total: 0,
@@ -7004,6 +7010,11 @@ impl Engine {
             *pos = self.zone_position(g, s, z);
         }
         t.morph = t.morph_watch.and_then(|(g, s)| self.morph_position(g, s));
+        if self.pad_scope.publish(&mut t.pad_scope, self.time)
+            && let Some(g) = t.pad_scope.group
+        {
+            t.pad_scope.heads = std::array::from_fn(|s| self.zone_position(g, s, t.pad_scope.zones[s]));
+        }
     }
 
     /// Where the morph of sound `sound`'s layers is (0 to 1) for its newest note; `None`
@@ -7271,6 +7282,7 @@ impl Engine {
                 glide,
             );
         }
+        self.pad_scope.feed(g, s, self.time, src);
         let ramp = &mut b.ramps[kind as usize];
         ramp.aim(mul(gain, fader), glide);
         // Onto the master's output, or another (none: dropped).
