@@ -1720,7 +1720,8 @@ local function press_pad_view(s, col, row)
     duplicate("sound", s.group, n, function(from, to) deckard.copy_sound(from, to) end)
   else
     if g.sounds[n].loop_mode then deckard.toggle_audio_loop(s.group, n) end
-    deckard.focus_sound(n)
+    -- (Unless the pads' Focus mode is Pinned: the app's, its Pad view's On Focus.)
+    if not s.focus_pinned then deckard.focus_sound(n) end
   end
 end
 

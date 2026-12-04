@@ -242,6 +242,14 @@ const ENV_POINTS: usize = 240;
 /// Columns in the scope beside the picture (1 px each: 218 px inside its frame).
 const SCOPE_COLUMNS: usize = 218;
 
+/// The picture [`App::scope_view`] last made of one of DECKARD's own synths: `of` the
+/// slot and its instance, `rev` the preview's version it shows.
+pub(crate) struct ScopeShown {
+    of: ((Chain, usize), usize),
+    rev: u64,
+    view: ScopeView,
+}
+
 /// A hosted plug-in's live scope ([`App::live_scope_view`]).
 pub(crate) struct LiveScope {
     key: (deckard_doc::Chain, usize),
@@ -325,22 +333,34 @@ impl App {
         }
         let inst = self.samples.plugins.existing(self.plugin_slot_key(chain, i))?;
         let mut shown = self.scope_shown.borrow_mut();
-        let Ok(p) = inst.try_lock() else {
-            return shown.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()).or_else(|| self.live_scope_seen(key, &inst));
+        // Asked every frame, and the audio thread plays a block of silence when it finds
+        // the instance taken: only a picture that is out of date takes it.
+        let rev = match inst.scope_rev() {
+            // A VST3 or Audio Unit: what it plays, as it plays.
+            None => {
+                *shown = None;
+                return self.live_scope_view(key, &inst);
+            }
+            Some(None) => {
+                *shown = None;
+                return None;
+            }
+            Some(Some(rev)) => rev,
         };
-        // A VST3 or Audio Unit: what it plays, as it plays.
-        if !p.is_native() {
-            drop(p);
-            *shown = None;
-            return self.live_scope_view(key, &inst);
+        let of = (key, std::sync::Arc::as_ptr(&inst) as usize);
+        if let Some(s) = shown.as_ref().filter(|s| s.of == of && s.rev == rev) {
+            return Some(s.view.clone());
         }
+        let Ok(p) = inst.try_lock() else {
+            return shown.as_ref().filter(|s| s.of == of).map(|s| s.view.clone());
+        };
         let (scope, job) = (p.scope(SCOPE_COLUMNS), p.preview_job());
         drop(p);
         let scope = match job {
             Some(job) => {
                 let rendered = job.render();
                 let scope = rendered.scope(SCOPE_COLUMNS);
-                // (Kept for the next look; with the instance busy, that look renders again.)
+                // (Kept for the next look that needs it.)
                 if let Ok(mut p) = inst.try_lock() {
                     p.set_preview(rendered);
                 }
@@ -353,7 +373,7 @@ impl App {
             return None;
         };
         let v = ScopeView { wave: scope.wave, envelope: scope.envelope };
-        *shown = Some((key, v.clone()));
+        *shown = Some(ScopeShown { of, rev, view: v.clone() });
         Some(v)
     }
 
@@ -491,11 +511,11 @@ impl App {
         let Some(doc) = self.doc.clone() else { return false };
         let (mut stored, mut tuning) = (Vec::new(), false);
         for (slot, p) in self.samples.plugins.instances().filter(|(s, _)| which(s)) {
-            let p = if wait { p.lock().ok() } else { p.try_lock().ok() };
-            let Some(mut p) = p else { continue };
-            if p.id.cid != deckard_plugins::zhora::CLASS.cid {
+            if p.cid() != deckard_plugins::zhora::CLASS.cid {
                 continue;
             }
+            let p = if wait { p.lock().ok() } else { p.try_lock().ok() };
+            let Some(mut p) = p else { continue };
             tuning |= p.readout().is_some_and(|r| r.state == TuneState::Tuning);
             if !p.changed_by_itself() {
                 continue;

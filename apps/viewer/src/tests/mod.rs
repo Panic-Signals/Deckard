@@ -10,11 +10,17 @@ mod audio_takes;
 mod controller_pages;
 mod dialogs_and_menus;
 mod ideas_and_panels;
+mod key_scale;
 mod layers_ui;
+mod loop_handles;
 mod menus_and_project;
 mod pattern_editor;
+mod plugin_menu;
 mod rows_and_keys;
 mod sampling_editor;
+mod scale_fold;
+mod scrolling_sampler;
+mod song_coverage;
 mod window_and_transport;
 
 const PROJECT: &str = "/Users/Shared/Velvet Lounge Library/Projects/Cloud 9 Vibes.mxprj";
@@ -52,7 +58,7 @@ pub(super) fn harness(scripts: bool, song_view: bool) -> Option<Harness<'static,
 
 /// [`harness`] on a new project (one group of 16 empty sounds, one scene), so the
 /// test runs anywhere, CI included: no library project needed.
-pub(super) fn blank_harness(song_view: bool) -> Harness<'static, App> {
+pub(crate) fn blank_harness(song_view: bool) -> Harness<'static, App> {
     let mut app = App {
         settings: settings::Settings::default(),
         model: "M3".into(),

@@ -590,3 +590,60 @@ fn desktop_theme_shots() {
     h.state_mut().sampling_open = true;
     window(&mut h, &format!("desktop-{theme}-sampling.png"), None);
 }
+
+/// The Modulation chapter's LFOs page: the LFO panel over the modulation matrix, with a
+/// stepped LFO at its playhead, and the same LFO on the MK3's screens.
+#[test]
+#[ignore]
+fn lfo_matrix_shots() {
+    use deckard_model::lfo::{Lfo, RATES, Shape};
+    use deckard_model::mod_matrix::{ModRoute, ModSource};
+
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    quiet(&mut app);
+    app.new_project();
+    {
+        let doc = app.doc.clone().unwrap();
+        let mut d = doc.borrow_mut();
+        for s in 0..2 {
+            if d.project().groups[0].sounds[s].slots.is_empty() {
+                d.add_slot(0, s, 0, &deckard_doc::NewModule::Sampler).unwrap();
+            }
+        }
+        let n = d.project().groups[0].sounds[0].slots.len();
+        d.add_slot(0, 0, n, &deckard_doc::NewModule::Effect("Filter")).unwrap();
+    }
+    let half = RATES.iter().position(|r| r.0 == "1/2").unwrap();
+    let stepped = Lfo { shape: Shape::Triangle, sync: true, rate: half, phase: 90.0, level: 0.8, quantize: 8, ..Lfo::new(1) };
+    apply_acts(&mut app, vec![Act::SetLfo(stepped), Act::SetLfo(Lfo::new(2)), Act::FocusLfo(1), Act::ToggleLfos]);
+    (app.group, app.sound) = (0, 0);
+
+    // LFO 1 on sound 1's filter, LFO 2 on its Sampler and on sound 2's.
+    let route = |app: &App, s: usize, slot: usize, knob: &str, source: ModSource| {
+        let all = crate::mod_slots::destinations(app, 0, s, slot);
+        let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
+        let d = all.iter().find(|d| d.name.eq_ignore_ascii_case(knob)).unwrap_or_else(|| panic!("no {knob} in {names:?}"));
+        ModRoute::new(source, slot, &d.module, d.param.clone())
+    };
+    let filter = app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].slots.len() - 1;
+    let first = vec![
+        ModRoute { low: 0.2, high: 0.9, ..route(&app, 0, filter, "Cutoff", ModSource::Lfo(1)) },
+        ModRoute { low: 0.4, high: 0.6, ..route(&app, 0, 0, "Tune", ModSource::Lfo(2)) },
+    ];
+    let second = vec![ModRoute { low: 0.3, high: 1.0, ..route(&app, 1, 0, "Pan", ModSource::Pressure) }];
+    apply_acts(&mut app, vec![Act::ModRoutes(0, 0, first), Act::ModRoutes(0, 1, second)]);
+
+    let mut h = harness(app);
+    window(&mut h, "lfos-full.png", None);
+    {
+        use deckard_mk3::Event;
+        for (name, down) in [("BUTTON_SHIFT", true), ("BUTTON_SELECT", true), ("BUTTON_SELECT", false), ("BUTTON_SHIFT", false)] {
+            let app = h.state_mut();
+            let v = app.surface_view();
+            for a in app.surface.event(&Event::Button(name, down), &v, Instant::now()) {
+                app.surface_act(a);
+            }
+        }
+        mk3(&mut h, "mk3-lfo.png");
+    }
+}

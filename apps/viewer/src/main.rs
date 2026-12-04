@@ -41,6 +41,8 @@ mod controller;
 #[cfg(test)]
 mod controller_quality_tests;
 mod controller_timing;
+#[cfg(test)]
+mod scrolling_sampler_tests;
 /// A zone's meta after an edit took its sample from `old_len` frames to `new_len`:
 /// its warp markers go; stretched (`stretched`), its tempo follows; cut, its length in
 /// beats does, and its grid moves by the `shift` frames taken from the front.
@@ -118,6 +120,8 @@ mod expression_record_tests;
 #[cfg(test)]
 mod group_edit_tests;
 #[cfg(test)]
+mod group_sound_color_tests;
+#[cfg(test)]
 mod header_tests;
 mod input_levels;
 mod instrument_change;
@@ -141,6 +145,7 @@ mod jam_strip;
 mod jam_tests;
 mod jam_window;
 mod keep_running;
+mod key_scale;
 mod keys;
 mod layers;
 #[cfg(test)]
@@ -149,11 +154,18 @@ mod layout;
 mod led_palette;
 #[cfg(test)]
 mod led_palette_tests;
+#[cfg(test)]
+mod lfo_playhead_tests;
+#[cfg(test)]
+mod lfo_trace_tests;
 mod lock;
 #[cfg(test)]
 mod lock_hosted_tests;
 #[cfg(test)]
 mod lock_tests;
+mod loop_cursor;
+#[cfg(test)]
+mod loop_cursor_tests;
 mod loops;
 #[cfg(test)]
 mod macro_surface_tests;
@@ -161,6 +173,8 @@ mod macro_surface_tests;
 mod manual_shots;
 #[cfg(test)]
 mod master_fader_tests;
+#[cfg(test)]
+mod matrix_panel_tests;
 mod menu;
 mod midi_devices;
 mod midi_file;
@@ -213,6 +227,9 @@ mod pad_light_tests;
 mod pad_play;
 #[cfg(test)]
 mod pad_play_tests;
+mod pad_view;
+#[cfg(test)]
+mod pad_view_tests;
 mod panic_log;
 #[cfg(test)]
 mod parity_tests;
@@ -232,6 +249,8 @@ mod print_tests;
 #[cfg(test)]
 mod rec_tests;
 mod record;
+#[cfg(test)]
+mod record_clip_tests;
 mod record_knobs;
 mod recorder;
 mod remote;
@@ -240,6 +259,9 @@ mod sampler_ui;
 mod sampling_hw;
 #[cfg(test)]
 mod scene_tempo_tests;
+#[cfg(test)]
+mod scope_lock_tests;
+mod scrolling_sampler;
 mod serve_pairing;
 #[cfg(test)]
 mod serve_pairing_tests;
@@ -249,6 +271,9 @@ mod session_record;
 mod session_tests;
 mod session_window;
 mod settings;
+mod song_ui;
+#[cfg(test)]
+mod song_ui_tests;
 mod splash;
 mod splice;
 mod stems;
@@ -281,10 +306,12 @@ mod surface_strip_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
-#[cfg(test)]
 mod tablet_feed_tests;
 mod tablet_view;
 mod tablet_view_tests;
+mod tempo_drag;
+#[cfg(test)]
+mod tempo_drag_tests;
 mod transport_sync;
 mod update;
 mod user_chords;
@@ -393,6 +420,7 @@ fn main() {
         p.exists().then_some(p)
     });
     let model = flag("--controller").unwrap_or_else(|| "M3".into());
+    let splash = boot::splash_wanted(&args);
     // `--jam KEY` (repeatable): press a Jam control through the script, so the strip and its
     // window can be looked at with no Jam on the wire. An unknown name is named back.
     let jam_shot = args.iter().any(|a| a == "--jam-shot");
@@ -432,7 +460,6 @@ fn main() {
         wgpu_options,
         ..Default::default()
     };
-    let splash = boot::splash_wanted(&args);
     let result = eframe::run_native(
         "DECKARD",
         options,
@@ -513,10 +540,10 @@ fn main() {
             app.lanes_dialog = lanes_dialog;
             app.piano_roll = piano;
             if select_all && let Some(doc) = &app.doc {
+                let editor_pattern = app.editor_pattern();
                 let d = doc.borrow();
-                app.selected =
-                    d.project().groups.get(app.group).and_then(|g| g.patterns.get(app.pattern)).map_or(Vec::new(), |p| p.notes.clone());
-                app.selected_in = (app.group, app.pattern);
+                app.selected = layout::pattern_ref(d.project(), app.group, editor_pattern).map_or(Vec::new(), |p| p.notes.clone());
+                app.selected_in = (app.group, editor_pattern);
             }
             if let Some(v) = view {
                 app.song_view = v == "song";
@@ -582,6 +609,9 @@ pub struct PluginView {
     pub(crate) seen: std::time::Instant,
     /// The slot's plug-in (its id in the project) when made: another there drops it.
     pub(crate) plugin_id: String,
+    /// The document revision whose chunk was last synced to the instance (so steady-state
+    /// refreshes never lock the audio instance).
+    chunk_rev: u64,
     /// The document revision and saved pages this view was built for (a page edit, undo
     /// or redo rebuilds the view automatically).
     pub(crate) pages_rev: u64,
@@ -1129,6 +1159,21 @@ enum WineAction {
 
 #[derive(Default)]
 pub struct App {
+    /// Scrolling sampler view state; these are session/UI values, never project data.
+    scroll_view_seconds: f32,
+    scroll_pan_frames: u64,
+    scroll_selection: Option<(u64, u64)>,
+    scroll_drag_start: Option<u64>,
+    scroll_dragging_selection: bool,
+    scroll_cached_selection: Option<(u64, u64)>,
+    scroll_cached_remove_silence: bool,
+    scroll_cached_fade_ms: u32,
+    scroll_cached_path: Option<PathBuf>,
+    scroll_export: Option<std::sync::mpsc::Receiver<(u64, u64, bool, u32, PathBuf, Result<(), String>)>>,
+    /// Selection edge currently being resized: 0 = left, 1 = right.
+    scroll_resize_edge: Option<u8>,
+    /// Whether the scrolling sampler strip is hidden; capture continues while hidden.
+    scroll_collapsed: bool,
     group_load: Option<preset_load::GroupLoad>,
     /// A non-group library load held back a couple of frames so the MK3 "loading" overlay is drawn first.
     item_load: Option<preset_load::ItemLoad>,
@@ -1211,6 +1256,8 @@ pub struct App {
     /// for (a newly focused sound shows its saved lane), and whether the dialog to
     /// add or remove MIDI lanes is open.
     lane: layout::Lane,
+    /// Whether the velocity/probability/ratchet lane under the note editor is hidden.
+    lane_collapsed: bool,
     lane_of: Option<(usize, usize)>,
     lanes_dialog: bool,
     /// The span of a lane Shift-dragged (lane, from, to ticks): Delete erases it.
@@ -1690,7 +1737,7 @@ pub struct App {
     /// The focused Tuner effect (chain, slot) as last shown, while the audio thread has it.
     tuner_shown: std::cell::RefCell<Option<((deckard_doc::Chain, usize), deckard_surface::TunerView)>>,
     /// The focused synth's scope (chain, slot) as last shown, while the audio thread has it.
-    scope_shown: std::cell::RefCell<Option<((deckard_doc::Chain, usize), deckard_surface::ScopeView)>>,
+    scope_shown: std::cell::RefCell<Option<zhora_ui::ScopeShown>>,
     /// A hosted plug-in's live output as its scope shows it: the slot, the instance tapped
     /// (a reload makes a new one) and the tap's reader, and the picture last made.
     live_scope: std::cell::RefCell<Option<zhora_ui::LiveScope>>,
@@ -2775,26 +2822,28 @@ impl App {
             }
             C::SelectAll => {
                 if let Some(doc) = &self.doc {
+                    let editor_pattern = self.editor_pattern();
                     let d = doc.borrow();
                     self.selected = d
                         .project()
                         .groups
                         .get(self.group)
-                        .and_then(|g| g.patterns.get(self.pattern))
+                        .and_then(|_| layout::pattern_ref(d.project(), self.group, editor_pattern))
                         .map_or(Vec::new(), |p| p.notes.iter().filter(|n| n.sound == self.sound).copied().collect());
-                    self.selected_in = (self.group, self.pattern);
+                    self.selected_in = (self.group, editor_pattern);
                 }
             }
             C::Deselect => self.selected.clear(),
             C::DeleteSelected => {
                 let remove = std::mem::take(&mut self.selected);
                 if !remove.is_empty() {
-                    let (g, p) = (self.group, self.pattern);
+                    let (g, p) = (self.group, self.editor_pattern());
                     self.arrange(layout::Act::EditNotes { g, p, label: "Delete Notes", remove, add: Vec::new() });
                 }
             }
             C::SongView(v) => self.song_view = v,
             C::PianoRoll(v) => self.piano_roll = v,
+            C::ScaleFold => self.set_scale_fold(!self.settings.scale_fold),
             C::DrawMode => self.mouse = self.mouse.toggled(layout::MouseMode::Draw),
             C::Follow => self.follow = !self.follow,
             C::Waveform => self.toggle_waveform(),
@@ -2973,6 +3022,97 @@ impl App {
         let mut size = self.settings.buffer_frames;
         let mut restart = false;
         egui::Grid::new("audio-engine").num_columns(2).show(ui, |ui| {
+            ui.label("Scrolling sampler");
+            let mut scrolling = self.settings.scrolling_sampler;
+            ui.checkbox(&mut scrolling, "Capture recent master output");
+            ui.end_row();
+            if scrolling != self.settings.scrolling_sampler {
+                self.settings.scrolling_sampler = scrolling;
+                self.settings.save();
+                if let Some(Ok(out)) = &self.output {
+                    out.scrolling().sync(scrolling, self.settings.scrolling_seconds as f32);
+                }
+            }
+                if self.settings.scrolling_sampler {
+                ui.label("Buffer");
+                let mut seconds = self.settings.scrolling_seconds;
+                crate::layout::combo("scrolling-buffer").selected_text(format!("{seconds} seconds")).show_ui(ui, |ui| {
+                    for value in [30, 60, 120, 300, 600] {
+                        ui.selectable_value(&mut seconds, value, format!("{value} seconds"));
+                    }
+                });
+                ui.end_row();
+                if seconds != self.settings.scrolling_seconds {
+                    self.settings.scrolling_seconds = seconds;
+                    self.settings.save();
+                }
+                ui.label("Waveform colour");
+                let mut palette = self.settings.scrolling_palette;
+                crate::layout::combo("scrolling-palette").selected_text(["Theme", "Custom", "Rainbow"][palette as usize]).show_ui(ui, |ui| {
+                    for (value, label) in [(0, "Theme"), (1, "Custom"), (2, "Rainbow")] {
+                        ui.selectable_value(&mut palette, value, label);
+                    }
+                });
+                ui.end_row();
+                if palette != self.settings.scrolling_palette {
+                    self.settings.scrolling_palette = palette;
+                    self.settings.save();
+                }
+                if self.settings.scrolling_palette == 1 {
+                    ui.label("Custom colour");
+                    let mut color = egui::Color32::from_rgb(
+                        (self.settings.scrolling_color >> 16) as u8,
+                        (self.settings.scrolling_color >> 8) as u8,
+                        self.settings.scrolling_color as u8,
+                    );
+                    if ui.color_edit_button_srgba(&mut color).changed() {
+                        self.settings.scrolling_color = (u32::from(color.r()) << 16) | (u32::from(color.g()) << 8) | u32::from(color.b());
+                        self.settings.save();
+                    }
+                    ui.end_row();
+                }
+                ui.label("Selection cleanup");
+                let mut remove_silence = self.settings.scrolling_remove_silence;
+                ui.checkbox(&mut remove_silence, "Remove leading and trailing silence");
+                ui.end_row();
+                if remove_silence != self.settings.scrolling_remove_silence {
+                    self.settings.scrolling_remove_silence = remove_silence;
+                    self.settings.save();
+                }
+                ui.label("Fade to zero crossing");
+                let mut fade_enabled = self.settings.scrolling_fade_enabled;
+                ui.checkbox(&mut fade_enabled, "Enable");
+                ui.end_row();
+                if fade_enabled != self.settings.scrolling_fade_enabled {
+                    self.settings.scrolling_fade_enabled = fade_enabled;
+                    self.settings.save();
+                }
+                ui.label("Fade duration");
+                let mut fade = self.settings.scrolling_fade_ms;
+                egui::ComboBox::from_id_salt("scrolling-fade").selected_text(format!("{fade} ms")).show_ui(ui, |ui| {
+                    for value in 1..=10 {
+                        ui.selectable_value(&mut fade, value, format!("{value} ms"));
+                    }
+                });
+                ui.end_row();
+                if fade != self.settings.scrolling_fade_ms {
+                    self.settings.scrolling_fade_ms = fade;
+                    self.settings.save();
+                }
+            }
+            ui.label("Dropped selection instrument");
+            let mut drop_audio = self.settings.scrolling_drop_audio;
+            egui::ComboBox::from_id_salt("scrolling-drop-instrument")
+                .selected_text(if drop_audio { "Audio" } else { "Sampler" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut drop_audio, true, "Audio");
+                    ui.selectable_value(&mut drop_audio, false, "Sampler");
+                });
+            ui.end_row();
+            if drop_audio != self.settings.scrolling_drop_audio {
+                self.settings.scrolling_drop_audio = drop_audio;
+                self.settings.save();
+            }
             ui.label("Buffer size");
             crate::layout::combo("buffer-size").selected_text(format!("{size} samples ({:.1} ms)", ms(size))).show_ui(ui, |ui| {
                 for n in BUFFER_SIZES {
@@ -3600,6 +3740,10 @@ impl App {
             ui.label("Updates");
             ui.checkbox(&mut self.settings.check_updates, "Check for updates at launch")
                 .on_hover_text("Asks GitHub for DECKARD's latest release once per launch. Help ▸ About shows what it found.");
+            ui.end_row();
+            ui.label("Sound colors");
+            ui.checkbox(&mut self.settings.group_sound_auto_color, "Group sound auto color")
+                .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
             ui.end_row();
             ui.label("");
             ui.add(
@@ -4464,7 +4608,7 @@ impl App {
     /// Play `mode`; the arrangement from the focused section.
     fn play(&mut self, mode: Mode) {
         let start = if mode == Mode::Arrangement && self.looping {
-            self.song_loop.map_or(0, |(start, _)| start)
+            self.song_loop.map_or(0, |(start, _)| start.max(0))
         } else {
             match (mode, self.section) {
                 (Mode::Arrangement, Some(i)) => self.doc.as_ref().map_or(0, |d| d.borrow().project().section_start(i)),
@@ -4500,10 +4644,19 @@ impl App {
             engine.sync_start_within(late);
         }
         engine.looping = looping;
-        if mode == Mode::Arrangement
+        if self.looping
             && let Some((start, end)) = self.song_loop
         {
-            engine.set_loop_range(start, end);
+            let bar = project.bar_length().max(1);
+            if mode == Mode::Arrangement {
+                engine.set_loop_range(start, end.max(start + bar));
+            } else if let Mode::Scene(scene) = mode {
+                // Ideas scenes use local time: preserve the shared loop's
+                // duration, but always loop from scene tick zero.
+                let length = end.saturating_sub(start).max(bar);
+                let scene_length = project.scene_length(scene).max(bar);
+                engine.set_loop_range(0, length.max(scene_length.min(length)));
+            }
         }
         engine.metronome = self.metronome;
         if start > 0 {
@@ -4576,9 +4729,14 @@ impl App {
     /// Loop on or off, for what plays now too.
     fn set_looping(&mut self, on: bool) {
         self.looping = on;
-        if on && self.song_view {
+        if on {
             if let Some(doc) = &self.doc {
-                self.song_loop = Some((0, doc.borrow().project().arrangement_length().max(0)));
+                let p = doc.borrow();
+                let project = p.project();
+                if self.song_loop.is_none() {
+                    let length = if self.song_view { project.arrangement_length() } else { project.scene_length(self.scene) };
+                    self.song_loop = Some((0, length.max(project.bar_length()).max(1)));
+                }
             }
         }
         self.store_screen();
@@ -4591,6 +4749,14 @@ impl App {
                 && let Some((start, end)) = self.song_loop
             {
                 out.set_loop_range(start, end);
+            } else if let Mode::Scene(scene) = mode
+                && let Some((start, end)) = self.song_loop
+            {
+                let p = self.doc.as_ref().map(|d| d.borrow());
+                let bar = p.as_ref().map_or(1, |d| d.project().bar_length().max(1));
+                let length = end.saturating_sub(start).max(bar);
+                let scene_length = p.as_ref().map_or(bar, |d| d.project().scene_length(scene).max(bar));
+                out.set_loop_range(0, length.max(scene_length.min(length)));
             }
         }
         if let Some(Ok(c)) = &mut self.controller {
@@ -4755,6 +4921,10 @@ impl App {
     /// Focus a scene; the pattern editor shows the focused group's pattern in it, as
     /// Maschine does.
     fn focus_scene(&mut self, scene: usize) {
+        // Scene focus and clip focus are mutually exclusive editor contexts.
+        // The scene may overlap a clip in Song time, but it must never redirect
+        // edits made to the selected clip's independent pattern.
+        self.clip = None;
         self.scene = scene;
         if let Some(pi) = self.scene_pattern(self.group) {
             self.pattern = pi;
@@ -5072,6 +5242,8 @@ impl App {
             }
         }
         let mut arm_after: Option<(usize, usize, bool)> = None;
+        let mut grow_ideas_notes: Option<(i64, Vec<Note>)> = None;
+        let editor_pattern = self.editor_pattern();
         let result = {
             let mut d = doc.borrow_mut();
             match act {
@@ -5091,6 +5263,14 @@ impl App {
                         && let Some(pi) = p
                     {
                         arm_after = Some((g, pi, g == self.group));
+                    }
+                    // Assigning a regular pattern from the scene editor is an
+                    // explicit switch back to the scene-pattern context. A
+                    // previously selected Song clip must not continue to win
+                    // in editor_pattern(), even when the clip is elsewhere in
+                    // the arrangement.
+                    if r.is_ok() && s == self.scene && g == self.group {
+                        self.clip = None;
                     }
                     r
                 }
@@ -5114,6 +5294,13 @@ impl App {
                         Ok(())
                     });
                     if r.is_ok() {
+                        // New Pattern is a scene edit. Do not leave a clip
+                        // selected from Song view, or subsequent note edits
+                        // would still resolve to CLIP + clip.pattern instead
+                        // of the newly created regular pattern.
+                        if g == self.group {
+                            self.clip = None;
+                        }
                         if let Some(gr) = &mut self.grow
                             && gr.group == g
                             && gr.pattern >= made
@@ -5164,6 +5351,7 @@ impl App {
                     r.map(|_| None)
                 }
                 Act::AddScene => d.add_scene().map(|s| Some((Some(s), None))),
+                Act::AddSceneToSong => d.add_scene().and_then(|s| d.add_section(s).map(|section| Some((Some(s), Some(section))))),
                 Act::AddGroup => d.add_group().map(|g| {
                     (self.group, self.sound, self.pattern) = (g, 0, 0);
                     None
@@ -5198,8 +5386,8 @@ impl App {
                 Act::SetSwing(t, s) => d.set_swing(t, s).map(|_| None),
                 Act::Quantize(pct) => {
                     // The selection, or the whole focused pattern.
-                    let (g, p) = (self.group, self.pattern);
-                    let Some(pat) = d.project().groups.get(g).and_then(|gr| gr.patterns.get(p)) else { return };
+                    let (g, p) = (self.group, editor_pattern);
+                    let Some(pat) = layout::pattern_ref(d.project(), g, p) else { return };
                     // Only selected notes that still exist count.
                     let selected: Vec<Note> = self.selected.iter().filter(|n| pat.notes.contains(n)).copied().collect();
                     let notes: Vec<Note> = if selected.is_empty() { pat.notes.clone() } else { selected };
@@ -5219,8 +5407,9 @@ impl App {
                     // (While recording: a step of its own, not part of the take.)
                     let r = d.outside_take(|d| d.edit_notes("Quantize", g, p, &remove, &add));
                     if r.is_ok() && !self.selected.is_empty() {
-                        self.selected = d.project().groups[g].patterns[p]
-                            .notes
+                        self.selected = layout::pattern_ref(d.project(), g, p)
+                            .map(|pat| pat.notes.as_slice())
+                            .unwrap_or(&[])
                             .iter()
                             .filter(|n| add.contains(n) || self.selected.contains(n))
                             .copied()
@@ -5263,49 +5452,88 @@ impl App {
                     r.map(|_| None)
                 }
                 Act::EditNotes { g, p, label, remove, add } => {
-                    if add.is_empty() && d.project().groups.get(g).is_none_or(|gr| p >= gr.patterns.len()) {
-                        return;
-                    }
-                    let upgrade = add.iter().any(|n| n.probability != 100) && !d.notes_have_probability();
-                    let length = self.default_pattern_length(d.project());
-                    let scene = self.scene;
-                    let mut made = p;
-                    let r = d.outside_take(|d| {
-                        d.transaction(label, |d| {
-                            let n = d.project().groups.get(g).ok_or("no such group")?.patterns.len();
-                            if made >= n {
-                                made = d.add_pattern(g, 0, &format!("Pattern {}", n + 1))?;
-                                d.set_pattern_length(g, made, length)?;
-                                if scene < d.project().scenes.len() {
-                                    d.assign_pattern(scene, g, Some(made))?;
+                    // Clip patterns live in a separate namespace. They are
+                    // intentionally not looked up in `group.patterns` and must
+                    // never trigger the scene-pattern auto-create path below.
+                    if p >= deckard_doc::CLIP {
+                        let r = d.edit_notes(label, g, p, &remove, &add);
+                        if r.is_ok() {
+                            let mut kept: Vec<Note> = self.selected.iter().filter(|n| !remove.contains(n)).copied().collect();
+                            for (old, new) in remove.iter().zip(&add) {
+                                if self.selected.contains(old) {
+                                    kept.push(*new);
                                 }
                             }
-                            d.edit_notes(label, g, made, &remove, &add)
-                        })
-                    });
-                    if r.is_ok() {
-                        if g == self.group {
-                            self.pattern = made;
+                            self.selected = kept;
                         }
-                        // The selection follows the selected notes that were edited
-                        // (moved, nudged, ...); new notes aren't selected, deleted ones
-                        // leave it.
-                        let mut kept: Vec<Note> = self.selected.iter().filter(|n| !remove.contains(n)).copied().collect();
-                        for (old, new) in remove.iter().zip(&add) {
-                            if self.selected.contains(old) {
-                                kept.push(*new);
+                        // Keep clip edits in the normal arrange completion path.
+                        // In particular, returning here skips the caller's next
+                        // `follow_edits()` pass, leaving a playing Arrangement
+                        // engine with the old clip timeline until transport is
+                        // restarted.
+                        r.map(|_| None)
+                    } else if add.is_empty() && d.project().groups.get(g).is_none_or(|gr| p >= gr.patterns.len()) {
+                        return;
+                    } else {
+                        let upgrade = add.iter().any(|n| n.probability != 100) && !d.notes_have_probability();
+                        let length = self.default_pattern_length(d.project());
+                        let scene = self.scene;
+                        let ideas_scene = !self.song_view && scene < d.project().scenes.len();
+                        let assign_to_ideas_scene = ideas_scene && d.project().scenes[scene].patterns.iter().all(|&(sg, _)| sg != g);
+                        let mut made = p;
+                        let r = d.outside_take(|d| {
+                            d.transaction(label, |d| {
+                                let n = d.project().groups.get(g).ok_or("no such group")?.patterns.len();
+                                if made >= n {
+                                    made = d.add_pattern(g, 0, &format!("Pattern {}", n + 1))?;
+                                    d.set_pattern_length(g, made, length)?;
+                                    if scene < d.project().scenes.len() {
+                                        d.assign_pattern(scene, g, Some(made))?;
+                                    }
+                                } else if assign_to_ideas_scene {
+                                    d.assign_pattern(scene, g, Some(made))?;
+                                }
+                                if ideas_scene && !add.is_empty() {
+                                    let furthest = add.iter().map(|n| n.position.saturating_add(n.length.max(1))).max().unwrap_or(0);
+                                    let current = d.project().groups[g].patterns[made].length;
+                                    let bar = d.project().bar_length().max(1);
+                                    let bars = furthest.saturating_add(bar - 1).div_euclid(bar);
+                                    let grown = current.max(length).max(bars.saturating_mul(bar));
+                                    if grown > current {
+                                        d.set_pattern_length(g, made, grown)?;
+                                        grow_ideas_notes = Some((grown, add.clone()));
+                                    }
+                                }
+                                d.edit_notes(label, g, made, &remove, &add)
+                            })
+                        });
+                        if r.is_ok() {
+                            if g == self.group {
+                                self.pattern = made;
+                            }
+                            // The selection follows the selected notes that were edited
+                            // (moved, nudged, ...); new notes aren't selected, deleted ones
+                            // leave it.
+                            let mut kept: Vec<Note> = self.selected.iter().filter(|n| !remove.contains(n)).copied().collect();
+                            for (old, new) in remove.iter().zip(&add) {
+                                if self.selected.contains(old) {
+                                    kept.push(*new);
+                                }
+                            }
+                            self.selected = kept;
+                            if upgrade {
+                                self.status = "Notes were upgraded to Maschine 3's format to store probabilities".into();
                             }
                         }
-                        self.selected = kept;
-                        if upgrade {
-                            self.status = "Notes were upgraded to Maschine 3's format to store probabilities".into();
-                        }
+                        r.map(|_| None)
                     }
-                    r.map(|_| None)
                 }
                 _ => return,
             }
         };
+        if let Some((length, notes)) = grow_ideas_notes {
+            self.sync_ideas_loop_for_notes(length, &notes);
+        }
         match result {
             Ok(Some((scene, section))) => {
                 if let Some(s) = scene {
@@ -5333,6 +5561,10 @@ impl App {
         let p = d.project();
         let Some(sec) = p.sections.get(section) else { return };
         self.section = Some(section);
+        // A Song section selects its scene pattern. Do not leave a previously
+        // selected clip active, otherwise the editor keeps writing into the
+        // clip while the section appears selected above it.
+        self.clip = None;
         let scene = sec.scene;
         drop(d);
         if let Some(scene) = scene {
@@ -5408,21 +5640,31 @@ impl App {
         let d = doc.borrow();
         let p = d.project();
         let Some(grp) = p.groups.get(self.group) else { return };
-        let plen = if self.pattern < grp.patterns.len() { layout::pattern_len(p, self.group, self.pattern) } else { p.bar_length() }.max(1);
+        let editor_pattern = self.editor_pattern();
+        let plen = layout::pattern_ref(p, self.group, editor_pattern)
+            .map_or(p.bar_length(), |_| layout::pattern_len(p, self.group, editor_pattern))
+            .max(1);
         let t = tick.clamp(0, plen - 1);
         let mode = if self.song_view { Mode::Arrangement } else { Mode::Scene(self.scene) };
         let cur = self.shown_playhead().filter(|h| h.mode == mode).map_or(0, |h| h.position.max(0.0) as i64);
         let to = match mode {
             Mode::Arrangement => {
-                let mut sec_start = 0i64;
-                for sec in &p.sections {
-                    if cur < sec_start + sec.length {
-                        break;
+                if let Some(clip) = (editor_pattern >= deckard_doc::CLIP)
+                    .then(|| editor_pattern - deckard_doc::CLIP)
+                    .and_then(|k| grp.clips.iter().find(|c| c.pattern == k))
+                {
+                    clip.position + t
+                } else {
+                    let mut sec_start = 0i64;
+                    for sec in &p.sections {
+                        if cur < sec_start + sec.length {
+                            break;
+                        }
+                        sec_start += sec.length;
                     }
-                    sec_start += sec.length;
+                    let in_sec = (cur - sec_start).max(0);
+                    sec_start + (in_sec / plen) * plen + t
                 }
-                let in_sec = (cur - sec_start).max(0);
-                sec_start + (in_sec / plen) * plen + t
             }
             _ => (cur / plen) * plen + t,
         };
@@ -5434,10 +5676,16 @@ impl App {
 
     /// Move the playhead to tick `tick` of the arrangement when stopped.
     fn seek_arrangement(&mut self, tick: i64) {
+        let to = tick.max(0);
+        if self.playing == Some(Mode::Arrangement) {
+            if let Some(Ok(out)) = &self.output {
+                out.seek(to);
+            }
+            return;
+        }
         if self.playing.is_some() {
             return;
         }
-        let to = tick.max(0);
         let mode = Mode::Arrangement;
         self.parked = Some(Playhead { mode, queued: None, position: to as f64, played: to as f64 });
         self.placed_head = true;
@@ -5446,14 +5694,39 @@ impl App {
 
     pub(crate) fn set_song_loop(&mut self, start: i64, end: i64) {
         let Some(doc) = self.doc.clone() else { return };
-        let length = doc.borrow().project().arrangement_length().max(0);
-        let start = start.clamp(0, length);
-        let end = end.clamp(start, length);
+        let minimum = doc.borrow().project().bar_length().max(1);
+        // The Song loop is transport state, not an arrangement section. It may
+        // intentionally extend into empty Song time, so do not clamp either
+        // endpoint to the current section/clip contents.
+        let start = start.max(0);
+        let end = end.max(start + minimum);
         self.song_loop = Some((start, end));
         self.store_screen();
         doc.borrow_mut().mark_unsaved();
         if let (Some(Mode::Arrangement), Some(Ok(out))) = (self.playing, &self.output) {
-            out.set_loop_range(start, end);
+            let project = doc.borrow();
+            let p = project.project();
+            let bar = p.bar_length().max(1);
+            out.set_loop_range(start, end.max(start + bar));
+        }
+    }
+
+    /// Manual note entry in an Ideas scene extends its local loop in two-bar
+    /// steps. The loop's absolute start is only meaningful in Song view; for a
+    /// scene, note positions are local and the loop always begins at zero.
+    fn sync_ideas_loop_for_notes(&mut self, length: i64, notes: &[Note]) {
+        if self.song_view || notes.is_empty() {
+            return;
+        }
+        let bar = self.doc.as_ref().map_or(1, |doc| doc.borrow().project().bar_length().max(1));
+        let previous_loop = self.song_loop;
+        let (start, current_end) = previous_loop.unwrap_or((0, 0));
+        let end = current_end.max(start.saturating_add(length));
+        if previous_loop != Some((start, end)) {
+            self.set_song_loop(start, end);
+            if let (Some(Mode::Scene(_)), Some(Ok(out))) = (self.playing, &self.output) {
+                out.set_loop_range(0, end.saturating_sub(start).max(bar));
+            }
         }
     }
 
@@ -5603,10 +5876,13 @@ impl App {
             return Some(v);
         }
         let (slot, id) = (target.slot?, target.field.parse::<u32>().ok()?);
-        if let Some(inst) = self.samples.plugins.existing(self.plugin_slot_key(c, slot))
-            && let Ok(g) = inst.try_lock()
-        {
-            return Some(g.knob_value(id));
+        if let Some(inst) = self.samples.plugins.existing(self.plugin_slot_key(c, slot)) {
+            if let Some(h) = inst.params() {
+                return Some(h.value(id));
+            }
+            if let Ok(g) = inst.try_lock() {
+                return Some(g.knob_value(id));
+            }
         }
         let v = self.plugin_views.get(&(c, slot))?;
         let k = v.pages.get(v.page)?.knobs.iter().position(|s| s.as_ref().is_some_and(|(info, ..)| info.id == id))?;
@@ -5647,6 +5923,14 @@ impl App {
             }
             let inst = self.samples.plugins.existing(self.plugin_slot_key(chain, slot))?;
             let key = (std::sync::Arc::as_ptr(&inst) as *const () as usize, id, steps);
+            if let Some(h) = inst.params() {
+                if let Some(names) = self.step_names.borrow().get(&key) {
+                    return Some(names.clone());
+                }
+                let names: Vec<String> = (0..=steps).map(|s| h.text(id, f64::from(s) / f64::from(steps)).trim().to_string()).collect();
+                self.step_names.borrow_mut().insert(key, names.clone());
+                return Some(names);
+            }
             let Ok(p) = inst.try_lock() else { return self.step_names.borrow().get(&key).cloned() };
             let names: Vec<String> = (0..=steps).map(|s| p.param_text(id, f64::from(s) / f64::from(steps)).trim().to_string()).collect();
             self.step_names.borrow_mut().insert(key, names.clone());
@@ -5668,7 +5952,7 @@ impl App {
         let slot_i = target.slot?;
         if let Edit::PluginIn(c, i, id, _) = edit {
             let inst = self.samples.plugins.existing(self.plugin_slot_key(c, i))?;
-            let text = inst.try_lock().ok()?.param_text(id, at);
+            let text = inst.params().map(|h| h.text(id, at)).or_else(|| inst.try_lock().ok().map(|p| p.param_text(id, at)))?;
             let units = self
                 .plugin_views
                 .get(&(c, i))
@@ -5894,7 +6178,7 @@ impl App {
         let Some(doc) = self.doc.clone() else { return };
         // No pattern of the focused group in the focused scene: a new one to record into.
         let scene_exists = self.scene < doc.borrow().project().scenes.len();
-        if on && scene_exists && self.scene_pattern(self.group).is_none() {
+        if on && scene_exists && self.scene_pattern(self.group).is_none() && !self.records_into_clips() {
             layout::apply_acts(self, vec![layout::Act::NewPattern(self.scene, self.group)]);
         }
         self.recording = on;
@@ -6094,6 +6378,14 @@ impl App {
         {
             self.status = format!("can't grow the pattern: {e}");
         }
+        // In Ideas mode the shared loop is local to the focused scene. Keep
+        // its duration at least as long as an auto-growing recorded pattern;
+        // a loop manually extended by the user is never shortened.
+        if matches!(mode, Mode::Scene(_)) && !self.song_view {
+            if let Some((start, end)) = self.song_loop {
+                self.song_loop = Some((start, end.max(start + len)));
+            }
+        }
     }
 
     /// What the engine recorded (notes, the expression on them, controllers), taken in
@@ -6156,6 +6448,7 @@ impl App {
             if let Some(x) = e.expr {
                 add.expr = Some(doc.borrow_mut().add_expression(x));
             }
+            self.show_recorded_clip(e.g, e.pi);
             let done = doc.borrow_mut().edit_notes("Record", e.g, e.pi, &e.remove, &[add]);
             if done.is_err()
                 && let Err(err) = doc.borrow_mut().edit_notes("Record", e.g, e.pi, &[], &[add])
@@ -6609,8 +6902,14 @@ impl App {
                             eprintln!("button {name} {} (page {top:?})", if down { "down" } else { "up" });
                         }
                     }
-                    Event::PadOn(pad, v) => c.pad_event(pad, true, mk3_io::pad_velocity(v, self.settings.velocity_scaling), requests),
-                    Event::PadOff(pad) => c.pad_event(pad, false, 0.0, requests),
+                    Event::PadOn(pad, v) => {
+                        c.last_input = Some(std::time::Instant::now());
+                        c.pad_event(pad, true, mk3_io::pad_velocity(v, self.settings.velocity_scaling), requests)
+                    }
+                    Event::PadOff(pad) => {
+                        c.last_input = Some(std::time::Instant::now());
+                        c.pad_event(pad, false, 0.0, requests)
+                    }
                     Event::PadPressure(..) => {}
                     Event::Knob(k, inc) => {
                         if log_knobs() {
@@ -6918,6 +7217,7 @@ impl App {
             strip_position: i64::from(self.settings.strip_position),
             touch_auto_write: self.settings.touch_auto_write,
             keep_focus: !self.settings.focus_follows,
+            focus_pinned: self.settings.focus_pinned,
             relative_strips: self.settings.relative_strips,
             follow: self.follow,
             position: head.map(|h| h.position as i64),
@@ -7055,7 +7355,7 @@ impl App {
         let meter = |g: usize, s: usize| self.meters.get(g).and_then(|r| r.get(s)).copied().unwrap_or_default();
         v.scene = self.scene;
         v.pattern = self.pattern;
-        if let Some(pt) = p.groups.get(self.group).and_then(|grp| grp.patterns.get(self.pattern)) {
+        if let Some(pt) = layout::pattern_ref(p, self.group, self.pattern) {
             v.pattern_start = pt.start;
             v.pattern_length = if pt.length > 0 { pt.length } else { p.bar_length() };
             v.pattern_auto = d.length_is_auto(self.group, self.pattern) && pt.notes.is_empty();
@@ -7203,7 +7503,7 @@ impl App {
                                 // whose module didn't become a slot still has samples.)
                                 used: !snd.slots.is_empty()
                                     || snd.sampler.as_ref().is_some_and(|sm| sm.zones.iter().any(|z| !z.sample.path.is_empty()))
-                                    || !snd.name.is_empty()
+                                    || snd.has_own_name()
                                     || snd.channel.midi_out != deckard_model::MidiDest::None
                                     || noted.is_some_and(|n| n.contains(&s)),
                                 playing: self.lit.contains(&(g, s)),
@@ -7614,6 +7914,7 @@ impl App {
                     self.control_request(R::Remove(i));
                 }
             }
+            A::FocusPinned(on) => self.pad_act(pad_view::PadAct::FocusPinned(on)),
             A::FixedVelocity(on) => {
                 let Some(doc) = self.doc.clone() else { return };
                 let mode = mxprj::decode::Value::Int(i64::from(on));
@@ -8385,8 +8686,9 @@ impl App {
     /// Share the note selection and step grid with the controller's Step and Events
     /// pages.
     fn sync_selection(&mut self) {
+        let editor_pattern = self.editor_pattern();
         if let Some(Ok(c)) = &mut self.controller {
-            c.sync_selection(&mut self.grid, &mut self.nudge.0, self.group, self.pattern, &mut self.selected);
+            c.sync_selection(&mut self.grid, &mut self.nudge.0, self.group, editor_pattern, &mut self.selected);
             c.host.state.borrow_mut().lock_active = self.lock_active;
         }
     }
@@ -9429,6 +9731,7 @@ impl App {
             }
             for (g, s, z, meta) in targets {
                 let _ = doc.borrow_mut().note_zone_meta(g, s, z, &meta);
+                self.scale_to_key(g, s, &meta);
             }
         }
         let revision = doc.borrow().revision();
@@ -10360,6 +10663,7 @@ impl App {
         {
             self.status = format!("can't change the zone: {e}");
         }
+        self.scale_to_key(self.group, self.sound, &m);
     }
 
     /// The focused zone's root and/or tempo as stem lane `lane` alone has them (the part
@@ -10714,7 +11018,7 @@ impl App {
         let d = doc.borrow();
         let p = d.project();
         let bar = p.bar_length() as f64;
-        let pattern = p.groups.get(self.group).and_then(|g| g.patterns.get(self.pattern)).map_or(0, |pt| pt.length) as f64;
+        let pattern = layout::pattern_ref(p, self.group, self.pattern).map_or(0, |pt| pt.length) as f64;
         let grid = if self.recorder.view.mode == 2 && !self.song_view && pattern > 0.0 { pattern } else { bar };
         let (playing, position, length) = match &self.output {
             Some(Ok(out)) => out.telemetry(|t| (self.playing.is_some() && t.sequencing, t.position, t.length)),
@@ -11653,6 +11957,16 @@ impl App {
         if g == self.group { self.pattern } else { self.scene_pattern(g).unwrap_or(0) }
     }
 
+    /// The pattern namespace used by the pattern editor. Song clips keep their
+    /// own pattern object; [`deckard_doc::CLIP`] makes that identity explicit to
+    /// the document's note, MIDI and expression edit APIs.
+    pub(crate) fn editor_pattern(&self) -> usize {
+        self.clip
+            .filter(|(g, _)| *g == self.group)
+            .and_then(|(_, c)| self.doc.as_ref()?.borrow().project().groups.get(self.group)?.clips.get(c).copied())
+            .map_or(self.pattern, |clip| deckard_doc::CLIP + clip.pattern)
+    }
+
     /// Loop mode: the take goes to the focused sound (Take) or the next free one (Sound,
     /// Pattern), and plays from the start of the pattern (a new pattern for Pattern),
     /// which grows to fit it. As the manual has it, into an Audio plug-in (Take: one
@@ -12538,6 +12852,7 @@ impl App {
                 }
                 return;
             }
+            B::RevealFile(path) => return self.reveal_browser_file(&path),
         }
         b.selected = None;
         b.set_query(q);
@@ -12888,6 +13203,23 @@ impl App {
         };
     }
 
+    fn drop_scrolling_sample(&mut self, g: usize, s: usize, file: &Path) {
+        let smp = match deckard_engine::sample::Sample::load(file) {
+            Ok(smp) => smp,
+            Err(e) => {
+                self.status = format!("can't read {}: {e}", file.display());
+                return;
+            }
+        };
+        if self.settings.scrolling_drop_audio {
+            if let Err(e) = self.load_scrolling_loop(g, s, file, &smp) {
+                self.status = format!("can't load {}: {e}", file.display());
+            }
+        } else {
+            self.load_take(g, s, file, smp.frames.len());
+        }
+    }
+
     /// Add `file` to sound `s`'s Sampler as a new zone, on the key above its others, and
     /// focus it (one undo step).
     fn add_zone(&mut self, g: usize, s: usize, file: &Path, frames: usize) -> Result<(), String> {
@@ -12919,18 +13251,40 @@ impl App {
     /// sound named after it unless named by hand. One undo step.
     fn load_loop(&mut self, g: usize, s: usize, file: &Path, smp: &deckard_engine::sample::Sample) -> Result<(), String> {
         let Some(doc) = self.doc.clone() else { return Err("no project".into()) };
-        let name = file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-        let (tempo, bar) = {
-            let d = doc.borrow();
-            (d.project().tempo, d.project().bar_length().max(1))
-        };
-        let beats = loops::beats(&name, smp.frames.len(), smp.rate, tempo);
+        let tempo = doc.borrow().project().tempo;
+        let beats = loops::beats(
+            &file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned()),
+            smp.frames.len(),
+            smp.rate,
+            tempo,
+        );
+        self.load_loop_with_beats(g, s, file, smp, beats)
+    }
+
+    fn load_loop_with_beats(
+        &mut self,
+        g: usize,
+        s: usize,
+        file: &Path,
+        smp: &deckard_engine::sample::Sample,
+        beats: f64,
+    ) -> Result<(), String> {
+        let Some(doc) = self.doc.clone() else { return Err("no project".into()) };
+        let already_audio = self.is_audio_sound(g, s);
+        let bar = doc.borrow().project().bar_length().max(1);
         let focused = (g == self.group).then_some(self.pattern);
         let spec = deckard_doc::TakeSpec { file: file.to_path_buf(), frames: smp.frames.len(), rate: smp.rate, beats };
         let heard = self.heard_scene();
         doc.borrow_mut().transaction("Load Loop", |d| {
-            d.audio_only(g, s)?;
-            d.set_takes(g, s, &[spec], "Load Loop")?;
+            if !already_audio {
+                d.audio_only(g, s)?;
+            }
+            let take = if already_audio {
+                d.add_take(g, s, &spec, "Load Loop")?
+            } else {
+                d.set_takes(g, s, &[spec], "Load Loop")?;
+                0
+            };
             let pi = match focused.filter(|&p| p < d.project().groups[g].patterns.len()) {
                 Some(p) => p,
                 None if d.project().groups[g].patterns.is_empty() => {
@@ -12940,7 +13294,7 @@ impl App {
                 }
                 None => 0,
             };
-            d.set_audio_in(g, s, &[pi], Some(0), "Load Loop")?;
+            d.set_audio_in(g, s, &[pi], Some(take), "Load Loop")?;
             // Long enough to hear it all: whole bars.
             let need = ((beats * PPQ as f64 / bar as f64).ceil() as i64).max(1) * bar;
             let len = d.project().groups[g].patterns[pi].length;
@@ -12960,6 +13314,13 @@ impl App {
             self.chain_tab = layout::ChainTab::Sound;
         }
         Ok(())
+    }
+
+    fn load_scrolling_loop(&mut self, g: usize, s: usize, file: &Path, smp: &deckard_engine::sample::Sample) -> Result<(), String> {
+        let Some(doc) = self.doc.clone() else { return Err("no project".into()) };
+        let tempo = doc.borrow().project().tempo;
+        let beats = loops::beats_at_tempo(smp.frames.len(), smp.rate, tempo);
+        self.load_loop_with_beats(g, s, file, smp, beats)
     }
 
     /// A recorded take put on sound (`g`, `s`) (a take clicked, or dragged onto a sound's
@@ -13447,6 +13808,7 @@ impl App {
             refreshed: now,
             seen: now,
             plugin_id: pr.id.clone(),
+            chunk_rev: u64::MAX,
             pages_rev,
             saved_pages: saved_pages.clone(),
             instance,
@@ -13489,16 +13851,22 @@ impl App {
     /// Load the project's state for slot `key` into its instance `p` if it differs from
     /// what the instance was loaded from or last saved (as [`deckard_plugins::Host::instance`]
     /// does, so it's no edit); not while the audio thread holds it (again next time).
-    fn follow_plugin_chunk(&mut self, key: (deckard_doc::Chain, usize), p: &deckard_plugins::Shared) {
-        let Some(doc) = self.doc.clone() else { return };
+    /// Returns the document revision synced, if the check ran (or was already current).
+    fn follow_plugin_chunk(&mut self, key: (deckard_doc::Chain, usize), p: &deckard_plugins::Shared, synced_rev: u64) -> Option<u64> {
+        let doc = self.doc.clone()?;
         let d = doc.borrow();
-        let Some(pr) = d.chain_slots(key.0).and_then(|s| s.get(key.1)).and_then(|s| s.plugin.as_ref()) else { return };
-        let Ok(mut g) = p.try_lock() else { return };
+        let rev = d.revision();
+        if rev == synced_rev {
+            return Some(rev);
+        }
+        let pr = d.chain_slots(key.0).and_then(|s| s.get(key.1)).and_then(|s| s.plugin.as_ref())?;
+        let Ok(mut g) = p.try_lock() else { return None };
         if g.chunk() != pr.chunk.as_slice()
             && let Err(e) = g.load_chunk(&pr.chunk)
         {
             self.status = format!("{}: {e}", pr.name);
         }
+        Some(rev)
     }
 
     /// Read view `key`'s shown page's values again (false: the plug-in was busy, or
@@ -13520,30 +13888,30 @@ impl App {
         }
         // The focused plug-in takes the project's state when it changed there (an undo):
         // the engine does that once it runs, and nothing else did before.
-        if self.plugin_focus == Some(key) {
-            self.follow_plugin_chunk(key, &p);
-        }
+        let synced_rev = v.chunk_rev;
+        let new_chunk_rev = if self.plugin_focus == Some(key) { self.follow_plugin_chunk(key, &p, synced_rev) } else { None };
         let v = self.plugin_views.get_mut(&key).unwrap();
+        if let Some(rev) = new_chunk_rev {
+            v.chunk_rev = rev;
+        }
         let page = v.shown;
         let ids: Vec<Option<u32>> =
             v.pages.get(page).map_or(Vec::new(), |pg| pg.knobs.iter().map(|k| k.as_ref().map(|(i, ..)| i.id)).collect());
-        // A VST3's values come from its controller without holding the instance
-        // (the audio thread would wait); DECKARD's own read instantly under it.
+        // A VST3/AU's values come from its controller without ever locking the audio
+        // instance; DECKARD's own read instantly under it.
         let sent = &mut v.sent;
-        let values = p.try_lock().ok().map(|g| match g.params() {
-            Some(h) => {
-                drop(g);
-                let mut values: Vec<_> = ids
-                    .iter()
-                    .map(|id| match id {
-                        Some(id) => (h.value(*id), h.text(*id, h.value(*id))),
-                        None => (0.0, String::new()),
-                    })
-                    .collect();
-                hold_sent(&mut values, &ids, sent, now, |id, v| h.text(id, v));
-                (values, Vec::new())
-            }
-            None => {
+        let values = if let Some(h) = p.params() {
+            let mut values: Vec<_> = ids
+                .iter()
+                .map(|id| match id {
+                    Some(id) => (h.value(*id), h.text(*id, h.value(*id))),
+                    None => (0.0, String::new()),
+                })
+                .collect();
+            hold_sent(&mut values, &ids, sent, now, |id, v| h.text(id, v));
+            Some((values, Vec::new()))
+        } else {
+            p.try_lock().ok().map(|g| {
                 let mut values: Vec<_> = ids
                     .iter()
                     .map(|id| match id {
@@ -13553,8 +13921,8 @@ impl App {
                     .collect();
                 hold_sent(&mut values, &ids, sent, now, |id, v| g.param_text(id, v));
                 (values, ids.iter().map(|id| id.and_then(|id| g.param_label(id))).collect())
-            }
-        });
+            })
+        };
         let Some((values, labels)) = values else { return false };
         if let Some(pg) = v.pages.get_mut(page).filter(|pg| pg.own) {
             for (slot, new) in pg.knobs.iter_mut().zip(labels) {
@@ -13906,7 +14274,7 @@ impl App {
     fn shown_notes(&self) -> Vec<Note> {
         let Some(doc) = &self.doc else { return Vec::new() };
         let d = doc.borrow();
-        let Some(pat) = d.project().groups.get(self.group).and_then(|g| g.patterns.get(self.pattern)) else { return Vec::new() };
+        let Some(pat) = layout::pattern_ref(d.project(), self.group, self.editor_pattern()) else { return Vec::new() };
         pat.notes.iter().filter(|n| !self.piano_roll || n.sound == self.sound).copied().collect()
     }
 
@@ -13923,7 +14291,8 @@ impl App {
         self.note_clip = Some(clipboard::NoteClip { notes: notes.clone(), sound: self.sound });
         self.last_copied = clipboard::Copied::Notes;
         if cut && let Some(doc) = self.doc.clone() {
-            if let Err(e) = doc.borrow_mut().edit_notes("Cut Notes", self.group, self.pattern, &notes, &[]) {
+            let editor_pattern = self.editor_pattern();
+            if let Err(e) = doc.borrow_mut().edit_notes("Cut Notes", self.group, editor_pattern, &notes, &[]) {
                 self.status = format!("can't cut: {e}");
             }
             self.selected.clear();
@@ -13936,6 +14305,7 @@ impl App {
     pub fn paste_notes(&mut self, at: clipboard::PasteAt) {
         let (Some(clip), Some(doc)) = (self.note_clip.clone(), self.doc.clone()) else { return };
         let (g, focused, scene, song_view) = (self.group, self.pattern, self.scene, self.song_view);
+        let editor_pattern = self.editor_pattern();
         let (sound, keyboard, grid) = (self.sound, self.piano_roll, self.grid);
         // Stopped with the playhead put in the pattern: ⌘V pastes there.
         let mode = if song_view { Mode::Arrangement } else { Mode::Scene(scene) };
@@ -13945,7 +14315,9 @@ impl App {
             // The focused pattern; a group without one (clicked in the Group list)
             // gets "Pattern 1", playing in the focused scene, as drawing a note does.
             let n = d.project().groups.get(g).ok_or("no such group")?.patterns.len();
-            let pi = if focused < n {
+            let pi = if editor_pattern >= deckard_doc::CLIP {
+                editor_pattern
+            } else if focused < n {
                 focused
             } else if n == 0 {
                 let pi = d.add_pattern(g, usize::MAX, "Pattern 1")?;
@@ -13958,10 +14330,10 @@ impl App {
             };
             let p = d.project();
             let group = &p.groups[g];
-            let pat = &group.patterns[pi];
+            let pat = layout::pattern_ref(p, g, pi).ok_or("no such pattern")?;
             let plen = layout::pattern_len(p, g, pi).max(1);
             let at = match (at, head) {
-                (clipboard::PasteAt::Keys, Some(h)) => clipboard::PasteAt::Playhead(parked_tick(p, h, plen)),
+                (clipboard::PasteAt::Keys, Some(h)) => clipboard::PasteAt::Playhead(parked_tick(p, h, plen, g, pi)),
                 (at, _) => at,
             };
             let add = clipboard::paste(&clip, at, sound, keyboard, pat.start, grid, group.sounds.len());
@@ -13979,7 +14351,9 @@ impl App {
         });
         match (r, pasted) {
             (Ok(()), Some((pi, add))) => {
-                self.pattern = pi;
+                if pi < deckard_doc::CLIP {
+                    self.pattern = pi;
+                }
                 self.selected = add;
             }
             (Ok(()), None) => {}
@@ -14561,6 +14935,9 @@ impl App {
         let Some(doc) = self.doc.clone() else { return };
         let mut stored = Vec::new();
         for (slot, p) in self.samples.plugins.instances().filter(|(s, _)| which(s)) {
+            if p.is_dirty() == Some(false) {
+                continue;
+            }
             let Ok(mut p) = p.lock() else { continue };
             if !p.take_dirty() {
                 continue;
@@ -14998,6 +15375,7 @@ impl eframe::App for App {
             self.close_output();
             deckard_engine::devices::shut_down();
         }
+        scrolling_sampler::cleanup_temporary_files();
     }
 
     /// While the window is covered or minimized eframe runs no `ui`, only this: keep the
@@ -15095,9 +15473,9 @@ impl App {
         self.watch_tunes(ctx);
         self.share_tempo();
         // A selection belongs to the pattern it was made in.
-        if self.selected_in != (self.group, self.pattern) {
+        if self.selected_in != (self.group, self.editor_pattern()) {
             self.selected.clear();
-            self.selected_in = (self.group, self.pattern);
+            self.selected_in = (self.group, self.editor_pattern());
         }
         self.follow_played_zone();
         self.update_waveform();
@@ -15292,6 +15670,9 @@ impl App {
         // The focused group plays live (pads, keys); the others may render ahead.
         if let Some(Ok(out)) = &self.output {
             out.set_focus(Some(self.group));
+        }
+        if self.settings.scrolling_sampler {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
         self.update_meters(ctx, BACKGROUND_PACE);
         self.poll_prehear();
@@ -15497,7 +15878,10 @@ impl App {
             && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
         {
             let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
-            if let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p)) {
+            let sample = self.browser_sample(dragged.0);
+            if !self.browser_drop_on_lane(ctx, p, sample)
+                && let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p))
+            {
                 self.browse(browser::BrowseAct::Load(dragged.0, Some(gs)));
             }
         }
@@ -15520,8 +15904,20 @@ impl App {
             && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
         {
             let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
-            if let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p)) {
+            if !self.browser_drop_on_lane(ctx, p, Some(dragged.0.clone()))
+                && let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p))
+            {
                 self.browse(browser::BrowseAct::LoadFile(dragged.0.clone(), Some(gs)));
+            }
+        }
+        if ctx.input(|i| i.pointer.any_released())
+            && egui::DragAndDrop::has_payload_of_type::<scrolling_sampler::DraggedSelection>(ctx)
+            && let Some(dragged) = egui::DragAndDrop::take_payload::<scrolling_sampler::DraggedSelection>(ctx)
+            && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
+        {
+            let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
+            if let Some(&(_, (g, s))) = rows.iter().find(|(r, _)| r.contains(p)) {
+                self.drop_scrolling_sample(g, s, &dragged.0);
             }
         }
         if self.save_dialog.is_some() {
@@ -15678,8 +16074,14 @@ fn mk3_leds(host: &deckard_lua_host::Host) -> deckard_mk3::leds::Leds {
 
 /// Where the parked playhead `h` is in a pattern `plen` ticks long, from its start (as
 /// [`App::seek_pattern`] put it there): in Song view, from its section's start.
-fn parked_tick(p: &deckard_model::Project, h: Playhead, plen: i64) -> i64 {
+fn parked_tick(p: &deckard_model::Project, h: Playhead, plen: i64, group: usize, pattern: usize) -> i64 {
     let pos = h.position.max(0.0) as i64;
+    if pattern >= deckard_doc::CLIP {
+        let clip_pattern = pattern - deckard_doc::CLIP;
+        if let Some(clip) = p.groups.get(group).and_then(|g| g.clips.iter().find(|c| c.pattern == clip_pattern)) {
+            return (pos - clip.position).max(0).rem_euclid(plen.max(1));
+        }
+    }
     let from = match h.mode {
         Mode::Arrangement => {
             let mut start = 0i64;

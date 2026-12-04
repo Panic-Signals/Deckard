@@ -58,6 +58,22 @@ pub struct Settings {
     pub asio_device: Option<String>,
     /// The Sampler pages show the focused zone's waveform (Maschine doesn't).
     pub show_waveform: bool,
+    /// Preferences > Audio: capture the recent master output in the scrolling sampler.
+    pub scrolling_sampler: bool,
+    /// Seconds retained by the scrolling sampler.
+    pub scrolling_seconds: u32,
+    /// Scrolling sampler waveform palette.
+    pub scrolling_palette: u8,
+    /// Custom scrolling sampler waveform colour as packed RGB (`0xRRGGBB`).
+    pub scrolling_color: u32,
+    /// Remove leading and trailing low-level silence when exporting a selection.
+    pub scrolling_remove_silence: bool,
+    /// Whether fades are applied at selection edges.
+    pub scrolling_fade_enabled: bool,
+    /// Fade duration applied at selection edges, in milliseconds.
+    pub scrolling_fade_ms: u32,
+    /// The instrument used when a scrolling-sampler selection is dropped.
+    pub scrolling_drop_audio: bool,
     /// The browser's FILES tab: folders pinned to its top.
     pub favorite_folders: Vec<PathBuf>,
     /// The browser's `+ ROUTING` and `+ PATTERNS`: loading a group brings its routing
@@ -70,6 +86,9 @@ pub struct Settings {
     pub input_quantize: bool,
     /// Ask GitHub for a newer release at launch (default on).
     pub check_updates: bool,
+    /// Preferences ▸ General: colour each sound's row from the 16-colour palette,
+    /// by its position in the group (default off).
+    pub group_sound_auto_color: bool,
     /// The release that ran last: one newer at launch was just updated to, and offers
     /// its release notes.
     pub last_version: String,
@@ -144,6 +163,17 @@ pub struct Settings {
     pub mikro_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
     pub focus_follows: bool,
+    /// The pattern editor's Audition (the speaker over the sound list): clicking a
+    /// sound plays it, and so does selecting a note.
+    pub audition: bool,
+    /// The pattern editor shows the Pad view in place of the sound list.
+    pub pad_view: bool,
+    /// The piano roll is folded to the scale: only its notes' rows (and any the sound
+    /// has notes on) are shown.
+    pub scale_fold: bool,
+    /// The pads' Focus mode is Pinned: a pad's hit doesn't focus its sound (On Trigger
+    /// does). The Pad view's On Focus and the controllers' PAD MODE Focus.
+    pub focus_pinned: bool,
     /// A JAM touchstrip moves a value by the distance the finger travels instead of setting it
     /// to where the finger lands (Preferences > Hardware).
     pub relative_strips: bool,
@@ -433,6 +463,7 @@ impl Default for Settings {
             count_in_bars: 1,
             input_quantize: false,
             check_updates: true,
+            group_sound_auto_color: false,
             last_version: String::new(),
             app_icon: crate::icon::Style::default(),
             tablet_port: DEFAULT_TABLET_PORT,
@@ -454,6 +485,14 @@ impl Default for Settings {
             audio_driver: AudioDriver::default(),
             asio_device: None,
             show_waveform: true,
+            scrolling_sampler: false,
+            scrolling_seconds: 120,
+            scrolling_palette: 0,
+            scrolling_color: 0xb9bfc3,
+            scrolling_remove_silence: false,
+            scrolling_fade_enabled: true,
+            scrolling_fade_ms: 5,
+            scrolling_drop_audio: true,
             midi_off: BTreeSet::new(),
             mpe: Default::default(),
             mpe_out: Default::default(),
@@ -478,6 +517,10 @@ impl Default for Settings {
             pad_sensitivity: 50,
             metronome_volume: 100,
             focus_follows: true,
+            audition: true,
+            pad_view: false,
+            scale_fold: false,
+            focus_pinned: false,
             relative_strips: false,
             mk3_panel: false,
             serve: None,
@@ -579,6 +622,16 @@ impl Settings {
                 "scan_on_start" => s.scan_on_start = v == "true",
                 "bridge_windows" => s.bridge_windows = v == "true",
                 "show_waveform" => s.show_waveform = v == "true",
+                "scrolling_sampler" => s.scrolling_sampler = v == "true",
+                "scrolling_seconds" => s.scrolling_seconds = v.parse().unwrap_or(120).clamp(30, 600),
+                "scrolling_palette" => s.scrolling_palette = v.parse().unwrap_or(0).min(2),
+                "scrolling_color" => {
+                    s.scrolling_color = u32::from_str_radix(v.trim_start_matches('#'), 16).unwrap_or(0xb9bfc3) & 0x00ff_ffff
+                }
+                "scrolling_remove_silence" => s.scrolling_remove_silence = v == "true",
+                "scrolling_fade_enabled" => s.scrolling_fade_enabled = v != "false",
+                "scrolling_fade_ms" => s.scrolling_fade_ms = v.parse().unwrap_or(5).clamp(1, 10),
+                "scrolling_drop_audio" => s.scrolling_drop_audio = v != "false",
                 "dir" => dirs.push(PathBuf::from(v)),
                 "favorite_folder" => s.favorite_folders.push(PathBuf::from(v)),
                 "load_group_routing" => s.load_group_routing = v != "false",
@@ -587,6 +640,7 @@ impl Settings {
                 "count_in_bars" => s.count_in_bars = v.parse().unwrap_or(1),
                 "input_quantize" => s.input_quantize = v == "true",
                 "check_updates" => s.check_updates = v != "false",
+                "group_sound_auto_color" => s.group_sound_auto_color = v == "true",
                 "last_version" => s.last_version = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
                 "tablet_ports" => saw_tablet_ports = true,
@@ -697,6 +751,10 @@ impl Settings {
                     }
                 }
                 "focus_follows" => s.focus_follows = v != "false",
+                "audition" => s.audition = v != "false",
+                "pad_view" => s.pad_view = v == "true",
+                "scale_fold" => s.scale_fold = v == "true",
+                "focus_pinned" => s.focus_pinned = v == "true",
                 "relative_strips" => s.relative_strips = v == "true",
                 "show_overlay" => s.show_overlay = v == "true",
                 "mk3_panel" => s.mk3_panel = v == "true",
@@ -938,8 +996,20 @@ impl Settings {
     /// The settings as saved: lines of `key = value`.
     pub fn to_text(&self) -> String {
         let mut out = format!(
-            "use_vst3 = {}\nuse_vst2 = {}\nuse_au = {}\nscan_on_start = {}\nshow_waveform = {}\n",
-            self.use_vst3, self.use_vst2, self.use_au, self.scan_on_start, self.show_waveform
+            "use_vst3 = {}\nuse_vst2 = {}\nuse_au = {}\nscan_on_start = {}\nshow_waveform = {}\nscrolling_sampler = {}\nscrolling_seconds = {}\nscrolling_palette = {}\nscrolling_color = {:06x}\nscrolling_remove_silence = {}\nscrolling_fade_enabled = {}\nscrolling_fade_ms = {}\nscrolling_drop_audio = {}\n",
+            self.use_vst3,
+            self.use_vst2,
+            self.use_au,
+            self.scan_on_start,
+            self.show_waveform,
+            self.scrolling_sampler,
+            self.scrolling_seconds,
+            self.scrolling_palette,
+            self.scrolling_color,
+            self.scrolling_remove_silence,
+            self.scrolling_fade_enabled,
+            self.scrolling_fade_ms,
+            self.scrolling_drop_audio
         );
         if !self.bridge_windows {
             out += "bridge_windows = false\n";
@@ -1020,6 +1090,10 @@ impl Settings {
             out += &format!("jam_strip_pos = {x},{y}\n");
         }
         out += &format!("focus_follows = {}\n", self.focus_follows);
+        out += &format!("audition = {}\n", self.audition);
+        out += &format!("pad_view = {}\n", self.pad_view);
+        out += &format!("scale_fold = {}\n", self.scale_fold);
+        out += &format!("focus_pinned = {}\n", self.focus_pinned);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);
         out += &format!("mk3_panel = {}\n", self.mk3_panel);
@@ -1059,8 +1133,13 @@ impl Settings {
         );
         let (bars, beats, sixteenths) = self.pattern_length;
         out += &format!(
-            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\n",
-            self.reload_last, self.auto_backup, self.duplicate_patterns, self.link_duplicates, self.pattern_grow
+            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\ngroup_sound_auto_color = {}\n",
+            self.reload_last,
+            self.auto_backup,
+            self.duplicate_patterns,
+            self.link_duplicates,
+            self.pattern_grow,
+            self.group_sound_auto_color
         );
         if let Some(p) = &self.default_project {
             out += &format!("default_project = {}\n", p.display());
@@ -1824,6 +1903,19 @@ mod wine_tests {
     use super::Settings;
 
     /// Syncing Windows plug-ins before a rescan (Linux) is on unless switched off, and
+    /// The pattern editor's Audition is on, and its Pad view and the pads' pinned
+    /// focus off, unless set: also for a settings file from before them.
+    #[test]
+    fn audition_is_on_and_the_pad_view_and_pinned_focus_off_unless_set() {
+        let mut s = Settings::default();
+        assert!(s.audition && !s.pad_view && !s.focus_pinned);
+        let old = Settings::parse("");
+        assert!(old.audition && !old.pad_view && !old.focus_pinned, "a settings file from before");
+        (s.audition, s.pad_view, s.focus_pinned) = (false, true, true);
+        let back = Settings::parse(&s.to_text());
+        assert!(!back.audition && back.pad_view && back.focus_pinned);
+    }
+
     #[test]
     fn the_focus_follows_unless_switched_off() {
         let mut s = Settings::default();
@@ -1842,6 +1934,15 @@ mod wine_tests {
         assert!(!Settings::parse("").relative_strips, "a settings file from before");
         s.relative_strips = true;
         assert!(Settings::parse(&s.to_text()).relative_strips);
+    }
+
+    #[test]
+    fn group_sound_auto_color_is_off_unless_switched_on() {
+        let mut s = Settings::default();
+        assert!(!s.group_sound_auto_color);
+        assert!(!Settings::parse("").group_sound_auto_color, "a settings file from before");
+        s.group_sound_auto_color = true;
+        assert!(Settings::parse(&s.to_text()).group_sound_auto_color);
     }
 
     /// only "off" is written, so other systems' settings files don't change.

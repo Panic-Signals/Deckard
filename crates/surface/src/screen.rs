@@ -415,6 +415,15 @@ fn style(lua: &Lua, v: &Value) -> mlua::Result<Style> {
 /// One drawing command recorded by `draw(screen, theme)`.
 #[derive(Clone, PartialEq)]
 pub enum DrawOp {
+    /// A wave as a tube draws it ([`Picture::trace`]).
+    Trace {
+        rect: (i32, i32, i32, i32),
+        points: Vec<f32>,
+        lo: Vec<f32>,
+        hi: Vec<f32>,
+        blur: f32,
+        c: Paint,
+    },
     /// The opaque background that starts a spectrum widget's clipped drawing.
     SpectrumPanel {
         x: i32,
@@ -684,6 +693,7 @@ impl Picture {
                 DrawOp::Triangle { x, y, w, h, dir, c } => self.triangle(*x, *y, *w, *h, dir, *c),
                 DrawOp::Circle { cx, cy, r, width, c, arc } => self.circle(*cx, *cy, *r, *width, *c, *arc),
                 DrawOp::Line { p0, p1, width, c } => self.line(*p0, *p1, *width, *c),
+                DrawOp::Trace { rect, points, lo, hi, blur, c } => self.trace(*rect, points, lo, hi, *blur, *c),
                 DrawOp::Arc { centre, r, a0, a1, width, c } => self.arc(*centre, *r, *a0, *a1, *width, *c),
                 DrawOp::Text { font_idx, size, colour, x, y, max_w, text } => {
                     let s = Style { font_idx: *font_idx, font: font_at(*font_idx), size: *size, colour: *colour };
@@ -986,6 +996,59 @@ impl Picture {
         });
     }
 
+    /// A wave as a tube draws it, in the box (x, y, w, h): `points` (0..1, bottom to top)
+    /// as a line with a soft glow round it and, when it travelled (`blur`, 0..1 of the
+    /// width), the band from `lo` to `hi` it passed through under a fainter line. So a
+    /// fast wave is one soft trace, not the sharp copies of the frames that showed it.
+    fn trace(&mut self, (x, y, w, h): (i32, i32, i32, i32), points: &[f32], lo: &[f32], hi: &[f32], blur: f32, c: Paint) {
+        if points.len() < 2 || w < 1 || h < 1 {
+            return;
+        }
+        // Each pixel column's stretch of a curve, top to bottom, in pixels.
+        let at = |v: &[f32], px: i32| {
+            let u = (px.clamp(0, w) as f32 / w as f32) * (v.len() - 1) as f32;
+            let i = (u.floor() as usize).min(v.len() - 1);
+            let j = (i + 1).min(v.len() - 1);
+            (y + h) as f32 - (v[i] + (v[j] - v[i]) * (u - i as f32)).clamp(0.0, 1.0) * h as f32
+        };
+        let line: Vec<(f32, f32)> =
+            (0..=w).map(|px| (at(points, px).min(at(points, px + 1)), at(points, px).max(at(points, px + 1)))).collect();
+        let smeared = blur * w as f32 > 1.0 && lo.len() >= 2 && hi.len() >= 2;
+        let band: Vec<(f32, f32)> =
+            if smeared { (0..=w).map(|px| (at(hi, px).min(at(hi, px + 1)), at(lo, px).max(at(lo, px + 1)))).collect() } else { Vec::new() };
+        // (The sharp line fades into the smear.)
+        let core = deckard_model::lfo::trace_core(blur);
+        const REACH: i32 = 5;
+        let off = |(top, bottom): (f32, f32), py: f32| {
+            if py < top {
+                top - py
+            } else if py > bottom {
+                py - bottom
+            } else {
+                0.0
+            }
+        };
+        for px in 0..=w {
+            for py in (y - REACH)..=(y + h + REACH) {
+                let centre = py as f32 + 0.5;
+                let mut d2 = f32::MAX;
+                for k in -REACH..=REACH {
+                    if let Some(span) = line.get((px + k) as usize).filter(|_| px + k >= 0) {
+                        d2 = d2.min((k * k) as f32 + off(*span, centre).powi(2));
+                    }
+                }
+                let d = d2.sqrt();
+                let sharp = (1.5 - d).clamp(0.0, 1.0) * core;
+                let glow = 0.32 * (-d2 / 9.0).exp();
+                let smear = if smeared { 0.24 * (1.0 - off(band[px as usize], centre)).clamp(0.0, 1.0) } else { 0.0 };
+                let a = 1.0 - (1.0 - sharp) * (1.0 - glow) * (1.0 - smear);
+                if a > 0.004 {
+                    self.blend(x + px, py, c.rgb, a * c.alpha);
+                }
+            }
+        }
+    }
+
     /// Text placed in the box (x, y, w, h): `align` "left", "center" or "right",
     /// `valign` "top", "center" or "bottom" (the font's ascent to descent). Returns its
     /// width.
@@ -1193,6 +1256,27 @@ impl UserData for Picture {
             |lua, p, (cx, cy, r, c, width, from, to): (f32, f32, f32, Value, Option<f32>, Option<f32>, Option<f32>)| {
                 let c = paint(lua, &c)?;
                 p.ops.push(DrawOp::Circle { cx, cy, r, width, c, arc: from.zip(to) });
+                Ok(())
+            },
+        );
+        m.add_method_mut(
+            "trace",
+            |lua,
+             p,
+             (x, y, w, h, points, lo, hi, blur, c): (
+                i32,
+                i32,
+                i32,
+                i32,
+                Vec<f32>,
+                Option<Vec<f32>>,
+                Option<Vec<f32>>,
+                Option<f32>,
+                Value,
+            )| {
+                let c = paint(lua, &c)?;
+                let (lo, hi) = (lo.unwrap_or_default(), hi.unwrap_or_default());
+                p.ops.push(DrawOp::Trace { rect: (x, y, w, h), points, lo, hi, blur: blur.unwrap_or(0.0), c });
                 Ok(())
             },
         );

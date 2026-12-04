@@ -369,10 +369,12 @@ impl<'t> Builder<'t> {
         self.vector_push(obj_mut(ml, "midi_automators")?, MIDI_AUTOMATOR, lanes, true, false)
     }
 
-    /// A new, empty sound for pad `index` (0-based) of a group.
+    /// A new, empty sound for pad `index` (0-based) of a group, named "Sound N" as
+    /// Maschine names it.
     pub(crate) fn sound(&mut self, index: usize) -> Result<Obj, String> {
         let mut s = self.blank(SOUND)?;
         set(&mut s, "event_output_channel", I(index as i64));
+        set_text(&mut s, "name", &format!("Sound {}", index + 1));
         self.channel(&mut s)?;
         Ok(s)
     }

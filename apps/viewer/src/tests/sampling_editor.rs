@@ -269,6 +269,9 @@ fn sampling_edit_and_slice() {
     drag(&mut h, flag, egui::pos2(wave.left() + wave.width() * 0.2, wave.top() + 7.0));
     let lo = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].play_range.0 as f64;
     assert!((lo / len as f64 - 0.2).abs() < 0.02, "the start moved to {lo} of {len}");
+    // What is between the markers is selected now, in place of what was.
+    let sel = h.state().sampling.selection.expect("the play range selected");
+    assert_eq!((sel.0, sel.1), (lo as usize, len), "{sel:?}");
     // NORM.
     let tool = |h: &Harness<'static, App>, id: &str| -> egui::Rect {
         h.ctx.data(|d| d.get_temp(egui::Id::new(("deckard-tool", id.to_string())))).expect("tool drawn")
@@ -441,4 +444,42 @@ fn edits_apply_to_the_whole_selection() {
     drag(&mut h, Pos2::new(x, y(prob_bottom, 100.0, 100.0)), Pos2::new(x, y(prob_bottom, 50.0, 100.0)));
     let probs: Vec<i64> = notes_of(&h).iter().filter(|n| n.sound == sound).map(|n| n.probability).collect();
     assert!((40..=60).contains(&probs[0]) && probs[0] == probs[1], "{probs:?}");
+}
+
+/// Moving the play range's start or end selects what is between them: by its marker on
+/// the waveform, or by any other way of setting it.
+#[test]
+fn the_selection_follows_the_play_range() {
+    let Some(mut h) = harness(false, true) else { return };
+    (h.state_mut().group, h.state_mut().sound) = (0, 0);
+    h.run_steps(3);
+    let panel_top = 33.0 + 3.0 + 343.0 + 2.0 + 140.0 + 2.0;
+    click(&mut h, Pos2::new(3.0 + 16.0, panel_top + 7.0 + 4.0 * 28.0 + 12.0));
+    h.run_steps(3);
+    let play = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].play_range;
+    let between = |h: &Harness<'static, App>| {
+        let (lo, hi) = play(h);
+        Some((lo as usize, hi as usize + 1))
+    };
+    let zone = deckard_doc::Target::Zone(0, 0, 0);
+    let len = h.state().sampling.len() as f64;
+    // Set (a field, a knob of the controller): the selection is the new range.
+    layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(zone, "play_range/low", (len * 0.25).round())]);
+    layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(zone, "play_range/high", (len * 0.75).round())]);
+    h.run_steps(2);
+    assert_eq!(play(&h), ((len * 0.25).round() as i64, (len * 0.75).round() as i64));
+    assert_eq!(h.state().sampling.selection, between(&h), "what is outside is no longer selected");
+    // A selection made by hand gives way when a marker is dragged.
+    layout::apply_acts(h.state_mut(), vec![layout::Act::Sampling(layout::sampling::SamplingAct::View(None))]);
+    layout::apply_acts(h.state_mut(), vec![layout::Act::Sampling(layout::sampling::SamplingAct::Select(Some((0, 10))))]);
+    h.run_steps(2);
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).expect("waveform drawn");
+    let x = |f: f64| wave.left() + (f / len) as f32 * wave.width();
+    let before = play(&h);
+    let from = Pos2::new(x(before.1 as f64 + 1.0), wave.center().y);
+    drag(&mut h, from, from + egui::vec2(-60.0, 0.0));
+    assert!(play(&h).1 < before.1, "the end moved: {:?}", play(&h));
+    assert_eq!(play(&h).0, before.0);
+    assert_eq!(h.state().sampling.selection, between(&h));
+    assert!(!h.state().sampling.selected, "the play range, not a selection of its own");
 }

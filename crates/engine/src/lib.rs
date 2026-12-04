@@ -45,15 +45,19 @@ mod prehear;
 pub mod queue;
 pub mod render;
 pub mod repeat;
+pub mod scrolling;
+#[cfg(test)]
+mod scrolling_tests;
 pub mod spectrum;
 pub use ahead::Junk;
 pub mod sample;
 pub mod sampler;
+mod sampler_tables;
 pub mod sync;
 pub mod synth;
-// The MP60 and S1200 filter tables wait for those engines (docs/sampler-dsp.md §10).
-#[allow(dead_code)]
-mod sampler_tables;
+pub mod vintage;
+#[cfg(test)]
+mod vintage_tests;
 mod zhora_rt;
 pub use zhora_rt::{ZhoraOut, project_takes_input, zhora_outs};
 
@@ -412,6 +416,7 @@ pub fn timeline(p: &Project, mode: Mode) -> Timeline {
                 add_scene(&mut t, scene, at, len);
                 t.length += len;
             }
+            add_clips(p, &mut t);
         }
         Mode::Scene(scene) if scene < p.scenes.len() => {
             t.length = scene_cycle(p, scene);
@@ -2198,6 +2203,8 @@ pub struct Telemetry {
     pub mode: Option<Mode>,
     pub queued: Option<Mode>,
     pub finished: bool,
+    /// Where each LFO is in its wave, in cycles, by pad (1–16 at 0–15).
+    pub lfo_cycles: [Option<f64>; 16],
     pub active_voices: usize,
     /// Zones whose play position the UI wants, (group, sound, zone), and where each
     /// is playing.
@@ -2624,9 +2631,10 @@ fn input_routes(p: &Project) -> Vec<InRoute> {
         for (s, snd) in grp.sounds.iter().enumerate() {
             let deckard_model::AudioSource::Ext(n) = snd.channel.audio_in else { continue };
             // A chain starting with an instrument plays that, not the input; Zhora's
-            // return is its own (see `zhora_rt`). A muted sound takes no input: unlike
-            // notes, nothing of it rings out (it still plays for strips it feeds).
-            if muting(p, g, s).muted || snd.slots.first().is_some_and(|x| x.is_instrument()) || zhora_rt::is_zhora(snd) {
+            // return is its own (see `zhora_rt`). A muted sound still passes its input,
+            // as in Maschine (mute stops its notes: an external synth played by hand
+            // is still heard); with Audio Mute, or its group muted, it passes none.
+            if muting(p, g, s).silent || snd.slots.first().is_some_and(|x| x.is_instrument()) || zhora_rt::is_zhora(snd) {
                 continue;
             }
             let Some((l, r)) = ext_channels(n) else { continue };
@@ -3848,7 +3856,7 @@ impl Engine {
         }
         self.note_offs.retain(|&(_, g, s, _, _)| {
             fresh.sounds.get(g).and_then(|r| r.get(s)).is_some_and(Option::is_some)
-                || fresh.instruments.get(g).and_then(|r| r.get(s)).is_some_and(|i| i.as_ref().is_some_and(|i| !i.muted))
+                || fresh.instruments.get(g).and_then(|r| r.get(s)).is_some_and(Option::is_some)
         });
         std::mem::swap(&mut self.samples, &mut fresh.samples);
         std::mem::swap(&mut self.sounds, &mut fresh.sounds);
@@ -3857,8 +3865,10 @@ impl Engine {
         self.adopt_lfos(&mut fresh);
         self.adopt_ccs(&mut fresh);
         self.adopt_cvs(&mut fresh);
-        // Notes held by plug-ins that are gone or muted now end.
-        let kept = |p: &Shared| fresh.instruments.iter().flatten().flatten().any(|i| !i.muted && Arc::ptr_eq(&i.plugin, p));
+        // Notes held by plug-ins that are gone now end. (A muted plug-in's play on to
+        // their own ends, as in Maschine: it only starts no more. A muted Zhora's
+        // gate drops at once: what it plays is outside, and can't be turned down.)
+        let kept = |p: &Shared| fresh.instruments.iter().flatten().flatten().any(|i| !(i.muted && i.cv_only) && Arc::ptr_eq(&i.plugin, p));
         for i in self.instruments.iter().flatten().flatten() {
             if !kept(&i.plugin) {
                 i.plugin.audio_all_notes_off();
@@ -4418,6 +4428,11 @@ impl Engine {
                     && r.instrument
                     && let Some(mut i) = self.instruments.get_mut(g).and_then(|x| x.get_mut(s)).and_then(Option::take)
                 {
+                    // (A Zhora muted now drops its gate: kept, it is no longer among the
+                    // instruments `adopt_with` looks through for that.)
+                    if r.inst_muted && !i.muted && i.cv_only {
+                        i.plugin.audio_all_notes_off();
+                    }
                     (i.gain, i.muted) = (r.inst_gain, r.inst_muted);
                     fresh.instruments[g][s] = Some(i);
                 }
@@ -4554,7 +4569,7 @@ impl Engine {
 
     fn loop_range(&self) -> (i64, i64) {
         let end = if self.loop_range.1 > self.loop_range.0 { self.loop_range.1 } else { self.timeline.length };
-        (self.loop_range.0.min(end), end.min(self.timeline.length))
+        (self.loop_range.0.min(end), end)
     }
 
     /// The Audio plug-ins' loops as they'd be where the song now is (the last cue before
@@ -5742,7 +5757,9 @@ impl Engine {
         }
         self.lfo_release(group, sound, None);
         self.touch.retain(|t| (t.group, t.sound) != (group, sound));
-        self.note_offs.retain(|&(_, g, s, ..)| (g, s) != (group, sound));
+        // (A plug-in's notes keep their ends: they play on until then.)
+        let plugin = self.instruments.get(group).and_then(|r| r.get(sound)).is_some_and(Option::is_some);
+        self.note_offs.retain(|&(_, g, s, ..)| plugin || (g, s) != (group, sound));
         if self.link_ahead(group, sound).is_none()
             && let Some(Some(smp)) = self.sounds.get_mut(group).and_then(|r| r.get_mut(sound))
         {
@@ -6413,7 +6430,7 @@ impl Engine {
             } else if modded_plugins.len() < modded_plugins.capacity() {
                 modded_plugins.push((plugin.clone(), id, true));
             }
-            if let Ok(mut p) = plugin.try_lock() {
+            if let Ok(mut p) = plugin.try_briefly() {
                 let target = (p.knob_value(id) + dev).clamp(0.0, 1.0);
                 p.modulate(id, target);
             }
@@ -6946,6 +6963,7 @@ impl Engine {
         t.cue_peak = (t.cue_peak.0.max(cp.0), t.cue_peak.1.max(cp.1));
         t.position = self.position();
         t.played = self.played();
+        t.lfo_cycles = self.lfo_cycles_now();
         // Recorded notes, handed over without allocating here.
         let room = RECORDED_ROOM.saturating_sub(t.recorded.len());
         t.recorded.extend(self.recorded.drain(..).take(room));
@@ -7472,6 +7490,8 @@ fn same_timelines(a: &Project, b: &Project) -> bool {
         && a.groups.len() == b.groups.len()
         && a.groups.iter().zip(&b.groups).all(|(x, y)| {
             x.patterns == y.patterns
+                && x.clips == y.clips
+                && x.clip_patterns == y.clip_patterns
                 && x.swing == y.swing
                 && x.sounds.len() == y.sounds.len()
                 && x.sounds.iter().zip(&y.sounds).all(|(m, n)| m.swing == n.swing)

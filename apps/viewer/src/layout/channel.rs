@@ -52,7 +52,7 @@ pub fn sidechain_choices(p: &Project, c: deckard_doc::Chain, slot: usize) -> Opt
     }
     for (gi, grp) in p.groups.iter().enumerate() {
         for (si, snd) in grp.sounds.iter().enumerate() {
-            if c == Chain::Sound(gi, si) || (snd.slots.is_empty() && snd.name.is_empty()) {
+            if c == Chain::Sound(gi, si) || (snd.slots.is_empty() && !snd.has_own_name()) {
                 continue;
             }
             let name = if snd.name.is_empty() { format!("Sound {}", si + 1) } else { snd.name.clone() };

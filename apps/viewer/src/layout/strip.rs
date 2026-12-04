@@ -493,7 +493,7 @@ pub fn plugin_strip(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: R
     painter.rect_filled(rect, 0.0, crate::layout::grey(0x1b));
     let (g, s) = (app.group, app.sound);
     let Some(snd) = p.groups.get(g).and_then(|x| x.sounds.get(s)) else { return };
-    let color = group_color(p, g);
+    let color = if app.settings.group_sound_auto_color { sound_colors::auto_color(s) } else { group_color(p, g) };
     let widths: Vec<f32> = snd.slots.iter().map(panel_width).collect();
     let content = widths.iter().map(|w| w + PANEL_GAP).sum::<f32>() + ADD_W + 2.0 * PANEL_GAP;
     let area = rect.shrink2(Vec2::new(4.0, 0.0));

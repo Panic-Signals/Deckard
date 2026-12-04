@@ -11,6 +11,8 @@ pub mod expression;
 pub mod extra_out;
 pub mod layers;
 pub mod lfo;
+#[cfg(test)]
+mod lfo_playhead_tests;
 pub mod mod_matrix;
 pub mod new_sampler;
 pub mod pad_touch;
@@ -18,6 +20,7 @@ pub mod ratchet;
 pub mod sampling_view;
 pub mod scale_tables;
 pub mod scales;
+mod sound_name;
 
 pub use expression::{Curve, Dim, ExprId, ExprKind, Expression, Point};
 use mxprj::decode::{Obj, Path, Value};

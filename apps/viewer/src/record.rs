@@ -28,6 +28,27 @@ pub fn pattern_at(p: &Project, mode: Mode, tick: f64, g: usize) -> Option<(usize
     Some((pi, pat.start + (t.round() as i64).rem_euclid(len)))
 }
 
+/// Where a note played at song position `tick` goes: in the arrangement, the clip of
+/// group `g` playing there (clips play over the scenes' patterns), as
+/// `deckard_doc::CLIP` + its clip pattern; else as [`pattern_at`].
+pub fn note_pattern_at(p: &Project, mode: Mode, tick: f64, g: usize) -> Option<(usize, i64)> {
+    let at = tick.round() as i64;
+    if mode == Mode::Arrangement
+        && let Some(grp) = p.groups.get(g)
+        && let Some(clip) = grp.clips.iter().find(|c| (c.position..c.position + c.length).contains(&at))
+        && let Some(pat) = grp.clip_patterns.get(clip.pattern)
+    {
+        return Some((deckard_doc::CLIP + clip.pattern, pat.start + (at - clip.position).rem_euclid(pat.length.max(1))));
+    }
+    pattern_at(p, mode, tick, g)
+}
+
+/// Pattern `pi` of group `g`, a clip's when `pi` is `deckard_doc::CLIP` or more.
+fn pattern_of(p: &Project, g: usize, pi: usize) -> Option<&deckard_model::Pattern> {
+    let grp = p.groups.get(g)?;
+    if pi >= deckard_doc::CLIP { grp.clip_patterns.get(pi - deckard_doc::CLIP) } else { grp.patterns.get(pi) }
+}
+
 /// A take being recorded: the notes held (by group, sound, pitch), each written into its
 /// pattern at note-on and grown while held, as Maschine does
 /// (docs/superpowers/specs/2026-10-25-recording-capture-design.md).
@@ -109,12 +130,12 @@ impl Take {
     /// above `at` in `group` shifted up by one.
     pub fn insert_empty_pattern(&mut self, group: usize, at: usize) {
         let shift = |set: &mut HashSet<(usize, usize)>| {
-            *set = set.drain().map(|(g, pi)| (g, if g == group && pi >= at { pi + 1 } else { pi })).collect();
+            *set = set.drain().map(|(g, pi)| (g, if g == group && pi >= at && pi < deckard_doc::CLIP { pi + 1 } else { pi })).collect();
         };
         shift(&mut self.empty_at_start);
         shift(&mut self.recorded_into);
         for h in self.held.values_mut() {
-            if h.on.group == group && h.pattern >= at {
+            if h.on.group == group && h.pattern >= at && h.pattern < deckard_doc::CLIP {
                 h.pattern += 1;
             }
         }
@@ -135,8 +156,8 @@ impl Take {
         if r.velocity <= 0 {
             return out;
         }
-        let Some((pattern, mut position)) = pattern_at(p, r.mode, r.tick, r.group) else { return out };
-        let Some(pat) = p.groups.get(r.group).and_then(|g| g.patterns.get(pattern)) else { return out };
+        let Some((pattern, mut position)) = note_pattern_at(p, r.mode, r.tick, r.group) else { return out };
+        let Some(pat) = pattern_of(p, r.group, pattern) else { return out };
         self.recorded_into.insert((r.group, pattern));
         // Played with its length (Note Repeat): as it is. Else snapped, then wrapped.
         let repeat = r.length != i64::MAX;

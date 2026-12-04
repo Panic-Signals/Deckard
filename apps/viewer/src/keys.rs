@@ -43,11 +43,13 @@ pub struct Keys {
     pub velocity: i64,
     /// Pitches held, by the key holding each.
     pub held: Vec<(Key, i64)>,
+    /// Last time QWERTY note or octave input was used.
+    pub last_used: Option<std::time::Instant>,
 }
 
 impl Default for Keys {
     fn default() -> Keys {
-        Keys { on: false, base: 60, velocity: 100, held: Vec::new() }
+        Keys { on: false, base: 60, velocity: 100, held: Vec::new(), last_used: None }
     }
 }
 
@@ -64,6 +66,9 @@ impl Keys {
     /// A key pressed (`down`) or released: the notes to start or end, or a setting.
     pub fn key(&mut self, key: Key, down: bool) -> Option<KeyAct> {
         if let Some(o) = offset(key) {
+            if down {
+                self.last_used = Some(std::time::Instant::now());
+            }
             let pitch = (self.base + o).clamp(0, 127);
             return if down {
                 if self.held.iter().any(|(k, _)| *k == key) {
@@ -86,6 +91,7 @@ impl Keys {
             Key::V => self.velocity = (self.velocity + VELOCITY_STEP).min(127),
             _ => return None,
         }
+        self.last_used = Some(std::time::Instant::now());
         Some(KeyAct::Changed)
     }
 

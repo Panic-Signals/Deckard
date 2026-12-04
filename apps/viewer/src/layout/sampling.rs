@@ -12,6 +12,7 @@ pub const TABS: [&str; 5] = ["RECORD", "EDIT", "SLICE", "ZONE", "LAYERS"];
 /// other), before ZONE.
 pub const TAB_ORDER: [usize; 5] = [0, 1, 2, 4, 3];
 
+mod follow;
 pub mod layers;
 
 /// Which of the tabs sound (`g`, `s`) offers, its sample a zone's (`zone`) or an Audio
@@ -612,7 +613,11 @@ pub fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut Vec<Act
     let st = &app.sampling;
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::BLACK);
-    let gcol = sound_color(p, app.group, app.sound);
+    let gcol = if app.settings.group_sound_auto_color {
+        crate::layout::sound_colors::auto_color(app.sound)
+    } else {
+        sound_color(p, app.group, app.sound)
+    };
     // In Layers a take on no layer is edited before it has one: shown as a take is
     // (RECORD and EDIT), though no zone holds it.
     let edited = match app.shown_take() {
@@ -1474,7 +1479,13 @@ fn wave(
     // tab, a slice; elsewhere a selection.
     let grab_at = |pos: Pos2| {
         let near = |f: f64| (fx(f) - pos.x).abs() < 6.0;
-        if flag_s.expand(1.0).contains(pos) {
+        // Loop edges win when they coincide with S/E. This keeps the active
+        // loop draggable instead of letting the play-range flags steal it.
+        if looped && near(la) {
+            Grab::LoopStart
+        } else if looped && near(lb) {
+            Grab::LoopEnd
+        } else if flag_s.expand(1.0).contains(pos) {
             Grab::Start
         } else if flag_e.expand(1.0).contains(pos) {
             Grab::End
@@ -1482,10 +1493,6 @@ fn wave(
             Grab::Start
         } else if near(hi) {
             Grab::End
-        } else if looped && near(la) {
-            Grab::LoopStart
-        } else if looped && near(lb) {
-            Grab::LoopEnd
         } else if looped && pos.y < w.top() + 12.0 && pos.x > fx(la) && pos.x < fx(lb) {
             Grab::Loop(xf(pos.x) - la)
         } else if slices && let Some(i) = st.slices.iter().position(|&s| (fx(s as f64) - pos.x).abs() < 4.0).filter(|&i| i > 0) {

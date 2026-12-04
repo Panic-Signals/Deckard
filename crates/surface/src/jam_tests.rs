@@ -299,6 +299,8 @@ fn pad_mode_plays_the_printed_block() {
     assert_eq!(*at(8, 5), [(0, 15, 60)], "pad 16");
     assert!(at(1, 1).is_empty() && at(4, 8).is_empty(), "the others don't play");
     assert_eq!(apps(&pad(&mut d, &v, 6, 8)), [Action::FocusSound(1)]);
+    let pinned = View { focus_pinned: true, ..v.clone() };
+    assert_eq!(apps(&pad(&mut d, &pinned, 7, 8)), [], "Pinned (the app's Focus mode): a pad leaves the focus");
     assert_eq!(apps(&pad(&mut d, &v, 1, 1)), []);
     assert_eq!(pad_light(&mut d, &v, 5, 8), colour(0, SHADE_BRIGHT), "the focused sound");
     assert_eq!(pad_light(&mut d, &v, 6, 8), colour(0, SHADE_DIM), "a used one");

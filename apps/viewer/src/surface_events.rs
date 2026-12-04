@@ -16,7 +16,7 @@ impl App {
     fn event_notes(&self) -> Option<(Vec<Note>, i64, i64)> {
         let d = self.doc.as_ref()?.borrow();
         let p = d.project();
-        let pat = p.groups.get(self.group)?.patterns.get(self.pattern)?;
+        let pat = layout::pattern_ref(p, self.group, self.editor_pattern())?;
         let len = if pat.length > 0 { pat.length } else { p.bar_length() };
         Some((pat.notes.clone(), pat.start, pat.start + len))
     }
@@ -42,13 +42,13 @@ impl App {
         let Some((_, start, end)) = self.event_notes() else { return };
         let (remove, add): (Vec<Note>, Vec<Note>) = notes.into_iter().map(|n| (n, f(n, start, end))).filter(|(a, b)| a != b).unzip();
         if !remove.is_empty() {
-            layout::apply_acts(self, vec![Act::EditNotes { g: self.group, p: self.pattern, label, remove, add }]);
+            layout::apply_acts(self, vec![Act::EditNotes { g: self.group, p: self.editor_pattern(), label, remove, add }]);
         }
     }
 
     fn delete_events(&mut self, label: &'static str, remove: Vec<Note>) {
         if !remove.is_empty() {
-            layout::apply_acts(self, vec![Act::EditNotes { g: self.group, p: self.pattern, label, remove, add: Vec::new() }]);
+            layout::apply_acts(self, vec![Act::EditNotes { g: self.group, p: self.editor_pattern(), label, remove, add: Vec::new() }]);
         }
     }
 
@@ -62,12 +62,12 @@ impl App {
             sel.extend(mine.into_iter().filter(|n| !sel.contains(n)).collect::<Vec<_>>());
         }
         self.selected = sel;
-        self.selected_in = (self.group, self.pattern);
+        self.selected_in = (self.group, self.editor_pattern());
     }
 
     fn select_events(&mut self, sel: Vec<Note>) {
         self.selected = sel;
-        self.selected_in = (self.group, self.pattern);
+        self.selected_in = (self.group, self.editor_pattern());
     }
 
     /// One of the Events page's edits ([`deckard_surface::Action::Events`]).
@@ -238,10 +238,10 @@ impl App {
         let n =
             Note { ratchet: Default::default(), expr: None, sound: self.sound, position: at, length, pitch, velocity, probability: 100 };
         let mut acts = Vec::new();
-        if self.scene_pattern(self.group).is_none() {
+        if self.editor_pattern() < deckard_doc::CLIP && self.scene_pattern(self.group).is_none() {
             acts.push(Act::AssignPattern(self.scene, self.group, Some(self.pattern)));
         }
-        acts.push(Act::EditNotes { g: self.group, p: self.pattern, label: "Add Step", remove: Vec::new(), add: vec![n] });
+        acts.push(Act::EditNotes { g: self.group, p: self.editor_pattern(), label: "Add Step", remove: Vec::new(), add: vec![n] });
         layout::apply_acts(self, acts);
         self.select_events(vec![n]);
     }
@@ -278,10 +278,10 @@ impl App {
         let mut chosen = there;
         chosen.extend_from_slice(&add);
         let mut acts = Vec::new();
-        if self.scene_pattern(self.group).is_none() {
+        if self.editor_pattern() < deckard_doc::CLIP && self.scene_pattern(self.group).is_none() {
             acts.push(Act::AssignPattern(self.scene, self.group, Some(self.pattern)));
         }
-        acts.push(Act::EditNotes { g: self.group, p: self.pattern, label: "Add Step", remove: Vec::new(), add });
+        acts.push(Act::EditNotes { g: self.group, p: self.editor_pattern(), label: "Add Step", remove: Vec::new(), add });
         layout::apply_acts(self, acts);
         self.select_events(chosen);
     }
@@ -307,5 +307,55 @@ mod tests {
         assert_eq!(app.scene_pattern(0), None);
         app.surface_step_notes(480, 240, 100, &[60, 64]);
         assert_eq!(app.scene_pattern(0), Some(0));
+    }
+
+    #[test]
+    fn drawing_into_an_empty_scene_slot_assigns_the_existing_pattern() {
+        let mut app = crate::App::default();
+        app.new_project();
+        app.surface_act(deckard_surface::Action::ScenePattern { group: 0, pattern: None });
+        assert_eq!(app.scene_pattern(0), None);
+
+        let note = deckard_model::Note {
+            ratchet: Default::default(),
+            expr: None,
+            sound: 0,
+            position: 0,
+            length: 240,
+            pitch: 60,
+            velocity: 100,
+            probability: 100,
+        };
+        crate::layout::apply_acts(
+            &mut app,
+            vec![crate::layout::Act::EditNotes { g: 0, p: 0, label: "Draw Notes", remove: Vec::new(), add: vec![note] }],
+        );
+
+        assert_eq!(app.scene_pattern(0), Some(0));
+        assert_eq!(app.doc.as_ref().unwrap().borrow().project().groups[0].patterns[0].notes, [note]);
+    }
+
+    #[test]
+    fn manually_adding_a_note_past_pattern_end_grows_the_scene_pattern() {
+        let mut app = crate::App::default();
+        app.new_project();
+        let bar = app.doc.as_ref().unwrap().borrow().project().bar_length();
+        let note = deckard_model::Note {
+            ratchet: Default::default(),
+            expr: None,
+            sound: 0,
+            position: bar * 2,
+            length: 240,
+            pitch: 60,
+            velocity: 100,
+            probability: 100,
+        };
+        crate::layout::apply_acts(
+            &mut app,
+            vec![crate::layout::Act::EditNotes { g: 0, p: 0, label: "Add Note", remove: Vec::new(), add: vec![note] }],
+        );
+        let d = app.doc.as_ref().unwrap().borrow();
+        let pattern = &d.project().groups[0].patterns[0];
+        assert!(pattern.length >= bar * 3, "pattern length is {} ticks, expected at least {}", pattern.length, bar * 3);
     }
 }

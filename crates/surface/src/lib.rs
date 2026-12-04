@@ -64,6 +64,9 @@ pub struct View {
     pub touch_auto_write: bool,
     /// The focus stays where it's put: picking another group's pattern doesn't move it.
     pub keep_focus: bool,
+    /// The pads' Focus mode is Pinned: a pad's hit doesn't focus its sound (On Trigger
+    /// does). The app's, as its Pad view's On Focus shows it.
+    pub focus_pinned: bool,
     /// A touchstrip moves its value by the finger's travel instead of setting it where it lands.
     pub relative_strips: bool,
     pub fixed_velocity: bool,
@@ -318,6 +321,12 @@ pub struct LfoView {
     /// Its wave (240 samples) across two beats or two seconds, the right edge now;
     /// an envelope's ADSR.
     pub points: Vec<f32>,
+    /// The lowest and highest the wave was in each column while it travelled since the
+    /// screen last showed it (as `points`, or empty), and how far that was (0..1 of the
+    /// width): the page draws the smear under a glowing line.
+    pub lo: Vec<f32>,
+    pub hi: Vec<f32>,
+    pub blur: f32,
     /// Unused. The time lines are gone, so this is empty.
     pub marks: Vec<f32>,
     /// Where an envelope's picture shows the note off (0..1 of its width).
@@ -887,6 +896,8 @@ pub enum Action {
     ModulesVisible(bool),
     PageGroup(usize),
     FixedVelocity(bool),
+    /// The pads' Focus mode: Pinned (a pad's hit leaves the focus) or On Trigger.
+    FocusPinned(bool),
     KeyboardMode(bool),
     /// Set one of the focused sound's Pad mode settings: `choke_group`, `link_group`
     /// (0 none, 1–8), `choke_mode`, `link_mode` (0 Send, 1 Receive).
