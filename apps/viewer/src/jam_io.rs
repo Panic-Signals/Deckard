@@ -55,6 +55,14 @@ impl JamIo {
         JamIo { shared }
     }
 
+    /// A reader with no thread behind it: the app's "present, nothing on the wire" state. A test
+    /// needs that state deterministically — a started reader connects on its own schedule and
+    /// touches the hardware, which is a live device in a unit test and a crash when it goes away.
+    #[cfg(test)]
+    pub(crate) fn test_reader() -> JamIo {
+        JamIo { shared: Arc::default() }
+    }
+
     pub fn set_enabled(&self, on: bool) {
         self.shared.lock().unwrap().enabled = on;
     }
@@ -348,6 +356,24 @@ impl App {
         let (events, pending) = (j.take_events(), j.take_pending());
         let now = Instant::now();
         if !connected {
+            // A panel or a page is a client on its own: it needs the surface run with no hardware on
+            // the wire, or a docked panel takes the painter's "no lights" guard and draws nothing.
+            //
+            // The device is kept while one is live. Before this the branch closed it and returned, so
+            // the panel stayed dark for the rest of the session; calling `jam_surface` behind that
+            // close would be worse — `jam_surface` opens a device when there is none, so every frame
+            // would build one: a whole Lua state, the API and both device scripts, with the panel's
+            // state (an open menu, a held SHIFT) from nothing, sixty times a second. Kept, it opens
+            // once, exactly as the reader-less branch above leaves it.
+            if self.jam_surface_live() {
+                // The wire is gone, so the panel runs on a device of its own: say so once, rather
+                // than leaving "connected" standing after an unplug.
+                if self.status != "Maschine JAM disconnected" {
+                    self.status = "Maschine JAM disconnected".into();
+                }
+                self.jam_surface(ctx, Vec::new(), covered);
+                return;
+            }
             if let Some(mut d) = self.jam_device.take() {
                 let asked = d.close();
                 self.jam_asked(asked);

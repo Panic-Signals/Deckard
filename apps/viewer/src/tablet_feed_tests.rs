@@ -364,3 +364,29 @@ fn the_jam_virtual_hit_boots_the_output_path() {
     assert!(app.output.is_some(), "the virtual hit runs the voice path like a device hit");
     app.tablet_jam.stop();
 }
+
+/// The panel is fed with no hardware on the wire. Every real session has a reader thread (boot's
+/// Launchpad step starts it), and `connected` is false without a Jam — the branch that used to
+/// return before the surface ran, leaving the panel with no frame and painting nothing at all.
+/// An empty panel, not a dark one: the painter's first guard is "no lights, draw nothing".
+#[test]
+fn a_panel_with_no_hardware_is_still_fed() {
+    let mut app = crate::App::default();
+    let panel = std::sync::Arc::new(std::sync::Mutex::new(crate::onscreen_jam::Host { open: true, ..Default::default() }));
+    app.jam_panel = Some(panel.clone());
+    // A reader that exists with nothing on the wire: exactly what a Jam-less session looks like.
+    // The deterministic kind, not a started one — a real reader connects on its own schedule and
+    // opens the hardware, which would make this test depend on a sleep and leave a device behind.
+    let jam = crate::jam_io::JamIo::test_reader();
+    assert!(!jam.connected(), "the reader has nothing on the wire");
+    app.jam = Some(jam);
+    assert!(app.jam_surface_live(), "an open panel is a client on its own");
+    let ctx = eframe::egui::Context::default();
+    app.jam_sync(&ctx, false);
+    // The device is still there for the next frame: the branch must run the surface rather than
+    // close the device and return, which is what left the panel with no frame to paint.
+    assert!(app.jam_device.is_some(), "a client with no wire keeps its device");
+    app.jam_sync(&ctx, false);
+    let fed = panel.lock().unwrap_or_else(|e| e.into_inner()).frame().is_some();
+    assert!(fed, "a panel with no hardware still gets a frame; without one it paints nothing");
+}
