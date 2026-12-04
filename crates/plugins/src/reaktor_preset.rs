@@ -492,7 +492,7 @@ mod tests {
         let saved_state = |chunk: &[u8], id: &str| {
             let mut host = crate::Host::default();
             let plugin = host.instance(crate::Slot::Sound { group: 0, sound: 0 }, id, "Reaktor 6", chunk, 48_000.0).unwrap();
-            plugin.lock().unwrap().state().component
+            plugin.park(crate::Why::Test).state().component
         };
         let default = crate::nks::native_preset_file(monark, None, false, installed).unwrap().unwrap();
         let default = saved_state(&default.chunk, &default.id);

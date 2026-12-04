@@ -60,7 +60,7 @@ pub fn empty_multi(plugin_id: &str, name: &str) -> Result<Vec<u8>, String> {
     }
     let mut host = crate::Host::default();
     let plugin = host.instance(crate::Slot::Sound { group: 0, sound: 0 }, plugin_id, name, &[], 48_000.0)?;
-    let state = plugin.lock().map_err(|_| "Kontakt is unavailable")?.state().component;
+    let state = plugin.park(crate::Why::Library).state().component;
     drop(plugin);
     drop(host);
     check_multi(&state)?;
@@ -785,14 +785,14 @@ mod opened {
         // command.
         let mut host = crate::Host::default();
         let plugin = host.instance(crate::Slot::Sound { group: 0, sound: 0 }, plugin_id, name, &[], 48_000.0)?;
-        let empty = plugin.lock().map_err(|_| "Kontakt is unavailable")?.save_chunk();
+        let empty = plugin.park(crate::Why::Library).save_chunk();
         let payload = super::nks_load_payload(&text, super::preset_id(file));
         let sent = {
-            let p = plugin.lock().map_err(|_| "Kontakt is unavailable")?;
+            let p = plugin.park(crate::Why::Library);
             let component = p.component().ok_or("not a VST3 Kontakt")?;
             unsafe { command_load(component.as_ptr() as *mut c_void, &payload) }
         };
-        let chunk = if sent { plugin.lock().map_err(|_| "Kontakt is unavailable")?.save_chunk() } else { by_drop(path, &plugin, name)? };
+        let chunk = if sent { plugin.park(crate::Why::Library).save_chunk() } else { by_drop(path, &plugin, name)? };
         drop(plugin);
         drop(host);
         if chunk.len() <= empty.len() {
@@ -878,7 +878,7 @@ mod opened {
             }
         }
         pump(root);
-        let chunk = plugin.lock().map_err(|_| "Kontakt is unavailable")?.save_chunk();
+        let chunk = plugin.park(crate::Why::Library).save_chunk();
         drop(editor);
         if !taken {
             return Err(NOT_OPENED.into());

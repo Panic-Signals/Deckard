@@ -82,7 +82,7 @@ fn a_plugin_knob_becomes_a_macro() {
     // The plug-in's own parameter (its page reads it again within 100 ms).
     let id = app.plugin_view().unwrap().pages[0].knobs[1].as_ref().unwrap().0.id;
     let plugin = app.slot_plugin_in(deckard_doc::Chain::Sound(0, 0), 0).unwrap();
-    assert_eq!(plugin.lock().unwrap().param_value(id) as f32, turned.value as f32, "the plug-in's parameter");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).param_value(id) as f32, turned.value as f32, "the plug-in's parameter");
     (app.channel, app.slot) = (false, Some(0));
     app.control_request(R::SetMacro { pos: 1, level: 2 });
     macros(&mut app);
@@ -134,7 +134,7 @@ fn a_group_macro_turns_a_sounds_plugin() {
     let before = app.control_snapshot([false; 8]).knobs[0].clone().expect("the group's macro");
     app.control_request(R::Turn { pos: 0, inc: 0.25, fine: false });
     let plugin = app.slot_plugin_in(deckard_doc::Chain::Sound(0, 0), 0).unwrap();
-    let now = plugin.lock().unwrap().param_value(id);
+    let now = plugin.park(deckard_plugins::Why::Test).param_value(id);
     assert_ne!(now as f32, before.value as f32, "the sound's plug-in turned");
     assert_eq!(app.control_snapshot([false; 8]).knobs[0].as_ref().map(|k| k.value as f32), Some(now as f32));
 }
@@ -166,21 +166,21 @@ fn a_plugin_knob_learns_a_midi_control() {
     let chain = deckard_doc::Chain::Sound(0, 0);
     let id = app.plugin_view().unwrap().pages[0].knobs[1].as_ref().unwrap().0.id;
     let plugin = app.slot_plugin_in(chain, 0).unwrap();
-    let before = plugin.lock().unwrap().param_value(id);
+    let before = plugin.park(deckard_plugins::Why::Test).param_value(id);
     app.toggle_plugin_midi_learn(chain, 0, id);
     app.midi_remote(74, 0.3);
     let doc = app.doc.clone().unwrap();
     let param = doc.borrow().plugin_param_oid(chain, 0, id).expect("the parameter's object");
     assert_eq!(doc.borrow().midi_key_for(param), Some(74), "{}", app.status);
     assert_eq!(app.remote.plugin_learn, None, "learned once");
-    assert_eq!(plugin.lock().unwrap().param_value(id), before, "learning sets nothing");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).param_value(id), before, "learning sets nothing");
     assert!(doc.borrow_mut().undo());
     assert_eq!(doc.borrow().plugin_param_oid(chain, 0, id), None, "one undo step, the pages too");
     assert!(doc.borrow_mut().redo());
     // (The ends: the parameter may be stepped.)
     for v in [1.0, 0.0] {
         app.midi_remote(74, v);
-        assert_eq!(plugin.lock().unwrap().param_value(id), v, "the control turns it");
+        assert_eq!(plugin.park(deckard_plugins::Why::Test).param_value(id), v, "the control turns it");
     }
 }
 
@@ -197,7 +197,7 @@ fn midi_turns_a_plugin_macro() {
     let plugin = app.slot_plugin_in(chain, 0).unwrap();
     for v in [1.0, 0.0] {
         app.midi_remote(20, v);
-        assert_eq!(plugin.lock().unwrap().param_value(id), v);
+        assert_eq!(plugin.park(deckard_plugins::Why::Test).param_value(id), v);
     }
 }
 

@@ -17,7 +17,7 @@ fn main() {
     let sound = project.groups[g].sounds.iter().position(|s| s.plugin.is_some()).expect("a plug-in sound");
     let p = project.groups[g].sounds[sound].plugin.clone().unwrap();
     let inst = host.instance(Slot::Sound { group: g, sound }, &p.id, &p.name, &p.chunk, 44_100.0).expect("load");
-    let mut inst = inst.lock().unwrap();
+    let mut inst = inst.park(deckard_plugins::Why::Inspect);
     let all = inst.parameter_list(false);
     println!("{}: {} parameters ({} automatable), {} saved pages", p.name, all.len(), inst.parameters().len(), p.pages.len());
     if let Some(pg) = p.pages.get(page) {

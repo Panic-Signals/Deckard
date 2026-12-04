@@ -142,7 +142,7 @@ impl crate::App {
         let focus = focus.as_mut()?;
         if let Source::Hosted { pending, .. } = &mut focus.source
             && pending.is_some()
-            && let Ok(mut plugin) = instance.try_lock()
+            && let Some(mut plugin) = instance.peek()
         {
             let rate = plugin.sample_rate() as f32;
             if let Some(tap) = pending.take() {

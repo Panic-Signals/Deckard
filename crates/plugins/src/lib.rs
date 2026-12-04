@@ -21,7 +21,9 @@ pub mod tuner;
 pub mod zhora;
 /// Mutable Instruments' licence (Plaits), for the About box.
 pub use deckard_mi::LICENSE as MUTABLE_INSTRUMENTS_LICENSE;
+pub mod held;
 mod plaits;
+pub mod queue;
 mod replicant;
 #[cfg(target_os = "linux")]
 pub mod runloop;
@@ -30,7 +32,9 @@ pub mod seh;
 mod shared;
 pub mod state;
 pub mod tap;
+pub use held::{Held, LongHold, Why, note_counts, take_long_holds};
 pub use seh::set_fault_logger;
+
 pub use shared::{Shared, SharedPlugin};
 
 use com::{ComponentHandler, Edits, EventList, HostApp, ParameterChanges, Stream};
@@ -177,6 +181,9 @@ struct Vst3 {
     /// Parameters modulation drives (id, value, the knob's own value), room made with
     /// the plug-in.
     modded: Vec<(u32, f64, f64)>,
+    /// Times a parameter started being modulated (for a state read without the instance
+    /// to tell a modulation that began meanwhile).
+    mod_starts: u64,
     knob_bases: Arc<KnobBases>,
     params_out: ComWrapper<ParameterChanges>,
     /// [bus][channel] buffers of MAX_BLOCK frames, and pointers to them.
@@ -216,6 +223,8 @@ pub struct Plugin {
     spectrum_tap: Option<spectrum::Tap>,
     /// Where its audio goes for the UI to look at ([`Plugin::set_tap`]).
     tap: Option<tap::Tap>,
+    /// A fingerprint of its chunk ([`SharedPlugin::chunk_is`]).
+    chunk_fp: Arc<AtomicU64>,
 }
 
 enum Kind {
@@ -250,7 +259,7 @@ impl Plugin {
     /// `sample_rate`, with no state set yet.
     pub fn new(module: &Arc<Module>, id: PluginId, name: &str, sample_rate: f64) -> Result<Plugin, String> {
         let v = Vst3::new(module, &id, name, sample_rate)?;
-        Ok(Plugin { name: name.to_string(), id, kind: Kind::Vst3(Box::new(v)), spectrum_tap: None, tap: None })
+        Ok(Plugin { name: name.to_string(), id, kind: Kind::Vst3(Box::new(v)), spectrum_tap: None, tap: None, chunk_fp: held::empty_fp() })
     }
 
     /// True if this instance hit a native hardware fault and has been quarantined.
@@ -276,6 +285,7 @@ impl Plugin {
             kind: Kind::Native(Box::new(native::Instance::new(class, sample_rate))),
             spectrum_tap: None,
             tap: None,
+            chunk_fp: held::empty_fp(),
         }
     }
 
@@ -284,7 +294,14 @@ impl Plugin {
     #[cfg(target_os = "macos")]
     pub fn audio_unit(id: PluginId, name: &str, sample_rate: f64) -> Result<Plugin, String> {
         let au = au::AudioUnit::new(&id, sample_rate)?;
-        Ok(Plugin { name: name.to_string(), id, kind: Kind::AudioUnit(Box::new(au)), spectrum_tap: None, tap: None })
+        Ok(Plugin {
+            name: name.to_string(),
+            id,
+            kind: Kind::AudioUnit(Box::new(au)),
+            spectrum_tap: None,
+            tap: None,
+            chunk_fp: held::empty_fp(),
+        })
     }
 
     /// What an Audio Unit shares with its window; none for any other plug-in.
@@ -340,17 +357,47 @@ impl Plugin {
         if let Kind::AudioUnit(p) = &mut self.kind {
             let r = p.load_chunk(chunk);
             p.chunk = chunk.to_vec();
+            self.chunk_fp.store(held::fingerprint(chunk), Ordering::Relaxed);
             return r;
         }
         let state = state::unwrap_chunk(chunk, self.id.format)?;
         let r = self.set_state(&state);
         each!(mut self, p => p.chunk = chunk.to_vec());
+        self.chunk_fp.store(held::fingerprint(chunk), Ordering::Relaxed);
         r
     }
 
     /// Set component (and controller) state, and start processing.
     pub fn set_state(&mut self, state: &State) -> Result<(), String> {
         each!(mut self, p => p.set_state(state))
+    }
+
+    /// A reader for a VST3's state that doesn't hold the instance (VST3 lets the UI
+    /// thread read it while the plug-in processes): take it under the instance, read it
+    /// after letting go. It reads the raw state: a modulated knob is saved at its
+    /// modulated value, so only for a plug-in with none ([`Plugin::state`] otherwise).
+    /// For a VST3 none of whose parameters is modulated now, a mark that moves when one
+    /// starts to be: the same before and after a [`StateReader::read`], no modulated value
+    /// can have been read as a knob's own. `None` otherwise.
+    pub(crate) fn unmodulated_mark(&self) -> Option<u64> {
+        match &self.kind {
+            Kind::Vst3(v) if v.modded.is_empty() => Some(v.mod_starts),
+            _ => None,
+        }
+    }
+
+    pub fn state_reader(&self) -> Option<StateReader> {
+        let Kind::Vst3(p) = &self.kind else { return None };
+        if p.faulted.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(StateReader {
+            label: p.label.clone(),
+            faulted: p.faulted.clone(),
+            component: (*p.component).clone(),
+            controller: if p.separate { p.controller.clone() } else { None },
+            _ui: std::marker::PhantomData,
+        })
     }
 
     /// The plug-in's current state.
@@ -370,6 +417,7 @@ impl Plugin {
     /// Record that `chunk` (from [`Plugin::save_chunk`]) is now what the project holds,
     /// so the instance isn't reloaded from it.
     pub fn mark_saved(&mut self, chunk: Vec<u8>) {
+        self.chunk_fp.store(held::fingerprint(&chunk), Ordering::Relaxed);
         each!(mut self, p => p.chunk = chunk)
     }
 
@@ -790,6 +838,7 @@ impl Vst3 {
             events: ComWrapper::new(EventList::default()),
             params_in: ComWrapper::new(ParameterChanges::default()),
             modded: Vec::with_capacity(MODDED),
+            mod_starts: 0,
             knob_bases: Arc::new(KnobBases::default()),
             params_out: ComWrapper::new(ParameterChanges::default()),
             inputs,
@@ -988,19 +1037,7 @@ impl Vst3 {
 
     /// Whether the plug-in reports any `kCanAutomate` parameter.
     pub fn has_automatable_params(&self) -> bool {
-        let Some(c) = &self.controller else { return false };
-        let n = unsafe { c.getParameterCount() };
-        for i in 0..n {
-            let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
-            if unsafe { c.getParameterInfo(i, &mut info) } == kResultOk {
-                use ParameterInfo_::ParameterFlags_::*;
-                let f = info.flags;
-                if f & kCanAutomate != 0 && f & (kIsHidden | kIsReadOnly | kIsBypass | kIsProgramChange) == 0 {
-                    return true;
-                }
-            }
-        }
-        false
+        self.controller.as_ref().is_some_and(vst3_has_automatable_params)
     }
 
     /// A parameter's value (normalized 0..1).
@@ -1114,6 +1151,7 @@ impl Vst3 {
             // shows the modulation as its value.
             let knob = self.param_value(id);
             self.modded.push((id, v, knob));
+            self.mod_starts += 1;
             self.knob_bases.set(id, knob);
         }
     }
@@ -1362,6 +1400,46 @@ impl Drop for Vst3 {
     }
 }
 
+/// A VST3's state, read without its instance ([`Plugin::state_reader`]). Main thread
+/// only (not `Send`).
+pub struct StateReader {
+    label: String,
+    faulted: Arc<AtomicBool>,
+    component: ComPtr<IComponent>,
+    controller: Option<ComPtr<IEditController>>,
+    _ui: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl StateReader {
+    pub fn read(&self) -> State {
+        if self.faulted.load(Ordering::Relaxed) {
+            return State { component: Vec::new(), controller: Vec::new() };
+        }
+        let s = Stream::new(Vec::new());
+        let stream_ptr = s.as_com_ref::<IBStream>().unwrap().as_ptr();
+        let comp = &self.component;
+        if seh::guard(&self.label, "IComponent::getState", || unsafe { comp.getState(stream_ptr) }).is_err() {
+            self.faulted.store(true, Ordering::Relaxed);
+            return State { component: Vec::new(), controller: Vec::new() };
+        }
+        let component = s.take();
+        let controller = match &self.controller {
+            Some(c) => {
+                let s = Stream::new(Vec::new());
+                let stream_ptr = s.as_com_ref::<IBStream>().unwrap().as_ptr();
+                if seh::guard(&self.label, "IEditController::getState", || unsafe { c.getState(stream_ptr) }).is_err() {
+                    self.faulted.store(true, Ordering::Relaxed);
+                    Vec::new()
+                } else {
+                    s.take()
+                }
+            }
+            None => Vec::new(),
+        };
+        State { component, controller }
+    }
+}
+
 /// A plug-in's parameters, reached without holding the instance: a VST3's through its
 /// controller (see [`Plugin::params`]).
 #[derive(Clone)]
@@ -1482,6 +1560,23 @@ fn string128(s: &[u16]) -> String {
     String::from_utf16_lossy(&s[..end])
 }
 
+/// Whether a VST3 controller has a parameter a host can automate that it shows (unlike
+/// [`vst3_parameter_list`], not counting the ones it falls back to without one).
+pub(crate) fn vst3_has_automatable_params(c: &ComPtr<IEditController>) -> bool {
+    let n = unsafe { c.getParameterCount() };
+    for i in 0..n {
+        let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+        if unsafe { c.getParameterInfo(i, &mut info) } == kResultOk {
+            use ParameterInfo_::ParameterFlags_::*;
+            let f = info.flags;
+            if f & kCanAutomate != 0 && f & (kIsHidden | kIsReadOnly | kIsBypass | kIsProgramChange) == 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn vst3_parameter_list(c: &ComPtr<IEditController>, automatable: bool) -> Vec<ParamInfo> {
     let n = unsafe { c.getParameterCount() };
     let mut out = Vec::new();
@@ -1561,9 +1656,19 @@ impl Host {
         if let Some(shared) = self.instances.get(&slot).cloned() {
             // `self.instances` holds the only other Arc when no live Engine/player shares it yet.
             let unshared = Arc::strong_count(&shared) == 2;
-            let mut p = shared.lock().unwrap();
-            let was_faulted = p.is_faulted();
-            if !was_faulted && p.id.cid == id.cid && p.sample_rate() == sample_rate {
+            let same = !shared.is_faulted() && shared.cid() == id.cid && shared.sample_rate() == sample_rate;
+            // Nothing to load (each edit asks): the instance isn't parked, only renamed if
+            // it must be, in a moment.
+            if same && shared.chunk_is(chunk) {
+                let mut p = shared.peek_wait();
+                if p.name != name || p.id != id {
+                    (p.name, p.id) = (name.to_string(), id.clone());
+                }
+                drop(p);
+                return Ok(shared);
+            }
+            if same {
+                let mut p = shared.park(Why::LoadState);
                 p.name = name.to_string();
                 p.id = id.clone();
                 if p.chunk() != chunk {
@@ -1582,8 +1687,7 @@ impl Host {
                 drop(p);
                 return Ok(shared);
             }
-            drop(p);
-            if was_faulted {
+            if shared.is_faulted() {
                 self.instances.remove(&slot);
             }
         }
@@ -1637,8 +1741,7 @@ impl Host {
         if let Some(id) = PluginId::parse(plugin_id, name)
             && let Some(shared) = self.instances.get(&slot)
         {
-            let p = shared.lock().unwrap();
-            if module::same_class(&p.id.cid, &id.cid) && p.sample_rate() == sample_rate && p.chunk() == chunk {
+            if module::same_class(&shared.cid(), &id.cid) && shared.sample_rate() == sample_rate && shared.chunk_is(chunk) {
                 return;
             }
         }

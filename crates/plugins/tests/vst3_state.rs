@@ -40,7 +40,7 @@ fn a_routed_parameter_saves_the_knobs_value() {
     let t = Transport::default();
     let a = host.instance(Slot::Sound { group: 0, sound: 0 }, &id, &e.name, &[], 44_100.0).expect("load");
     let (k, chunk) = {
-        let mut p = a.lock().unwrap();
+        let mut p = a.park(deckard_plugins::Why::Test);
         let k = p.parameters().iter().find(|i| i.steps == 0).expect("a continuous parameter").id;
         p.set_param(k, 0.2);
         for _ in 0..4 {
@@ -58,6 +58,6 @@ fn a_routed_parameter_saves_the_knobs_value() {
         (k, chunk)
     };
     let b = host.instance(Slot::Sound { group: 0, sound: 1 }, &id, &e.name, &chunk, 44_100.0).expect("reload");
-    let v = b.lock().unwrap().param_value(k);
+    let v = b.park(deckard_plugins::Why::Test).param_value(k);
     assert!((v - 0.2).abs() < 0.01, "saved at the knob's 0.2, not the route's 0.9: {v}");
 }

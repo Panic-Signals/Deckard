@@ -19,7 +19,7 @@ fn main() {
     println!("{} ({id})", e.name);
     let mut host = Host::default();
     let inst = host.instance(Slot::Sound { group: 0, sound: 0 }, &id, &e.name, &[], 44_100.0).expect("load");
-    let mut p = inst.lock().unwrap();
+    let mut p = inst.park(deckard_plugins::Why::Inspect);
     let all = p.parameter_list(false);
     let shown = p.parameters();
     println!("{} parameters, {} shown, own pages {}", all.len(), shown.len(), p.pages().len());

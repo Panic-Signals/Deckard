@@ -186,6 +186,7 @@ mod pad_view_tests;
 mod panic_log;
 #[cfg(test)]
 mod parity_tests;
+mod plugin_chunk_sync;
 mod plugin_macros;
 mod plugin_pages;
 #[cfg(test)]
@@ -527,9 +528,9 @@ pub struct PluginView {
     pub(crate) seen: std::time::Instant,
     /// The slot's plug-in (its id in the project) when made: another there drops it.
     pub(crate) plugin_id: String,
-    /// The document revision whose chunk was last synced to the instance (so steady-state
-    /// refreshes never lock the audio instance).
-    chunk_rev: u64,
+    /// What was last synced to the instance (so refreshes don't lock it: see
+    /// `plugin_chunk_sync`).
+    chunk_rev: plugin_chunk_sync::ChunkSync,
     /// The document revision and saved pages this view was built for (a page edit, undo
     /// or redo rebuilds the view automatically).
     pub(crate) pages_rev: u64,
@@ -592,7 +593,7 @@ pub struct ViewPage {
 }
 
 impl ViewPage {
-    fn new(p: &deckard_plugins::Plugin, name: String, knobs: Vec<Option<ViewKnob>>) -> ViewPage {
+    fn new(p: &(impl plugin_macros::PageSource + ?Sized), name: String, knobs: Vec<Option<ViewKnob>>) -> ViewPage {
         // DECKARD's own plug-ins show their choices as selectors, as Maschine's modules.
         let choices = knobs
             .iter()
@@ -627,7 +628,7 @@ fn saved_page_name(pg: &deckard_model::PluginPage) -> String {
 /// controller scripts' `mappings/`) followed by Maschine's automatic ones: its first 128
 /// automatable parameters, eight per page.
 fn view_pages(
-    p: &deckard_plugins::Plugin,
+    p: &(impl plugin_macros::PageSource + ?Sized),
     saved: &[deckard_model::PluginPage],
     mapped: Option<&[deckard_surface::widget::mapping::PageParams]>,
 ) -> Vec<ViewPage> {
@@ -5712,7 +5713,7 @@ impl App {
             if let Some(h) = inst.params() {
                 return Some(h.value(id));
             }
-            if let Ok(g) = inst.try_lock() {
+            if let Some(g) = inst.peek() {
                 return Some(g.knob_value(id));
             }
         }
@@ -5763,7 +5764,7 @@ impl App {
                 self.step_names.borrow_mut().insert(key, names.clone());
                 return Some(names);
             }
-            let Ok(p) = inst.try_lock() else { return self.step_names.borrow().get(&key).cloned() };
+            let Some(p) = inst.peek() else { return self.step_names.borrow().get(&key).cloned() };
             let names: Vec<String> = (0..=steps).map(|s| p.param_text(id, f64::from(s) / f64::from(steps)).trim().to_string()).collect();
             self.step_names.borrow_mut().insert(key, names.clone());
             Some(names)
@@ -5784,7 +5785,7 @@ impl App {
         let slot_i = target.slot?;
         if let Edit::PluginIn(c, i, id, _) = edit {
             let inst = self.samples.plugins.existing(self.plugin_slot_key(c, i))?;
-            let text = inst.params().map(|h| h.text(id, at)).or_else(|| inst.try_lock().ok().map(|p| p.param_text(id, at)))?;
+            let text = inst.params().map(|h| h.text(id, at)).or_else(|| inst.peek().map(|p| p.param_text(id, at)))?;
             let units = self
                 .plugin_views
                 .get(&(c, i))
@@ -13508,7 +13509,7 @@ impl App {
             None => pr.pages.clone(),
         };
         // (The master's plug-ins take no side-chain.)
-        let sidechain = |g: &deckard_plugins::Plugin| !matches!(key.0, deckard_doc::Chain::Master) && g.has_sidechain();
+        let sidechain = |p: &deckard_plugins::Shared| !matches!(key.0, deckard_doc::Chain::Master) && p.has_sidechain();
         let saved_pages = pr.pages.clone();
         let view = |pages, sidechain, instance, error| PluginView {
             key,
@@ -13520,7 +13521,7 @@ impl App {
             refreshed: now,
             seen: now,
             plugin_id: pr.id.clone(),
-            chunk_rev: u64::MAX,
+            chunk_rev: plugin_chunk_sync::ChunkSync::NEVER,
             pages_rev,
             saved_pages: saved_pages.clone(),
             instance,
@@ -13529,56 +13530,29 @@ impl App {
         };
         if !focused {
             let p = self.samples.plugins.existing(self.plugin_slot_key(key.0, key.1))?;
-            let cid = deckard_plugins::state::PluginId::parse(&pr.id, &pr.name).map(|i| i.cid);
-            let (pages, sc) = match p.try_lock() {
-                // (Still the slot's old plug-in: once it's replaced.)
-                Ok(g) if Some(g.id.cid) == cid => (view_pages(&g, &saved, self.surface.mapping_pages(&g.name).as_deref()), sidechain(&g)),
-                Ok(_) | Err(std::sync::TryLockError::WouldBlock) => return None,
-                Err(_) => (Vec::new(), false),
-            };
-            return Some(view(pages, sc, std::sync::Arc::downgrade(&p), None));
+            // (Still the slot's old plug-in: once it's replaced.)
+            if deckard_plugins::state::PluginId::parse(&pr.id, &pr.name).map(|i| i.cid) != Some(p.cid()) {
+                return None;
+            }
+            let pages = self.instance_pages(&p, &pr.name, &saved, false)?;
+            return Some(view(pages, sidechain(&p), std::sync::Arc::downgrade(&p), None));
         }
         match self.slot_plugin_in(key.0, key.1) {
             Ok(p) => {
-                let (pages, sc) = p
-                    .lock()
-                    .map(|mut g| {
-                        // A fresh instance with nothing to show takes the preset's sound.
-                        if pr.chunk.is_empty()
-                            && !g.has_automatable_params()
-                            && let Some(nks) = &default_nks
-                        {
-                            let _ = g.load_chunk(&nks.chunk);
-                            g.mark_saved(Vec::new());
-                        }
-                        (view_pages(&g, &saved, self.surface.mapping_pages(&g.name).as_deref()), sidechain(&g))
-                    })
-                    .unwrap_or_default();
-                Some(view(pages, sc, std::sync::Arc::downgrade(&p), None))
+                // A fresh instance with nothing to show takes the preset's sound.
+                if pr.chunk.is_empty()
+                    && let Some(nks) = &default_nks
+                    && !p.has_automatable_params()
+                {
+                    let mut g = p.park(deckard_plugins::Why::LoadState);
+                    let _ = g.load_chunk(&nks.chunk);
+                    g.mark_saved(Vec::new());
+                }
+                let pages = self.instance_pages(&p, &pr.name, &saved, true).unwrap_or_default();
+                Some(view(pages, sidechain(&p), std::sync::Arc::downgrade(&p), None))
             }
             Err(e) => Some(view(Vec::new(), false, std::sync::Weak::new(), Some(e))),
         }
-    }
-
-    /// Load the project's state for slot `key` into its instance `p` if it differs from
-    /// what the instance was loaded from or last saved (as [`deckard_plugins::Host::instance`]
-    /// does, so it's no edit); not while the audio thread holds it (again next time).
-    /// Returns the document revision synced, if the check ran (or was already current).
-    fn follow_plugin_chunk(&mut self, key: (deckard_doc::Chain, usize), p: &deckard_plugins::Shared, synced_rev: u64) -> Option<u64> {
-        let doc = self.doc.clone()?;
-        let d = doc.borrow();
-        let rev = d.revision();
-        if rev == synced_rev {
-            return Some(rev);
-        }
-        let pr = d.chain_slots(key.0).and_then(|s| s.get(key.1)).and_then(|s| s.plugin.as_ref())?;
-        let Ok(mut g) = p.try_lock() else { return None };
-        if g.chunk() != pr.chunk.as_slice()
-            && let Err(e) = g.load_chunk(&pr.chunk)
-        {
-            self.status = format!("{}: {e}", pr.name);
-        }
-        Some(rev)
     }
 
     /// Read view `key`'s shown page's values again (false: the plug-in was busy, or
@@ -13623,7 +13597,7 @@ impl App {
             hold_sent(&mut values, &ids, sent, now, |id, v| h.text(id, v));
             Some((values, Vec::new()))
         } else {
-            p.try_lock().ok().map(|g| {
+            p.peek().map(|g| {
                 let mut values: Vec<_> = ids
                     .iter()
                     .map(|id| match id {
@@ -14641,22 +14615,15 @@ impl App {
         self.store_plugin_states_of(|_| true);
     }
 
-    /// [`App::store_plugin_states`] for the instances `which` picks. Saving a
-    /// plug-in's state can make that instance skip audio until the lock is released.
+    /// [`App::store_plugin_states`] for the instances `which` picks (a hosted plug-in's
+    /// state read without holding it: see [`deckard_plugins::SharedPlugin::save_if_dirty`]).
     pub(crate) fn store_plugin_states_of(&mut self, which: impl Fn(&deckard_plugins::Slot) -> bool) {
         let Some(doc) = self.doc.clone() else { return };
         let mut stored = Vec::new();
         for (slot, p) in self.samples.plugins.instances().filter(|(s, _)| which(s)) {
-            if p.is_dirty() == Some(false) {
-                continue;
+            if let Some(chunk) = p.save_if_dirty() {
+                stored.push((*slot, chunk));
             }
-            let Ok(mut p) = p.lock() else { continue };
-            if !p.take_dirty() {
-                continue;
-            }
-            let chunk = p.save_chunk();
-            p.mark_saved(chunk.clone());
-            stored.push((*slot, chunk));
         }
         for (slot, chunk) in stored {
             if let Err(e) = store_chunk(&mut doc.borrow_mut(), slot, chunk) {
