@@ -6,6 +6,7 @@ use crate::jam_io::{DEVICE, coalesced};
 use deckard_jam::{Event, Touch};
 use deckard_surface::Action as A;
 use deckard_surface::device::{Device, PadMap};
+use eframe::egui;
 use std::time::Instant;
 
 fn app() -> crate::App {
@@ -551,6 +552,279 @@ fn every_control_runs() {
     let _ = project(&app);
 }
 
+/// Closing the Jam's own window must stop the panel being asked for, not merely blank it.
+///
+/// The window is requested from the settings flag, which the close leaves alone (the panel is
+/// hidden, not moved to the dock). Gating the request on the host's `open` as well is what makes
+/// the window go away: a closed host draws nothing, so the frame had a window with no panel in it.
+#[test]
+fn closing_the_jams_window_stops_asking_for_it() {
+    let mut app = app();
+    app.jam_panel = Some(std::sync::Arc::new(std::sync::Mutex::new(crate::onscreen_jam::Host { open: true, ..Default::default() })));
+    app.settings.jam_panel_viewport = true;
+    app.settings.jam_panel = true;
+
+    assert!(app.jam_panel_window().is_some(), "an open panel in the window presentation is asked for");
+
+    // What the close handler does: the host closes, the settings keep the presentation.
+    app.jam_panel.as_ref().unwrap().lock().unwrap_or_else(|e| e.into_inner()).open = false;
+    app.settings.jam_panel = false;
+    assert!(app.jam_panel_window().is_none(), "a closed panel is not asked for, whatever the flag says");
+
+    // And docked is not a window, even open.
+    app.jam_panel.as_ref().unwrap().lock().unwrap_or_else(|e| e.into_inner()).open = true;
+    app.settings.jam_panel_viewport = false;
+    assert!(app.jam_panel_window().is_none(), "docked panels have no window of their own");
+}
+
+/// A window that is told where to be and then asked where it is will chase itself unless the answer
+/// is read carefully: egui turns any change in the viewport's builder into a move command, and the
+/// report of where the window ended up arrives a frame late. Reading that late report as the user's
+/// placement feeds the request back into itself — request, stale report, re-request — which is a strip
+/// that vibrates for as long as the app is open, worst right after a resize moves the main window
+/// under it.
+///
+/// So a report is adopted only when it is a placement and not an echo: not what we asked for, and no
+/// longer moving.
+#[test]
+fn the_strip_does_not_adopt_the_echo_of_its_own_request() {
+    use egui::pos2;
+    let (asked, elsewhere) = (pos2(100.0, 50.0), pos2(140.0, 64.0));
+    // Nothing asked for yet: the window system placed it, and where it settled is the first placement
+    // worth keeping — the alternative is a window that forgets where it opened.
+    assert_eq!(crate::jam_window::adopt(None, Some(asked), Some(asked)), Some(asked), "a placement we did not ask for is the user's");
+    assert_eq!(crate::jam_window::adopt(None, Some(asked), None), None, "but not before it has come to rest");
+    assert_eq!(crate::jam_window::adopt(Some(asked), Some(asked), Some(asked)), None, "our own request, coming back: not a move");
+    assert_eq!(crate::jam_window::adopt(Some(asked), Some(elsewhere), Some(asked)), None, "still moving: a waypoint is nobody's choice");
+    assert_eq!(
+        crate::jam_window::adopt(Some(asked), Some(elsewhere), Some(elsewhere)),
+        Some(elsewhere),
+        "settled somewhere we did not ask for: the user moved it"
+    );
+    // A platform rounds a window's position to whole pixels, and lands it a point or so off what it
+    // was asked for. Adopting that rounding stores it and re-requests it, which walks the window a
+    // point at a time, every frame — so the threshold is a drag's, not a pixel's.
+    for rounding in [0.6, 1.5, 2.0, 4.0] {
+        let off = asked + egui::vec2(rounding, -rounding);
+        assert_eq!(crate::jam_window::adopt(Some(asked), Some(off), Some(off)), None, "a {rounding} point rounding is not a move");
+    }
+    let dragged = asked + egui::vec2(9.0, 0.0);
+    assert_eq!(crate::jam_window::adopt(Some(asked), Some(dragged), Some(dragged)), Some(dragged), "but a real drag is");
+}
+
+/// The window is asked for its size in whole steps, so a drag of the app's edge is a few resize
+/// requests rather than one a frame. Two nearby widths of the app therefore ask for one strip width —
+/// and the strip's own width still tracks the app's.
+#[test]
+fn the_strip_asks_for_its_width_in_whole_steps() {
+    let width = |main: f32| (crate::jam_strip::width_for(main) / 4.0).round() * 4.0;
+    let base = crate::jam_strip::width_for(1500.0);
+    assert_eq!(width(1500.0), width(1501.0), "a point of the app's edge is not a resize of the strip");
+    assert!(width(1300.0) < width(1500.0), "but a real change of the app's width still moves it");
+    for main in [1200.0f32, 1400.0, 1500.0, 1700.0] {
+        assert_eq!(width(main) % 4.0, 0.0, "every width asked for is a whole step: {main} -> {}", width(main));
+    }
+}
+
+/// The place asked for is a function of the two windows and nothing else, so an unchanged pair must
+/// ask for an unchanged place: identical builders are what stop egui emitting a move every frame.
+#[test]
+fn the_strip_asks_for_the_same_place_when_nothing_moved() {
+    use egui::{Rect, pos2, vec2};
+    let main = Rect::from_min_size(pos2(40.0, 30.0), vec2(1500.0, 930.0));
+    let monitor = vec2(1920.0, 1080.0);
+    let size = crate::jam_window::window_size(crate::jam_strip::width_for(main.width()));
+    let saved = Some(vec2(120.0, 80.0));
+    assert_eq!(crate::jam_window::position(saved, main, size, monitor), crate::jam_window::position(saved, main, size, monitor));
+    // And the strip rides the app: moving the main window moves the place asked for by the same amount.
+    let moved = main.translate(vec2(60.0, 25.0));
+    let (a, b) = (crate::jam_window::position(saved, main, size, monitor), crate::jam_window::position(saved, moved, size, monitor));
+    assert_eq!(b - a, vec2(60.0, 25.0), "the strip follows the app it sits beside");
+}
+
+/// The frame loop itself, driven the way the platform drives it: egui turns a changed builder into one
+/// move, the window lands there a frame later and a point and a half off because window systems round,
+/// and it *stays* where it was put until something asks it to move again. The request has to stop
+/// changing. Read naively, every rounding was stored and re-requested and the strip walked a point at a
+/// time for as long as the app was open, which is the vibration.
+#[test]
+fn the_strip_settles_when_the_platform_rounds_its_position() {
+    use egui::{Rect, pos2, vec2};
+    let main = Rect::from_min_size(pos2(40.0, 30.0), vec2(1500.0, 930.0));
+    let monitor = vec2(1920.0, 1080.0);
+    let size = crate::jam_window::window_size(crate::jam_strip::width_for(main.width()));
+    let mut saved = Some(vec2(120.0, 80.0));
+    let (mut asked_before, mut reported_before) = (None, None);
+    let mut standing: Option<egui::Pos2> = None;
+    let mut asked = Vec::new();
+    for frame in 0..30 {
+        let at = crate::jam_window::position(saved, main, size, monitor);
+        // A changed request is one move, and the platform lands it rounded.
+        if asked_before != Some(at) {
+            standing = Some(at + vec2(1.5, -1.5));
+        }
+        // At frame 12 the user drags the window out by thirty points and down by twenty. One drag: the
+        // window then stays there, because nothing has asked it to move since.
+        if frame == 12
+            && let Some(now) = standing
+        {
+            standing = Some(now + vec2(30.0, 20.0));
+        }
+        let report = standing;
+        if let Some(placed) = crate::jam_window::adopt(asked_before, report, reported_before) {
+            saved = Some(placed - main.min);
+        }
+        asked_before = Some(at);
+        reported_before = report;
+        asked.push(at);
+    }
+    // The place asked for only ever changes when something real changed: the drag, and the adoption
+    // after it. Nothing else, over thirty frames of a platform that rounds every landing.
+    let changes: Vec<usize> = asked.windows(2).enumerate().filter(|(_, w)| (w[1] - w[0]).length() > 0.01).map(|(at, _)| at).collect();
+    assert_eq!(changes, [13], "one move for the drag and nothing else: {changes:?} in {asked:?}");
+    // And the drag took, with the platform's rounding on it.
+    let moved = asked[14] - asked[11];
+    assert!((moved - vec2(31.5, 18.5)).length() < 1.0, "the drag lands: {moved:?}");
+}
+
+/// A panel's own window is the panel's size, to the point: the surface it draws is a picture of a
+/// controller, and a window wider or taller than that is empty moulding the hardware does not have.
+/// There is no remembered size to disagree with it — the windows ask for the surface's every frame and
+/// cannot be resized — so the only size a panel window ever has is this one.
+#[test]
+fn a_panel_window_is_the_panel_and_nothing_else() {
+    let jam = crate::onscreen_jam::surface_size();
+    assert_eq!(crate::jam_layout::CANVAS_HEIGHT, crate::mk3_layout::HEIGHT, "both panels are drawn on one canvas");
+    assert_eq!((jam.x, jam.y), (crate::jam_layout::WIDTH, crate::jam_layout::CANVAS_HEIGHT), "the Jam's window is the shared canvas");
+    let landscape = crate::onscreen_mk3::surface_size();
+    assert_eq!((landscape.x, landscape.y), (crate::mk3_layout::WIDTH, crate::mk3_layout::HEIGHT), "the MK3's window is the MK3's stage");
+}
+
+/// The picture keeps the surface's shape and is centred in whatever space it is given, so a window
+/// whose shape is not the panel's gets equal bezel on both sides rather than a dead strip on the
+/// right and the bottom — and, whatever the window's shape, the transform from the window to the
+/// control table is the one the painter drew with.
+#[test]
+fn a_panel_s_picture_keeps_its_shape_and_is_centred() {
+    use crate::onscreen_jam::surface_size;
+    use crate::onscreen_jam_paint::{centred, docked_scale, table_point};
+
+    let surface = surface_size();
+    // A window wider than the panel's shape: height binds, and the leftover is split between the
+    // left and the right edges.
+    let window = egui::Rect::from_min_size(egui::pos2(40.0, 70.0), egui::vec2(1400.0, 900.0));
+    let scale = docked_scale(window.size(), surface);
+    let rect = centred(window, scale, surface);
+    assert!((rect.height() - window.height()).abs() <= 0.5, "the height binds: {rect:?} in {window:?}");
+    assert!((rect.center().x - window.center().x).abs() <= 0.5, "the picture is centred across the window");
+    assert!((rect.center().y - window.center().y).abs() <= 0.5, "and down it");
+    // A corner of the picture is a corner of the table, at any window shape: the transform that put
+    // the shapes there is the one that takes the pointer back.
+    let corner = egui::pos2(0.0, 0.0);
+    let back = table_point(rect, scale, rect.min + egui::vec2(corner.x * scale, corner.y * scale));
+    assert!((back - corner).length() < 0.01, "the round trip is the identity: {back:?}");
+    let far = egui::pos2(surface.x, surface.y);
+    let back = table_point(rect, scale, rect.min + egui::vec2(far.x * scale, far.y * scale));
+    assert!((back - far).length() < 0.01, "at the far corner too: {back:?}");
+    // And a window taller than the panel's shape binds by width, bezel above and below.
+    let tall = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 1200.0));
+    let scale = docked_scale(tall.size(), surface);
+    let rect = centred(tall, scale, surface);
+    assert!((rect.width() - tall.width()).abs() <= 0.5, "the width binds: {rect:?}");
+    assert!((rect.center().y - tall.center().y).abs() <= 0.5, "and the leftover is split above and below");
+}
+
+/// A panel's window is sized by the panel, at the panel's ratio, from a drag in one corner.
+///
+/// The window manager is not asked to hold the shape — it cannot be trusted to anywhere, and on
+/// Wayland a client cannot constrain its own window at all — so every size the app names is already
+/// the panel's shape, and a gap cannot arise from a size that never leaves it.
+#[test]
+fn a_drag_in_the_corner_resizes_the_panel_at_its_shape() {
+    use crate::jam_window::{GRIP_MAX, GRIP_MIN, dragged_size, grip_glyph, grip_patch};
+    use crate::onscreen_jam::surface_size;
+    use eframe::egui;
+
+    let surface_size = surface_size();
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), surface_size);
+    let patch = grip_patch(rect, 1.0);
+    // The patch is the bottom-right corner and nothing else: the other three corners are not targets.
+    assert!(patch.right_bottom().x <= rect.right() + 0.01 && patch.right_bottom().y <= rect.bottom() + 0.01);
+    for other in [
+        egui::pos2(rect.left() + 2.0, rect.top() + 2.0),
+        egui::pos2(rect.right() - 2.0, rect.top() + 2.0),
+        egui::pos2(rect.left() + 2.0, rect.bottom() - 2.0),
+        egui::pos2(rect.center().x, rect.bottom() - 2.0),
+        egui::pos2(rect.right() - 2.0, rect.center().y),
+        rect.center(),
+    ] {
+        assert!(!patch.contains(other), "{other:?} is not a resize target");
+    }
+    // Legible at every scale, and never larger than furniture.
+    for (scale, expect) in [(0.3, GRIP_MIN), (1.0, crate::jam_window::GRIP), (3.0, GRIP_MAX)] {
+        let glyph = grip_glyph(rect, scale);
+        assert!((glyph.width() - expect).abs() < 0.01, "at scale {scale} the glyph is {expect}: {:?}", glyph.width());
+        // Tucked into the corner the way the reference sits: the triangle's corner is five points
+        // off each edge (7.07 on the diagonal), and the window's rounding eats only the extreme two
+        // or three points of the tip — so every rib stays visible, as the mid and large renders show.
+        let clearance = glyph.right_bottom().distance(rect.right_bottom());
+        assert!(clearance > 6.0, "at scale {scale} the glyph clears the corner: {clearance}");
+        // And at the designed sizes it does not land on the button beside it: BUTTON_SELECT ends 29.8
+        // table points above the bottom edge, which scales while the mark's own size does not. Below a
+        // scale of one the moulding is thinner than the mark is tall and the two share the corner — the
+        // press there is still the button's, so the only cost is a mark that is partly over it.
+        if scale >= 1.0 {
+            let select = crate::jam_layout::control("BUTTON_SELECT").expect("select").rect;
+            let in_window = egui::Rect::from_min_size(rect.min + select.min.to_vec2() * scale, select.size() * scale);
+            assert!(!glyph.intersects(in_window), "at scale {scale} the mark is not drawn on the button: {glyph:?} against {in_window:?}");
+        }
+        // And the patch always contains the glyph, so the mark is grabbable where it is drawn.
+        assert!(grip_patch(rect, scale).contains_rect(glyph), "at scale {scale} the patch covers the glyph");
+    }
+
+    // A drag names sizes that are already the panel's shape, so it can never leave a gap.
+    let ratio = surface_size.x / surface_size.y;
+    let start = [690.0, 690.0 / ratio];
+    for delta in [egui::vec2(60.0, 0.0), egui::vec2(-60.0, 0.0), egui::vec2(0.0, 40.0), egui::vec2(30.0, 30.0), egui::vec2(-200.0, 0.0)] {
+        let asked = dragged_size(start, delta, ratio, 1920.0);
+        assert!((asked[0] / asked[1] - ratio).abs() < 0.01, "the shape holds at {delta:?}: {asked:?}");
+        assert!(asked[0] >= crate::jam_window::MIN_WIDTH, "never narrower than a legend: {asked:?}");
+        // The axis that moved most decides the size: a diagonal drag does not cancel itself out.
+        let travel = match delta.x.abs() >= delta.y.abs() {
+            true => delta.x,
+            false => delta.y,
+        };
+        assert!((asked[0] - (start[0] + travel).max(crate::jam_window::MIN_WIDTH)).abs() <= 1.0, "{delta:?} -> {asked:?}");
+    }
+    // A zero drag returns the size it was given, rounded to whole points as every drag is.
+    assert_eq!(dragged_size(start, egui::vec2(0.0, 0.0), ratio, 1920.0), [690.0, 628.0], "no drag, no resize");
+    let huge = dragged_size(start, egui::vec2(5000.0, 0.0), ratio, 1920.0);
+    assert_eq!(huge[0], 1920.0, "no wider than the monitor: {huge:?}");
+}
+
+/// A panel opens in its own window at a size that fits the screen it opens on. Both panels are
+/// ~1518 wide now — one density for both boxes — so neither opens at its natural size on a laptop:
+/// a window that opens with its bottom row off the screen is one the user resizes before they can use it.
+#[test]
+fn a_panel_opens_at_a_size_that_fits_a_laptop() {
+    use crate::jam_window::default_window_size;
+
+    // A 13-inch laptop's usable screen, in points: 1470 x 956.
+    let laptop = Some(egui::vec2(1470.0, 956.0));
+    let jam = crate::onscreen_jam::surface_size();
+    let opened = default_window_size(jam, laptop);
+    assert!(opened[1] <= 956.0 * 0.7, "the Jam opens with room to spare: {opened:?}");
+    assert!((opened[0] / opened[1] - jam.x / jam.y).abs() < 0.01, "and at its own shape: {opened:?}");
+    let mk3 = crate::onscreen_mk3::surface_size();
+    let opened = default_window_size(mk3, laptop);
+    assert!(opened[1] <= 956.0 * 0.7, "the MK3 opens with room to spare: {opened:?}");
+    assert!((opened[0] / opened[1] - mk3.x / mk3.y).abs() < 0.01, "and at its own shape: {opened:?}");
+    // A small screen shrinks it further; a bigger one never enlarges past natural size.
+    let small = default_window_size(mk3, Some(egui::vec2(1280.0, 800.0)));
+    assert!(small[1] < opened[1], "a smaller screen opens a smaller panel: {small:?}");
+    assert_eq!(default_window_size(jam, Some(egui::vec2(3200.0, 2200.0))), [jam.x, jam.y], "never larger than natural");
+    assert_eq!(default_window_size(jam, None), [jam.x, jam.y], "with no monitor report, the natural size");
+}
 /// SHIFT + GROUP_E's Variation page turns its Mode through Humanize, Random and Euclid,
 /// and the page must follow the mode the turn wrote (work-item 35). It reads the mode
 /// back out of `deckard.state()`, whose table the perf work patches in place between

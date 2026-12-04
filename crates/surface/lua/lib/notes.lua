@@ -187,11 +187,11 @@ end
 -- for the other sounds, or in Keyboard mode while there are notes to transpose.
 function notes.wheel_leds(s)
   local any = notes.any(s)
-  deckard.led("WHEEL_LEFT", any and 16 or "off", false)
-  deckard.led("WHEEL_RIGHT", any and 16 or "off", false)
+  deckard.led("WHEEL_LEFT", any and 16 or "off")
+  deckard.led("WHEEL_RIGHT", any and 16 or "off")
   local updown = any or not pads.keyboard()
-  deckard.led("WHEEL_UP", updown and 16 or "off", false)
-  deckard.led("WHEEL_DOWN", updown and 16 or "off", false)
+  deckard.led("WHEEL_UP", updown and 16 or "off")
+  deckard.led("WHEEL_DOWN", updown and 16 or "off")
 end
 
 return notes

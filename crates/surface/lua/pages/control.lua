@@ -176,8 +176,8 @@ function control.leds()
     deckard.led("SCREEN_6", c.plugins and can_move(c, true) and "dim" or "off")
     deckard.led("SCREEN_7", slot and (slot.active and "dim" or "on") or "off")
     deckard.led("SCREEN_8", slot and "dim" or "off")
-    if c.slot_index and c.slot_index > 1 then deckard.led("WHEEL_LEFT", 16, false) end
-    if c.slot_index and c.slot_index < c.slots then deckard.led("WHEEL_RIGHT", 16, false) end
+    if c.slot_index and c.slot_index > 1 then deckard.led("WHEEL_LEFT", 16) end
+    if c.slot_index and c.slot_index < c.slots then deckard.led("WHEEL_RIGHT", 16) end
     return
   end
   local z = c.plugins and c.zhora
@@ -188,11 +188,11 @@ function control.leds()
   end
   if can_step(c, false) then
     if not z then deckard.led("SCREEN_5", "dim") end
-    deckard.led("WHEEL_LEFT", 16, false)
+    deckard.led("WHEEL_LEFT", 16)
   end
   if can_step(c, true) then
     if not z then deckard.led("SCREEN_6", "dim") end
-    deckard.led("WHEEL_RIGHT", 16, false)
+    deckard.led("WHEEL_RIGHT", 16)
   end
   if c.plugins and not z then deckard.led("SCREEN_8", c.quick_browse and "on" or "dim") end
 end

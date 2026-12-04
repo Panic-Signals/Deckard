@@ -6,6 +6,16 @@ use crate::App;
 use eframe::egui::{self, Key, Ui};
 use std::path::PathBuf;
 
+/// Where a controller panel shows: in the docked column, in a window of its own, or not at all.
+///
+/// The same three answers for both panels, so one menu shape serves the MK3's entry and the Jam's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PanelPlace {
+    Docked,
+    Window,
+    Hidden,
+}
+
 /// What a menu entry does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -33,6 +43,11 @@ pub enum Command {
     DrawMode,
     Follow,
     ShowController,
+    /// Where the on-screen MK3 shows: docked in the right column, in its own window, or not at all.
+    ShowMk3Panel(PanelPlace),
+    /// Where the on-screen Jam shows, with the same [`PanelPlace`] the MK3's entry uses, so one
+    /// menu answers for both controller panels.
+    ShowJamPanel(PanelPlace),
     FullScreen,
     Model(&'static str),
     ReloadScripts,
@@ -56,6 +71,8 @@ pub enum Command {
     MidiChange,
     /// View ▸ MIDI Monitor.
     MidiMonitor,
+    /// View ▸ Tablet View…: the panels' playing surface, on a tablet over the LAN.
+    TabletView,
     /// View ▸ Audio & CPU Monitor.
     AudioMonitor,
     /// File ▸ Export Audio….
@@ -239,6 +256,26 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
     let scripts = app.scripts.is_some();
     let mut controller = vec![
         cmd("Show Controller", Command::ShowController).checked(app.show_controller && app.controller.is_some()).enabled(scripts),
+        Item::Submenu {
+            label: "On-screen MK3".into(),
+            items: vec![
+                cmd("Docked", Command::ShowMk3Panel(PanelPlace::Docked))
+                    .checked(app.mk3_sinks.panel_open() && !app.settings.panel_viewport),
+                cmd("Separate Window", Command::ShowMk3Panel(PanelPlace::Window))
+                    .checked(app.mk3_sinks.panel_open() && app.settings.panel_viewport),
+                cmd("Hidden", Command::ShowMk3Panel(PanelPlace::Hidden)).checked(!app.mk3_sinks.panel_open()),
+            ],
+        },
+        Item::Submenu {
+            label: "On-screen Jam".into(),
+            items: vec![
+                cmd("Docked", Command::ShowJamPanel(PanelPlace::Docked)).checked(app.jam_panel_open() && !app.settings.jam_panel_viewport),
+                cmd("Separate Window", Command::ShowJamPanel(PanelPlace::Window))
+                    .checked(app.jam_panel_open() && app.settings.jam_panel_viewport),
+                cmd("Hidden", Command::ShowJamPanel(PanelPlace::Hidden)).checked(!app.jam_panel_open()),
+            ],
+        },
+        cmd("Tablet View…", Command::TabletView).checked(app.show_tablet),
         Item::Submenu {
             label: "Controller Model".into(),
             items: MODELS.iter().map(|(m, name)| cmd(*name, Command::Model(m)).checked(app.model == *m).enabled(scripts)).collect(),

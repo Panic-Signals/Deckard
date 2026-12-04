@@ -94,6 +94,16 @@ pub struct Settings {
     pub last_version: String,
     /// Preferences ▸ General: the icon the window, the taskbar and the Dock show.
     pub app_icon: crate::icon::Style,
+    /// The tablet view's port: fixed, so a tablet's home-screen icon still points at a live server
+    /// after a restart. The MK3 takes the one above it. Zero asks the system for a free port, which
+    /// no saved address survives — that is the fallback when the fixed one is already taken.
+    pub tablet_port: u16,
+    /// The MK3's own number. Two servers, two numbers: deriving one from the other put a number
+    /// on screen that did not match the address under it.
+    pub tablet_port_mk3: u16,
+    /// What the tablet shows: the Tablet View window's one choice, kept between sessions so the
+    /// daily path is Start, not Start-and-choose-again.
+    pub tablet_panel: crate::tablet_view::Panel,
     /// Preferences ▸ Library: folders of sound packs listed under Factory.
     pub library_folders: Vec<PathBuf>,
     /// MIDI ports switched off (Preferences > MIDI): `in:<name>` and `out:<name>`.
@@ -170,6 +180,35 @@ pub struct Settings {
     /// A JAM touchstrip moves a value by the distance the finger travels instead of setting it
     /// to where the finger lands (Preferences > Hardware).
     pub relative_strips: bool,
+    /// An MK3 panel on screen beside the window (`--mk3-panel`): what the device shows,
+    /// drawn in its own viewport. The device is unaffected either way.
+    pub mk3_panel: bool,
+    /// The port the MK3 panel's server listens on (`--serve`); `None`: not serving.
+    pub serve: Option<u16>,
+    /// The MK3 panel in its own window rather than docked; closing that window clears this
+    /// and `mk3_panel`, so a restart honours it.
+    pub panel_viewport: bool,
+    /// The MK3 panel window's outer position, as it last reported it. There is no size: the window is
+    /// the panel's own and cannot be resized, so a remembered one could only disagree with the surface.
+    pub panel_pos: Option<[f32; 2]>,
+    /// A Jam panel on screen beside the window (`--jam-panel`), docked under the MK3's or in a
+    /// window of its own. The device is unaffected either way.
+    pub jam_panel: bool,
+    /// The port the Jam's page listens on (`--jam-serve`); `None`: not serving.
+    pub jam_serve: Option<u16>,
+    /// Pairing for the Jam's page, as [`serve_token`](Self::serve_token) is for the MK3's.
+    pub jam_serve_token: bool,
+    /// The Jam panel in its own window rather than docked; closing that window clears this and
+    /// `jam_panel`, so a restart honours it.
+    pub jam_panel_viewport: bool,
+    /// The Jam panel window's outer position, as it last reported it, and likewise no size.
+    pub jam_panel_pos: Option<[f32; 2]>,
+    /// The docked column's width, in points: seeded from what the stack implies the first time a
+    /// panel docks, then the user's for as long as they keep dragging it.
+    pub dock_width: Option<f32>,
+    /// Pairing for the browser client: an upgrade must carry `?t=<token>`. On, a non-loopback
+    /// listen always has the token; off binds loopback only, so an open server cannot exist.
+    pub serve_token: bool,
     /// Held-page buttons pinned on the MK3 (`EVENTS`, `SCENE`, `PATTERN`…), and the one
     /// left open on screen (`None`: none).
     pub pinned_pages: BTreeSet<String>,
@@ -271,6 +310,12 @@ pub const METRONOME_TICKS: [u32; 6] = [1, 2, 4, 8, 16, 32];
 
 /// Input and output channels: In/Out 1 L … 16 R.
 pub const CHANNELS: usize = 32;
+
+/// The tablet view's first port: the Jam binds it and the MK3 the one above it, so a tablet's
+/// home-screen icon keeps pointing at a live server across restarts.
+pub const DEFAULT_TABLET_PORT: u16 = 8787;
+/// The MK3's own: the two panels are independent servers, so neither is derived from the other.
+pub const DEFAULT_TABLET_MK3_PORT: u16 = 8788;
 
 /// A device's routing: each channel's interface channel (or not connected), and its
 /// alias (empty: none).
@@ -422,6 +467,9 @@ impl Default for Settings {
             group_sound_auto_color: false,
             last_version: String::new(),
             app_icon: crate::icon::Style::default(),
+            tablet_port: DEFAULT_TABLET_PORT,
+            tablet_port_mk3: DEFAULT_TABLET_MK3_PORT,
+            tablet_panel: crate::tablet_view::Panel::default(),
             scan_on_start: false,
             bridge_windows: true,
             dirs: Vec::new(),
@@ -476,6 +524,17 @@ impl Default for Settings {
             scale_fold: false,
             focus_pinned: false,
             relative_strips: false,
+            mk3_panel: false,
+            serve: None,
+            panel_viewport: true,
+            panel_pos: None,
+            jam_panel: false,
+            jam_serve: None,
+            jam_serve_token: true,
+            jam_panel_viewport: true,
+            jam_panel_pos: None,
+            dock_width: None,
+            serve_token: true,
             pinned_pages: BTreeSet::new(),
             pinned_open: None,
             metronome_auto: false,
@@ -550,6 +609,11 @@ impl Settings {
         // Input routes saved before devices kept their own (`<channel>:<route>`, only
         // those not straight through).
         let mut legacy: Option<Vec<Option<usize>>> = None;
+        // A file written before the MK3 had a number of its own carries only the JAM's, and the
+        // MK3 was that number plus one. Seeding it keeps a saved tablet icon where it was rather
+        // than quietly moving that panel to the default.
+        let mut saw_tablet_port_mk3 = false;
+        let mut saw_tablet_ports = false;
         for line in text.lines() {
             let Some((k, v)) = line.split_once(" = ") else { continue };
             match k {
@@ -580,6 +644,15 @@ impl Settings {
                 "group_sound_auto_color" => s.group_sound_auto_color = v == "true",
                 "last_version" => s.last_version = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
+                "tablet_ports" => saw_tablet_ports = true,
+                "tablet_port" => s.tablet_port = v.parse().unwrap_or(DEFAULT_TABLET_PORT),
+                "tablet_port_mk3" => {
+                    if let Ok(n) = v.parse() {
+                        s.tablet_port_mk3 = n;
+                        saw_tablet_port_mk3 = true;
+                    }
+                }
+                "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
                 "input_device" => s.input_device = Some(v.to_string()),
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
                 "input_level_2" => s.input_levels[1] = v.parse().unwrap_or(0.75),
@@ -685,6 +758,31 @@ impl Settings {
                 "focus_pinned" => s.focus_pinned = v == "true",
                 "relative_strips" => s.relative_strips = v == "true",
                 "show_overlay" => s.show_overlay = v == "true",
+                "mk3_panel" => s.mk3_panel = v == "true",
+                "panel_viewport" => s.panel_viewport = v == "true",
+                "jam_panel" => s.jam_panel = v == "true",
+                "jam_panel_viewport" => s.jam_panel_viewport = v == "true",
+                "jam_serve_token" => s.jam_serve_token = v == "true",
+                "jam_serve" if !v.is_empty() => s.jam_serve = v.parse().ok(),
+                "dock_width" => {
+                    if let Ok(w) = v.parse::<f32>() {
+                        s.dock_width = Some(w)
+                    }
+                }
+                "jam_panel_pos" => {
+                    let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
+                    if let (Some(x), Some(y)) = (it.next(), it.next()) {
+                        s.jam_panel_pos = Some([x, y]);
+                    }
+                }
+                "serve_token" => s.serve_token = v == "true",
+                "panel_pos" => {
+                    let mut it = v.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
+                    if let (Some(x), Some(y)) = (it.next(), it.next()) {
+                        s.panel_pos = Some([x, y]);
+                    }
+                }
+                "serve" if !v.is_empty() => s.serve = v.parse().ok(),
                 "pinned_page" if !v.is_empty() => {
                     s.pinned_pages.insert(v.to_string());
                 }
@@ -801,6 +899,12 @@ impl Settings {
         // The devices in use, with their routings.
         s.load_routing("in");
         s.load_routing("out");
+        if !saw_tablet_port_mk3 && !saw_tablet_ports && s.tablet_port != DEFAULT_TABLET_PORT {
+            // Zero asked the system to choose for both panels, so it keeps doing that; otherwise the
+            // MK3 was this number plus one, and the top of the range has no next. Never port 1:
+            // bytes 0..1024 need a privilege DECKARD does not have.
+            s.tablet_port_mk3 = if s.tablet_port == 0 { 0 } else { s.tablet_port.checked_add(1).unwrap_or(0) };
+        }
         s
     }
 
@@ -954,6 +1058,20 @@ impl Settings {
         if self.app_icon != crate::icon::Style::default() {
             out += &format!("app_icon = {}\n", self.app_icon.key());
         }
+        // Both or neither: the migration below reads an absent MK3 number as "written before the
+        // MK3 had one", so eliding it while the JAM's differs would make that reading wrong —
+        // a saved 8788 would migrate itself to jam+1 on the next launch.
+        if self.tablet_port != DEFAULT_TABLET_PORT || self.tablet_port_mk3 != DEFAULT_TABLET_MK3_PORT {
+            // The marker says "this file knows there are two numbers", so a missing MK3 number can
+            // only mean a file written before there were two — not a hand-edited one that lost a
+            // line, which would otherwise be migrated and move that panel.
+            out += "tablet_ports = 2\n";
+            out += &format!("tablet_port = {}\n", self.tablet_port);
+            out += &format!("tablet_port_mk3 = {}\n", self.tablet_port_mk3);
+        }
+        if self.tablet_panel != crate::tablet_view::Panel::default() {
+            out += &format!("tablet_panel = {}\n", self.tablet_panel.key());
+        }
         for d in &self.library_folders {
             out += &format!("library_folder = {}\n", d.display());
         }
@@ -981,6 +1099,28 @@ impl Settings {
         out += &format!("focus_pinned = {}\n", self.focus_pinned);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);
+        out += &format!("mk3_panel = {}\n", self.mk3_panel);
+        out += &format!("panel_viewport = {}\n", self.panel_viewport);
+        out += &format!("jam_panel = {}\n", self.jam_panel);
+        out += &format!("jam_panel_viewport = {}\n", self.jam_panel_viewport);
+        out += &format!("jam_serve_token = {}\n", self.jam_serve_token);
+        if let Some(port) = self.jam_serve {
+            out += &format!("jam_serve = {port}\n");
+        }
+        if let Some(w) = self.dock_width {
+            out += &format!("dock_width = {w}\n");
+        }
+        if let Some([x, y]) = self.jam_panel_pos {
+            out += &format!("jam_panel_pos = {x}, {y}\n");
+        }
+        out += &format!("serve_token = {}\n", self.serve_token);
+        if let Some([x, y]) = self.panel_pos {
+            out += &format!("panel_pos = {x}, {y}\n");
+        }
+        if let Some(port) = self.serve {
+            out += &format!("serve = {port}\n");
+        }
+        out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
         for p in &self.pinned_pages {
             out += &format!("pinned_page = {p}\n");
         }
@@ -1587,6 +1727,31 @@ mod recording_tests {
 }
 
 #[cfg(test)]
+mod tablet_port_tests {
+    /// The tablet's port is remembered: a home-screen icon saves host, port and token together, so
+    /// a setting that did not survive a save would bury every saved address.
+    #[test]
+    fn the_tablet_port_survives_a_save() {
+        let mut s = super::Settings::default();
+        assert_eq!(s.tablet_port, super::DEFAULT_TABLET_PORT);
+        s.tablet_port = 9100;
+        assert_eq!(super::Settings::parse(&s.to_text()).tablet_port, 9100, "the port is written and read back");
+        // A default needs no line: the file stays as short as it was.
+        assert!(!super::Settings::default().to_text().contains("tablet_port"), "the default is implicit");
+    }
+
+    /// The choice of panel is remembered too: the daily path is press Start, not choose again.
+    #[test]
+    fn the_tablet_panel_survives_a_save() {
+        let mut s = super::Settings::default();
+        assert_eq!(s.tablet_panel, crate::tablet_view::Panel::default(), "the Jam is the default");
+        s.tablet_panel = crate::tablet_view::Panel::Both;
+        assert_eq!(super::Settings::parse(&s.to_text()).tablet_panel, crate::tablet_view::Panel::Both);
+        assert_eq!(super::Settings::parse("tablet_panel = nope\n").tablet_panel, crate::tablet_view::Panel::default());
+    }
+}
+
+#[cfg(test)]
 mod sync_tests {
     use super::{MidiSync, Settings};
 
@@ -1766,6 +1931,8 @@ mod wine_tests {
     fn touchstrips_are_absolute_unless_switched_on() {
         let mut s = Settings::default();
         assert!(!s.relative_strips);
+        assert!(!s.mk3_panel, "no panel unless asked for");
+        assert_eq!(s.serve, None, "and nothing served");
         assert!(!Settings::parse("").relative_strips, "a settings file from before");
         s.relative_strips = true;
         assert!(Settings::parse(&s.to_text()).relative_strips);

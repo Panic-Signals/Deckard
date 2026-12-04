@@ -2,6 +2,7 @@
 //! No threads and no app; `apps/viewer/src/jam_io.rs` runs it. `examples/` has the tools that
 //! learn and check the protocol.
 
+pub mod deckard;
 pub mod decode;
 pub mod leds;
 pub mod map;

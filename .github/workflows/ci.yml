@@ -85,7 +85,12 @@ jobs:
         run: |
           python -m pip install diff-cover==11.0.1
           under=70
-          if gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx move-only; then
+          # Read once, then match: `grep -q` at the end of a pipeline exits on
+          # the first match, the producer takes SIGPIPE, and pipefail then fails
+          # the step on a successful match (SC2337).
+          labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
+            --json labels --jq '.labels[].name')
+          if grep -qx move-only <<<"$labels"; then
             echo "Labelled move-only: reporting coverage without the 70% floor."
             under=0
           fi

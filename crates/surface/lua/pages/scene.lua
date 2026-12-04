@@ -83,7 +83,7 @@ function scene.leds()
   deckard.led("DUPLICATE", "dim")
   deckard.led("LEFT", "off")
   deckard.led("RIGHT", "off")
-  deckard.led("WHEEL_RIGHT", 16, false)
+  deckard.led("WHEEL_RIGHT", 16)
   for i = 1, PADS do
     local at = (bank - 1) * PADS + i
     local sc = s.scenes[at]

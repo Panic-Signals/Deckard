@@ -110,6 +110,9 @@ mod chop_group;
 mod chop_group_tests;
 #[cfg(test)]
 mod chop_tests;
+mod dock;
+#[cfg(test)]
+mod dock_tests;
 #[cfg(test)]
 mod expr_lane_tests;
 #[cfg(test)]
@@ -125,6 +128,18 @@ mod instrument_change;
 #[cfg(test)]
 mod instrument_change_tests;
 mod jam_io;
+mod jam_layout;
+#[cfg(test)]
+mod jam_layout_tests;
+mod jam_lights;
+#[cfg(test)]
+mod jam_lights_tests;
+mod jam_map;
+#[cfg(test)]
+mod jam_panel_shots;
+mod jam_server;
+#[cfg(test)]
+mod jam_server_tests;
 mod jam_strip;
 #[cfg(test)]
 mod jam_tests;
@@ -136,6 +151,9 @@ mod layers;
 #[cfg(test)]
 mod layers_tests;
 mod layout;
+mod led_palette;
+#[cfg(test)]
+mod led_palette_tests;
 #[cfg(test)]
 mod lfo_playhead_tests;
 #[cfg(test)]
@@ -167,6 +185,22 @@ mod mikro_io;
 #[cfg(test)]
 mod mikro_tests;
 mod mk3_io;
+mod mk3_layout;
+#[cfg(test)]
+mod mk3_layout_tests;
+mod mk3_lights;
+#[cfg(test)]
+mod mk3_lights_tests;
+#[cfg(test)]
+mod mk3_panel_shots;
+#[cfg(test)]
+mod mk3_parity_shots;
+mod mk3_server;
+#[cfg(test)]
+mod mk3_server_tests;
+mod mk3_sink;
+#[cfg(test)]
+mod mk3_sink_tests;
 mod mod_slots;
 mod modulation;
 #[cfg(test)]
@@ -174,6 +208,16 @@ mod modulation_tests;
 mod module_ui;
 mod ni_agent;
 mod ni_services;
+mod onscreen_jam;
+mod onscreen_jam_paint;
+#[cfg(test)]
+mod onscreen_jam_paint_tests;
+mod onscreen_mk3;
+mod onscreen_mk3_paint;
+#[cfg(test)]
+mod onscreen_mk3_paint_tests;
+#[cfg(test)]
+mod onscreen_mk3_tests;
 #[cfg(test)]
 mod pad_base_key_tests;
 #[cfg(test)]
@@ -183,6 +227,9 @@ mod pad_light_tests;
 mod pad_pictures;
 #[cfg(test)]
 mod pad_pictures_tests;
+mod pad_play;
+#[cfg(test)]
+mod pad_play_tests;
 mod pad_view;
 #[cfg(test)]
 mod pad_view_tests;
@@ -219,6 +266,9 @@ mod scene_tempo_tests;
 #[cfg(test)]
 mod scope_lock_tests;
 mod scrolling_sampler;
+mod serve_pairing;
+#[cfg(test)]
+mod serve_pairing_tests;
 mod session_backup;
 mod session_record;
 #[cfg(test)]
@@ -259,6 +309,10 @@ mod surface_strip;
 mod surface_strip_tests;
 #[cfg(test)]
 mod sync_tests;
+#[cfg(test)]
+mod tablet_feed_tests;
+mod tablet_view;
+mod tablet_view_tests;
 mod tempo_drag;
 #[cfg(test)]
 mod tempo_drag_tests;
@@ -268,6 +322,7 @@ mod user_chords;
 mod wine;
 mod zhora_ui;
 
+use crate::mk3_sink::Mk3Sink;
 use deckard_doc::{Document, Shared};
 use deckard_engine::{Engine, Mode, SampleCache, output::Output};
 use deckard_model::{Note, PPQ};
@@ -281,8 +336,25 @@ fn play_in_scene(d: &mut deckard_doc::Document, scene: usize, g: usize, pi: usiz
     d.assign_pattern(scene, g, Some(pi))
 }
 
+/// macOS merges an app's windows into tabs by default. A controller panel is a second surface to
+/// play, not another document: with tabbing off it is always its own window beside the arrangement,
+/// which is the only shape that makes sense for a controller — and the only one in which the MK3
+/// and the Jam can be docked in the main window rather than tabbed away from it.
+#[cfg(target_os = "macos")]
+fn no_automatic_tabbing() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSWindow;
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn no_automatic_tabbing() {}
+
 fn main() {
     deckard_plugins::mark_main_thread();
+    no_automatic_tabbing();
     deckard_plugins::set_fault_logger(panic_log::record_plugin_fault);
     // A panic would leave through the loaded plug-ins' exit-time destructors (which
     // crash in Massive, Guitar Rig, Kontakt); report it and end the process instead.
@@ -368,6 +440,12 @@ fn main() {
             known
         })
         .collect();
+    // What else shows the MK3's frames: a panel on screen, and the port it serves on.
+    let mk3_panel = args.iter().any(|a| a == "--mk3-panel");
+    let serve = flag("--serve").and_then(|v| v.parse::<u16>().ok());
+    // The same two for the Jam: a panel on screen, and the port its page serves on.
+    let jam_panel = args.iter().any(|a| a == "--jam-panel");
+    let jam_serve = flag("--jam-serve").and_then(|v| v.parse::<u16>().ok());
     // (flag, value) pairs for --press/--pad, in order.
     let actions: Vec<(String, String)> =
         args.windows(2).filter(|w| ["--press", "--pad", "--hold"].contains(&w[0].as_str())).map(|w| (w[0].clone(), w[1].clone())).collect();
@@ -399,6 +477,10 @@ fn main() {
                 jam_hil: !jam_hil_presses.is_empty(),
                 jam_hil_presses,
                 jam_shot,
+                mk3_panel,
+                serve,
+                jam_panel_flag: jam_panel,
+                jam_serve_flag: jam_serve,
                 show_controller: false,
                 meter_inputs: true,
                 follow: true,
@@ -1331,12 +1413,48 @@ pub struct App {
     variation_base: Option<VariationBase>,
     midi_table_for: Option<(u64, usize, usize, bool, Vec<(String, u8)>)>,
     midi_wired: bool,
-    /// The Maschine MK3 over USB (started by `main`, not in tests).
-    mk3: Option<mk3_io::Mk3Io>,
+    /// `--mk3-panel`: an MK3 panel on screen, drawn from the same frames the device gets.
+    mk3_panel: bool,
+    /// `--jam-panel`: a Jam panel on screen, drawn from the same frames the device gets.
+    jam_panel_flag: bool,
+    /// `--jam-serve PORT`: the Jam's page on that port.
+    jam_serve_flag: Option<u16>,
+    /// The docked column's width was dragged this frame: written when the drag ends, not per frame.
+    dock_dirty: bool,
+    /// `--serve PORT`: the MK3 panel's server on that port (nothing else serves).
+    serve: Option<u16>,
+    /// The pads a panel's or a client's press plays through: the hardware's own thread plays
+    /// its presses, so a virtual one must play here or it would only ever reach the scripts.
+    mk3_virtual_pads: pad_play::Pads,
+    /// The port the panel's server actually bound, and why it is not serving if it failed:
+    /// a listen error is the user's to see, not a status line that never arrives.
+    mk3_serve: Option<u16>,
+    mk3_serve_error: Option<String>,
+    /// The Maschine MK3 over USB (started by `boot`, not in tests), and the sinks its
+    /// frames go to: the device is one of them.
+    mk3: Option<std::sync::Arc<mk3_io::Mk3Io>>,
+    mk3_sinks: mk3_sink::Sinks,
     /// The Maschine JAM over USB (started by `main`, not in tests), and its script while
     /// it's connected.
     jam: Option<jam_io::JamIo>,
     jam_device: Option<deckard_surface::device::Device>,
+    /// The virtual pads' bookkeeping: what each pad started, for the presses a panel or a page
+    /// queued (the reader thread keeps the hardware's, in `run`).
+    jam_virtual: jam_io::VirtualPads,
+    /// The on-screen Jam, docked or in its own window. `None` until the menu or `--jam-panel`
+    /// opens it, so a session that does not use it pays nothing.
+    jam_panel: Option<std::sync::Arc<std::sync::Mutex<onscreen_jam::Host>>>,
+    /// The Jam's page for a browser, and where it is serving.
+    jam_server: Option<jam_server::Server>,
+    jam_serve: Option<(u16, Option<String>)>,
+    /// The run's combined-tablet link: one code for both views, minted on first use.
+    tablet_link: tablet_view::Link,
+    /// The Jam panel's tablet view: closed, or serving its page on the LAN.
+    tablet_jam: tablet_view::View<jam_server::Server>,
+    /// The MK3 panel's tablet view: closed, or serving its page on the LAN.
+    tablet_mk3: tablet_view::View<mk3_server::Server>,
+    /// View ▸ Tablet View…: the window with both views' QR and codes.
+    show_tablet: bool,
     /// `--jam`: run the Jam's script, and press `jam_hil_presses` on it, with no Jam plugged
     /// in — how the on-screen overlay and its window are looked at without hardware
     /// (`docs/superpowers/plans/2026-11-21-jam-overlay.md`, "HIL").
@@ -1694,11 +1812,27 @@ pub(crate) fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), Stri
 
 /// Where playback is: what plays, what is queued next, and the position in ticks.
 /// What the MK3 gets after a frame's events (see `App::mk3_events`).
+/// Clonable because a sink that joins late is shown the frame already in hand.
+#[derive(Clone)]
 pub(crate) struct Mk3Out {
     pub route: mk3_io::PadRoute,
     pub leds: deckard_mk3::leds::Leds,
     /// New screens, if they changed: their count and frame to rasterize on the display thread.
     pub screens: Option<(u64, mk3_io::ScreenFrame)>,
+    /// Turns still showing: what the page paints on the rims, fresh only — the panel's
+    /// clock ([`crate::onscreen_mk3::TURN_SHOW`]) decides, so a stale light never animates.
+    pub turns: Vec<TurnWire>,
+}
+
+/// One turn for the wire: which control's rim, which way, the light's angle and speed,
+/// and how old it was at the snapshot — the page fades by age, never by another message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TurnWire {
+    pub id: &'static str,
+    pub dir: i8,
+    pub phase: f32,
+    pub speed: f32,
+    pub age_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2721,6 +2855,7 @@ impl App {
             C::LockPanel => self.lock_panel = !self.lock_panel,
             C::MidiChange => self.midi_change = true,
             C::MidiMonitor => self.midi_monitor = !self.midi_monitor,
+            C::TabletView => self.show_tablet = !self.show_tablet,
             C::AudioMonitor => self.audio_monitor = !self.audio_monitor,
             C::ExportAudio => self.export.open = true,
             C::ExportMidi => {
@@ -2731,6 +2866,28 @@ impl App {
             C::SessionRecord => self.toggle_session_record(),
             C::SessionRecorderWindow => self.session_window_open = !self.session_window_open,
             C::ShowController => self.show_controller = !self.show_controller,
+            C::ShowMk3Panel(place) => {
+                let open = !matches!(place, menu::PanelPlace::Hidden);
+                self.mk3_sinks.set_panel_open(open);
+                self.settings.mk3_panel = open;
+                self.settings.panel_viewport = matches!(place, menu::PanelPlace::Window);
+                self.settings.save();
+            }
+            C::ShowJamPanel(place) => {
+                let open = !matches!(place, menu::PanelPlace::Hidden);
+                if let Some(shared) = self.jam_panel.as_ref() {
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).open = open;
+                } else if open {
+                    self.jam_panel =
+                        Some(std::sync::Arc::new(std::sync::Mutex::new(onscreen_jam::Host { open: true, ..Default::default() })));
+                }
+                self.settings.jam_panel = open;
+                // The same two presentations the MK3's entry offers: docked in the right column,
+                // beneath it, or a window of its own. Hidden keeps whichever the user last wanted,
+                // so reopening from Docked/Hidden lands where they left it.
+                self.settings.jam_panel_viewport = matches!(place, menu::PanelPlace::Window);
+                self.settings.save();
+            }
             C::FullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
@@ -4263,7 +4420,7 @@ impl App {
         }
         self.stems_offer_dialog(ctx);
         self.sampler_mode_dialog(ctx);
-        let holding = self.mk3.as_ref().is_some_and(mk3_io::Mk3Io::agent_holding);
+        let holding = self.mk3.as_ref().is_some_and(|m| m.agent_holding());
         if let Some(failure) = ni_agent::take_failure() {
             self.status = failure;
             self.ni_agent = ni_agent::Ask::Declined;
@@ -6530,30 +6687,124 @@ impl App {
 
     /// The MK3's events since the last frame, to the controller scripts (pads already
     /// played from the controller's thread); keep the pads' routing current.
+    /// Play what a panel or a browser client pressed. The route is the last frame's: this
+    /// frame's is built from the scripts afterwards, so a virtual press is one frame behind
+    /// the hardware thread, which plays from the route the app retained too. With no frame yet
+    /// there is nothing to play from, and the press still reaches the scripts.
+    fn play_virtual_pads(&mut self, events: &[deckard_mk3::Event]) {
+        use deckard_mk3::Event;
+        let Some(route) = self.mk3_sinks.last_route() else { return };
+        let out = self.output.as_ref().and_then(|o| o.as_ref().ok()).map(|o| o.sender()).filter(deckard_engine::output::Sender::has_engine);
+        let monitor = self.midi.monitor();
+        self.mk3_virtual_pads.set_engine(out.is_some());
+        let send = |pad: usize, slot: Option<(usize, usize, i64)>, lives: Vec<deckard_engine::Live>| {
+            mk3_io::forward_pad_lives(
+                lives,
+                |l| {
+                    if let Some(o) = &out {
+                        o.live(l);
+                    }
+                },
+                |ev| monitor.pad(pad, slot.map(|x| x.2), ev),
+            );
+        };
+        for e in events {
+            if let Event::PadPressure(p, v) = *e {
+                let slot = self.mk3_virtual_pads.sounding(p);
+                if out.is_some() {
+                    let lives = self.mk3_virtual_pads.pressure(&route, p, v, slot);
+                    send(p, slot, lives);
+                }
+                continue;
+            }
+            let (pad, from_pressure) = match *e {
+                Event::PadOn(p, v) => (p, ((mk3_io::pad_velocity(v, route.scaling) * 127.0).round() as i64).clamp(1, 127)),
+                Event::PadOff(p) => (p, 0),
+                _ => continue,
+            };
+            if from_pressure == 0 {
+                let slot = self.mk3_virtual_pads.sounding(pad);
+                let lives = self.mk3_virtual_pads.release(pad);
+                if out.is_some() && slot.is_some() {
+                    monitor.pad(pad, slot.map(|x| x.2), crate::midi_monitor::Pad::Off);
+                    send(pad, slot, lives);
+                }
+                continue;
+            }
+            let lives = self.mk3_virtual_pads.hit(&route, pad, from_pressure);
+            if let (Some(o), Some(&deckard_engine::Live::NoteOn { velocity, .. })) = (&out, lives.first()) {
+                for l in &lives {
+                    o.live(*l);
+                }
+                monitor.pad(pad, self.mk3_virtual_pads.sounding(pad).map(|x| x.2), crate::midi_monitor::Pad::On(velocity));
+            }
+        }
+    }
+
     fn mk3_sync(&mut self, ctx: &egui::Context, requests: &mut Vec<controller::Request>, covered: bool) {
-        let Some(m) = &self.mk3 else { return };
-        m.set_context(ctx);
-        m.set_monitor(self.midi.monitor());
-        let events = m.take_events();
-        let pending = m.take_pending();
+        // The device's handle, cloned out of `self` so the frame's own work may borrow it mutably.
+        if self.mk3.is_none() {
+            return;
+        }
+        self.mk3_sinks.set_context(ctx);
+        self.mk3_sinks.set_monitor(self.midi.monitor());
+        // Split by origin: a panel's or a client's press is silent until played here; the
+        // device's already sounded on its own thread and must never play twice.
+        let mut input = self.mk3_sinks.take_input();
+        // The tablet view's own server, beside the settings one: a press on the
+        // page plays here through the same virtual half, or the view is display-only.
+        if let Some(server) = self.tablet_mk3.server_mut() {
+            input.virtual_.extend(server.events());
+        }
+        self.play_virtual_pads(&input.virtual_);
+        let mut events = input.device;
+        events.extend(input.virtual_);
+        let pending = self.mk3_sinks.take_pending();
         let out = self.mk3_events(events, requests);
         if let Some(after) = self.mk3_wake() {
             ctx.request_repaint_after(if covered { undrawn(ctx, after) } else { after });
         }
-        if let Some(m) = &self.mk3 {
-            m.set_route(out.route);
-            m.set_leds(out.leds);
-            m.set_led_brightness(self.settings.led_brightness);
-            m.set_display_brightness(self.settings.display_brightness);
-            // Written to the controller only when it changes (and on connecting).
-            m.set_pad_sensitivity(self.settings.pad_sensitivity);
-            if let Some((n, frame)) = out.screens {
-                m.set_screens(n, frame);
+        self.mk3_sinks.show(&out);
+        // The tablet view's own server, beside the settings one: every frame
+        // reaches it too, or the page renders and stays dark.
+        if let Some(server) = self.tablet_mk3.server_mut() {
+            server.show(&out);
+        }
+        if self.mk3_sinks.panel_open() && self.settings.panel_viewport {
+            // egui repaints only the viewport a request names. Without this the panel's own window
+            // waits for input and stutters, while the docked panel keeps time in the main viewport.
+            crate::onscreen_mk3::request_repaint(ctx);
+            // The panel's own window. Its size is the panel's — the viewport says so itself — so all
+            // that comes back is where it was moved to, and whether it was closed.
+            let outcome =
+                self.mk3_sinks.panel_shared().and_then(|shared| crate::onscreen_mk3::Host::viewport(ctx, &shared, self.settings.panel_pos));
+            if let Some(outcome) = outcome {
+                if outcome.close_requested {
+                    self.mk3_sinks.set_panel_open(false);
+                    self.settings.mk3_panel = false;
+                    self.settings.save();
+                } else if let Some(pos) = outcome.moved_to {
+                    self.settings.panel_pos = Some(pos);
+                    self.settings.save();
+                }
             }
         }
+        self.mk3_sinks.set_led_brightness(self.settings.led_brightness);
+        self.mk3_sinks.set_display_brightness(self.settings.display_brightness);
+        // Written to the controller only when it changes (and on connecting).
+        self.mk3_sinks.set_pad_sensitivity(self.settings.pad_sensitivity);
         // Pad hits that came while no engine ran (it starts with the first): each at its
         // own pitch, so a chord stays a chord.
         for note in mk3_io::pending_notes(&pending) {
+            if let deckard_engine::Live::NoteOn { sound, .. } = note {
+                self.sound = sound;
+            }
+            self.play_note(note);
+        }
+        // Virtual hits that waited out the same engineless window: a tablet or panel
+        // press before the first note boots the engine replays here, or it stays
+        // silent forever while device hits recover one line up.
+        for note in mk3_io::pending_notes(&self.mk3_virtual_pads.pending()) {
             if let deckard_engine::Live::NoteOn { sound, .. } = note {
                 self.sound = sound;
             }
@@ -6582,9 +6833,29 @@ impl App {
         Some(host.state.borrow().hw.page_stack.last().copied() == Some(page))
     }
 
+    /// The Jam panel's own window, if it should exist this frame: a panel the user has not closed,
+    /// in the window presentation.
+    ///
+    /// Closing that window sets the host's `open` false, and *that* is what must stop the window
+    /// being asked for. Asking for it on the settings flag alone left the window on screen and
+    /// empty: a closed host draws nothing, so the frame had no panel in it.
+    fn jam_panel_window(&self) -> Option<std::sync::Arc<std::sync::Mutex<onscreen_jam::Host>>> {
+        let shared = self.jam_panel.as_ref()?;
+        let open = shared.lock().unwrap_or_else(|e| e.into_inner()).open;
+        (open && self.settings.jam_panel_viewport).then(|| std::sync::Arc::clone(shared))
+    }
+
     /// The MK3's events since the last frame, to the layer that runs it (Maschine's
     /// scripts, or DECKARD's own): what the pads play, the lights and new screens.
     /// Hardware-free, so tests drive it with made-up events.
+    ///
+    /// The panel's turns travel with the frame: the wire shows what is showing, so the
+    /// page paints the rims from the same gesture, not from a second recording of it.
+    fn snapshot_turns(&mut self) -> Vec<TurnWire> {
+        let now = std::time::Instant::now();
+        self.mk3_sinks.panel_mut().map(|host| host.panel.fresh_turns(now)).unwrap_or_default()
+    }
+
     pub(crate) fn mk3_events(&mut self, events: Vec<deckard_mk3::Event>, requests: &mut Vec<controller::Request>) -> Mk3Out {
         use deckard_mk3::Event;
         let events = coalesce_mk3_events(events);
@@ -6617,7 +6888,7 @@ impl App {
             k
         };
         let mut mixer_on = None;
-        let out = if let Some(Ok(c)) = &mut self.controller {
+        let mut out = if let Some(Ok(c)) = &mut self.controller {
             for e in events {
                 match e {
                     Event::Button(name, down) => {
@@ -6683,7 +6954,7 @@ impl App {
                 self.settings.save();
             }
             self.control_bridge();
-            Mk3Out { route, leds, screens }
+            Mk3Out { route, leds, screens, turns: Vec::new() }
         } else {
             // DECKARD's own layer: the user's edited scripts load as they're saved.
             let now = std::time::Instant::now();
@@ -6746,8 +7017,14 @@ impl App {
                 base_keys: base_keys(self, self.group),
             };
             self.frame_surface_view = Some((self.surface_view_stamp(), view));
-            Mk3Out { route, leds, screens: screens.map(|(n, p)| (n, mk3_io::ScreenFrame::Picture(std::sync::Arc::new(p)))) }
+            Mk3Out {
+                route,
+                leds,
+                screens: screens.map(|(n, p)| (n, mk3_io::ScreenFrame::Picture(std::sync::Arc::new(p)))),
+                turns: Vec::new(),
+            }
         };
+        out.turns = self.snapshot_turns();
         if let Some(on) = mixer_on {
             self.set_mixer(on);
         }
@@ -8555,8 +8832,8 @@ impl App {
         {
             out.set_midi(self.midi.sender());
             self.midi.set_output(out.sender());
-            if let Some(m) = &self.mk3 {
-                m.set_output(out.sender());
+            if self.mk3.is_some() {
+                self.mk3_sinks.set_output(out.sender());
             }
             if let Some(j) = &self.jam {
                 j.set_output(out.sender());
@@ -15441,6 +15718,85 @@ impl App {
             #[cfg(not(test))]
             self.settings.save();
         }
+        // The Jam panel's own window, when it is not docked. Its size is the panel's — the viewport
+        // says so itself — so all that comes back is where it was moved to, and whether it was closed.
+        if let Some(shared) = self.jam_panel_window() {
+            let place = self.settings.jam_panel_pos;
+            if let Some(outcome) = onscreen_jam::Host::viewport(&shared, ctx, place) {
+                if outcome.close_requested {
+                    // Closing the window hides the panel, so a restart honours it.
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).open = false;
+                    self.settings.jam_panel = false;
+                    self.settings.save();
+                } else if let Some(pos) = outcome.moved_to {
+                    self.settings.jam_panel_pos = Some(pos);
+                    self.settings.save();
+                }
+            }
+        }
+        // The dock: the panels that are not in a window of their own, in one column. Two side
+        // panels claiming an edge each squeezed the body between them, and "the Jam docks after the
+        // MK3" read as a column order nobody could see; the stack is vertical and shared, so the
+        // MK3 is on top, the Jam is beneath it, and there is one edge to drag. [`crate::dock`] owns
+        // the column's width and its split; the panels own their own rects.
+        let jam_docked = self.jam_panel.as_ref().is_some_and(|panel| panel.lock().unwrap_or_else(|e| e.into_inner()).open)
+            && !self.settings.jam_panel_viewport;
+        let mk3_docked = self.mk3_sinks.panel_open() && !self.settings.panel_viewport;
+        if mk3_docked || jam_docked {
+            // Each surface as height over width, top to bottom: the column's seed width and its
+            // split come from what the stack needs, so neither panel carries a width of its own.
+            let mut aspects: Vec<f32> = Vec::with_capacity(2);
+            if mk3_docked {
+                let surface = crate::onscreen_mk3::surface_size();
+                aspects.push(surface.y / surface.x);
+            }
+            if jam_docked {
+                let surface = crate::onscreen_jam::surface_size();
+                aspects.push(surface.y / surface.x);
+            }
+            // The dock's width is the user's from the first frame on: seed it from what the stack
+            // implies (see [`crate::dock::width`]), then never recompute it. egui keeps a panel's
+            // own size in its state, so a recomputed default would not take effect anyway — the
+            // seed is what makes the first width stick, and the range is what lets the edge be
+            // dragged.
+            if self.settings.dock_width.is_none() {
+                self.settings.dock_width = Some(crate::dock::width(ui.available_size(), &aspects));
+                self.settings.save();
+            }
+            let stored = self.settings.dock_width.unwrap_or_else(|| crate::dock::width(ui.available_size(), &aspects));
+            let shown = crate::dock::column(stored).show(ui, |ui| {
+                let shares = crate::dock::shares(ui.available_size(), &aspects);
+                let mut slot = 0;
+                if mk3_docked {
+                    let height = shares.get(slot).copied().unwrap_or_default();
+                    slot += 1;
+                    crate::dock::slot(ui, height, |ui| {
+                        if let Some(mut panel) = self.mk3_sinks.panel_mut() {
+                            panel.ui(ui);
+                        }
+                    });
+                }
+                if jam_docked {
+                    let height = shares.get(slot).copied().unwrap_or_default();
+                    crate::dock::slot(ui, height, |ui| {
+                        if let Some(shared) = self.jam_panel.as_ref() {
+                            shared.lock().unwrap_or_else(|e| e.into_inner()).ui(ui);
+                        }
+                    });
+                }
+            });
+            // Follow the edge while it moves; write the file when the drag ends. A save per frame
+            // would be a disk write sixty times a second.
+            let width = shown.response.rect.width();
+            if (stored - width).abs() > 0.5 {
+                self.settings.dock_width = Some(width);
+                self.dock_dirty = true;
+            }
+            if self.dock_dirty && ui.input(|i| i.pointer.any_released()) {
+                self.settings.save();
+                self.dock_dirty = false;
+            }
+        }
         layout::body(self, ui);
         if self.jam_shot
             && let Some((page, rows)) = &shown
@@ -15545,6 +15901,23 @@ impl App {
         let monitor = self.midi.monitor();
         if self.midi_monitor {
             midi_monitor::window(ctx, &mut self.midi_monitor, &monitor, &mut self.monitor_view);
+        }
+        if self.show_tablet {
+            let saved = crate::tablet_view::window(
+                ctx,
+                &mut self.show_tablet,
+                &mut self.tablet_link,
+                &mut self.tablet_jam,
+                &mut self.tablet_mk3,
+                &mut self.settings.tablet_port,
+                &mut self.settings.tablet_port_mk3,
+                &mut self.settings.tablet_panel,
+            );
+            // The port and the panel are remembered for the next launch: a saved tablet icon
+            // depends on the port surviving, so an unsaved change is a broken promise.
+            if saved {
+                self.settings.save();
+            }
         }
         monitor.set_open(self.midi_monitor && !self.monitor_view.paused);
         self.poll_export();

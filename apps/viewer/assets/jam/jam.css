@@ -1,0 +1,302 @@
+/* The Jam panel's material only: every control's rectangle arrives inline from
+   /layout.json and every colour from a light message, so no rectangle and no
+   geometry lives here. `--u` is one table unit, set by jam.js from the table's
+   own width, so the sheet never hard-codes the panel's size. */
+html, body {
+  height: 100%;
+  /* The page is a controller, not a document: a double tap must not zoom it. Mobile Safari and
+     Chrome ignore the viewport's `user-scalable=no`, so the gesture is refused here instead.
+     `manipulation` still allows scrolling and pinch, so a stray two-finger touch is not trapped. */
+  /* `none`, not `manipulation`: nothing on this page scrolls, and `none` is the one value
+     Safari honours. On the panel it already refused a pinch; the grey stage behind the
+     panel still zoomed, because there the page was only `manipulation`. */
+  touch-action: none;
+  /* A long press on iOS pops its callout menu, which on a controller page is an empty sheet: there
+     is nothing to select, copy or look up. `touch-callout` refuses the menu and `user-select`
+     removes the selection it would offer, so a held control stays a held control. */
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* No grey flash over a control that was touched: the panel's own light is the feedback. */
+  -webkit-tap-highlight-color: transparent;
+}
+body {
+  margin: 0;
+  background: #363535;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#surface {
+  position: relative;
+  margin: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* The housing: a near-black moulding, a hairline edge, a lit top lip. */
+  background: #1f1f1f;
+  border-radius: calc(3 * var(--u));
+  box-shadow:
+    0 0 0 1px #282828,
+    0 4px 16px rgba(0,0,0,0.4),
+    inset 0 1px 0 rgba(255,255,255,0.05);
+  overflow: hidden;
+  container-type: inline-size;
+}
+.control {
+  position: absolute;
+  box-sizing: border-box;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  /* Small caps silkscreen on a 31-unit cap, sized per cap by jam.js (fitLabels):
+     the sheet positions the three print spots, never their size. */
+  border-radius: calc(1 * var(--u));
+  overflow: hidden;
+  color: #1a1a1a;
+  /* The press look rides a transform so it composes with every cap finish
+     instead of repainting against it. */
+  transition: transform 0.07s ease-out;
+}
+.control .label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-weight: 600;
+  font-family: system-ui, sans-serif;
+  line-height: 1.1;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+}
+.control .corner {
+  position: absolute;
+  left: 7%;
+  top: 12%;
+  font-weight: 600;
+  font-family: system-ui, sans-serif;
+  text-transform: uppercase;
+}
+.control .sub {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + (1 * var(--u)));
+  white-space: nowrap;
+  font-weight: 600;
+  font-family: system-ui, sans-serif;
+  color: #8e8b88;
+}
+.control.has-sub {
+  overflow: visible;
+}
+/* A silicon cap: the warm grey moulding, dark end, lit lip. */
+.cap-silicon {
+  background: #7c7772;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.1),
+    0 1px 2px rgba(0,0,0,0.55);
+}
+/* A dark translucent cap: the scene row, the matrix, the group bank. */
+.cap-rgb {
+  background: linear-gradient(to bottom, #383736, #383531);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 2px rgba(0,0,0,0.55);
+}
+/* Lit: the resolved LED colour mixed into the cap, with the glow the drive names.
+   Colours arrive as `--led-color` and `--led-brightness`; nothing here decodes a
+   byte, and nothing animates (the Jam's byte carries no flash). */
+.control.lit {
+  background:
+    radial-gradient(ellipse at center, rgba(255,255,255,0.3), transparent 90%),
+    color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 100%), #d0ccc8);
+  box-shadow: 0 0 calc(3 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 40%), transparent);
+  color: #111;
+}
+/* A finger is down on the control: pressed in, whether or not any LED answers.
+   The press look rides a transform so it composes with every cap finish instead
+   of repainting against it. The encoder owns no LED at all, so without this its
+   tap would answer nothing. */
+.control.touched {
+  transform: scale(0.96);
+}
+/* The turn light's dots, pooled spans positioned by paintTrail: the head with its
+   glow, then the speed trail behind it, each dot dimmer. */
+.turn-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.turn-dot {
+  position: absolute;
+  border-radius: 50%;
+  display: none;
+}
+.control.cap-rgb.lit {
+  background:
+    radial-gradient(ellipse at center, color-mix(in srgb, white calc(var(--led-brightness, 1) * 30%), transparent), transparent 90%),
+    color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 100%), #282624);
+  color: #111;
+}
+/* A cut-out face in a silicon rim: the side columns and the bottom row. */
+.control.face-inverted {
+  background: #1a1a1a;
+  /* An inactive cut-out's print is grey; only the .lit rule below reads white. The panel mirrors
+     this: `ink()` mixes SILK_DIM to the cap's near-white by the LED's own level. */
+  color: #8e8b88;
+  box-shadow:
+    inset 0 0 0 calc(2 * var(--u)) #7e7a76,
+    0 1px 2px rgba(0,0,0,0.55);
+}
+.control.face-inverted.lit {
+  background: #1a1a1a;
+  color: #e8e8e8;
+  box-shadow:
+    inset 0 0 0 calc(2 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 100%), #908c88),
+    0 0 calc(3 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-brightness, 1) * 40%), transparent);
+}
+/* The four-way pad's recessed caps. */
+.control.face-recessed {
+  background: linear-gradient(to bottom, #2e2e2e, #232323);
+  color: #555;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 1px 3px rgba(0,0,0,0.6);
+  overflow: visible;
+}
+/* The four-way pad's direction pills: the grey bar the painter draws on each key,
+   lit with the key's LED like a strip dot. The nose and neck ride in an SVG under
+   it (see jam.js dpadFace); the pill alone takes the light. */
+.dpad-face {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.dpad-pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: #4a4a4a;
+  border-radius: 9999px;
+}
+.dpad-pill.lit {
+  /* The pill's level is the palette's shade: a dim direction reads dim, the bright one reads white.
+     Flattening every lit pill to full brightness made four identical arrows out of three dim and one. */
+  background: color-mix(in srgb, #4a4a4a calc((1 - var(--led-drive, 1)) * 100%), color-mix(in srgb, var(--led-color) 50%, white));
+  box-shadow: 0 0 calc(2 * var(--u)) color-mix(in oklch, var(--led-color) calc(var(--led-drive, 1) * 40%), transparent);
+}
+/* The encoder: the MK3 knob's concentric discs, painted by jam.js — no ring, no tick:
+   an endless encoder has no twelve o'clock. */
+.kind-knob {
+  background: #141414;
+  border: none;
+  border-radius: 50%;
+  box-shadow: 0 1px 0 rgba(0,0,0,0.35);
+  padding: 0;
+}
+/* The touch surface: a black well with a hairline border and faint rules. */
+.kind-strip {
+  background:
+    repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--rule-pitch) * var(--u)), #2a2a2a calc(var(--rule-pitch) * var(--u)), #2a2a2a calc((var(--rule-pitch) + var(--rule-height)) * var(--u))),
+    #111;
+  border: 1px solid #2a2a2a;
+  border-radius: calc(3 * var(--u));
+  padding: 0;
+}
+/* Meters and strip rows: a column of equal segments, dark until a light message
+   says otherwise. The bars are decoration built by jam.js from the table's own
+   rectangles, never controls. */
+.bar {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--u));
+  box-sizing: border-box;
+}
+.seg {
+  flex: 1;
+  min-height: 0;
+  background: #1a1a1a;
+  border-radius: calc(0.5 * var(--u));
+}
+.seg.lit {
+  background: var(--led-color);
+  box-shadow: 0 0 calc(2 * var(--u)) var(--led-color);
+}
+#status {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 8px;
+  text-align: center;
+  font: 12px system-ui, sans-serif;
+  color: #ff8060;
+  pointer-events: none;
+}
+
+/* The join screen: a tablet with no usable token types the laptop's code here.
+   A full overlay, finger-sized controls, dark chrome like the status line. */
+#join {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  z-index: 10;
+}
+#join[hidden] {
+  display: none;
+}
+#join-card {
+  background: #101014;
+  border: 1px solid #2a2a30;
+  border-radius: 12px;
+  padding: 28px 32px;
+  max-width: 340px;
+  text-align: center;
+  font: 15px system-ui, sans-serif;
+  color: #cfcfd4;
+}
+#join-card h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  color: #ffffff;
+}
+#join-card p {
+  margin: 8px 0;
+}
+#join-host {
+  font-family: monospace;
+}
+#join-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+#join-code {
+  flex: 1;
+  min-width: 0;
+  font: 24px monospace;
+  text-align: center;
+  letter-spacing: 2px;
+  padding: 10px 8px;
+  border-radius: 8px;
+  border: 1px solid #3a3a42;
+  background: #1a1a20;
+  color: #ffffff;
+}
+#join-go {
+  font: 17px system-ui, sans-serif;
+  padding: 10px 20px;
+  border-radius: 8px;
+  border: none;
+  background: #2f7cf6;
+  color: #ffffff;
+}
+#join-error {
+  min-height: 20px;
+  color: #ff8060;
+}

@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn quitting_blanks_the_maschine_screens() {
     let mut app = App::default();
-    app.mk3 = Some(mk3_io::Mk3Io::detached());
+    app.mk3 = Some(std::sync::Arc::new(mk3_io::Mk3Io::detached()));
     eframe::App::on_exit(&mut app);
     let px = app.mk3.as_ref().unwrap().queued_frame().expect("a frame is queued");
     assert!(px.iter().all(|p| *p == [0, 0, 0, 255]));
