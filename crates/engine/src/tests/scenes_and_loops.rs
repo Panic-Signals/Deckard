@@ -530,3 +530,27 @@ fn held_notes_sound_until_released() {
     assert!(out[2 * 99].abs() < 1e-6, "silent after the release");
     assert!(e.finished());
 }
+
+/// An Ideas scene loops at its own length, whatever loop the Song kept: an 8-bar
+/// pattern shortened to 4 bars while it plays starts over after 4 bars, not after 4
+/// bars of silence.
+#[test]
+fn a_scene_shortened_while_looping_starts_over_at_its_new_end() {
+    let bar = 4 * PPQ;
+    let mut p = project();
+    p.groups[0].patterns[0].length = 8 * bar;
+    let mut cache = SampleCache::default();
+    let mut e = loop_engine(&p, &mut cache);
+    e.set_loop_range(0, 8 * bar);
+    assert_eq!(e.loop_range(), (0, 8 * bar));
+
+    let mut q = p.clone();
+    q.groups[0].patterns[0].length = 4 * bar;
+    adopt_at_1k(&mut e, &p, &q, &mut cache);
+    assert_eq!(e.loop_range(), (0, 4 * bar));
+
+    e.seek(4 * bar - 1);
+    e.process(&mut [0.0; 64]);
+    assert!(e.sequencing);
+    assert!(e.frame < e.frame_of(bar), "wrapped to the start, not on into bar 5: frame {}", e.frame);
+}
