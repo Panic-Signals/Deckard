@@ -130,7 +130,7 @@ fn rows_rename_and_mute() {
     // Song view: group B's row.
     let rows_top = 33.0 + 3.0 + 50.0;
     let gy = rows_top + 24.0 + 12.0;
-    // (A group's double-click mutes it: Rename is in its menu.)
+    // (A group renames from its menu: its badge mutes it.)
     layout::apply_acts(h.state_mut(), vec![layout::Act::StartRename(deckard_doc::Target::Group(1))]);
     h.run_steps(2);
     assert_eq!(h.state().renaming, Some(deckard_doc::Target::Group(1)));
@@ -173,7 +173,7 @@ fn scenes_and_groups_rename() {
     // Group tile B.
     let tiles: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-tiles"))).expect("tiles drawn");
     let tile = Pos2::new(tiles.left() + 99.0 + 49.0, tiles.center().y);
-    // (A group's double-click mutes it: Rename is in its menu.)
+    // (A group renames from its menu: its badge mutes it.)
     click(&mut h, tile);
     layout::apply_acts(h.state_mut(), vec![layout::Act::StartRename(deckard_doc::Target::Group(1))]);
     h.run_steps(2);
