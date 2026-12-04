@@ -587,7 +587,7 @@ fn native_synth_from_the_add_menu() {
     let after = slot(&h).plugin.unwrap().chunk;
     assert_ne!(after, before, "the knob went into the project");
     let inst = h.state_mut().slot_plugin(g, s, 0).unwrap();
-    assert_eq!(inst.lock().unwrap().param_value(cutoff), 0.2);
+    assert_eq!(inst.park(deckard_plugins::Why::Test).param_value(cutoff), 0.2);
     let doc = h.state().doc.clone().unwrap();
     if let Some(dir) = render_dir() {
         std::fs::write(dir.join("native-synth-edited.mxprj"), doc.borrow().to_bytes().unwrap()).unwrap();
@@ -596,7 +596,7 @@ fn native_synth_from_the_add_menu() {
     h.run_steps(2);
     assert_eq!(slot(&h).plugin.unwrap().chunk, before, "undo restores it");
     let inst = h.state_mut().slot_plugin(g, s, 0).unwrap();
-    assert_eq!(inst.lock().unwrap().param_value(cutoff), 0.6, "and the synth follows");
+    assert_eq!(inst.park(deckard_plugins::Why::Test).param_value(cutoff), 0.6, "and the synth follows");
     // Saved and read back: the same plug-in and state.
     let bytes = doc.borrow().to_bytes().unwrap();
     if let Some(dir) = render_dir() {

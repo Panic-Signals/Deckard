@@ -85,8 +85,9 @@ pub(crate) fn hear(
 ) {
     let n = q.len().min(frames).min(JOB_FRAMES);
     for z in zhoras {
-        // (Held only for moments elsewhere, as for its notes; a poisoned one is skipped.)
-        let Ok(mut p) = z.plugin.lock() else { continue };
+        // (Not waited for past a moment, as for its notes: parked or busy, it misses this
+        // block's input.)
+        let Ok(mut p) = z.plugin.try_audio() else { continue };
         let channels = match p.input_source() {
             Some(InputSource::Channel(c)) => Some((c, c)),
             Some(InputSource::Sound) => z.sound_in,
@@ -115,18 +116,22 @@ impl Engine {
     /// The Zhoras' signals onto the CV only channels they own, `frames` from `at`
     /// (interleaved), straight from Zhora (no glide); before [`Engine::write_cv`], which
     /// leaves those channels alone. A CV route's channel isn't theirs; between Zhoras the
-    /// first in the project wins. No allocating.
+    /// first in the project wins. A Zhora busy or parked this block (not waited for past a
+    /// moment) holds its channels at their last values. No allocating.
     pub fn write_zhora_cv(&mut self, ext: &mut [Vec<f32>], at: usize, frames: usize) {
-        self.zhora_cv_owned = 0;
+        let before = std::mem::take(&mut self.zhora_cv_owned);
         let mask = self.cv_channels;
         if mask == 0 {
             return;
         }
         let bit = |ch: usize| u32::try_from(ch).ok().and_then(|c| 1u32.checked_shl(c)).unwrap_or(0);
         let mut taken = self.cv_routes.iter().fold(0, |a, r| a | bit(r.channel.into())) & mask;
-        let mut owned = 0;
+        let (mut owned, mut missed) = (0, false);
         for z in &self.zhoras {
-            let Ok(p) = z.plugin.lock() else { continue };
+            let Ok(p) = z.plugin.try_audio() else {
+                missed = true;
+                continue;
+            };
             for signal in 0..SIGNALS {
                 let Some((ch, values)) = p.cv(signal, frames) else { continue };
                 let b = bit(ch);
@@ -144,6 +149,22 @@ impl Engine {
                     }
                     if let Some(s) = buf.as_mut().and_then(|b| b.get_mut(at + n * 2 + ch % 2)) {
                         *s = *last;
+                    }
+                }
+            }
+        }
+        if missed {
+            let mut held = before & mask & !taken;
+            owned |= held;
+            while held != 0 {
+                let ch = held.trailing_zeros() as usize;
+                held &= held - 1;
+                let last = self.cv_last[ch];
+                if let Some(buf) = ext.get_mut(ch / 2) {
+                    for n in 0..frames {
+                        if let Some(s) = buf.get_mut(at + n * 2 + ch % 2) {
+                            *s = last;
+                        }
                     }
                 }
             }
@@ -430,7 +451,7 @@ mod tests {
         let plugin = e.zhoras[0].plugin.clone();
         let (held, go) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            let guard = plugin.lock().unwrap();
+            let guard = plugin.park(deckard_plugins::Why::Test);
             held.send(()).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(100));
             drop(guard);
@@ -440,6 +461,36 @@ mod tests {
         holder.join().unwrap();
         let (_, ext) = run(&mut e, 20, 0.0);
         assert!(channel(&ext, 3).iter().all(|&v| v == 0.0), "gate: {:?}", channel(&ext, 3));
+    }
+
+    /// A Zhora another thread has (parked, or held past a moment) doesn't stall the block
+    /// (its input and CV took it with a plain `lock`): its CV channels hold their last
+    /// values, not left to whatever else writes there.
+    #[test]
+    fn a_zhora_held_elsewhere_holds_its_cv_without_stalling_the_block() {
+        let p = zhora_project(&[(GATE, on(3))]);
+        let mut cache = SampleCache::default();
+        let mut e = engine(&p, &mut cache, 0b1000);
+        e.sequencing = true;
+        note(&mut e, 0, 72);
+        let (_, ext) = run(&mut e, 50, 0.0);
+        assert!(near(channel(&ext, 3)[49], 0.5));
+        let plugin = e.zhoras[0].plugin.clone();
+        let (held, go) = std::sync::mpsc::channel();
+        let (done, release) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _parked = plugin.park(deckard_plugins::Why::Test);
+            held.send(()).unwrap();
+            let _ = release.recv_timeout(std::time::Duration::from_secs(3));
+        });
+        go.recv().unwrap();
+        let started = std::time::Instant::now();
+        let (_, ext) = run(&mut e, 20, 0.7);
+        let took = started.elapsed();
+        done.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(took < std::time::Duration::from_millis(250), "took {took:?}");
+        assert!(channel(&ext, 3).iter().all(|&v| near(v, 0.5)), "gate held: {:?}", channel(&ext, 3));
     }
 
     /// An engine for `p` with an [`Ear`] in sound 0's place when it is a Zhora, stopped,
@@ -660,7 +711,7 @@ mod tests {
         let mut cache = SampleCache::default();
         let mut old = engine(&p, &mut cache, mask);
         note(&mut old, 0, 72);
-        old.instruments[0][0].as_ref().unwrap().plugin.lock().unwrap().control_change(1, 127);
+        old.instruments[0][0].as_ref().unwrap().plugin.park(deckard_plugins::Why::Test).control_change(1, 127);
         let (_, ext) = run(&mut old, 200, 0.0);
         let before: Vec<f32> = (2..6).map(|ch| channel(&ext, ch)[199]).collect();
         assert!(near(before[0], Table::nominal(72.0)) && before[1] > 0.1 && near(before[2], 0.5) && near(before[3], 0.5), "{before:?}");

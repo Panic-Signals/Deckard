@@ -80,3 +80,28 @@ fn an_instance_reads_its_own_pages_through_the_trait() {
     let pages = crate::view_pages(&p, &[], None);
     assert!(!pages.is_empty() && pages.iter().all(|pg| pg.own));
 }
+
+/// Focusing a hosted plug-in reads its pages while the audio thread holds the instance
+/// (as it does through every block it renders): they come from its controller. Read
+/// under the lock, a big plug-in's would make the audio thread skip it.
+#[test]
+fn a_hosted_plugins_pages_are_read_while_the_audio_thread_holds_it() {
+    let candidates = [r"C:\Program Files\Common Files\VST3\ValhallaSupermassive.vst3", r"C:\Program Files\Common Files\VST3\Raum.vst3"];
+    let Some(path) = candidates.iter().map(std::path::Path::new).find(|p| p.exists()) else {
+        return;
+    };
+    let Ok(module) = deckard_plugins::module::Module::load(path).map(std::sync::Arc::new) else { return };
+    let Some(info) = module.classes.iter().find(|c| c.category == "Audio Module Class") else { return };
+    let id = deckard_plugins::state::PluginId {
+        vendor: String::new(),
+        format: deckard_plugins::state::Format::Vst3,
+        kind: "FX".into(),
+        cid: info.cid,
+    };
+    let Ok(plugin) = deckard_plugins::Plugin::new(&module, id, &info.name, 48_000.0) else { return };
+    let shared = plugin.shared();
+    let app = crate::App::default();
+    let _audio = shared.park(deckard_plugins::Why::Test);
+    let pages = app.instance_pages(&shared, &[], true).expect("read without the instance");
+    assert!(!pages.is_empty() && pages[0].knobs.iter().any(Option::is_some));
+}

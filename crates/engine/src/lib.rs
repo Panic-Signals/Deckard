@@ -2296,9 +2296,9 @@ fn owner_of(slot: Slot) -> Owner {
 
 /// The output pairs (bits, bus 1 and up, below 64) of `plugin`, as the plug-in
 /// `plugin_id` in `owner`'s slot, that have no strip in `project`: the ones to listen
-/// to. 0 for a plug-in with one pair. (Off the audio thread: it locks the plug-in.)
+/// to. 0 for a plug-in with one pair. (Never takes the instance: every edit asks.)
 fn scan_of(plugin: &Shared, owner: Owner, plugin_id: &str, project: &Project) -> u64 {
-    let count = plugin.lock().map_or(1, |p| p.output_count()).min(64);
+    let count = plugin.output_count().min(64);
     let mut bits = (1..count).fold(0u64, |b, bus| b | 1 << bus);
     for x in project.extra_outs.iter().filter(|x| x.owner == owner && x.plugin == plugin_id && x.bus < 64) {
         bits &= !(1 << x.bus);
@@ -6424,7 +6424,7 @@ impl Engine {
             } else if modded_plugins.len() < modded_plugins.capacity() {
                 modded_plugins.push((plugin.clone(), id, true));
             }
-            if let Ok(mut p) = plugin.try_briefly() {
+            if let Ok(mut p) = plugin.try_audio() {
                 let target = (p.knob_value(id) + dev).clamp(0.0, 1.0);
                 p.modulate(id, target);
             }
@@ -6511,7 +6511,7 @@ impl Engine {
             }) {
                 return false;
             }
-            match plugin.try_lock() {
+            match plugin.try_audio_now() {
                 Ok(mut p) => p.unmodulate(*id),
                 Err(_) if unrouted.len() < unrouted.capacity() => unrouted.push((plugin.clone(), *id)),
                 Err(_) => {}
@@ -6860,15 +6860,13 @@ impl Engine {
             if inst.muted {
                 return;
             }
-            // Drop missed attacks so they do not sound late, while leaving any
-            // earlier note's release scheduled when the instance is busy.
-            if let Ok(mut p) = inst.plugin.try_audio() {
-                p.note_on(e.pitch, e.velocity);
-                self.note_offs.retain(|o| !(o.1 == e.group && o.2 == e.sound && o.3 == e.pitch));
-                if e.length != HELD {
-                    let gate = ((e.length.max(1) as f64) / tps).max(1.0) as u64;
-                    self.note_offs.push((self.time + gate, e.group, e.sound, e.pitch, 0));
-                }
+            // Busy, the note waits for it, unless that would sound late (then it's dropped
+            // and counted: deckard_plugins::note_counts); either way its release is scheduled.
+            inst.plugin.audio_note_on(e.pitch, e.velocity);
+            self.note_offs.retain(|o| !(o.1 == e.group && o.2 == e.sound && o.3 == e.pitch));
+            if e.length != HELD {
+                let gate = ((e.length.max(1) as f64) / tps).max(1.0) as u64;
+                self.note_offs.push((self.time + gate, e.group, e.sound, e.pitch, 0));
             }
             return;
         }
@@ -7525,9 +7523,7 @@ fn plugin_kept(
         return true;
     }
     let (Some(a), Some(b)) = (old, new) else { return false };
-    a.id == b.id
-        && a.name == b.name
-        && plugins.existing(slot).is_some_and(|s| s.lock().ok().is_some_and(|p| p.chunk() == b.chunk.as_slice()))
+    a.id == b.id && a.name == b.name && plugins.existing(slot).is_some_and(|s| s.chunk_is(&b.chunk))
 }
 
 /// The synth a sound plays (its first slot's module, when on and one of

@@ -119,7 +119,7 @@ fn with_editor_lock(plugin: &Shared, f: impl FnOnce()) {
         let (ready, acquired) = std::sync::mpsc::channel();
         let (done, release) = std::sync::mpsc::channel();
         scope.spawn(move || {
-            let _lock = plugin.lock().unwrap();
+            let _lock = plugin.park(deckard_plugins::Why::Test);
             ready.send(()).unwrap();
             let _ = release.recv_timeout(std::time::Duration::from_secs(3));
         });
@@ -140,10 +140,17 @@ fn busy_instrument_keeps_input_running_and_releases_only_the_ended_notes() {
     assert!(about(split_block(&mut e, 0.25).0.0, 0.5));
     with_editor_lock(&plugin, || {
         e.note_release(0, 0, 60); // Preserve this off.
-        e.note_hold(0, 0, 65, 127); // A missed on never plays late.
+        e.note_hold(0, 0, 65, 127); // Waits for the instrument: it's soon free.
         assert!(about(split_block(&mut e, 0.25).0.0, 0.25));
     });
+    assert!(about(split_block(&mut e, 0.25).0.0, 0.5), "60 released; 72 and the waiting 65 sound");
+    e.note_release(0, 0, 65);
     assert!(about(split_block(&mut e, 0.25).0.0, 0.375), "only pitch 72 remains");
+    with_editor_lock(&plugin, || {
+        e.note_hold(0, 0, 67, 127); // Waits too long: it would sound out of time.
+        std::thread::sleep(deckard_plugins::held::NOTE_LATE + std::time::Duration::from_millis(10));
+    });
+    assert!(about(split_block(&mut e, 0.25).0.0, 0.375), "the late note is dropped");
     with_editor_lock(&plugin, || {
         e.stop();
         assert!(about(split_block(&mut e, 0.25).0.0, 0.25));

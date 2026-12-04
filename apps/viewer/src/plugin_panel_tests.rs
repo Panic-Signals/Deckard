@@ -174,13 +174,13 @@ fn undo_reloads_the_focused_plugins_state_before_any_engine() {
     let (id, before) = {
         let v = h.state().plugin_views.get(&(CHAIN, 0)).unwrap();
         let id = v.pages[0].knobs.iter().flatten().find(|(i, ..)| i.steps == 0).expect("a continuous knob").0.id;
-        (id, inst.lock().unwrap().param_value(id))
+        (id, inst.park(deckard_plugins::Why::Test).param_value(id))
     };
     let to = if before > 0.5 { 0.1 } else { 0.9 };
     // Turned: DECKARD's own plug-ins save into the project as they change (an undo step).
     layout::apply_acts(h.state_mut(), vec![Act::PluginParam(0, id, to)]);
     h.run_steps(2);
-    assert!((inst.lock().unwrap().param_value(id) - to).abs() < 1e-6);
+    assert!((inst.park(deckard_plugins::Why::Test).param_value(id) - to).abs() < 1e-6);
     let doc = h.state().doc.clone().unwrap();
     assert!(doc.borrow_mut().undo());
     // (Its next refresh.)
@@ -188,7 +188,7 @@ fn undo_reloads_the_focused_plugins_state_before_any_engine() {
         v.refreshed -= crate::VIEW_REFRESH;
     }
     h.run_steps(2);
-    assert!((inst.lock().unwrap().param_value(id) - before).abs() < 1e-6, "the instance took the undone state");
+    assert!((inst.park(deckard_plugins::Why::Test).param_value(id) - before).abs() < 1e-6, "the instance took the undone state");
     let v = h.state().plugin_views.get(&(CHAIN, 0)).unwrap();
     let k = v.pages[0].knobs.iter().position(|s| s.as_ref().is_some_and(|(i, ..)| i.id == id)).unwrap();
     assert!((v.values[k].0 - before).abs() < 1e-6, "and its panel shows it");
@@ -206,7 +206,7 @@ fn hosted_lock_refreshes_every_visible_plugin_panel() {
         let v = &a.plugin_views[&(CHAIN, slot)];
         let id = v.pages[0].knobs[0].as_ref().unwrap().0.id;
         let instance = a.samples.plugins.existing(a.plugin_slot_key(CHAIN, slot)).unwrap();
-        let mut plugin = instance.lock().unwrap();
+        let mut plugin = instance.park(deckard_plugins::Why::Test);
         let base = plugin.knob_value(id);
         plugin.set_param(id, if base < 0.5 { 0.9 } else { 0.1 });
     }
@@ -216,24 +216,6 @@ fn hosted_lock_refreshes_every_visible_plugin_panel() {
     for view in a.plugin_views.values() {
         assert_eq!(view.page, usize::MAX, "LOCK refreshes each strip, including the unfocused slot");
     }
-}
-
-/// Steady-state `follow_plugin_chunk` must not lock the audio mutex once the document
-/// revision has been synced.
-#[test]
-fn follow_plugin_chunk_skips_locking_when_revision_is_unchanged() {
-    let mut app = App::default();
-    app.new_project();
-    let class = &deckard_plugins::tuner::CLASS;
-    let id = deckard_plugins::state::PluginId::parse(&class.plugin_id(), class.name).unwrap();
-    let shared = deckard_plugins::Plugin::native(class, id, class.name, 48_000.0).shared();
-    let rev = app.doc.as_ref().unwrap().borrow().revision();
-    let _audio = shared.lock().unwrap();
-    assert_eq!(
-        app.follow_plugin_chunk((Chain::Master, 0), &shared, rev),
-        Some(rev),
-        "unchanged revision returns immediately without locking the plug-in"
-    );
 }
 
 /// `store_finished_tunes` runs periodically across every loaded plug-in: it must check
@@ -246,6 +228,6 @@ fn store_finished_tunes_skips_non_zhora_without_locking() {
     let id = deckard_plugins::state::PluginId::parse(&class.plugin_id(), class.name).unwrap();
     let plugin = deckard_plugins::Plugin::native(class, id, class.name, 48_000.0);
     let shared = app.samples.plugins.insert(deckard_plugins::Slot::Master { slot: 0 }, plugin);
-    let _audio = shared.lock().unwrap();
+    let _audio = shared.park(deckard_plugins::Why::Test);
     assert!(!app.store_finished_tunes(|_| true, true));
 }

@@ -349,7 +349,7 @@ impl Engine {
                     }
                 }
                 RouteTarget::Plugin { plugin, id } => {
-                    if let Ok(mut p) = plugin.try_briefly() {
+                    if let Ok(mut p) = plugin.try_audio() {
                         if active {
                             let base = range.unwrap_or_else(|| p.knob_value(*id));
                             if base.is_finite() {
@@ -388,7 +388,7 @@ impl Engine {
                     snd.modulate(field, *base);
                 }
             }
-            RouteTarget::Plugin { plugin, id } => match plugin.try_lock() {
+            RouteTarget::Plugin { plugin, id } => match plugin.try_audio_now() {
                 Ok(mut p) => p.unmodulate(*id),
                 // Busy: let go at a later span.
                 Err(_) if self.unrouted.len() < self.unrouted.capacity() => self.unrouted.push((plugin.clone(), *id)),
@@ -400,7 +400,7 @@ impl Engine {
     /// Plug-in parameters a route let go of while the plug-in was busy, let go now if
     /// it's free.
     pub(crate) fn retry_unroutes(&mut self) {
-        self.unrouted.retain(|(plugin, id)| match plugin.try_lock() {
+        self.unrouted.retain(|(plugin, id)| match plugin.try_audio_now() {
             Ok(mut p) => {
                 p.unmodulate(*id);
                 false
@@ -459,7 +459,7 @@ impl Engine {
         }
         self.mod_routes = routes;
         for (plugin, id, _) in self.modded_plugins.drain(..) {
-            if let Ok(mut p) = plugin.try_lock() {
+            if let Ok(mut p) = plugin.try_audio_now() {
                 p.unmodulate(id);
             } else if self.unrouted.len() < self.unrouted.capacity() {
                 self.unrouted.push((plugin, id));

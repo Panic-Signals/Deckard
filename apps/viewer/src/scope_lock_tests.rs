@@ -45,7 +45,7 @@ fn looking_at_an_unchanged_scope_never_takes_the_plugin_from_the_audio_thread() 
 fn the_scope_still_follows_a_knob() {
     let (app, inst) = app_with_replicant();
     let first = app.scope_view().expect("Replicant has a scope");
-    inst.lock().unwrap().set_param(11, 0.05); // Cutoff
+    inst.park(deckard_plugins::Why::Test).set_param(11, 0.05); // Cutoff
     let second = app.scope_view().expect("still a scope");
     assert_ne!(second, first, "the cutoff closed: another picture");
     assert_eq!(app.scope_view(), Some(second), "and it stays");

@@ -16,7 +16,7 @@ fn while_held(plugin: &Shared, f: impl FnOnce()) {
         let (ready, acquired) = std::sync::mpsc::channel();
         let (done, release) = std::sync::mpsc::channel::<()>();
         scope.spawn(move || {
-            let _held = plugin.lock().unwrap();
+            let _held = plugin.park(deckard_plugins::Why::Test);
             ready.send(()).unwrap();
             let _ = release.recv_timeout(Duration::from_secs(3));
         });

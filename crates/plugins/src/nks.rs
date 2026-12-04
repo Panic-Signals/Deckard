@@ -725,10 +725,10 @@ mod reaktor_ens {
 
         let mut host = crate::Host::default();
         let plugin = host.instance(crate::Slot::Sound { group: 0, sound: 0 }, &id, &e.name, &[], 48_000.0)?;
-        let empty_len = plugin.lock().map_err(|_| "Reaktor is unavailable")?.save_chunk().len();
+        let empty_len = plugin.park(crate::Why::Library).save_chunk().len();
         let payload = nks_load_payload(&text, id_16);
         let sent = {
-            let p = plugin.lock().map_err(|_| "Reaktor is unavailable")?;
+            let p = plugin.park(crate::Why::Library);
             let component = p.component().ok_or("not a VST3 Reaktor")?;
             unsafe { command_load(component.as_ptr().cast(), &payload) }
         };
@@ -736,7 +736,7 @@ mod reaktor_ens {
             return Err(format!("{}: {plugin_name} did not accept NKS load", path.display()));
         }
         let (chunk, state) = {
-            let mut p = plugin.lock().map_err(|_| "Reaktor is unavailable")?;
+            let mut p = plugin.park(crate::Why::Library);
             let state = p.state();
             let chunk = super::wrap_chunk(&state, p.id.format, &p.id.cid);
             (chunk, state)
@@ -1320,7 +1320,7 @@ mod tests {
             let mut host = crate::Host::default();
             let plugin =
                 host.instance(crate::Slot::Sound { group: 0, sound: 0 }, &resolved.id, "Kontakt 7", &resolved.chunk, 48_000.0).unwrap();
-            let saved = plugin.lock().unwrap().save_chunk();
+            let saved = plugin.park(crate::Why::Test).save_chunk();
             println!("{}: {} bytes built, Kontakt saves {} (empty {})", path.display(), resolved.chunk.len(), saved.len(), empty.len());
             assert!(saved.len() > empty.len() + 64, "{}: Kontakt holds no instrument", path.display());
         }

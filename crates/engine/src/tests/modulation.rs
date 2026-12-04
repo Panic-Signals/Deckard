@@ -521,35 +521,35 @@ fn a_removed_lfo_lets_go_of_a_plugins_parameter() {
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     blocks(&mut e, 2);
     let plugin = e.instruments[0][1].as_ref().unwrap().plugin.clone();
-    assert!(plugin.lock().unwrap().modulated(id).is_some(), "the LFO drives it");
+    assert!(plugin.park(deckard_plugins::Why::Test).modulated(id).is_some(), "the LFO drives it");
     let mut gone = p.clone();
     gone.lfos.clear();
     let (fresh, _) = Engine::new_after(&gone, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
     drop(e.adopt(fresh, &gone));
     blocks(&mut e, 1);
-    assert_eq!(plugin.lock().unwrap().modulated(id), None, "back to its knob");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), None, "back to its knob");
     // Busy when the span comes: let go at a later one.
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     blocks(&mut e, 2);
     let (fresh, _) = Engine::new_after(&gone, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
     drop(e.adopt(fresh, &gone));
     {
-        let _busy = plugin.lock().unwrap();
+        let _busy = plugin.park(deckard_plugins::Why::Test);
         e.apply_routes();
     }
-    assert!(plugin.lock().unwrap().modulated(id).is_some(), "still held");
+    assert!(plugin.park(deckard_plugins::Why::Test).modulated(id).is_some(), "still held");
     blocks(&mut e, 1);
-    assert_eq!(plugin.lock().unwrap().modulated(id), None, "let go once free");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), None, "let go once free");
     // Muted rather than removed: let go the same way.
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     blocks(&mut e, 2);
-    assert!(plugin.lock().unwrap().modulated(id).is_some());
+    assert!(plugin.park(deckard_plugins::Why::Test).modulated(id).is_some());
     let mut muted = p.clone();
     muted.lfos[0].muted = true;
     let (fresh, _) = Engine::new_after(&muted, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
     drop(e.adopt(fresh, &muted));
     blocks(&mut e, 1);
-    assert_eq!(plugin.lock().unwrap().modulated(id), None, "muted: back to its knob");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), None, "muted: back to its knob");
 }
 
 /// Muted notes, notes of sounds a solo left out, and chokes don't trigger.
@@ -1012,23 +1012,23 @@ fn pressure_moves_a_native_plugins_parameter() {
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     press(&mut e, 0.75, 2);
     let plugin = e.instruments[0][1].as_ref().unwrap().plugin.clone();
-    assert_eq!(plugin.lock().unwrap().modulated(id), Some(0.75));
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), Some(0.75));
     let mut plain = p.clone();
     plain.groups[0].sounds[1].mod_routes.clear();
     let (fresh, _) = Engine::new_after(&plain, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
     drop(e.adopt(fresh, &plain));
-    assert_eq!(plugin.lock().unwrap().modulated(id), None, "removing a route restores the plug-in");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), None, "removing a route restores the plug-in");
     // Busy (the UI holding it) when the route goes: it's let go once free.
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     press(&mut e, 0.5, 2);
     let (fresh, _) = Engine::new_after(&plain, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
     {
-        let _busy = plugin.lock().unwrap();
+        let _busy = plugin.park(deckard_plugins::Why::Test);
         drop(e.adopt(fresh, &plain));
     }
-    assert_eq!(plugin.lock().unwrap().modulated(id), Some(0.5), "still held");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), Some(0.5), "still held");
     blocks(&mut e, 1);
-    assert_eq!(plugin.lock().unwrap().modulated(id), None, "let go once free");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), None, "let go once free");
 }
 
 /// A Sampler route ended by its sound's instrument changing (a Kick loaded in its
@@ -1131,10 +1131,10 @@ fn modulation_moves_the_sampler_and_a_plugin_while_playing() {
     assert!((f64::from(cutoff) - (base_cutoff - 0.5).clamp(0.0, 1.0)).abs() < 1e-4, "{cutoff} vs {base_cutoff}");
     let plugin = e.instruments[0][2].as_ref().unwrap().plugin.clone();
     let want = (param.default + 0.5).clamp(0.0, 1.0);
-    assert!((plugin.lock().unwrap().modulated(id).unwrap() - want).abs() < 1e-9);
+    assert!((plugin.park(deckard_plugins::Why::Test).modulated(id).unwrap() - want).abs() < 1e-9);
     e.sequencing = false;
     blocks(&mut e, 2);
     let cutoff = e.sounds[0][1].as_ref().unwrap().settings_cutoff();
     assert!((f64::from(cutoff) - base_cutoff).abs() < 1e-4, "stopped: back to {base_cutoff} ({cutoff})");
-    assert_eq!(plugin.lock().unwrap().modulated(id), None, "stopped: plug-in back to its knob");
+    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), None, "stopped: plug-in back to its knob");
 }

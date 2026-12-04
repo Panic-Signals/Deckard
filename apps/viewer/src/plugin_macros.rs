@@ -88,16 +88,30 @@ impl crate::App {
     /// controller answers slowly while its engine runs).
     fn view_pages_of(&self, chain: Chain, slot: usize) -> Vec<crate::ViewPage> {
         let Some(doc) = &self.doc else { return Vec::new() };
-        let (saved, name) = doc
-            .borrow()
-            .chain_slots(chain)
-            .and_then(|s| s.get(slot)?.plugin.as_ref().map(|p| (p.pages.clone(), p.name.clone())))
-            .unwrap_or_default();
+        let saved = doc.borrow().chain_slots(chain).and_then(|s| Some(s.get(slot)?.plugin.as_ref()?.pages.clone())).unwrap_or_default();
         let Some(p) = self.samples.plugins.existing(self.plugin_slot_key(chain, slot)) else { return Vec::new() };
+        self.instance_pages(&p, &saved, false).unwrap_or_default()
+    }
+
+    /// The pages of instance `p` (with the project's `saved` ones). A hosted plug-in's
+    /// come from its controller: holding the instance while they're read (thousands of
+    /// parameters for Kontakt or Reaktor, on focusing it) would make the audio thread
+    /// skip it. DECKARD's own are read under the lock: waited for (`wait`), else `None`
+    /// while the audio thread has it.
+    pub(crate) fn instance_pages(
+        &self,
+        p: &deckard_plugins::Shared,
+        saved: &[deckard_model::PluginPage],
+        wait: bool,
+    ) -> Option<Vec<crate::ViewPage>> {
+        let mapped = self.surface.mapping_pages(p.name());
         if let Some(params) = p.params().filter(|h| h.controller().is_some()) {
-            return crate::view_pages(&params, &saved, self.surface.mapping_pages(&name).as_deref());
+            return Some(crate::view_pages(&params, saved, mapped.as_deref()));
         }
-        p.try_lock().map(|p| crate::view_pages(&*p, &saved, self.surface.mapping_pages(&p.name).as_deref())).unwrap_or_default()
+        if wait {
+            return Some(crate::view_pages(&*p.peek_wait(), saved, mapped.as_deref()));
+        }
+        p.peek().map(|g| crate::view_pages(&*g, saved, mapped.as_deref()))
     }
 
     /// The plug-ins' parameters a macro of `level` can control (its own chain's, and
