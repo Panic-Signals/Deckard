@@ -509,6 +509,19 @@ pub struct ViewportOutcome {
     pub moved_to: Option<[f32; 2]>,
 }
 
+/// The panel's own window, whichever presentation it is drawn in.
+pub fn viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("deckard-mk3-panel")
+}
+
+/// Repaint wherever the panel is drawn. egui repaints only the viewport a request names, so a frame
+/// that lands while the panel is in its own window would otherwise wait for input: the window then
+/// stutters while the docked panel, in the main viewport, keeps time.
+pub fn request_repaint(ctx: &egui::Context) {
+    ctx.request_repaint();
+    ctx.request_repaint_of(viewport_id());
+}
+
 impl Host {
     /// The panel's own window: a deferred viewport titled DECKARD MK3, sized and
     /// placed from the remembered geometry, drawing the same surface as the docked
@@ -531,7 +544,7 @@ impl Host {
 
     pub fn viewport(ctx: &egui::Context, host: &std::sync::Arc<std::sync::Mutex<Host>>, pos: Option<[f32; 2]>) -> Option<ViewportOutcome> {
         let shared = std::sync::Arc::clone(host);
-        let id = egui::ViewportId::from_hash_of("deckard-mk3-panel");
+        let id = viewport_id();
         // The window's size is the panel's own on the frame it is created, and the panel's *ratio*
         // every frame after it. A
         // window wider or taller than the surface is empty moulding the hardware does not have; the ratio

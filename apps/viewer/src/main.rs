@@ -6771,6 +6771,9 @@ impl App {
             server.show(&out);
         }
         if self.mk3_sinks.panel_open() && self.settings.panel_viewport {
+            // egui repaints only the viewport a request names. Without this the panel's own window
+            // waits for input and stutters, while the docked panel keeps time in the main viewport.
+            crate::onscreen_mk3::request_repaint(ctx);
             // The panel's own window. Its size is the panel's — the viewport says so itself — so all
             // that comes back is where it was moved to, and whether it was closed.
             let outcome =
