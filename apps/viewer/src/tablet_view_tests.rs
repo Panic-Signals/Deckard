@@ -297,7 +297,8 @@ fn every_panel_round_trips_through_its_key() {
 #[test]
 fn the_build_stamp_has_all_its_parts() {
     assert!(!env!("DECKARD_GIT_HASH").is_empty(), "the commit is baked in");
-    // The mark is empty on a clean tree and "+" on an uncommitted one; only the binding is checked.
+    // The mark is "", "+" or "?", the third being git having failed to answer; only the binding is
+    // checked here, and `the_build_stamp_says_only_what_the_commit_cannot` pins the rendering.
     let _mark = env!("DECKARD_BUILD_MARK");
     // The clock is empty only where `date` is unavailable; on a normal dev machine it is set.
     #[cfg(not(windows))]
@@ -315,4 +316,17 @@ fn choosing_another_panel_marks_the_settings_for_saving() {
     assert!(!crate::tablet_view::panel_chosen(&mut panel, crate::tablet_view::Panel::Mk3, false), "the same choice is no change");
     assert!(!crate::tablet_view::panel_chosen(&mut panel, crate::tablet_view::Panel::Both, true), "a live view cannot be re-chosen");
     assert_eq!(panel, crate::tablet_view::Panel::Mk3, "and the live click left it alone");
+}
+
+/// The footer says only what the commit cannot: six mark/time combinations, every case pinned.
+/// It lives in a function rather than inline in the window precisely so this can be asserted.
+#[test]
+fn the_build_stamp_says_only_what_the_commit_cannot() {
+    use crate::tablet_view::build_stamp;
+    assert_eq!(build_stamp("abc1234", "", "2026-12-02T15:18"), "build abc1234", "clean: the hash alone");
+    assert_eq!(build_stamp("abc1234", "", ""), "build abc1234", "clean, no clock: still the hash alone");
+    assert_eq!(build_stamp("abc1234", "+", "2026-12-02T15:18"), "build abc1234+ · 2026-12-02T15:18", "dirty: mark and clock");
+    assert_eq!(build_stamp("abc1234", "+", ""), "build abc1234+", "dirty with no clock: no trailing separator");
+    assert_eq!(build_stamp("abc1234", "?", "2026-12-02T15:18"), "build abc1234? · 2026-12-02T15:18", "git failed: says so");
+    assert_eq!(build_stamp("abc1234", "?", ""), "build abc1234?", "git failed, no clock: still says so");
 }

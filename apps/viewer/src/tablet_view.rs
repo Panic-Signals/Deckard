@@ -746,17 +746,30 @@ pub fn window(
             );
         });
         ui.add_space(4.0);
-        // Commit, a `+` when the tree is uncommitted, and the build's clock: a panel rebuilt many
-        // times between commits has to be able to say which build a screenshot came from.
-        let mut stamp = format!("build {}{}", env!("DECKARD_GIT_HASH"), env!("DECKARD_BUILD_MARK"));
-        let time = env!("DECKARD_BUILD_TIME");
-        if !time.is_empty() {
-            stamp.push_str(" · ");
-            stamp.push_str(time);
-        }
-        ui.label(egui::RichText::new(stamp).small().weak());
+        ui.label(
+            egui::RichText::new(build_stamp(env!("DECKARD_GIT_HASH"), env!("DECKARD_BUILD_MARK"), env!("DECKARD_BUILD_TIME")))
+                .small()
+                .weak(),
+        );
     });
     changed
+}
+
+/// The window's footer: the commit, and only what the commit cannot say.
+///
+/// A clean tree prints the hash alone, so a released binary's footer stays quiet. The `+` and the
+/// clock exist to tell apart builds a hash cannot — one tree rebuilt many times between commits —
+/// and appear only for a dirty one. "?" is git having failed to answer, which must never read as
+/// clean. What this knowingly gives up: two clean builds of the same commit with different
+/// features, targets or toolchains are again indistinguishable. The mark answers "is this the
+/// commit?", not "which binary is this?".
+pub fn build_stamp(hash: &str, mark: &str, time: &str) -> String {
+    match (mark, time) {
+        ("", _) => format!("build {hash}"),
+        // A dirty build with no clock (no `date` on this machine) still names itself.
+        (mark, "") => format!("build {hash}{mark}"),
+        (mark, time) => format!("build {hash}{mark} · {time}"),
+    }
 }
 
 /// The pairing block: a door per panel that is actually serving, so adding a tablet follows what

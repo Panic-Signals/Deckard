@@ -18,14 +18,24 @@ fn main() {
     // The commit alone cannot name an uncommitted build, and this panel is rebuilt far more often
     // than it is committed — so two different binaries showed the same "build" line and a screenshot
     // could not say which one it came from. A working-tree mark and the build's clock fix that.
-    let dirty = std::process::Command::new("git")
-        // Untracked files are excluded: a scratch note must not mark a binary dirty, and the
-        // mark exists to say "this binary is not the commit".
+    // "", "+" or "?": "?" when git could not answer. A failed git must not read as clean — that
+    // would claim the binary is exactly the commit when nothing checked.
+    let mark = match std::process::Command::new("git")
+        // Untracked files are excluded: a scratch note must not mark a binary dirty, and the mark
+        // exists to say "this binary is not the commit".
         .args(["status", "--porcelain", "--untracked-files=no"])
         .output()
-        .ok()
-        .is_some_and(|out| out.status.success() && !out.stdout.is_empty());
-    println!("cargo:rustc-env=DECKARD_BUILD_MARK={}", if dirty { "+" } else { "" });
+    {
+        Ok(out) if out.status.success() => {
+            if out.stdout.is_empty() {
+                ""
+            } else {
+                "+"
+            }
+        }
+        Ok(_) | Err(_) => "?",
+    };
+    println!("cargo:rustc-env=DECKARD_BUILD_MARK={mark}");
     let time = std::process::Command::new("date")
         .args(["+%Y-%m-%dT%H:%M"])
         .output()
