@@ -846,3 +846,30 @@ fn the_variation_page_follows_its_mode() {
     assert_eq!(mode(&app), Some(2), "and on to Euclid, which Humanize's page used to hide behind a frozen mode");
     assert_eq!(page(&app), Some(("Euclid".to_string(), 6)), "whose page is its own six");
 }
+
+/// One pointer on the Jam's panel: a double-tap on SHIFT keeps it held, and the side
+/// drawer holds MUTE beside it; a tap on each lets it go, and a panel that lets go of
+/// everything lets go of what's still held.
+#[test]
+fn the_jam_panel_holds_buttons_for_one_pointer() {
+    let center = |id: &str| crate::jam_layout::control(id).unwrap_or_else(|| panic!("{id} is drawn")).rect.center();
+    let mut panel = crate::onscreen_jam::Panel::default();
+    let tap = |panel: &mut crate::onscreen_jam::Panel, id: &str| {
+        panel.pointer_down(0, center(id));
+        panel.pointer_up(0);
+        panel.take()
+    };
+    assert_eq!(tap(&mut panel, "BUTTON_SHIFT"), vec![Event::Button("SHIFT", true), Event::Button("SHIFT", false)], "one tap");
+    assert_eq!(tap(&mut panel, "BUTTON_SHIFT"), vec![Event::Button("SHIFT", true)], "the second holds it");
+    panel.set_held("MUTE", true);
+    assert_eq!(panel.take(), vec![Event::Button("MUTE", true)], "the drawer holds MUTE too");
+    assert!(panel.is_held("SHIFT") && panel.is_held("MUTE"));
+    assert_eq!(tap(&mut panel, "BUTTON_SHIFT"), vec![Event::Button("SHIFT", false)], "a tap lets SHIFT go");
+    assert_eq!(tap(&mut panel, "BUTTON_PLAY"), vec![Event::Button("PLAY", true), Event::Button("PLAY", false)]);
+    assert_eq!(tap(&mut panel, "BUTTON_PLAY"), vec![Event::Button("PLAY", true), Event::Button("PLAY", false)], "PLAY doesn't hold");
+    panel.release_all();
+    assert_eq!(panel.take(), vec![Event::Button("MUTE", false)], "letting go of everything lets MUTE go");
+    for (name, _) in crate::onscreen_jam::HOLDS {
+        assert!(crate::jam_layout::control(&format!("BUTTON_{name}")).is_some(), "{name} is on the Jam");
+    }
+}

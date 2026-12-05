@@ -539,7 +539,12 @@ impl Host {
         // filled by a picture that is not distorted, so the leftover is bezel on both sides rather
         // than a dead strip on the right and the bottom — and the bezel is the panel's own moulding,
         // so it reads as the housing's edge instead of as a window the app failed to draw in.
-        let offered = ui.available_rect_before_wrap();
+        // The side drawer of held keys takes the left edge; the surface fits the rest.
+        let (side, offered) = {
+            let all = ui.available_rect_before_wrap();
+            all.split_left_right_at_x(all.left() + crate::onscreen_mk3::drawer::width(self.drawer))
+        };
+        crate::onscreen_mk3::drawer::ui(ui, side, &mut self.drawer, &crate::onscreen_jam::HOLDS, &mut self.panel);
         let scale = docked_scale(offered.size(), surface);
         let rect = centred(offered, scale, surface);
         // The widget is the picture, to the point: what egui latches a press to is what the user sees.

@@ -9,13 +9,17 @@
 //! Gesture map, per control kind:
 //! - pad: down emits `PadOn`, moves inside it emit `PadPressure` from the finger's vertical place
 //!   in the pad (top light, bottom full), up emits `PadOff`;
-//! - button: down emits `Button(name, true)`, up emits `Button(name, false)`;
+//! - button: down emits `Button(name, true)`, up emits `Button(name, false)`; a double-tap on a
+//!   button whose page pins also presses display button 1 while it's held (`pin_tap`);
 //! - knob: vertical/horizontal drags turn past a dead zone, emitting `Knob(index, inc)`;
 //! - jog: the same drag emits `Wheel` clicks;
 //! - strip: down/move/up emit `Touch(slot, 0|1|2, pos)` with the pointer's horizontal place;
 //! - screen: held for bookkeeping, emits nothing.
 //!
 //! Every event names the control the finger landed on, not where it has moved to since.
+
+pub(crate) mod drawer;
+pub(crate) mod pin_tap;
 
 use crate::mk3_layout::{self, Control, Kind};
 use deckard_mk3::Event;
@@ -49,6 +53,11 @@ pub struct Panel {
     /// Each encoder's last turn: which way, and when. An endless encoder has no position to show,
     /// so the gesture is the only thing about it worth drawing — and only for a moment after it.
     turning: [Option<Turn>; 16],
+    /// The last tap on a button whose page pins, and when: a second one soon after pins it
+    /// (see [`pin_tap`]).
+    last_tap: Option<(&'static str, std::time::Instant)>,
+    /// Buttons kept held, by a double-tap or the side drawer, until the next tap on them.
+    held: Vec<&'static str>,
 }
 
 /// How long a turn light stays on show after its last movement: long enough to see, short enough
@@ -224,9 +233,27 @@ impl Panel {
                     }
                 }
             }
+            // A button kept held (a double-tap, or the side drawer): this tap lets it go, on the way up.
+            Kind::Button if self.held.contains(&control.id) => {
+                self.held.retain(|id| *id != control.id);
+                self.last_tap = None;
+                DragState::Button
+            }
             Kind::Button => {
                 self.out.push(Event::Button(control.id, true));
-                DragState::Button
+                // A double-tap on MUTE, SOLO, SELECT, PATTERN or SCENE pins its page: display
+                // button 1 while it's held, as two fingers would. On SHIFT, ERASE or DUPLICATE it
+                // keeps the button held until the next tap on it.
+                if !pin_tap::double(&mut self.last_tap, control.id, std::time::Instant::now()) {
+                    DragState::Button
+                } else if pin_tap::LATCHING.contains(&control.id) {
+                    self.held.push(control.id);
+                    DragState::Idle
+                } else {
+                    self.out.push(Event::Button(pin_tap::PIN, true));
+                    self.out.push(Event::Button(pin_tap::PIN, false));
+                    DragState::Button
+                }
             }
             Kind::Knob => {
                 match knob_index(control.id) {
@@ -350,6 +377,26 @@ impl Panel {
         }
     }
 
+    /// Whether button `id` is kept held (a double-tap, or the side drawer).
+    pub fn is_held(&self, id: &str) -> bool {
+        self.held.contains(&id)
+    }
+
+    /// Keep button `id` held, or let it go: the side drawer's keys, for a pointer that
+    /// can't hold one button while it presses another.
+    pub fn set_held(&mut self, id: &'static str, on: bool) {
+        if on == self.is_held(id) {
+            return;
+        }
+        if on {
+            self.held.push(id);
+        } else {
+            self.held.retain(|h| *h != id);
+        }
+        self.last_tap = None;
+        self.out.push(Event::Button(id, on));
+    }
+
     /// Hold or release the controller's SHIFT from somewhere that is not its surface — the
     /// keyboard's own SHIFT, while the pointer is over the panel. The same event a press sends.
     pub fn set_shift(&mut self, down: bool) {
@@ -411,6 +458,9 @@ impl Panel {
         }
         for (slot, pos) in strips {
             self.out.push(Event::Touch(slot, 2, pos));
+        }
+        for id in std::mem::take(&mut self.held) {
+            self.out.push(Event::Button(id, false));
         }
         self.down.clear();
     }
@@ -495,6 +545,8 @@ pub struct Host {
     /// Where the surface was drawn last frame, and at what scale: the painter's own numbers,
     /// so a test can aim at the picture rather than at arithmetic done a second time.
     pub(crate) drawn: Option<(egui::Rect, f32)>,
+    /// Whether the side drawer of held keys is pulled out (see [`drawer`]).
+    pub(crate) drawer: bool,
 }
 
 /// What the panel's own window reports back each frame: whether the user closed it,

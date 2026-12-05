@@ -451,7 +451,12 @@ impl Host {
         // The picture keeps the surface's shape and is centred in what it is given: a window whose shape
         // is not the panel's cannot be filled by a picture that is not distorted, so the leftover is
         // bezel — the panel's own moulding — on both sides, not a dead strip on the right.
-        let offered = ui.available_rect_before_wrap();
+        // The side drawer of held keys takes the left edge; the surface fits the rest.
+        let (side, offered) = {
+            let all = ui.available_rect_before_wrap();
+            all.split_left_right_at_x(all.left() + crate::onscreen_mk3::drawer::width(self.drawer))
+        };
+        crate::onscreen_mk3::drawer::ui(ui, side, &mut self.drawer, &crate::onscreen_mk3::drawer::MK3_KEYS, &mut self.panel);
         let scale = docked_scale(offered.size(), surface);
         let rect = crate::onscreen_jam_paint::centred(offered, scale, surface);
         // The widget is the picture, so what egui latches a press to is what the user sees.

@@ -64,7 +64,35 @@ pub struct Panel {
     /// and it is the MK3 knobs' own state ([`crate::onscreen_mk3::moved`]), because a turn is one
     /// gesture whatever the panel it happens on.
     turning: Option<Turn>,
+    /// Buttons kept held, by wire name: a double-tap or the side drawer holds one until the
+    /// next tap on it, for a pointer that can't hold one button while it presses another.
+    held: Vec<&'static str>,
+    /// The last tap on a button that holds, and when (see [`HOLDS`]).
+    last_tap: Option<(&'static str, std::time::Instant)>,
 }
+
+/// The buttons DECKARD's Jam layer reads as held (`devices/maschine_jam/main.lua`): SHIFT,
+/// SELECT, SOLO, MUTE, DUPLICATE and CLEAR act on what's pressed next, a channel mode's
+/// button picks the channel, and GRID, STEP and NOTES have their own held combinations.
+/// The side drawer's keys, by wire name, with the name on the key; a double-tap on one
+/// keeps it held.
+pub(crate) const HOLDS: [(&str, &str); 15] = [
+    ("SHIFT", "SHIFT"),
+    ("SELECT", "SELECT"),
+    ("SOLO", "SOLO"),
+    ("MUTE", "MUTE"),
+    ("DUPLICATE", "DUPLICATE"),
+    ("CLEAR", "CLEAR"),
+    ("MACRO", "MACRO"),
+    ("LEVEL", "LEVEL"),
+    ("AUX", "AUX"),
+    ("CONTROL", "CONTROL"),
+    ("TUNE", "TUNE"),
+    ("SWING", "SWING"),
+    ("GRID", "GRID"),
+    ("STEP", "STEP"),
+    ("NOTES", "NOTES"),
+];
 
 /// One held finger's gesture state: everything `pointer_move` and `pointer_up` need without
 /// re-hitting the table, so a gesture always reports the control it started on.
@@ -175,9 +203,31 @@ impl Panel {
         self.down.insert(finger, control);
         let state = match control.kind {
             Kind::Button | Kind::Pad => match jam_layout::input(control) {
+                // A button kept held: this tap lets it go, on the way up.
+                Some(Input::Button(name)) if self.held.contains(&name) => {
+                    self.held.retain(|h| *h != name);
+                    self.last_tap = None;
+                    Gesture::Hold
+                }
                 Some(input) => {
                     self.out.push(press(input, true));
-                    Gesture::Hold
+                    match input {
+                        // A double-tap on a button that holds keeps it held until the next tap.
+                        Input::Button(name)
+                            if HOLDS.iter().any(|(h, _)| *h == name)
+                                && crate::onscreen_mk3::pin_tap::twice(&mut self.last_tap, name, std::time::Instant::now()) =>
+                        {
+                            self.held.push(name);
+                            Gesture::Idle
+                        }
+                        _ => {
+                            self.last_tap = match input {
+                                Input::Button(name) if HOLDS.iter().any(|(h, _)| *h == name) => self.last_tap,
+                                _ => None,
+                            };
+                            Gesture::Hold
+                        }
+                    }
                 }
                 // Unreachable from the fixed table: loud in debug, a silent hold in release.
                 None => {
@@ -254,6 +304,25 @@ impl Panel {
         self.out.push(Event::Button("SHIFT", down));
     }
 
+    /// Whether button `name` (a wire name) is kept held.
+    pub fn is_held(&self, name: &str) -> bool {
+        self.held.contains(&name)
+    }
+
+    /// Keep button `name` (a wire name) held, or let it go: the side drawer's keys.
+    pub fn set_held(&mut self, name: &'static str, on: bool) {
+        if on == self.is_held(name) {
+            return;
+        }
+        if on {
+            self.held.push(name);
+        } else {
+            self.held.retain(|h| *h != name);
+        }
+        self.last_tap = None;
+        self.out.push(Event::Button(name, on));
+    }
+
     /// A mouse-wheel tick over the panel: the encoder's own turn, in the hardware's own reports.
     pub fn wheel(&mut self, clicks: i32) {
         push_turn(&mut self.out, clicks);
@@ -302,6 +371,9 @@ impl Panel {
         strips.sort_by_key(|&(strip, _)| strip);
         for (strip, pos) in strips {
             self.out.push(Event::Strip { strip: strip as u8, finger: 0, kind: Touch::Up, pos });
+        }
+        for name in std::mem::take(&mut self.held) {
+            self.out.push(Event::Button(name, false));
         }
         self.down.clear();
     }
@@ -395,6 +467,17 @@ pub struct Host {
     /// test can aim at the picture it would see rather than at arithmetic done twice — and so a
     /// mismatch between the drawing and the hit boxes can be measured instead of argued about.
     pub(crate) drawn: Option<(egui::Rect, f32)>,
+    /// Whether the side drawer of held keys is pulled out (see [`crate::onscreen_mk3::drawer`]).
+    pub(crate) drawer: bool,
+}
+
+impl crate::onscreen_mk3::drawer::Held for Panel {
+    fn is_held(&self, id: &str) -> bool {
+        Panel::is_held(self, id)
+    }
+    fn set_held(&mut self, id: &'static str, on: bool) {
+        Panel::set_held(self, id, on);
+    }
 }
 
 /// What the panel's own window reports back each frame: whether the user closed it, and the

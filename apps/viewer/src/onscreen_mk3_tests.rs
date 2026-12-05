@@ -563,3 +563,124 @@ fn fresh_turns_keep_what_is_showing() {
     assert_eq!(fresh[0].speed, 400.0, "the snapshot keeps the speed");
     assert_eq!(fresh[0].age_ms, 10, "the snapshot keeps the age");
 }
+
+/// A tap on MUTE, let go, and a second one: the second presses display button 1 while it
+/// holds MUTE, the hardware's pin. A third tap is a plain press again.
+#[test]
+fn a_double_tap_on_mute_presses_the_pin() {
+    let mut panel = Panel::default();
+    let tap = |panel: &mut Panel| {
+        panel.pointer_down(0, center("BUTTON_MUTE"), None);
+        panel.pointer_up(0);
+        panel.take()
+    };
+    let (mute, pin) = ("BUTTON_MUTE", "BUTTON_SCREEN_1");
+    assert_eq!(tap(&mut panel), vec![Event::Button(mute, true), Event::Button(mute, false)], "one tap is a press");
+    assert_eq!(
+        tap(&mut panel),
+        vec![Event::Button(mute, true), Event::Button(pin, true), Event::Button(pin, false), Event::Button(mute, false)],
+        "the second pins while MUTE is held"
+    );
+    assert_eq!(tap(&mut panel), vec![Event::Button(mute, true), Event::Button(mute, false)], "a third starts over");
+}
+
+/// Only a quick second tap on the same pinnable button pins: a slow one, another button
+/// between, or a button whose page doesn't pin is a press.
+#[test]
+fn only_a_quick_tap_on_the_same_pinnable_button_pins() {
+    use crate::onscreen_mk3::pin_tap::{WINDOW, double};
+    let t = std::time::Instant::now();
+    let mut last = None;
+    assert!(!double(&mut last, "BUTTON_SOLO", t));
+    assert!(double(&mut last, "BUTTON_SOLO", t + WINDOW / 2), "quick");
+    assert!(!double(&mut last, "BUTTON_SOLO", t + WINDOW), "starts over");
+    assert!(!double(&mut last, "BUTTON_SOLO", t + WINDOW * 3), "slow");
+    assert!(!double(&mut last, "BUTTON_MUTE", t + WINDOW * 3), "another button");
+    assert!(!double(&mut last, "BUTTON_PLAY", t + WINDOW * 3), "a button between");
+    assert!(!double(&mut last, "BUTTON_MUTE", t + WINDOW * 3), "isn't a double");
+    let mut last = None;
+    assert!(!double(&mut last, "BUTTON_PLAY", t) && !double(&mut last, "BUTTON_PLAY", t), "PLAY has no page to pin");
+}
+
+/// With one pointer, through DECKARD's controller layer: a double-tap on MUTE keeps the
+/// mute page, so pad taps mute sounds; a double-tap again takes the pin off.
+#[test]
+fn one_pointer_mutes_sounds_after_a_double_tap() {
+    let mut app = crate::App::default();
+    app.new_project();
+    app.settings.controller = crate::settings::ControllerChoice::Deckard;
+    let mut panel = Panel::default();
+    let mut run = |app: &mut crate::App, panel: &mut Panel, id: &str| {
+        panel.pointer_down(0, center(id), None);
+        panel.pointer_up(0);
+        for e in std::iter::once(Vec::new()).chain(panel.take().into_iter().map(|e| vec![e])) {
+            let mut requests = Vec::new();
+            app.mk3_events(e, &mut requests);
+            app.handle(requests);
+        }
+    };
+    let muted = |app: &crate::App, s: usize| app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[s].muted;
+    run(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "pad1");
+    assert!(!muted(&app, 0), "one tap and let go: the pad plays, mutes nothing");
+    run(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "pad1");
+    run(&mut app, &mut panel, "pad2");
+    assert!(muted(&app, 0) && muted(&app, 1), "pinned: each pad tap mutes its sound ({})", app.status);
+    run(&mut app, &mut panel, "pad2");
+    assert!(!muted(&app, 1), "and unmutes it");
+    // Double-tap again: unpinned, and the pads play again.
+    std::thread::sleep(crate::onscreen_mk3::pin_tap::WINDOW);
+    run(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "pad3");
+    assert!(!muted(&app, 2), "unpinned: a pad plays");
+}
+
+/// A double-tap on SHIFT keeps it held: no release on the way up, so a pad or button
+/// tapped after it is a SHIFT combination. The next tap on SHIFT lets it go, and a panel
+/// that lets go of everything lets go of it too.
+#[test]
+fn a_double_tap_on_shift_keeps_it_held() {
+    let mut panel = Panel::default();
+    let shift = "BUTTON_SHIFT";
+    let tap = |panel: &mut Panel, id: &str| {
+        panel.pointer_down(0, center(id), None);
+        panel.pointer_up(0);
+        panel.take()
+    };
+    assert_eq!(tap(&mut panel, shift), vec![Event::Button(shift, true), Event::Button(shift, false)], "one tap is a press");
+    assert_eq!(tap(&mut panel, shift), vec![Event::Button(shift, true)], "the second holds it");
+    assert_eq!(tap(&mut panel, "pad1"), vec![Event::PadOn(1, 0.8), Event::PadOff(1)], "a pad, while SHIFT is held");
+    assert_eq!(tap(&mut panel, shift), vec![Event::Button(shift, false)], "the next tap lets it go");
+    assert_eq!(tap(&mut panel, shift), vec![Event::Button(shift, true), Event::Button(shift, false)], "and it's a plain press again");
+    assert_eq!(tap(&mut panel, shift), vec![Event::Button(shift, true)], "a second tap holds it again");
+    panel.release_all();
+    assert_eq!(panel.take(), vec![Event::Button(shift, false)], "letting go of everything lets go of SHIFT");
+}
+
+/// The side drawer's keys hold their buttons together, so one pointer reaches SHIFT +
+/// ERASE + pad: each key holds until it's tapped again, in the drawer or on the panel.
+#[test]
+fn drawer_keys_hold_buttons_together() {
+    let (shift, erase) = ("BUTTON_SHIFT", "BUTTON_TRANSPORT_ERASE");
+    let mut panel = Panel::default();
+    panel.set_held(shift, true);
+    panel.set_held(erase, true);
+    panel.set_held(erase, true);
+    assert_eq!(panel.take(), vec![Event::Button(shift, true), Event::Button(erase, true)], "held once each");
+    panel.pointer_down(0, center("pad1"), None);
+    panel.pointer_up(0);
+    assert_eq!(panel.take(), vec![Event::PadOn(1, 0.8), Event::PadOff(1)], "a pad, with both held");
+    panel.pointer_down(0, center(erase), None);
+    panel.pointer_up(0);
+    assert_eq!(panel.take(), vec![Event::Button(erase, false)], "ERASE on the panel lets it go");
+    assert!(panel.is_held(shift) && !panel.is_held(erase));
+    panel.set_held(shift, false);
+    assert_eq!(panel.take(), vec![Event::Button(shift, false)]);
+    // Every key is a button on the panel.
+    for (id, _) in crate::onscreen_mk3::drawer::MK3_KEYS {
+        assert!(crate::mk3_layout::control(id).is_some() || id == "BUTTON_WHEEL", "{id} is on the MK3");
+    }
+}
