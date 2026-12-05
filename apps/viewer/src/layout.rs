@@ -27,6 +27,7 @@ mod mixer;
 mod note_brush;
 mod pad_view;
 pub(crate) mod scale_fold;
+mod slot_menu;
 #[cfg(test)]
 pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
@@ -5907,7 +5908,7 @@ fn page_tabs(
 }
 
 /// The sound's chain: one row per slot (click: its pages; double-click: plug-in window;
-/// right-click: bypass, remove, plug-in window), then "+" to add an internal module or a
+/// right-click or its ▾: bypass, remove, plug-in window), then "+" to add an internal module or a
 /// plug-in.
 fn chain_slots(ui: &mut Ui, app: &App, painter: &Painter, area: Rect, slots: &[deckard_model::SlotInfo], acts: &mut Vec<Act>) {
     const ROW: f32 = 21.0;
@@ -5982,76 +5983,19 @@ fn chain_slots(ui: &mut Ui, app: &App, painter: &Painter, area: Rect, slots: &[d
                 if icon.on_hover_text(if slot.active { "Bypass" } else { "Enable" }).clicked() {
                     acts.push(Act::SlotActive(i, !slot.active));
                 }
-                // On/off dot.
-                p.circle_filled(Pos2::new(r.right() - 10.0, r.center().y), 3.0, if slot.active { white(200) } else { white(50) });
                 if resp.clicked() {
                     acts.push(Act::SelectSlot(Some(i)));
                 }
-                let plugin = slot.plugin.is_some();
-                if plugin && resp.double_clicked() {
+                if slot.plugin.is_some() && resp.double_clicked() {
                     acts.push(Act::OpenSlotEditor(i));
                 }
                 if cfg!(test) {
                     note_rect(ui, &format!("chain slot {i}"), vis);
                 }
-                let active = slot.active;
-                let movable = !slot.is_instrument();
-                let resp = if movable { resp.on_hover_text("Drag to move this effect") } else { resp };
-                resp.menu_on_right_click(|ui| {
-                    plugin_clipboard_menu(ui, app, app.chain(), i, slot.is_instrument(), acts);
-                    if plugin && ui.button("Open Plug-in Window").clicked() {
-                        acts.push(Act::OpenSlotEditor(i));
-                        ui.close();
-                    }
-                    if ui.add_enabled(movable && i > first_free, egui::Button::new("Move Up")).clicked() {
-                        acts.push(Act::MoveSlot(i, i - 1));
-                        ui.close();
-                    }
-                    if ui.add_enabled(movable && i + 1 < slots.len(), egui::Button::new("Move Down")).clicked() {
-                        acts.push(Act::MoveSlot(i, i + 1));
-                        ui.close();
-                    }
-                    if ui.button(if active { "Bypass" } else { "Enable" }).clicked() {
-                        acts.push(Act::SlotActive(i, !active));
-                        ui.close();
-                    }
-                    change_menu(ui, app, app.chain(), i, !movable, acts);
-                    // The Sampler and the Audio plug-in become a New Sampler, and back.
-                    if i == 0 && matches!(app.chain(), deckard_doc::Chain::Sound(..)) {
-                        let new_sampler = slot.name == "Sampler Preview";
-                        if new_sampler {
-                            if ui
-                                .button("Convert to Sampler")
-                                .on_hover_text("A plain Sampler, as Maschine has it: Sync, Keys and the analysis go")
-                                .clicked()
-                            {
-                                acts.push(Act::ConvertInstrument(false));
-                                ui.close();
-                            }
-                        } else if (slot.module == "Sampler" || slot.module == "AudioModule")
-                            && ui
-                                .button("Convert to Sampler Preview")
-                                .on_hover_text("Keep its samples, in DECKARD's Sampler Preview (loops in Sync)")
-                                .clicked()
-                        {
-                            acts.push(Act::ConvertInstrument(true));
-                            ui.close();
-                        }
-                    }
-                    if ui.button("Remove").clicked() {
-                        acts.push(Act::RemoveSlot(i));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Save Preset...").clicked() {
-                        acts.push(Act::SaveItem(deckard_doc::FileItem::Slot(app.group, app.sound, i), crate::SaveMode::SaveAs));
-                        ui.close();
-                    }
-                    if ui.button("Load Preset...").clicked() {
-                        acts.push(Act::OpenItem(deckard_doc::FileItem::Slot(app.group, app.sound, i)));
-                        ui.close();
-                    }
-                });
+                // The ▾ at the row's end opens the menu a right-click does.
+                slot_menu::arrow(ui, app, r, area, slot, i, first_free, slots.len(), acts);
+                let resp = if slot.is_instrument() { resp } else { resp.on_hover_text("Drag to move this effect") };
+                resp.menu_on_right_click(|ui| slot_menu::menu(ui, app, slot, i, first_free, slots.len(), acts));
             }
             None => {
                 p.rect_stroke(r, 2.0, Stroke::new(1.0, if resp.hovered() { white(120) } else { white(40) }), StrokeKind::Inside);
