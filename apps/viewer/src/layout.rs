@@ -15,6 +15,7 @@ use std::borrow::Cow;
 mod assign;
 pub(crate) mod channel;
 pub(crate) mod expr_lane;
+mod group_badge;
 pub(crate) mod mod_routes;
 mod plugin_pages;
 pub use channel::{GrooveButton, Level, RouteSet};
@@ -23,8 +24,10 @@ mod lfo_panel;
 pub(crate) mod lfo_trace;
 pub(crate) mod matrix_panel;
 mod mixer;
+mod note_brush;
 mod pad_view;
 pub(crate) mod scale_fold;
+mod slot_menu;
 #[cfg(test)]
 pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
@@ -3565,6 +3568,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         let letter = Pos2::new(tile.center().x, tile.top() + 12.0);
         let id = group_tab(g);
         tp.text(letter, Align2::CENTER_CENTER, &id, bold_font(ui.ctx(), 16.0), ink);
+        let badge = group_badge::input(ui, g, group_badge::on_tile(letter), tiles, acts);
         let name_rect = Rect::from_min_size(Pos2::new(tile.left() + 6.0, tile.top() + 20.0), Vec2::new(86.0, 20.0));
         let name_ink = if focused {
             lcd_readable(gcol).unwrap_or(black(245))
@@ -3595,10 +3599,8 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
                 tp.rect_filled(strip, 0.0, if focused { black(61) } else { s01() });
             }
         }
-        // A double-click mutes or unmutes the group (renaming is in its menu).
-        if resp.double_clicked() {
-            acts.push(Act::ToggleMute(Target::Group(g)));
-        } else if resp.clicked() || resp.secondary_clicked() {
+        // (Its badge mutes and solos it; renaming is in its menu.)
+        if !badge && (resp.clicked() || resp.secondary_clicked()) {
             acts.push(Act::FocusGroup(g));
         }
         resp.menu_on_right_click(|ui| group_menu(ui, app, p, g, acts));
@@ -3736,7 +3738,7 @@ fn group_row(
     if let Some(c) = color {
         painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height() - 1.0)), 0.0, c);
     }
-    let idr = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top()), Vec2::new(28.0, rect.height() - 1.0));
+    let idr = group_badge::in_row(rect);
     // A note playing flashes the number in a lighter tint of the row's colour (light
     // grey where there is none).
     let id_ink = match (lit, focused, muted, color) {
@@ -3841,6 +3843,11 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         acts.push(Act::ToggleMute(target));
         return;
     }
+    if let Target::Group(g) = target
+        && group_badge::input(ui, g, group_badge::in_row(row), clip, acts)
+    {
+        return;
+    }
     if app.renaming == Some(target) {
         rename_editor(ui, name_rect(row).shrink2(Vec2::new(4.0, 3.0)).intersect(clip), target, name, acts);
         return;
@@ -3849,8 +3856,10 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         acts.push(Act::KeyFocus(if matches!(target, Target::Group(_)) { KeyFocus::Groups } else { KeyFocus::Sounds }));
     }
     if resp.double_clicked() {
-        // A group's double-click mutes or unmutes it (renaming is in its menu).
-        acts.push(if matches!(target, Target::Group(_)) { Act::ToggleMute(target) } else { Act::StartRename(target) });
+        // A sound's double-click renames it; a group's is in its menu (its badge mutes it).
+        if !matches!(target, Target::Group(_)) {
+            acts.push(Act::StartRename(target));
+        }
     } else if resp.clicked() {
         match target {
             Target::Sound(g, s) if g == app.group => {
@@ -5899,7 +5908,7 @@ fn page_tabs(
 }
 
 /// The sound's chain: one row per slot (click: its pages; double-click: plug-in window;
-/// right-click: bypass, remove, plug-in window), then "+" to add an internal module or a
+/// right-click or its ▾: bypass, remove, plug-in window), then "+" to add an internal module or a
 /// plug-in.
 fn chain_slots(ui: &mut Ui, app: &App, painter: &Painter, area: Rect, slots: &[deckard_model::SlotInfo], acts: &mut Vec<Act>) {
     const ROW: f32 = 21.0;
@@ -5974,76 +5983,19 @@ fn chain_slots(ui: &mut Ui, app: &App, painter: &Painter, area: Rect, slots: &[d
                 if icon.on_hover_text(if slot.active { "Bypass" } else { "Enable" }).clicked() {
                     acts.push(Act::SlotActive(i, !slot.active));
                 }
-                // On/off dot.
-                p.circle_filled(Pos2::new(r.right() - 10.0, r.center().y), 3.0, if slot.active { white(200) } else { white(50) });
                 if resp.clicked() {
                     acts.push(Act::SelectSlot(Some(i)));
                 }
-                let plugin = slot.plugin.is_some();
-                if plugin && resp.double_clicked() {
+                if slot.plugin.is_some() && resp.double_clicked() {
                     acts.push(Act::OpenSlotEditor(i));
                 }
                 if cfg!(test) {
                     note_rect(ui, &format!("chain slot {i}"), vis);
                 }
-                let active = slot.active;
-                let movable = !slot.is_instrument();
-                let resp = if movable { resp.on_hover_text("Drag to move this effect") } else { resp };
-                resp.menu_on_right_click(|ui| {
-                    plugin_clipboard_menu(ui, app, app.chain(), i, slot.is_instrument(), acts);
-                    if plugin && ui.button("Open Plug-in Window").clicked() {
-                        acts.push(Act::OpenSlotEditor(i));
-                        ui.close();
-                    }
-                    if ui.add_enabled(movable && i > first_free, egui::Button::new("Move Up")).clicked() {
-                        acts.push(Act::MoveSlot(i, i - 1));
-                        ui.close();
-                    }
-                    if ui.add_enabled(movable && i + 1 < slots.len(), egui::Button::new("Move Down")).clicked() {
-                        acts.push(Act::MoveSlot(i, i + 1));
-                        ui.close();
-                    }
-                    if ui.button(if active { "Bypass" } else { "Enable" }).clicked() {
-                        acts.push(Act::SlotActive(i, !active));
-                        ui.close();
-                    }
-                    change_menu(ui, app, app.chain(), i, !movable, acts);
-                    // The Sampler and the Audio plug-in become a New Sampler, and back.
-                    if i == 0 && matches!(app.chain(), deckard_doc::Chain::Sound(..)) {
-                        let new_sampler = slot.name == "Sampler Preview";
-                        if new_sampler {
-                            if ui
-                                .button("Convert to Sampler")
-                                .on_hover_text("A plain Sampler, as Maschine has it: Sync, Keys and the analysis go")
-                                .clicked()
-                            {
-                                acts.push(Act::ConvertInstrument(false));
-                                ui.close();
-                            }
-                        } else if (slot.module == "Sampler" || slot.module == "AudioModule")
-                            && ui
-                                .button("Convert to Sampler Preview")
-                                .on_hover_text("Keep its samples, in DECKARD's Sampler Preview (loops in Sync)")
-                                .clicked()
-                        {
-                            acts.push(Act::ConvertInstrument(true));
-                            ui.close();
-                        }
-                    }
-                    if ui.button("Remove").clicked() {
-                        acts.push(Act::RemoveSlot(i));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Save Preset...").clicked() {
-                        acts.push(Act::SaveItem(deckard_doc::FileItem::Slot(app.group, app.sound, i), crate::SaveMode::SaveAs));
-                        ui.close();
-                    }
-                    if ui.button("Load Preset...").clicked() {
-                        acts.push(Act::OpenItem(deckard_doc::FileItem::Slot(app.group, app.sound, i)));
-                        ui.close();
-                    }
-                });
+                // The ▾ at the row's end opens the menu a right-click does.
+                slot_menu::arrow(ui, app, r, area, slot, i, first_free, slots.len(), acts);
+                let resp = if slot.is_instrument() { resp } else { resp.on_hover_text("Drag to move this effect") };
+                resp.menu_on_right_click(|ui| slot_menu::menu(ui, app, slot, i, first_free, slots.len(), acts));
             }
             None => {
                 p.rect_stroke(r, 2.0, Stroke::new(1.0, if resp.hovered() { white(120) } else { white(40) }), StrokeKind::Inside);
@@ -6993,7 +6945,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             Some(NoteDrag::Move { notes, rows, .. }) => {
                 pitches.extend(notes.iter().map(|n| if app.piano_roll { roll.moved(n.pitch, *rows).unwrap_or(n.pitch) } else { n.pitch }));
             }
-            Some(NoteDrag::Resize { notes, .. } | NoteDrag::Paint { notes }) => {
+            Some(NoteDrag::Resize { notes, .. } | NoteDrag::Paint { notes, .. }) => {
                 pitches.extend(notes.iter().map(|n| n.pitch));
             }
             _ => {}
@@ -7299,8 +7251,12 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         let loop_ticks = (take.beats * PPQ as f64).round() as i64;
         (loop_ticks > 0).then_some((s, cue.offset, loop_ticks))
     };
+    // (The note, and whether it's at its right end, which resizes: 6 px, or a third of a
+    // narrow note, so a drag can still take hold of the rest.)
     let hit = |pos: Pos2| {
-        notes.iter().rev().find_map(|n| note_rect(n).filter(|r| r.expand(1.0).contains(pos)).map(|r| (**n, pos.x > r.right() - 6.0)))
+        notes.iter().rev().find_map(|n| {
+            note_rect(n).filter(|r| r.expand(1.0).contains(pos)).map(|r| (**n, pos.x > r.right() - (r.width() / 3.0).min(6.0)))
+        })
     };
     // Where dragged notes would go.
     let moved = |d: &NoteDrag| -> Vec<(Note, Note)> {
@@ -7364,9 +7320,11 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             gp.rect_filled(r, 1.0, with_alpha(colour(n), 68));
         }
     };
+    // (Notes being erased are gone already.)
+    let wiped: &[Note] = if let Some(NoteDrag::Wipe { notes, .. }) = &drag { notes } else { &[] };
     // The carried gate has no attack or hit target here. Draw it below real notes.
     for n in &notes {
-        if !moving.iter().any(|(o, _)| o == *n) {
+        if !moving.iter().any(|(o, _)| o == *n) && !wiped.contains(n) {
             draw_tail(n);
         }
     }
@@ -7374,7 +7332,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // preview is temporary and drawing its loop tail at tick zero makes it
     // look as though a second note has appeared at the start of the pattern.
     // Once committed, ordinary long-note tails are rendered normally above.
-    if let Some(NoteDrag::Paint { notes: ns }) = &drag {
+    if let Some(NoteDrag::Paint { notes: ns, .. }) = &drag {
         ns.iter().for_each(draw_tail);
     }
     let draw = |n: &Note, outline: Option<Color32>| {
@@ -7424,7 +7382,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         gp.rect_filled(n.0, 1.0, with_alpha(n.1, 120));
     }
     for n in &notes {
-        if !moving.iter().any(|(o, _)| o == *n) {
+        if !moving.iter().any(|(o, _)| o == *n) && !wiped.contains(n) {
             draw(n, app.selected.contains(n).then_some(ink()));
         }
         // Swing: where the note actually plays, if the groove moves it.
@@ -7441,7 +7399,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         draw(m, Some(ink()));
     }
     match &drag {
-        Some(NoteDrag::Paint { notes: ns }) => ns.iter().for_each(|n| draw(n, Some(ink()))),
+        Some(NoteDrag::Paint { notes: ns, .. }) => ns.iter().for_each(|n| draw(n, Some(ink()))),
         Some(NoteDrag::Select { origin, to }) => {
             let r = Rect::from_two_pos(*origin, *to);
             gp.rect_filled(r, 0.0, white(16));
@@ -7487,10 +7445,14 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
     }
     if resp.drag_started()
-        && !tool
+        && (!tool || app.mouse == MouseMode::Erase)
         && let Some(at) = press.or(pointer)
     {
         drag = Some(match hit(at) {
+            // The Erase tool sweeps; in Draw mode a note's row is erased along (its right
+            // end still resizes it).
+            n if app.mouse == MouseMode::Erase => NoteDrag::Wipe { notes: n.map(|(n, _)| n).into_iter().collect(), row: false, last: at },
+            Some((n, false)) if app.draw_mode() => NoteDrag::Wipe { notes: vec![n], row: true, last: at },
             // Empty space on an Audio plug-in's row: its loop moves along.
             None if !app.draw_mode() && audio_at(at).is_some() => {
                 let (sound, from, loop_ticks) = audio_at(at).unwrap();
@@ -7508,7 +7470,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 }
                 NoteDrag::Move { notes: if group_move { app.selected.clone() } else { vec![n] }, ticks: 0, rows: 0 }
             }
-            None if app.draw_mode() => NoteDrag::Paint { notes: note_at(at).into_iter().collect() },
+            None if app.draw_mode() => NoteDrag::Paint { notes: note_at(at).into_iter().collect(), last: at },
             None => NoteDrag::Select { origin: at, to: at },
         });
         ui.data_mut(|d| d.insert_temp(ui.id().with("note-drag-origin"), at));
@@ -7531,13 +7493,21 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 let end = (rel + anchor.length + ((pos.x - origin.x) / scale) as i64 + snap - 1).div_euclid(snap) * snap;
                 *length = (end - rel).max(snap);
             }
-            NoteDrag::Paint { notes: ns } => {
-                if let Some(n) = note_at(pos)
-                    && hit(pos).is_none()
-                    && !ns.iter().any(|m| m.sound == n.sound && m.pitch == n.pitch && m.position == n.position)
-                {
-                    ns.push(n);
+            NoteDrag::Paint { notes: ns, last } => {
+                for at in note_brush::path(note_brush::on_row(*last, origin, true), note_brush::on_row(pos, origin, true)) {
+                    if let Some(n) = note_at(at).filter(|_| hit(at).is_none()) {
+                        note_brush::paint(ns, n);
+                    }
                 }
+                *last = pos;
+            }
+            NoteDrag::Wipe { notes: ns, row, last } => {
+                for at in note_brush::path(note_brush::on_row(*last, origin, *row), note_brush::on_row(pos, origin, *row)) {
+                    if let Some((n, _)) = hit(at) {
+                        note_brush::wipe(ns, n);
+                    }
+                }
+                *last = pos;
             }
             NoteDrag::Select { to, .. } => *to = pos,
             NoteDrag::Audio { from, ticks, loop_ticks, .. } => {
@@ -7563,8 +7533,18 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                     acts.push(Act::MoveAudio { g: app.group, p: app.editor_pattern(), s: sound, offset });
                 }
             }
-            Some(NoteDrag::Paint { notes: ns }) if !ns.is_empty() => {
+            Some(NoteDrag::Paint { notes: ns, .. }) if !ns.is_empty() => {
                 acts.push(Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Draw Notes", remove: Vec::new(), add: ns });
+            }
+            Some(NoteDrag::Wipe { notes: ns, .. }) if !ns.is_empty() => {
+                acts.push(Act::SelectNotes(Vec::new()));
+                acts.push(Act::EditNotes {
+                    g: app.group,
+                    p: app.editor_pattern(),
+                    label: note_brush::wipe_label(&ns),
+                    remove: ns,
+                    add: Vec::new(),
+                });
             }
             Some(NoteDrag::Select { origin, to }) => {
                 let r = Rect::from_two_pos(origin, to);
@@ -8308,8 +8288,12 @@ enum NoteDrag {
     /// `notes` (the grabbed note, or the selection it belongs to) resized by as
     /// much as the grabbed note `anchor`, whose new length is `length`.
     Resize { notes: Vec<Note>, anchor: Note, length: i64 },
-    /// Draw mode: notes painted so far.
-    Paint { notes: Vec<Note> },
+    /// Draw mode, from an empty step: notes painted so far, along the row the drag
+    /// started on; `last` where the pointer was ([`note_brush`]).
+    Paint { notes: Vec<Note>, last: Pos2 },
+    /// Notes erased so far: Draw mode from a note, along its row (`row`), or the Erase
+    /// tool, wherever the pointer goes.
+    Wipe { notes: Vec<Note>, row: bool, last: Pos2 },
     /// Box selection.
     Select { origin: Pos2, to: Pos2 },
     /// Sound `sound`'s loop dragged `ticks` along from offset `from` (a take

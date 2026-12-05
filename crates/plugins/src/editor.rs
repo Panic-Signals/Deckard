@@ -134,7 +134,7 @@ impl Editor {
     pub fn open(plugin: &Shared, title: &str) -> Result<Editor, String> {
         #[cfg(target_os = "macos")]
         {
-            let au = plugin.lock().map_err(|_| "the plug-in is unavailable")?.audio_unit_shared();
+            let au = plugin.peek_wait().audio_unit_shared();
             if let Some(au) = au {
                 return crate::au::Editor::open(plugin, au, title).map(Editor::AudioUnit);
             }

@@ -355,13 +355,17 @@ fn draw_mode_edits_notes_and_lanes() {
     assert!(notes_of(&h).contains(&added), "click adds a note");
     assert_eq!(h.state().sound, sound, "and focuses its sound");
 
-    // Drag it one beat right.
+    // A drag from it along its row erases it, as on a step sequencer (Select mode moves
+    // notes). Then a note a beat later, for the lanes.
     // (Grabbed just inside its start: its right end resizes.)
-    let grab = egui::vec2(3.0, 0.0);
-    let (from, to) = (grid_pos(&h, sound, 480) + grab, grid_pos(&h, sound, 480 + 960) + grab);
+    let grab = egui::vec2(1.0, 0.0);
+    let (from, to) = (grid_pos(&h, sound, 480) + grab, grid_pos(&h, sound, 480 + 960));
     drag(&mut h, from, to);
+    assert!(notes_of(&h).iter().all(|n| n.sound != sound), "a drag from a note erases: {:?}", notes_of(&h));
+    let pos = grid_pos(&h, sound, 1440 + 120);
+    click(&mut h, pos);
     let moved = Note { position: start + 1440, ..added };
-    assert!(notes_of(&h).contains(&moved), "drag moves it: {:?}", notes_of(&h));
+    assert!(notes_of(&h).contains(&moved), "click adds a note: {:?}", notes_of(&h));
 
     // Draw its velocity and probability down to about half.
     let (bottom, lane_h) = lane(&h);
@@ -1242,4 +1246,44 @@ fn render_midi_lanes() {
     h.state_mut().sampling.view = None;
     h.run_steps(1);
     h.render().unwrap().save(dir.join("sampling-long.png")).unwrap();
+}
+
+/// Draw mode brushes a row as a step sequencer does: a drag from an empty step paints
+/// every step it passes on the row it started on (the pointer straying into the next
+/// row, and too quick to land on each step), and a drag from a note erases along its
+/// row. The Erase tool sweeps away every note the pointer passes, on any row.
+#[test]
+fn drags_paint_and_erase_along_a_row() {
+    let mut h = blank_harness(false);
+    h.state_mut().piano_roll = false;
+    h.state().doc.as_ref().unwrap().borrow_mut().add_pattern(0, 0, "Pattern 1").unwrap();
+    h.state_mut().mouse = layout::MouseMode::Draw;
+    h.run_steps(3);
+    let start = project_of(&h).groups[0].patterns[0].start;
+    let on = |h: &Harness<'static, App>, s: usize| -> Vec<i64> {
+        let mut at: Vec<i64> = notes_of(h).iter().filter(|n| n.sound == s).map(|n| n.position - start).collect();
+        at.sort();
+        at
+    };
+    let label = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().borrow().undo_label().map(str::to_string);
+    let (a, b) = (grid_pos(&h, 1, 120), grid_pos(&h, 1, 7 * 240 + 120) + egui::vec2(0.0, 20.0));
+    drag(&mut h, a, b);
+    assert_eq!(on(&h, 1), [0, 240, 480, 720, 960, 1200, 1440, 1680], "every step on the row it started on");
+    assert!(on(&h, 2).is_empty(), "none on the next row");
+    assert_eq!(label(&h).as_deref(), Some("Draw Notes"));
+
+    let (a, b) = (grid_pos(&h, 1, 2 * 240 + 120), grid_pos(&h, 1, 5 * 240 + 120) + egui::vec2(0.0, 20.0));
+    drag(&mut h, a, b);
+    assert_eq!(on(&h, 1), [0, 240, 1440, 1680], "a drag from a note erases along its row");
+    assert_eq!(label(&h).as_deref(), Some("Delete Notes"), "in one step");
+
+    let pos = grid_pos(&h, 2, 3 * 240 + 120);
+    click(&mut h, pos);
+    assert_eq!(on(&h, 2), [720]);
+    h.state_mut().mouse = layout::MouseMode::Erase;
+    let (a, b) = (grid_pos(&h, 1, 120), grid_pos(&h, 2, 3 * 240 + 120));
+    drag(&mut h, a, b);
+    assert_eq!(on(&h, 1), [1440, 1680], "Erase sweeps the notes it passes");
+    assert!(on(&h, 2).is_empty(), "on any row");
+    h.state_mut().mouse = layout::MouseMode::Select;
 }
