@@ -18,7 +18,7 @@ pub fn set_fault_logger(logger: FaultLogger) {
 unsafe extern "C" {
     fn deckard_seh_call(f: unsafe extern "C" fn(*mut c_void), ctx: *mut c_void, fault_rip: *mut usize) -> u32;
     #[cfg(test)]
-    fn deckard_seh_test_null_read();
+    pub(crate) fn deckard_seh_test_null_read();
 }
 
 /// Run `op` across a plug-in FFI boundary. `op` must not panic in Rust; it should only
