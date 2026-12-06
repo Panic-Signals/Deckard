@@ -261,6 +261,9 @@ mod remote;
 mod render_jobs;
 mod sampler_ui;
 mod sampling_hw;
+mod scale_lock;
+#[cfg(test)]
+mod scale_lock_tests;
 #[cfg(test)]
 mod scene_tempo_tests;
 #[cfg(test)]
