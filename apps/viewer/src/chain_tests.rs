@@ -558,6 +558,34 @@ fn right_clicking_a_chain_row_changes_its_effect() {
     }
 }
 
+/// The ▾ at a chain row's end opens the menu a right-click does, as in Maschine; a click
+/// on it doesn't select the row.
+#[test]
+fn a_chain_rows_arrow_opens_its_menu() {
+    use eframe::egui;
+    use egui_kittest::kittest::Queryable;
+    let Some(mut h) = crate::tests::harness(false, false) else { return };
+    (h.state_mut().group, h.state_mut().sound, h.state_mut().chain_tab, h.state_mut().channel) = (0, 0, ChainTab::Sound, false);
+    h.state_mut().slot = None;
+    h.run_steps(3);
+    let chain = h.state().chain();
+    let active =
+        |h: &egui_kittest::Harness<'static, crate::App>| h.state().doc.as_ref().unwrap().borrow().chain_slots(chain).unwrap()[0].active;
+    assert!(active(&h));
+    let pos = h.ctx.data(|d| d.get_temp::<egui::Rect>(layout::header_rect("chain slot menu 0"))).expect("arrow drawn").center();
+    h.hover_at(pos);
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().slot, None, "the arrow doesn't select the row");
+    h.get_by_label("Bypass").click();
+    h.run_steps(3);
+    assert!(!active(&h), "Bypass from the arrow's menu bypasses the slot");
+}
+
 /// What the MK3 sends, on DECKARD's layer, then a frame.
 fn mk3(app: &mut crate::App, events: Vec<deckard_mk3::Event>) {
     // (A frame even with no events.)

@@ -67,7 +67,7 @@ fn the_window_adds_and_removes_a_route() {
     h.run_steps(3);
     assert_eq!(routes(h.state(), 0).len(), 1, "{}", h.state().status);
     assert!(h.query_by_label("MOD MATRIX (1)").is_some());
-    assert!(h.query_by_label("Low").is_some(), "the route has its row");
+    assert!(h.query_by_label("Depth").is_some(), "the route has its row");
 
     // A second, then the first removed: the second stays.
     h.get_by_label("+ Add route").click();
@@ -103,7 +103,7 @@ fn choose(h: &mut Harness<'static, App>, shown: &str, item: &str) {
     h.run_steps(3);
 }
 
-/// A row's drop-downs edit its route: the mode, the source, the module (which takes that
+/// A row's drop-downs edit its route: the source, the module (which takes that
 /// module's first knob) and the parameter; another sound takes the route with it.
 #[test]
 fn a_rows_menus_edit_the_route() {
@@ -114,9 +114,6 @@ fn a_rows_menus_edit_the_route() {
     h.run_steps(3);
     let first = routes(h.state(), 0)[0].clone();
     assert_eq!((first.source, first.slot), (ModSource::Lfo(1), 0));
-
-    choose(&mut h, "Range", "Add");
-    assert_eq!(routes(h.state(), 0)[0].mode, deckard_model::mod_matrix::RouteMode::Add, "{}", h.state().status);
 
     choose(&mut h, "LFO 1", "LFO 2");
     assert_eq!(routes(h.state(), 0)[0].source, ModSource::Lfo(2));

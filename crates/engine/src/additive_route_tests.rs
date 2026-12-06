@@ -2,11 +2,11 @@ mod additive_routes {
     use super::*;
     use deckard_model::{
         lfo::{Lfo, Shape},
-        mod_matrix::{ModParam, ModRoute, ModSource, RouteMode},
+        mod_matrix::{ModParam, ModRoute, ModSource},
     };
 
     fn add(source: ModSource, depth: f32) -> ModRoute {
-        ModRoute { mode: RouteMode::Add, high: depth, ..route(source, 0, "Kick", field("decay")) }
+        ModRoute { high: depth, ..route(source, 0, "Kick", field("decay")) }
     }
 
     fn square() -> Lfo {
@@ -101,8 +101,10 @@ mod additive_routes {
         near(decay_now(&e), 0.5);
     }
 
+    /// Every route adds around the knob (0.5): a slide with no note adds nothing, the LFO
+    /// its half-Depth, and a route that reads no finite value sits out.
     #[test]
-    fn mixed_modes_keep_range_as_the_anchor_and_drop_non_finite_contributions() {
+    fn routes_sum_around_the_knob_and_drop_non_finite_contributions() {
         let (_tmp, mut p) = lfo_project(1, vec![square()]);
         let r = ModRoute { low: 0.2, high: 0.6, ..route(ModSource::Slide, 0, "Kick", field("decay")) };
         p.groups[0].sounds[1].mod_routes = vec![r, add(ModSource::Lfo(1), 0.4), add(ModSource::Pressure, 0.3)];
@@ -111,11 +113,31 @@ mod additive_routes {
         e.touch_start(0, 1, 60, None, 0.0, None, 0);
         e.touch_live((0, 1, 60), ExprKind::Dim(Dim::Pressure), f32::INFINITY);
         e.apply_routes();
-        near(decay_now(&e), 0.4);
+        near(decay_now(&e), 0.7);
         e.mod_routes[0].routes[1].route.high = f32::NAN;
         e.apply_routes();
-        near(decay_now(&e), 0.2);
+        near(decay_now(&e), 0.5);
         assert!(e.mod_routes[0].now.is_finite());
+    }
+
+    /// A negative Depth turns pressure the other way: with the knob near the top, pressing
+    /// pulls the parameter down from it.
+    #[test]
+    fn a_negative_depth_pulls_down_from_the_knob() {
+        let (_tmp, mut p) = lfo_project(1, vec![square()]);
+        p.groups[0].sounds[1].slots[0].params[0].1 = 0.9;
+        let mut r = route(ModSource::Pressure, 0, "Kick", field("decay"));
+        r.set_depth(-0.6);
+        p.groups[0].sounds[1].mod_routes = vec![r];
+        let mut cache = SampleCache::default();
+        let mut e = engine(&p, &mut cache);
+        e.touch_start(0, 1, 60, None, 0.0, None, 0);
+        e.touch_live((0, 1, 60), ExprKind::Dim(Dim::Pressure), 0.0);
+        e.apply_routes();
+        near(decay_now(&e), 0.9);
+        e.touch_live((0, 1, 60), ExprKind::Dim(Dim::Pressure), 1.0);
+        e.apply_routes();
+        near(decay_now(&e), 0.3);
     }
 
     /// MORPH is a destination of a sound with layers (its POSITION is what moves), and
@@ -140,11 +162,12 @@ mod additive_routes {
         let mut e = engine(&p, &mut cache);
         near(f64::from(e.sounds[0][1].as_ref().unwrap().morph_pos()), 0.1);
         press(&mut e, 0.5, 20);
-        near(f64::from(e.sounds[0][1].as_ref().unwrap().morph_pos()), 0.5);
-        // Let go, a range route rests at its low end (as for any destination).
+        // Half pressure: half its Depth (0.6) up from the knob.
+        near(f64::from(e.sounds[0][1].as_ref().unwrap().morph_pos()), 0.4);
+        // Let go, it rests at the knob (as for any destination).
         e.note_release(0, 1, 60);
         blocks(&mut e, 20);
-        near(f64::from(e.sounds[0][1].as_ref().unwrap().morph_pos()), 0.2);
+        near(f64::from(e.sounds[0][1].as_ref().unwrap().morph_pos()), 0.1);
     }
 
     #[test]
@@ -154,8 +177,8 @@ mod additive_routes {
         let snd = &mut p.groups[0].sounds[1];
         snd.sampler.as_mut().unwrap().set("cutoff", 0.3);
         snd.mod_routes = vec![
-            ModRoute { mode: RouteMode::Add, high: 0.2, ..route(ModSource::Pressure, 0, "Sampler", field("cutoff")) },
-            ModRoute { mode: RouteMode::Add, high: 0.2, ..route(ModSource::Pressure, 1, "BeatDelay", field("feedback")) },
+            ModRoute { high: 0.2, ..route(ModSource::Pressure, 0, "Sampler", field("cutoff")) },
+            ModRoute { high: 0.2, ..route(ModSource::Pressure, 1, "BeatDelay", field("feedback")) },
         ];
         let mut cache = SampleCache::default();
         let mut e = engine(&p, &mut cache);
@@ -183,7 +206,7 @@ mod additive_routes {
             plugin: Some(pr.clone()),
             params: vec![],
         }];
-        snd.mod_routes = vec![ModRoute { mode: RouteMode::Add, high: 0.4, ..route(ModSource::Lfo(1), 0, &pr.id, ModParam::Plugin(id)) }];
+        snd.mod_routes = vec![ModRoute { high: 0.4, ..route(ModSource::Lfo(1), 0, &pr.id, ModParam::Plugin(id)) }];
         p.lfos = vec![square()];
         (tmp, p, id)
     }
@@ -278,7 +301,7 @@ mod additive_routes {
         p.groups[0].patterns[0].mods.clear();
         let snd = &mut p.groups[0].sounds[1];
         snd.mod_routes =
-            vec![ModRoute { mode: RouteMode::Add, high: 0.2, ..route(ModSource::Pressure, 1, "BeatDelay", field("feedback")) }];
+            vec![ModRoute { high: 0.2, ..route(ModSource::Pressure, 1, "BeatDelay", field("feedback")) }];
         let mut cache = SampleCache::default();
         let mut e = engine(&p, &mut cache);
         let mut fresh = engine(&p, &mut cache);

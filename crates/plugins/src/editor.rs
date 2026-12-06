@@ -48,15 +48,18 @@ impl Default for Frame {
 
 impl Frame {
     /// Resize the window and the plug-in's view to the size it last asked for, if any.
-    fn apply_pending(&self, view: &ComPtr<IPlugView>) {
-        let Some(mut r) = self.pending.take() else { return };
+    fn apply_pending(&self, plugin_name: &str, view: &ComPtr<IPlugView>) -> bool {
+        let Some(mut r) = self.pending.take() else { return true };
         #[cfg(target_os = "macos")]
         unsafe {
             if let Some(w) = self.window.get().as_ref() {
                 w.setContentSize(NSSize::new((r.right - r.left) as f64, (r.bottom - r.top) as f64));
             }
         }
-        unsafe { view.onSize(&mut r) };
+        crate::seh::guard(plugin_name, "IPlugView::onSize", || unsafe {
+            view.onSize(&mut r);
+        })
+        .is_ok()
     }
 }
 
@@ -202,7 +205,8 @@ impl Editor {
 /// A VST3's editor window.
 pub struct Vst3Editor {
     plugin: Shared,
-    view: ComPtr<IPlugView>,
+    view: std::mem::ManuallyDrop<ComPtr<IPlugView>>,
+    view_faulted: Cell<bool>,
     frame: ComWrapper<Frame>,
     #[cfg(target_os = "macos")]
     window: Retained<NSWindow>,
@@ -219,13 +223,54 @@ fn create_view(plugin: &Shared, platform: FIDString, platform_name: &str) -> Res
     // plug-in a long while, and the audio thread skips an instance that is held (an
     // effect passes dry, an instrument is silent).
     let c = plugin.controller().ok_or("the plug-in has no editor")?;
-    let view = unsafe { ComPtr::from_raw(c.createView(c"editor".as_ptr())) }.ok_or("the plug-in has no editor")?;
-    if unsafe { view.isPlatformTypeSupported(platform) } != kResultOk {
+    let label = plugin.name();
+    let raw = crate::seh::guard(label, "IEditController::createView", || unsafe { c.createView(c"editor".as_ptr()) })?;
+    let view = unsafe { ComPtr::from_raw(raw) }.ok_or("the plug-in has no editor")?;
+    validate_view(label, view, platform, platform_name)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn validate_view(
+    label: &str,
+    view: ComPtr<IPlugView>,
+    platform: FIDString,
+    platform_name: &str,
+) -> Result<(ComPtr<IPlugView>, i32, i32), String> {
+    let supported =
+        match crate::seh::guard(label, "IPlugView::isPlatformTypeSupported", || unsafe { view.isPlatformTypeSupported(platform) }) {
+            Ok(r) => r,
+            Err(e) => {
+                std::mem::forget(view);
+                return Err(e);
+            }
+        };
+    if supported != kResultOk {
         return Err(format!("the plug-in's editor doesn't support {platform_name} windows"));
     }
     let mut size = ViewRect { left: 0, top: 0, right: 640, bottom: 480 };
-    unsafe { view.getSize(&mut size) };
+    if let Err(e) = crate::seh::guard(label, "IPlugView::getSize", || unsafe {
+        view.getSize(&mut size);
+    }) {
+        std::mem::forget(view);
+        return Err(e);
+    }
     Ok((view, (size.right - size.left).max(100), (size.bottom - size.top).max(60)))
+}
+
+fn drop_view(label: &str, view: &mut std::mem::ManuallyDrop<ComPtr<IPlugView>>, faulted: bool) {
+    if faulted {
+        return;
+    }
+    let removed = crate::seh::guard(label, "IPlugView::removed", || unsafe {
+        view.removed();
+        view.setFrame(std::ptr::null_mut());
+    })
+    .is_ok();
+    if removed {
+        let _ = crate::seh::guard(label, "IPlugView::Release", || unsafe {
+            std::mem::ManuallyDrop::drop(view);
+        });
+    }
 }
 
 impl Vst3Editor {
@@ -258,7 +303,7 @@ impl Vst3Editor {
             return Err(format!("the plug-in's editor could not be opened ({r})"));
         }
         window.makeKeyAndOrderFront(None);
-        Ok(Vst3Editor { plugin: plugin.clone(), view, frame, window })
+        Ok(Vst3Editor { plugin: plugin.clone(), view: std::mem::ManuallyDrop::new(view), view_faulted: Cell::new(false), frame, window })
     }
 
     /// Open `plugin`'s editor in an X11 window (through XWayland on a Wayland desktop).
@@ -280,7 +325,7 @@ impl Vst3Editor {
             window.close();
             return Err(format!("the plug-in's editor could not be opened ({r})"));
         }
-        Ok(Vst3Editor { plugin: plugin.clone(), view, frame, window })
+        Ok(Vst3Editor { plugin: plugin.clone(), view: std::mem::ManuallyDrop::new(view), view_faulted: Cell::new(false), frame, window })
     }
 
     /// Open `plugin`'s editor in a window of its own. Must be called on the main thread
@@ -296,22 +341,51 @@ impl Vst3Editor {
         if !crate::on_main_thread() {
             return Err("plug-in windows can only be opened on the main thread".into());
         }
+        let label = plugin.name();
         let (view, w, h) = create_view(plugin, kPlatformTypeHWND, "Windows")?;
-        let resizable = unsafe { view.canResize() } == kResultTrue;
+        let resizable = match crate::seh::guard(label, "IPlugView::canResize", || unsafe { view.canResize() }) {
+            Ok(r) => r == kResultTrue,
+            Err(e) => {
+                std::mem::forget(view);
+                return Err(e);
+            }
+        };
         let window = win32::Window::open(title, w, h, resizable)?;
         let frame = ComWrapper::new(Frame::default());
-        unsafe { view.setFrame(frame.as_com_ref::<IPlugFrame>().unwrap().as_ptr()) };
-        scale_view(&view, window.dpi());
-        let r = unsafe { view.attached(window.hwnd as *mut c_void, kPlatformTypeHWND) };
-        if r != kResultOk {
-            unsafe { view.setFrame(std::ptr::null_mut()) };
+        let frame_ptr = frame.as_com_ref::<IPlugFrame>().unwrap().as_ptr();
+        if let Err(e) = crate::seh::guard(label, "IPlugView::setFrame", || unsafe {
+            view.setFrame(frame_ptr);
+        }) {
             window.close();
+            std::mem::forget(view);
+            return Err(e);
+        }
+        let _ = scale_view(label, &view, window.dpi());
+        let r = match crate::seh::guard(label, "IPlugView::attached", || unsafe {
+            view.attached(window.hwnd as *mut c_void, kPlatformTypeHWND)
+        }) {
+            Ok(r) => r,
+            Err(e) => {
+                window.close();
+                std::mem::forget(view);
+                return Err(e);
+            }
+        };
+        if r != kResultOk {
+            let cleared = crate::seh::guard(label, "IPlugView::setFrame(null)", || unsafe {
+                view.setFrame(std::ptr::null_mut());
+            })
+            .is_ok();
+            window.close();
+            if !cleared {
+                std::mem::forget(view);
+            }
             return Err(format!("the plug-in's editor could not be opened ({r})"));
         }
         if show {
             window.show();
         }
-        Ok(Vst3Editor { plugin: plugin.clone(), view, frame, window })
+        Ok(Vst3Editor { plugin: plugin.clone(), view: std::mem::ManuallyDrop::new(view), view_faulted: Cell::new(false), frame, window })
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -330,6 +404,10 @@ impl Vst3Editor {
     /// apply what the plug-in asked for since the last tick (a new size). Call it from
     /// the app's frame, outside any call into the plug-in.
     pub fn tick(&self) {
+        if self.view_faulted.get() {
+            return;
+        }
+        let label = self.plugin.name();
         #[cfg(target_os = "linux")]
         {
             self.frame.run_loop.poll();
@@ -346,20 +424,32 @@ impl Vst3Editor {
         }
         #[cfg(windows)]
         {
-            if let Some(dpi) = self.window.take_dpi() {
-                scale_view(&self.view, dpi);
+            if let Some(dpi) = self.window.take_dpi()
+                && !scale_view(label, &self.view, dpi)
+            {
+                self.view_faulted.set(true);
+                return;
             }
             if let Some((w, h)) = self.window.take_resized()
                 && self.window.is_open()
             {
                 let mut r = ViewRect { left: 0, top: 0, right: w, bottom: h };
-                unsafe { self.view.onSize(&mut r) };
+                if crate::seh::guard(label, "IPlugView::onSize", || unsafe {
+                    self.view.onSize(&mut r);
+                })
+                .is_err()
+                {
+                    self.view_faulted.set(true);
+                    return;
+                }
             }
             if let Some(r) = self.frame.pending.get() {
                 self.window.resize((r.right - r.left).max(1), (r.bottom - r.top).max(1));
             }
         }
-        self.frame.apply_pending(&self.view);
+        if !self.frame.apply_pending(label, &self.view) {
+            self.view_faulted.set(true);
+        }
     }
 
     /// The window is still open.
@@ -387,10 +477,7 @@ impl Vst3Editor {
 
 impl Drop for Vst3Editor {
     fn drop(&mut self) {
-        unsafe {
-            self.view.removed();
-            self.view.setFrame(std::ptr::null_mut());
-        }
+        drop_view(self.plugin.name(), &mut self.view, self.view_faulted.get());
         #[cfg(target_os = "macos")]
         {
             self.frame.window.set(std::ptr::null());
@@ -409,10 +496,12 @@ impl Drop for Vst3Editor {
 
 /// Tell the view the window's scale (`dpi` / 96), if it wants to know.
 #[cfg(windows)]
-fn scale_view(view: &ComPtr<IPlugView>, dpi: u32) {
-    if let Some(s) = view.cast::<IPlugViewContentScaleSupport>() {
-        unsafe { s.setContentScaleFactor(dpi as f32 / 96.0) };
-    }
+fn scale_view(plugin_name: &str, view: &ComPtr<IPlugView>, dpi: u32) -> bool {
+    let Some(s) = view.cast::<IPlugViewContentScaleSupport>() else { return true };
+    crate::seh::guard(plugin_name, "IPlugViewContentScaleSupport::setContentScaleFactor", || unsafe {
+        s.setContentScaleFactor(dpi as f32 / 96.0);
+    })
+    .is_ok()
 }
 
 /// A top-level window of our own for the plug-in to put its editor in. Its messages are
@@ -769,7 +858,27 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A plug-in's view that counts the sizes it's given.
-    struct View(Arc<AtomicU32>);
+    struct View {
+        sized: Arc<AtomicU32>,
+        removed: Arc<AtomicU32>,
+        supported: tresult,
+        size: ViewRect,
+        #[cfg(all(windows, target_env = "msvc"))]
+        fault_on_size: bool,
+    }
+
+    impl View {
+        fn new(sized: Arc<AtomicU32>) -> Self {
+            Self {
+                sized,
+                removed: Arc::new(AtomicU32::new(0)),
+                supported: kResultOk,
+                size: ViewRect { left: 0, top: 0, right: 640, bottom: 480 },
+                #[cfg(all(windows, target_env = "msvc"))]
+                fault_on_size: false,
+            }
+        }
+    }
 
     impl Class for View {
         type Interfaces = (IPlugView,);
@@ -777,12 +886,13 @@ mod tests {
 
     impl IPlugViewTrait for View {
         unsafe fn isPlatformTypeSupported(&self, _: FIDString) -> tresult {
-            kResultOk
+            self.supported
         }
         unsafe fn attached(&self, _: *mut c_void, _: FIDString) -> tresult {
             kResultOk
         }
         unsafe fn removed(&self) -> tresult {
+            self.removed.fetch_add(1, Ordering::SeqCst);
             kResultOk
         }
         unsafe fn onWheel(&self, _: f32) -> tresult {
@@ -794,11 +904,18 @@ mod tests {
         unsafe fn onKeyUp(&self, _: char16, _: int16, _: int16) -> tresult {
             kResultOk
         }
-        unsafe fn getSize(&self, _: *mut ViewRect) -> tresult {
+        unsafe fn getSize(&self, r: *mut ViewRect) -> tresult {
+            if !r.is_null() {
+                unsafe { *r = self.size };
+            }
             kResultOk
         }
         unsafe fn onSize(&self, _: *mut ViewRect) -> tresult {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            #[cfg(all(windows, target_env = "msvc"))]
+            if self.fault_on_size {
+                unsafe { crate::seh::deckard_seh_test_null_read() };
+            }
+            self.sized.fetch_add(1, Ordering::SeqCst);
             kResultOk
         }
         unsafe fn onFocus(&self, _: TBool) -> tresult {
@@ -822,16 +939,54 @@ mod tests {
     #[test]
     fn a_resize_waits_until_the_plugin_has_returned() {
         let sized = Arc::new(AtomicU32::new(0));
-        let view = ComWrapper::new(View(sized.clone()));
+        let view = ComWrapper::new(View::new(sized.clone()));
         let view = view.to_com_ptr::<IPlugView>().unwrap();
         let frame = ComWrapper::new(Frame::default());
         let mut r = ViewRect { left: 0, top: 0, right: 300, bottom: 200 };
         assert_eq!(unsafe { frame.resizeView(view.as_ptr(), &mut r) }, kResultOk);
         assert_eq!(sized.load(Ordering::SeqCst), 0, "not during the plug-in's call");
-        frame.apply_pending(&view);
+        assert!(frame.apply_pending("test", &view));
         assert_eq!(sized.load(Ordering::SeqCst), 1);
-        frame.apply_pending(&view);
+        assert!(frame.apply_pending("test", &view));
         assert_eq!(sized.load(Ordering::SeqCst), 1, "once");
+    }
+
+    #[cfg(all(windows, target_env = "msvc"))]
+    #[test]
+    fn a_faulting_view_resize_is_contained_by_seh() {
+        let mut v = View::new(Arc::new(AtomicU32::new(0)));
+        v.fault_on_size = true;
+        let view = ComWrapper::new(v).to_com_ptr::<IPlugView>().unwrap();
+        let frame = ComWrapper::new(Frame::default());
+        let mut r = ViewRect { left: 0, top: 0, right: 300, bottom: 200 };
+        assert_eq!(unsafe { frame.resizeView(view.as_ptr(), &mut r) }, kResultOk);
+        assert!(!frame.apply_pending("Faulting Plug-in", &view));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn validate_and_drop_view_handle_platform_size_and_fault_state() {
+        let removed = Arc::new(AtomicU32::new(0));
+        let mut ok_v = View::new(Arc::new(AtomicU32::new(0)));
+        ok_v.size = ViewRect { left: 10, top: 20, right: 510, bottom: 320 };
+        ok_v.removed = removed.clone();
+        let (view, w, h) =
+            validate_view("Mock", ComWrapper::new(ok_v).to_com_ptr::<IPlugView>().unwrap(), c"test".as_ptr(), "test").unwrap();
+        assert_eq!((w, h), (500, 300));
+        let mut md = std::mem::ManuallyDrop::new(view);
+        drop_view("Mock", &mut md, false);
+        assert_eq!(removed.load(Ordering::SeqCst), 1);
+
+        let mut bad_v = View::new(Arc::new(AtomicU32::new(0)));
+        bad_v.supported = kResultFalse;
+        assert!(validate_view("Mock", ComWrapper::new(bad_v).to_com_ptr::<IPlugView>().unwrap(), c"test".as_ptr(), "test").is_err());
+
+        let mut faulted_v = View::new(Arc::new(AtomicU32::new(0)));
+        faulted_v.removed = removed.clone();
+        let mut md_faulted = std::mem::ManuallyDrop::new(ComWrapper::new(faulted_v).to_com_ptr::<IPlugView>().unwrap());
+        drop_view("Mock", &mut md_faulted, true);
+        assert_eq!(removed.load(Ordering::SeqCst), 1, "faulted view skips removed()");
+        unsafe { std::mem::ManuallyDrop::drop(&mut md_faulted) };
     }
 
     /// Opening an editor holds the instance only to look at it: whether or not a view is
