@@ -150,7 +150,7 @@ text), so copying, pasting, moving and undo carry them; lines that don't read ar
 skipped. A region's path is relative to the project file's folder when the file is inside
 it (with `/` between folders), else absolute. Save As to another folder copies each
 relatively stored file to the same place under the new folder first (one already there is
-left); a copy that fails stops the save. Loading a sound, or a group without its
+left, one that's missing is skipped); a copy that fails stops the save. Loading a sound, or a group without its
 patterns, keeps the sound's regions, as it keeps its notes; a group loaded with its
 patterns, or a sound reset, has none.
 

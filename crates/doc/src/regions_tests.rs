@@ -210,14 +210,34 @@ fn save_as_elsewhere_copies_relative_files() {
     std::fs::write(b.join("Recordings/x.wav"), b"edited").unwrap();
     d.save_as(&b.join("Song.mxprj")).unwrap();
     assert_eq!(std::fs::read(b.join("Recordings/x.wav")).unwrap(), b"edited");
-    // A copy that fails names the file, and nothing is written.
-    d.set_regions(0, 1, vec![region(0, "Recordings/gone.wav")], "Record").unwrap();
+    // A copy that fails (its folder can't be made: a file has the name) names the
+    // file, and nothing is written.
     let e = tmp.path().join("e");
     std::fs::create_dir_all(&e).unwrap();
+    std::fs::write(e.join("Recordings"), b"in the way").unwrap();
     let err = d.save_as(&e.join("Song.mxprj")).unwrap_err();
-    assert!(err.contains("gone.wav"), "{err}");
+    assert!(err.contains("x.wav"), "{err}");
     assert!(!e.join("Song.mxprj").exists());
     assert_eq!(d.path(), Some(b.join("Song.mxprj").as_path()));
+}
+
+#[test]
+fn save_as_skips_a_file_that_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    for dir in [&a, &b] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut d = Document::new_project().unwrap();
+    d.save_as(&a.join("Song.mxprj")).unwrap();
+    std::fs::create_dir_all(a.join("Recordings")).unwrap();
+    std::fs::write(a.join("Recordings/here.wav"), b"here").unwrap();
+    d.set_regions(0, 0, vec![region(0, "Recordings/gone.wav"), region(960, "Recordings/here.wav")], "Record").unwrap();
+    d.save_as(&b.join("Song.mxprj")).unwrap();
+    assert!(b.join("Song.mxprj").exists());
+    assert!(!b.join("Recordings/gone.wav").exists());
+    assert_eq!(std::fs::read(b.join("Recordings/here.wav")).unwrap(), b"here", "the others still copied");
+    assert_eq!(regions(&Document::open(&b.join("Song.mxprj")).unwrap(), 0, 0).len(), 2, "the region stays");
 }
 
 #[test]
