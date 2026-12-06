@@ -89,9 +89,11 @@ pub struct Settings {
     /// Preferences ▸ General: colour each sound's row from the 16-colour palette,
     /// by its position in the group (default off).
     pub group_sound_auto_color: bool,
-    /// The release that ran last: one newer at launch was just updated to, and offers
-    /// its release notes.
+    /// The release that ran last: after an update, What's New shows what came since it.
     pub last_version: String,
+    /// The release What's New was dismissed for ("don't show this again"): a newer
+    /// release shows it again.
+    pub whats_new_dismissed: String,
     /// Preferences ▸ General: the icon the window, the taskbar and the Dock show.
     pub app_icon: crate::icon::Style,
     /// Preferences ▸ Library: folders of sound packs listed under Factory.
@@ -421,6 +423,7 @@ impl Default for Settings {
             check_updates: true,
             group_sound_auto_color: false,
             last_version: String::new(),
+            whats_new_dismissed: String::new(),
             app_icon: crate::icon::Style::default(),
             scan_on_start: false,
             bridge_windows: true,
@@ -579,6 +582,7 @@ impl Settings {
                 "check_updates" => s.check_updates = v != "false",
                 "group_sound_auto_color" => s.group_sound_auto_color = v == "true",
                 "last_version" => s.last_version = v.to_string(),
+                "whats_new_dismissed" => s.whats_new_dismissed = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
                 "input_device" => s.input_device = Some(v.to_string()),
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
@@ -950,6 +954,9 @@ impl Settings {
         }
         if !self.last_version.is_empty() {
             out += &format!("last_version = {}\n", self.last_version);
+        }
+        if !self.whats_new_dismissed.is_empty() {
+            out += &format!("whats_new_dismissed = {}\n", self.whats_new_dismissed);
         }
         if self.app_icon != crate::icon::Style::default() {
             out += &format!("app_icon = {}\n", self.app_icon.key());
