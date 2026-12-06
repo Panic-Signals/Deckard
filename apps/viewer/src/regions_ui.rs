@@ -1,0 +1,197 @@
+//! Audio regions in the app (docs/superpowers/specs, "Arranger tracks"): dropping an
+//! audio file on a sound adds a region of it, and the Song view selects, moves, trims,
+//! splits, duplicates and deletes them. The document's side is `deckard_doc`'s regions.
+//! What's selected and which Groups are open in the Song view is kept here, not on the
+//! `App`, and let go of when a project is opened.
+
+use crate::App;
+use deckard_engine::sample::Sample;
+use deckard_model::Project;
+use deckard_model::region::{Region, seconds_between, stored_path, tick_after};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RegionAct {
+    Select,
+    /// To sound (group, sound) at this tick.
+    Move((usize, usize), i64),
+    /// The start edge to this tick: `position` and `start` move together.
+    TrimStart(i64),
+    /// The end edge to this tick.
+    TrimEnd(i64),
+    Split(i64),
+    Duplicate,
+    Delete,
+}
+
+#[derive(Default)]
+struct State {
+    /// The selected region: (group, sound, index).
+    selected: Option<(usize, usize, usize)>,
+    /// Groups opened to show their sounds' tracks.
+    open: HashSet<usize>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+/// Forget the selection and the open Groups (a project was opened).
+pub(crate) fn forget() {
+    STATE.with(|s| *s.borrow_mut() = State::default());
+}
+
+fn select(at: Option<(usize, usize, usize)>) {
+    STATE.with(|s| s.borrow_mut().selected = at);
+}
+
+/// Frames of a file at `rate` between two ticks (`a <= b`).
+fn frames_between(p: &Project, a: i64, b: i64, rate: u32) -> i64 {
+    (seconds_between(p, a, b) * rate as f64).round() as i64
+}
+
+/// The tick where playing `frames` frames from `tick` ends.
+fn tick_of(p: &Project, tick: i64, frames: i64, rate: u32) -> i64 {
+    tick_after(p, tick, frames as f64 / rate.max(1) as f64)
+}
+
+/// `r` with its start edge at `tick`, the audio staying where it is: the edge stops at
+/// the song's start, at the file's start, and a frame short of the end.
+fn trimmed_start(p: &Project, r: &Region, tick: i64) -> Region {
+    let tick = tick.max(0);
+    let rate = r.rate;
+    let delta = if tick >= r.position { frames_between(p, r.position, tick, rate) } else { -frames_between(p, tick, r.position, rate) };
+    let delta = delta.clamp(-(r.start as i64), r.frames as i64 - 1);
+    let position = if delta >= 0 {
+        tick_of(p, r.position, delta, rate)
+    } else {
+        // The earliest tick no further back than the file allows (and not before 0).
+        let (mut lo, mut hi) = (tick.min(r.position), r.position);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if frames_between(p, mid, r.position, rate) <= -delta { hi = mid } else { lo = mid + 1 }
+        }
+        lo
+    };
+    Region { position, start: (r.start as i64 + delta) as u64, frames: (r.frames as i64 - delta) as u64, ..r.clone() }
+}
+
+/// `r` with its end at `tick`: at least a frame, at most the file's end.
+fn trimmed_end(p: &Project, r: &Region, tick: i64) -> Region {
+    let frames = if tick <= r.position { 1 } else { frames_between(p, r.position, tick, r.rate) };
+    let most = r.length.saturating_sub(r.start).max(1) as i64;
+    Region { frames: frames.clamp(1, most) as u64, ..r.clone() }
+}
+
+impl App {
+    /// The selected region (group, sound, index).
+    pub(crate) fn selected_region(&self) -> Option<(usize, usize, usize)> {
+        STATE.with(|s| s.borrow().selected)
+    }
+
+    /// Whether Group `g` is open in the Song view.
+    pub(crate) fn group_open(&self, g: usize) -> bool {
+        STATE.with(|s| s.borrow().open.contains(&g))
+    }
+
+    pub(crate) fn toggle_group_open(&mut self, g: usize) {
+        STATE.with(|s| {
+            let open = &mut s.borrow_mut().open;
+            if !open.remove(&g) {
+                open.insert(g);
+            }
+        });
+    }
+
+    /// Sound (g, s) given `regions`, one undo step; `pick` is the region to select after.
+    fn commit_regions(&mut self, g: usize, s: usize, regions: Vec<Region>, label: &str, pick: Option<&Region>) {
+        let Some(doc) = self.doc.clone() else { return };
+        if let Err(e) = doc.borrow_mut().set_regions(g, s, regions, label) {
+            self.status = format!("can't edit the audio clip: {e}");
+            return;
+        }
+        let at = pick.and_then(|p| doc.borrow().project().groups[g].sounds[s].regions.iter().position(|r| r == p));
+        select(at.map(|i| (g, s, i)));
+    }
+
+    /// Add a region of `file` on sound `s` of group `g`, whole, at `tick`.
+    pub(crate) fn drop_audio(&mut self, g: usize, s: usize, tick: i64, file: PathBuf) {
+        let Some(doc) = self.doc.clone() else { return };
+        let name = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let (rate, length) = match Sample::load(&file) {
+            Ok(sample) if !sample.frames.is_empty() => (sample.rate, sample.frames.len() as u64),
+            Ok(_) => return self.status = format!("{name}: no audio in it"),
+            Err(e) => return self.status = format!("{name}: {e}"),
+        };
+        let region = {
+            let d = doc.borrow();
+            Region { position: tick.max(0), path: stored_path(d.path(), &file), rate, length, start: 0, frames: length }
+        };
+        let Some(mut all) = doc.borrow().project().groups.get(g).and_then(|x| x.sounds.get(s)).map(|x| x.regions.clone()) else { return };
+        all.push(region.clone());
+        self.commit_regions(g, s, all, "Add Audio Clip", Some(&region));
+    }
+
+    pub(crate) fn region_act(&mut self, g: usize, s: usize, i: usize, act: RegionAct) {
+        let Some(doc) = self.doc.clone() else { return };
+        let all = doc.borrow().project().groups.get(g).and_then(|x| x.sounds.get(s)).map(|x| x.regions.clone());
+        let Some(all) = all else { return };
+        let Some(r) = all.get(i).cloned() else { return };
+        let with = |new: Region| {
+            let mut v = all.clone();
+            v[i] = new;
+            v
+        };
+        match act {
+            RegionAct::Select => select(Some((g, s, i))),
+            RegionAct::Move(to, tick) => match {
+                let moved = doc.borrow_mut().move_region((g, s, i), to, tick.max(0));
+                moved
+            } {
+                Ok(()) => {
+                    let moved = Region { position: tick.max(0), ..r };
+                    let at = doc.borrow().project().groups[to.0].sounds[to.1].regions.iter().position(|x| *x == moved);
+                    select(at.map(|k| (to.0, to.1, k)));
+                }
+                Err(e) => self.status = format!("can't move the audio clip: {e}"),
+            },
+            RegionAct::TrimStart(tick) => {
+                let new = trimmed_start(doc.borrow().project(), &r, tick);
+                self.commit_regions(g, s, with(new.clone()), "Trim Audio Clip", Some(&new));
+            }
+            RegionAct::TrimEnd(tick) => {
+                let new = trimmed_end(doc.borrow().project(), &r, tick);
+                self.commit_regions(g, s, with(new.clone()), "Trim Audio Clip", Some(&new));
+            }
+            RegionAct::Split(tick) => {
+                let (end, first) = {
+                    let d = doc.borrow();
+                    let p = d.project();
+                    (r.end(p), frames_between(p, r.position, tick.max(r.position), r.rate))
+                };
+                if tick <= r.position || tick >= end || r.frames < 2 {
+                    return;
+                }
+                let first = first.clamp(1, r.frames as i64 - 1) as u64;
+                let left = Region { frames: first, ..r.clone() };
+                let right = Region { position: tick, start: r.start + first, frames: r.frames - first, ..r.clone() };
+                let mut v = with(left);
+                v.push(right.clone());
+                self.commit_regions(g, s, v, "Split Audio Clip", Some(&right));
+            }
+            RegionAct::Duplicate => {
+                let copy = Region { position: r.end(doc.borrow().project()), ..r };
+                let mut v = all.clone();
+                v.push(copy.clone());
+                self.commit_regions(g, s, v, "Duplicate Audio Clip", Some(&copy));
+            }
+            RegionAct::Delete => {
+                let mut v = all.clone();
+                v.remove(i);
+                self.commit_regions(g, s, v, "Delete Audio Clip", None);
+            }
+        }
+    }
+}

@@ -41,6 +41,9 @@ mod controller;
 #[cfg(test)]
 mod controller_quality_tests;
 mod controller_timing;
+mod regions_ui;
+#[cfg(test)]
+mod regions_ui_tests;
 #[cfg(test)]
 mod scrolling_sampler_tests;
 /// A zone's meta after an edit took its sample from `old_len` frames to `new_len`:
@@ -2001,6 +2004,7 @@ impl App {
 
     /// Let go of what belongs to the open document (playback, caches, plug-in views).
     fn leave_document(&mut self) {
+        regions_ui::forget();
         self.sound_selection.clear();
         self.sound_anchor = None;
         self.zone_of = None;
