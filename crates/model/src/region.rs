@@ -4,6 +4,7 @@
 //! where it ends depends on the song's tempo.
 
 use crate::{PPQ, Project};
+use std::path::{Component, Path, PathBuf};
 
 /// The field on a sound's object holding [`to_text`]'s text.
 pub const FIELD: &str = "deckard:regions";
@@ -107,6 +108,29 @@ pub fn seconds_between(p: &Project, a: i64, b: i64) -> f64 {
         at = to;
     }
     seconds
+}
+
+/// `file` as a region stores it: relative to `project`'s folder when inside it, else absolute.
+pub fn stored_path(project: Option<&Path>, file: &Path) -> String {
+    let inside = project.and_then(Path::parent).and_then(|dir| file.strip_prefix(dir).ok());
+    match inside {
+        // With `/` between folders on every system, so a project moves between them.
+        Some(rel) => rel
+            .components()
+            .filter_map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy()) } else { None })
+            .collect::<Vec<_>>()
+            .join("/"),
+        None => file.to_string_lossy().into_owned(),
+    }
+}
+
+/// The file a stored path names, for the project at `project`.
+pub fn resolved_path(project: Option<&Path>, stored: &str) -> PathBuf {
+    let path = Path::new(stored);
+    match project.and_then(Path::parent) {
+        Some(dir) if path.is_relative() => dir.join(path),
+        _ => path.to_path_buf(),
+    }
 }
 
 #[cfg(test)]

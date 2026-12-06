@@ -69,3 +69,15 @@ fn the_song_is_as_long_as_its_last_region() {
     p.groups.push(Group { sounds: vec![Sound { regions: vec![r], ..Sound::default() }], ..Group::default() });
     assert_eq!(p.arrangement_length(), end);
 }
+
+#[test]
+fn a_file_in_the_project_folder_is_stored_relatively() {
+    use std::path::Path;
+    let song = Path::new("/p/Song.mxprj");
+    assert_eq!(stored_path(Some(song), Path::new("/p/Recordings/a.wav")), "Recordings/a.wav");
+    assert_eq!(stored_path(Some(song), Path::new("/q/a.wav")), "/q/a.wav");
+    assert_eq!(stored_path(None, Path::new("/p/Recordings/a.wav")), "/p/Recordings/a.wav");
+    assert_eq!(resolved_path(Some(song), "Recordings/a.wav"), Path::new("/p/Recordings/a.wav"));
+    assert_eq!(resolved_path(Some(song), "/q/a.wav"), Path::new("/q/a.wav"));
+    assert_eq!(resolved_path(None, "Recordings/a.wav"), Path::new("Recordings/a.wav"));
+}

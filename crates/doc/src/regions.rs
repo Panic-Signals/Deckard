@@ -5,8 +5,9 @@
 
 use super::{Document, Op, Target};
 use deckard_model::region::{FIELD, Region, to_text};
+pub use deckard_model::region::{resolved_path, stored_path};
 use mxprj::decode::{Obj, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 impl Document {
     /// Give sound (g, s) these regions (sorted by position), one undo step named `label`.
@@ -78,29 +79,6 @@ pub(crate) fn carry_regions(from: &Obj, to: &mut Obj) {
     to.fields.retain(|(f, _)| f != FIELD);
     if let Some(v) = from.get(FIELD) {
         to.fields.push((FIELD.to_string(), v.clone()));
-    }
-}
-
-/// `file` as a region stores it: relative to `project`'s folder when inside it, else absolute.
-pub fn stored_path(project: Option<&Path>, file: &Path) -> String {
-    let inside = project.and_then(Path::parent).and_then(|dir| file.strip_prefix(dir).ok());
-    match inside {
-        // With `/` between folders on every system, so a project moves between them.
-        Some(rel) => rel
-            .components()
-            .filter_map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy()) } else { None })
-            .collect::<Vec<_>>()
-            .join("/"),
-        None => file.to_string_lossy().into_owned(),
-    }
-}
-
-/// The file a stored path names, for the project at `project`.
-pub fn resolved_path(project: Option<&Path>, stored: &str) -> PathBuf {
-    let path = Path::new(stored);
-    match project.and_then(Path::parent) {
-        Some(dir) if path.is_relative() => dir.join(path),
-        _ => path.to_path_buf(),
     }
 }
 
