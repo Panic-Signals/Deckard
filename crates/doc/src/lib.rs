@@ -42,6 +42,8 @@ pub mod note_tools;
 mod notes;
 mod pad_touch;
 mod prob_lock;
+mod regions;
+pub use regions::{resolved_path, stored_path};
 mod sounds;
 pub use sounds::SoundClip;
 mod channel;
@@ -1280,9 +1282,11 @@ impl Document {
     }
 
     /// Write the project to `path` (through a temporary file, so a failed write
-    /// leaves the old file intact). It becomes the document's path.
+    /// leaves the old file intact). It becomes the document's path. Saved to another
+    /// folder, the audio clips' files stored inside the project's folder are copied first.
     pub fn save_as(&mut self, path: &FsPath) -> Result<(), String> {
         let bytes = self.to_bytes()?;
+        self.copy_region_files(path)?;
         let tmp = path.with_extension("mxprj.saving");
         std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;

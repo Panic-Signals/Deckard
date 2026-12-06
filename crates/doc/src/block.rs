@@ -16,8 +16,9 @@ pub(crate) const FRAME: u32 = u32::from_be_bytes(*b"DKRD");
 /// routes), 3 (before PROB LOCK), 4 (before the screen), 5 (before LFOs), 6 (before
 /// CC routes), 7 (before scene settings), 8 (before extra outputs), 9 (before the
 /// app's view), 10 (before CV routes), 11 (before audio offsets), 12 (before ratchets)
-/// 13 (before sounds' Groove settings) and 14 (before the New Sampler) still read.
-const VERSION: u32 = 15;
+/// 13 (before sounds' Groove settings), 14 (before the New Sampler) and 15 (before
+/// audio regions) still read.
+const VERSION: u32 = 16;
 
 /// Where the project was left when saved: the focus, and the controller's page and pad
 /// mode, so it reopens there (BUGS #6). Not part of the song: setting it is no edit.
@@ -108,6 +109,9 @@ pub(crate) struct Block {
     pub new_samplers: Vec<(usize, usize, String)>,
     /// Zones' analysis (group, sound, zone, meta as text) (version 15).
     pub zone_metas: Vec<(usize, usize, usize, String)>,
+    /// Sounds' audio regions (group, sound, as [`deckard_model::region::to_text`]),
+    /// those with any (version 16).
+    pub regions: Vec<(usize, usize, String)>,
 }
 
 /// Every pattern of the project with its index (clips as `CLIP + k`).
@@ -358,6 +362,12 @@ pub(crate) fn encode(b: &Block) -> Vec<u8> {
         w.u32(*z);
         text(&mut w, t);
     }
+    w.u32(b.regions.len());
+    for (g, s, t) in &b.regions {
+        w.u32(*g);
+        w.u32(*s);
+        text(&mut w, t);
+    }
     w.0
 }
 
@@ -510,6 +520,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Block, String> {
         ratchets(&mut r, &mut b)?;
         grooves(&mut r, &mut b)?;
         new_samplers(&mut r, &mut b)?;
+    }
+    if version >= 16 {
+        for _ in 0..r.count(12)? {
+            let (g, s) = (r.u32()?, r.u32()?);
+            let mut text = Vec::new();
+            for _ in 0..r.count(1)? {
+                text.push(r.u8()?);
+            }
+            b.regions.push((g, s, String::from_utf8_lossy(&text).into_owned()));
+        }
     }
     Ok(b)
 }
@@ -729,6 +749,9 @@ impl Document {
                         b.zone_metas.push((g, s, z, m.to_text()));
                     }
                 }
+                if !snd.regions.is_empty() {
+                    b.regions.push((g, s, deckard_model::region::to_text(&snd.regions)));
+                }
             }
         }
         let payload = (!b.patterns.is_empty()
@@ -746,7 +769,8 @@ impl Document {
             || !b.ratchets.is_empty()
             || !b.grooves.is_empty()
             || !b.new_samplers.is_empty()
-            || !b.zone_metas.is_empty())
+            || !b.zone_metas.is_empty()
+            || !b.regions.is_empty())
         .then(|| encode(&b));
         payload
     }
@@ -861,6 +885,12 @@ impl Document {
             if let Some(m) = deckard_model::new_sampler::ZoneMeta::from_text(&t)
                 && let Ok(ops) = self.zone_meta_ops(g, s, z, Some(&m))
             {
+                let _ = self.run(&ops);
+            }
+        }
+        for (g, s, t) in b.regions {
+            // A sound that isn't there: dropped.
+            if let Ok(ops) = self.region_ops(g, s, &deckard_model::region::from_text(&t)) {
                 let _ = self.run(&ops);
             }
         }
@@ -991,9 +1021,9 @@ mod tests {
         let full = Block { new_samplers: vec![(0, 2, "v 1".into())], zone_metas: vec![(0, 2, 1, "file a".into())], ..b.clone() };
         assert_eq!(decode(&encode(&full)).unwrap(), full);
         let mut bytes = encode(&b);
-        // Version 13: no Groove or New Sampler counts (three u32 zeros) at the end.
+        // Version 13: no Groove, New Sampler or region counts (four u32 zeros) at the end.
         bytes[..4].copy_from_slice(&13u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 12);
+        bytes.truncate(bytes.len() - 16);
         assert_eq!(decode(&bytes).unwrap(), b);
     }
 
@@ -1014,7 +1044,7 @@ mod tests {
         for b in [base.clone(), Block { grooves: vec![(0, 1, "page 1".into()), (2, 3, "page 2\nx 0.5".into())], ..base.clone() }] {
             let mut bytes = encode(&b);
             bytes[..4].copy_from_slice(&14u32.to_le_bytes());
-            bytes.truncate(bytes.len() - 8);
+            bytes.truncate(bytes.len() - 12);
             assert_eq!(decode(&bytes).unwrap(), b);
         }
         for b in [
@@ -1030,9 +1060,10 @@ mod tests {
             // As written then: no Groove count before the New Sampler's.
             let mut bytes = encode(&base);
             bytes[..4].copy_from_slice(&14u32.to_le_bytes());
-            bytes.truncate(bytes.len() - 12);
+            bytes.truncate(bytes.len() - 16);
             let whole = encode(&b);
-            bytes.extend_from_slice(&whole[encode(&base).len() - 8..]);
+            // (Without the regions' count, which came after.)
+            bytes.extend_from_slice(&whole[encode(&base).len() - 12..whole.len() - 4]);
             assert_eq!(decode(&bytes).unwrap(), b);
         }
     }
@@ -1044,11 +1075,12 @@ mod tests {
         let old = |b: &Block| {
             let mut w = encode(&Block { new_samplers: Vec::new(), zone_metas: Vec::new(), ..b.clone() });
             // As written then: the ratchets' count and the Groove settings' weren't there.
-            w.truncate(w.len() - 16);
+            // (Nor the regions', which came after.)
+            w.truncate(w.len() - 20);
             w[..4].copy_from_slice(&13u32.to_le_bytes());
             let whole = encode(b);
-            let tail = encode(&Block { new_samplers: Vec::new(), zone_metas: Vec::new(), ..b.clone() }).len() - 8;
-            w.extend_from_slice(&whole[tail..]);
+            let tail = encode(&Block { new_samplers: Vec::new(), zone_metas: Vec::new(), ..b.clone() }).len() - 12;
+            w.extend_from_slice(&whole[tail..whole.len() - 4]);
             w
         };
         let base = Block { audio_offsets: vec![(0, 1, 3, -960)], ..Block::default() };

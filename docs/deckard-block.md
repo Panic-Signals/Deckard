@@ -1,9 +1,9 @@
 # The DECKARD block
 
 This is what DECKARD keeps in a project that Maschine has no place for. Today that's
-per-note expression (MPE), channel pressure, each sound's Pad Touch, notes' ratchets, and
+per-note expression (MPE), channel pressure, each sound's Pad Touch, notes' ratchets,
 each sound's Groove page (and its Variation and Generate settings when its format has no
-place for them).
+place for them), and each sound's audio clips on the arrangement.
 
 It is saved as one extra item at the root of the `.mxprj` hsin tree, after Maschine's
 `MAS2/PROJ`:
@@ -27,12 +27,12 @@ root                 frames 118 > 106 > 1
 - A block DECKARD can't read (bad bytes, or a version it doesn't know) is left out with
   a message, and the project opens without it.
 
-## Payload, version 15
+## Payload, version 16
 
-Version 15 is version 14 with the New Sampler's sounds and zones at the end; version 14 is version 13 with the sounds' Groove settings at the end; version 13 is version 12 with the notes' ratchets at the end; version 12 is version 11 with the patterns' Audio offsets at the end; version 11 is version 10 with the CV routes at the end; version 10 is version 9 with the app's view at the end; version 9 is version 8 with the extra-output strips at the end; version 8 is version 7 with the scene settings at the end; version 7 is version 6 with the CC routes at the end; version 6 is version 5 with the LFOs at the end; version 5 is version 4 with the screen at the end; version 4 is version 3 with a PROB
+Version 16 is version 15 with the sounds' audio regions at the end; version 15 is version 14 with the New Sampler's sounds and zones at the end; version 14 is version 13 with the sounds' Groove settings at the end; version 13 is version 12 with the notes' ratchets at the end; version 12 is version 11 with the patterns' Audio offsets at the end; version 11 is version 10 with the CV routes at the end; version 10 is version 9 with the app's view at the end; version 9 is version 8 with the extra-output strips at the end; version 8 is version 7 with the scene settings at the end; version 7 is version 6 with the CC routes at the end; version 6 is version 5 with the LFOs at the end; version 5 is version 4 with the screen at the end; version 4 is version 3 with a PROB
 LOCK section at the end; version 3 is version 2 with a modulation routes section at the
-end; version 2 is version 1 with a Pad Touch section at the end. DECKARD writes version 15
-and reads all fifteen. (A version 13 or 14 block that doesn't end where its ratchets or
+end; version 2 is version 1 with a Pad Touch section at the end. DECKARD writes version 16
+and reads all sixteen. (A version 13 or 14 block that doesn't end where its ratchets or
 Groove settings would is one written on the way to the New Sampler, when that version was
 its sounds and zones: it's read as that.)
 
@@ -40,7 +40,7 @@ All values are little-endian. `u32` and `i32` are 4 bytes, `i64` is 8, `f32` is 
 IEEE single.
 
 ```text
-u32 version = 14       (13: without the Groove settings; 12: without the ratchets; 11: without the Audio offsets; 10: without the CV routes either; 9: without the app's view; 8: without the extra-output strips; 7: without the scene settings; 6: without the CC routes; 5: without the LFOs either; 4: without the screen either; 3: without the PROB LOCK section either;
+u32 version = 16       (15: without the regions; 14: without the New Sampler; 13: without the Groove settings; 12: without the ratchets; 11: without the Audio offsets; 10: without the CV routes either; 9: without the app's view; 8: without the extra-output strips; 7: without the scene settings; 6: without the CC routes; 5: without the LFOs either; 4: without the screen either; 3: without the PROB LOCK section either;
                        2: without routes either; 1: without Pad Touch either)
 u32 pattern_count
 pattern × pattern_count:
@@ -134,7 +134,25 @@ u32 zone_meta_count             version 15: zones' analysis, those with any
 zone_meta × zone_meta_count:
   u32 group, u32 sound, u32 zone
   u32 len, u8 × len           as UTF-8 text (`ZoneMeta::to_text`)
+u32 region_count                version 16: the sounds with audio regions
+region × region_count:
+  u32 group, u32 sound        indexes in the project and the group
+  u32 len, u8 × len           UTF-8 text (`region::to_text`), one region a line, by
+                              position: `position rate length start frames path`,
+                              tab-separated (position in ticks; the file's sample rate
+                              and frame count; the first frame played and how many; the
+                              path last, so it may hold tabs)
 ```
+
+**Audio regions** (the user's "audio clips" on the arrangement; `deckard_model::region`)
+live in the document as a `deckard:regions` text field on the sound's object (the same
+text), so copying, pasting, moving and undo carry them; lines that don't read are
+skipped. A region's path is relative to the project file's folder when the file is inside
+it (with `/` between folders), else absolute. Save As to another folder copies each
+relatively stored file to the same place under the new folder first (one already there is
+left); a copy that fails stops the save. Loading a sound, or a group without its
+patterns, keeps the sound's regions, as it keeps its notes; a group loaded with its
+patterns, or a sound reset, has none.
 
 **A ratchet** plays its note as `repeats` hits, the note's length split evenly between
 them. Flat plays each at the note's velocity; Down runs from it toward `floor`, which the
