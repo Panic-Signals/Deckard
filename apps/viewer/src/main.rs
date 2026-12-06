@@ -7293,6 +7293,7 @@ impl App {
         v.fixed_velocity = d.num(deckard_doc::Target::Song, "pad_velocity_mode").is_some_and(|m| m as i64 == 1);
         v.velocity = d.num(deckard_doc::Target::Song, "fixed_velocity").map_or(100, |v| (v as i64).clamp(0, 127));
         (_, v.scale_bank, v.scale_kind) = self.scale;
+        v.scale_fold = self.settings.scale_fold;
         let song = |field: &str, default: f64| d.num(deckard_doc::Target::Song, field).unwrap_or(default) as i64;
         // The focused sound's Variation page (work-item 35).
         v.variation = self.doc.as_ref().map(|doc| {

@@ -269,3 +269,23 @@ fn the_knobs_set_the_selected_notes_ratchets() {
     let seen: Vec<Ratchet> = app.surface_view().notes.iter().filter(|n| n.sound == 0).map(|n| n.ratchet).collect();
     assert_eq!(seen, start.map(|n| n.ratchet));
 }
+
+/// Folded to the scale (Fold to Scale, as the piano roll is), PITCH moves the selected
+/// notes along the scale's rows, and the controller is told the piano roll is folded.
+#[test]
+fn folded_pitch_steps_along_the_scale() {
+    let mut app = app(&[note(0, 0, 60), note(0, 960, 64)]);
+    app.scale = (60, 0, 1); // C major
+    app.settings.scale_fold = true;
+    assert!(app.surface_view().scale_fold, "the MK3's rows fold with the piano roll's");
+    app.surface_act(A::Events("select_sound", 0));
+    app.surface_act(A::Events("pitch", 1));
+    assert_eq!((notes(&app)[0].pitch, notes(&app)[1].pitch), (62, 65), "C to D, E to F");
+    app.surface_act(A::Events("pitch", -2));
+    assert_eq!((notes(&app)[0].pitch, notes(&app)[1].pitch), (59, 62), "D to B, F to D");
+    // Unfolded: semitones.
+    app.settings.scale_fold = false;
+    assert!(!app.surface_view().scale_fold);
+    app.surface_act(A::Events("pitch", 1));
+    assert_eq!((notes(&app)[0].pitch, notes(&app)[1].pitch), (60, 63));
+}

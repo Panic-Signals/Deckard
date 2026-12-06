@@ -1425,6 +1425,7 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
     scale.set("bank", v.scale_bank + 1)?;
     scale.set("kind", v.scale_kind + 1)?;
     scale.set("root", v.scale_root)?;
+    scale.set("fold", v.scale_fold)?;
     t.set("scale", scale)?;
     t.set("follow", v.follow)?;
     let grid = lua.create_table()?;
@@ -2023,6 +2024,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         scale_root,
         scale_bank,
         scale_kind,
+        scale_fold,
         user_chords,
         follow,
         grid,
@@ -2090,6 +2092,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         && *scale_root == new.scale_root
         && *scale_bank == new.scale_bank
         && *scale_kind == new.scale_kind
+        && *scale_fold == new.scale_fold
         && *user_chords == new.user_chords
         && *follow == new.follow
         && *grid == new.grid
