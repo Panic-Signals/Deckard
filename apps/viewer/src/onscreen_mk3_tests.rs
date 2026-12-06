@@ -612,11 +612,17 @@ fn one_pointer_mutes_sounds_after_a_double_tap() {
     let mut panel = Panel::default();
     // The app handles what the panel sent after the taps, so a double-tap stays inside
     // the panel's window however slow the app is to handle each tap (a busy CI runner).
+    // (What the controller layer saw: each event, the page after it and the pins, for
+    // the assertions' messages.)
+    let seen = std::cell::RefCell::new(Vec::<String>::new());
     let handle = |app: &mut crate::App, panel: &mut Panel| {
         for e in std::iter::once(Vec::new()).chain(panel.take().into_iter().map(|e| vec![e])) {
             let mut requests = Vec::new();
+            let what = format!("{e:?}");
             app.mk3_events(e, &mut requests);
+            let asked = requests.len();
             app.handle(requests);
+            seen.borrow_mut().push(format!("{what} ({asked} requests) -> {:?} pinned {:?}", app.surface.screen(), app.surface.pinned()));
         }
     };
     let tap = |panel: &mut Panel, id: &str| {
@@ -639,7 +645,13 @@ fn one_pointer_mutes_sounds_after_a_double_tap() {
     double(&mut app, &mut panel, "BUTTON_MUTE");
     run(&mut app, &mut panel, "pad1");
     run(&mut app, &mut panel, "pad2");
-    assert!(muted(&app, 0) && muted(&app, 1), "pinned: each pad tap mutes its sound ({})", app.status);
+    assert!(
+        muted(&app, 0) && muted(&app, 1),
+        "pinned: each pad tap mutes its sound ({}; controller: {:?})\n{}",
+        app.status,
+        app.settings.controller,
+        seen.borrow().join("\n")
+    );
     run(&mut app, &mut panel, "pad2");
     assert!(!muted(&app, 1), "and unmutes it");
     // Double-tap again: unpinned, and the pads play again.
