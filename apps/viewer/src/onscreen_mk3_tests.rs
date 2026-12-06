@@ -602,6 +602,26 @@ fn only_a_quick_tap_on_the_same_pinnable_button_pins() {
     assert!(!double(&mut last, "BUTTON_PLAY", t) && !double(&mut last, "BUTTON_PLAY", t), "PLAY has no page to pin");
 }
 
+/// MUTE, a pad, then MUTE again, all quickly: the pad between makes it two taps, not a
+/// double-tap, so nothing is pinned (it was, on a machine fast enough to do all three
+/// inside the window).
+#[test]
+fn a_pad_between_two_taps_is_not_a_double_tap() {
+    let mut panel = Panel::default();
+    for id in ["BUTTON_MUTE", "pad1", "BUTTON_MUTE"] {
+        panel.pointer_down(0, center(id), None);
+        panel.pointer_up(0);
+    }
+    let pins = panel.take().into_iter().filter(|e| matches!(e, Event::Button("BUTTON_SCREEN_1", true))).count();
+    assert_eq!(pins, 0, "no pin");
+    for _ in 0..2 {
+        panel.pointer_down(0, center("BUTTON_MUTE"), None);
+        panel.pointer_up(0);
+    }
+    let pins = panel.take().into_iter().filter(|e| matches!(e, Event::Button("BUTTON_SCREEN_1", true))).count();
+    assert_eq!(pins, 1, "a real double-tap still pins");
+}
+
 /// With one pointer, through DECKARD's controller layer: a double-tap on MUTE keeps the
 /// mute page, so pad taps mute sounds; a double-tap again takes the pin off.
 #[test]
@@ -610,53 +630,30 @@ fn one_pointer_mutes_sounds_after_a_double_tap() {
     app.new_project();
     app.settings.controller = crate::settings::ControllerChoice::Deckard;
     let mut panel = Panel::default();
-    // The app handles what the panel sent after the taps, so a double-tap stays inside
-    // the panel's window however slow the app is to handle each tap (a busy CI runner).
-    // (What the controller layer saw: each event, the page after it and the pins, for
-    // the assertions' messages.)
-    let seen = std::cell::RefCell::new(Vec::<String>::new());
-    let handle = |app: &mut crate::App, panel: &mut Panel| {
-        for e in std::iter::once(Vec::new()).chain(panel.take().into_iter().map(|e| vec![e])) {
-            let mut requests = Vec::new();
-            let what = format!("{e:?}");
-            app.mk3_events(e, &mut requests);
-            let asked = requests.len();
-            app.handle(requests);
-            seen.borrow_mut().push(format!("{what} ({asked} requests) -> {:?} pinned {:?}", app.surface.screen(), app.surface.pinned()));
-        }
-    };
-    let tap = |panel: &mut Panel, id: &str| {
+    let mut run = |app: &mut crate::App, panel: &mut Panel, id: &str| {
         panel.pointer_down(0, center(id), None);
         panel.pointer_up(0);
-    };
-    let run = |app: &mut crate::App, panel: &mut Panel, id: &str| {
-        tap(panel, id);
-        handle(app, panel);
-    };
-    let double = |app: &mut crate::App, panel: &mut Panel, id: &str| {
-        tap(panel, id);
-        tap(panel, id);
-        handle(app, panel);
+        for e in std::iter::once(Vec::new()).chain(panel.take().into_iter().map(|e| vec![e])) {
+            let mut requests = Vec::new();
+            app.mk3_events(e, &mut requests);
+            app.handle(requests);
+        }
     };
     let muted = |app: &crate::App, s: usize| app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[s].muted;
     run(&mut app, &mut panel, "BUTTON_MUTE");
     run(&mut app, &mut panel, "pad1");
     assert!(!muted(&app, 0), "one tap and let go: the pad plays, mutes nothing");
-    double(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "BUTTON_MUTE");
     run(&mut app, &mut panel, "pad1");
     run(&mut app, &mut panel, "pad2");
-    assert!(
-        muted(&app, 0) && muted(&app, 1),
-        "pinned: each pad tap mutes its sound ({}; controller: {:?})\n{}",
-        app.status,
-        app.settings.controller,
-        seen.borrow().join("\n")
-    );
+    assert!(muted(&app, 0) && muted(&app, 1), "pinned: each pad tap mutes its sound ({})", app.status);
     run(&mut app, &mut panel, "pad2");
     assert!(!muted(&app, 1), "and unmutes it");
     // Double-tap again: unpinned, and the pads play again.
     std::thread::sleep(crate::onscreen_mk3::pin_tap::WINDOW);
-    double(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "BUTTON_MUTE");
+    run(&mut app, &mut panel, "BUTTON_MUTE");
     run(&mut app, &mut panel, "pad3");
     assert!(!muted(&app, 2), "unpinned: a pad plays");
 }
