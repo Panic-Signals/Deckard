@@ -13,6 +13,7 @@ mod mixer;
 mod modulation;
 mod mute_playing;
 mod playback;
+mod plugin_song_position;
 mod sampler_playing;
 mod scenes_and_loops;
 

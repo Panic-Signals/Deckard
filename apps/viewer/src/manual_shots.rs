@@ -114,7 +114,7 @@ fn set(app: &mut App, chain: Chain, slot: usize, id: u32, v: f64) {
 fn feed(app: &mut App, chain: Chain, slot: usize, hz: Option<f64>, hops: u32, effect: bool) {
     let inst = app.samples.plugins.existing(app.plugin_slot_key(chain, slot)).unwrap();
     let rate = app.output_rate();
-    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
     let mut phase = 0.0f64;
     let deadline = Instant::now() + Duration::from_secs(30);
     let start = inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed;
@@ -159,7 +159,7 @@ fn tune(app: &mut App) {
     while r > 60_000.0 {
         (per, r) = (per * 2, r / 2.0);
     }
-    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
     inst.park(deckard_plugins::Why::Inspect).process(1024, &t);
     let before = inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed;
     app.zhora_press("tune");

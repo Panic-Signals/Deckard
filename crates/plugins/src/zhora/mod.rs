@@ -974,7 +974,7 @@ mod tests {
     const BLOCK: usize = 480;
 
     fn stopped() -> Transport {
-        Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 }
+        Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 }
     }
 
     /// What `Instance::new` does before the first `process`.

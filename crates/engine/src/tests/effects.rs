@@ -317,7 +317,7 @@ fn effect_settings_change_while_playing() {
 #[test]
 fn internal_eq_spectrum_captures_the_selected_slot_before_and_after_processing() {
     let board = Arc::new(eq_spectrum::EqSpectrum::default());
-    let transport = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+    let transport = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
     let rate = 48_000.0;
     let params = vec![("output_gain".into(), -0.5)];
     let frames = deckard_plugins::spectrum::FRAMES;
@@ -407,7 +407,7 @@ fn effect_settings_glide() {
         sr: vec![0.0; MAX_BLOCK],
         heard: None,
     };
-    let transport = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+    let transport = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
     chain.set_params(&mut [(1, params(0.8, 2.0))]);
     let mut out = Vec::new();
     let n = 256.min(MAX_BLOCK);

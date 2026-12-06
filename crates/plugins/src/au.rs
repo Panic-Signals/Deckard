@@ -1225,7 +1225,7 @@ impl AudioUnit {
                 }
             }
             ctx.tempo = if transport.tempo > 0.0 { transport.tempo } else { 120.0 };
-            ctx.quarters = transport.quarters;
+            ctx.quarters = transport.song();
             ctx.changed = transport.playing != self.was_playing;
             ctx.playing = transport.playing;
             ctx.numerator = transport.numerator.max(1);
