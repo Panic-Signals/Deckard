@@ -242,8 +242,11 @@ impl App {
     /// Add a region of `file` on sound `s` of group `g`, whole, at `tick`.
     pub(crate) fn drop_audio(&mut self, g: usize, s: usize, tick: i64, file: PathBuf) {
         // Dropped from the desktop onto the Song view's row: the drop is the row's, so
-        // the app doesn't also load the files onto the focused sound.
+        // the app doesn't also load the files onto the focused sound. Only the first of
+        // several becomes a region: said.
+        let mut several = None;
         if self.dropped_samples.contains(&file) {
+            several = Some(self.dropped_samples.len()).filter(|&n| n > 1);
             self.dropped_samples.clear();
         }
         let Some(doc) = self.doc.clone() else { return };
@@ -259,6 +262,9 @@ impl App {
         };
         let Some(mut all) = doc.borrow().project().groups.get(g).and_then(|x| x.sounds.get(s)).map(|x| x.regions.clone()) else { return };
         all.push(region.clone());
+        if let Some(n) = several {
+            self.status = format!("Placed the first of {n} files");
+        }
         self.commit_regions(g, s, all, "Add Audio Clip", Some(&region));
     }
 

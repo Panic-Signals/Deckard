@@ -32,7 +32,8 @@ pub(super) struct Rows {
 
 impl Rows {
     /// The rows of `p`'s Groups, with `open` Groups followed by their Sounds: each one
-    /// up to the last that has something loaded (regions included).
+    /// through one past the last that has something loaded (regions included), so
+    /// there's always an empty row to drop audio onto.
     pub(super) fn of(p: &Project, open: &dyn Fn(usize) -> bool) -> Rows {
         let mut rows = Vec::new();
         let mut y = 0.0;
@@ -40,7 +41,7 @@ impl Rows {
             rows.push((Row::Group(g), y));
             y += ROW;
             if open(g) {
-                let listed = grp.sounds.iter().rposition(|s| !sound_is_empty(s)).map_or(0, |last| last + 1);
+                let listed = grp.sounds.iter().rposition(|s| !sound_is_empty(s)).map_or(1, |last| last + 2).min(grp.sounds.len());
                 for s in 0..listed {
                     rows.push((Row::Sound(g, s), y));
                     y += SOUND_ROW;

@@ -208,8 +208,8 @@ fn hatch(painter: &Painter, rect: Rect, stroke: Stroke) {
     }
 }
 
-/// Files dropped on a Sound's row: the Browser's, the Sampling page's takes and the
-/// desktop's, at the tick `tick_at` gives for the pointer. The row lights while they're
+/// Files dropped on a Sound's row: the Browser's (its files and its sample results), the
+/// Sampling page's takes and the desktop's, at the tick `tick_at` gives for the pointer. The row lights while they're
 /// over it.
 #[allow(clippy::too_many_arguments)]
 fn drops(
@@ -229,8 +229,11 @@ fn drops(
         }
     };
     let ctx = ui.ctx();
+    // A Browser result only if it's a sample (another kind is left for its own drop).
+    let browsed = egui::DragAndDrop::payload::<browser::Dragged>(ctx).and_then(|d| app.browser_sample(d.0));
     let carried = egui::DragAndDrop::has_payload_of_type::<browser::DraggedFile>(ctx)
-        || egui::DragAndDrop::has_payload_of_type::<sampling::DraggedTake>(ctx);
+        || egui::DragAndDrop::has_payload_of_type::<sampling::DraggedTake>(ctx)
+        || browsed.is_some();
     if carried
         && let Some(pos) = ctx.pointer_latest_pos()
         && let Some((g, s)) = sound_at(pos)
@@ -240,6 +243,8 @@ fn drops(
         if ui.input(|i| i.pointer.any_released()) {
             let file = if egui::DragAndDrop::has_payload_of_type::<browser::DraggedFile>(ctx) {
                 egui::DragAndDrop::take_payload::<browser::DraggedFile>(ctx).map(|f| f.0.clone())
+            } else if browsed.is_some() {
+                egui::DragAndDrop::take_payload::<browser::Dragged>(ctx).and(browsed)
             } else {
                 egui::DragAndDrop::take_payload::<sampling::DraggedTake>(ctx).map(|f| f.0.clone())
             };

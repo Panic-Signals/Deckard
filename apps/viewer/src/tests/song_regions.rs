@@ -453,3 +453,88 @@ fn a_drag_whose_region_goes_out_of_sight_does_nothing() {
     assert_eq!(regions(&h, 0, 0), before.groups[0].sounds[0].regions, "no trim");
     assert_eq!(h.state().doc.as_ref().unwrap().borrow().undo_label(), Some("t"), "no step");
 }
+
+/// Finder files dropped at `at`.
+fn drop_files(h: &mut Harness<'static, App>, at: Pos2, files: &[PathBuf]) {
+    h.hover_at(at);
+    h.input_mut().hovered_files = files.iter().map(|f| egui::HoveredFile { path: Some(f.clone()), ..Default::default() }).collect();
+    h.step();
+    h.input_mut().hovered_files.clear();
+    h.input_mut().dropped_files = files.iter().map(|f| std::sync::Arc::new(Dropped(f.clone())) as egui::DroppedFileHandle).collect();
+    h.step();
+    h.input_mut().dropped_files.clear();
+    h.run_steps(3);
+}
+
+/// File ▸ New, then Group A opened: its first Sound has a row to drop onto, and once it
+/// has a clip the next Sound has one.
+#[test]
+fn a_new_projects_open_group_has_a_row_to_drop_onto() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = blank_harness(true);
+    let bar = bar(&h);
+    h.state_mut().toggle_group_open(0);
+    h.run_steps(3);
+    assert!(noted(&h, "sound row 0 0").is_some(), "Sound 1's row");
+    assert!(noted(&h, "sound row 0 1").is_none(), "no more");
+
+    let a = wav(dir.path(), "a.wav", 1.0, 440.0);
+    let at = on_row(&h, 0, bar);
+    drop_files(&mut h, at, &[a]);
+    assert_eq!(regions(&h, 0, 0).iter().map(|r| r.position).collect::<Vec<_>>(), vec![bar]);
+    assert!(noted(&h, "sound row 0 1").is_some(), "now Sound 2's row");
+    assert!(noted(&h, "sound row 0 2").is_none());
+}
+
+/// A sample from the Browser's results, dropped on a Sound's row, becomes a clip there; a
+/// result that isn't a sample (a Group, say) isn't taken.
+#[test]
+fn a_browser_result_dropped_on_a_row_becomes_a_region() {
+    let (mut h, dir) = song();
+    let bar = bar(&h);
+    let f = wav(dir.path(), "f.wav", 1.0, 440.0);
+    h.state_mut().browser.results.items =
+        vec![deckard_library::Item { kind: deckard_library::Kind::OneShot, name: "f".into(), path: f.clone(), ..Default::default() }];
+    let at = on_row(&h, 1, 10 * bar);
+    egui::DragAndDrop::set_payload(&h.ctx, layout::browser::Dragged(0));
+    h.hover_at(at);
+    h.step();
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    let v = regions(&h, 0, 1);
+    assert_eq!(v.iter().map(|r| r.position).collect::<Vec<_>>(), vec![5 * bar, 10 * bar], "{}", h.state().status);
+    assert_eq!(v[1].frames, RATE as u64);
+
+    // Not a sample: no clip, and the payload is left for whatever else takes it.
+    h.state_mut().browser.results.items[0].kind = deckard_library::Kind::Group;
+    let at = on_row(&h, 1, 12 * bar);
+    egui::DragAndDrop::set_payload(&h.ctx, layout::browser::Dragged(0));
+    h.hover_at(at);
+    h.step();
+    assert!(egui::DragAndDrop::has_payload_of_type::<layout::browser::Dragged>(&h.ctx), "not taken while over the row");
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(regions(&h, 0, 1).len(), 2);
+}
+
+/// Several files dropped from the desktop: the first becomes a clip, and the status line
+/// says so.
+#[test]
+fn several_dropped_files_place_the_first_and_say_so() {
+    let (mut h, dir) = song();
+    let bar = bar(&h);
+    let files: Vec<PathBuf> = (0..3).map(|k| wav(dir.path(), &format!("m{k}.wav"), 1.0, 440.0)).collect();
+    let at = on_row(&h, 0, 8 * bar);
+    drop_files(&mut h, at, &files);
+    let v = regions(&h, 0, 0);
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(v[1].path.ends_with("m0.wav"), "{}", v[1].path);
+    assert_eq!(h.state().status, "Placed the first of 3 files");
+
+    // One file: nothing said about it.
+    h.state_mut().status.clear();
+    let at = on_row(&h, 1, 8 * bar);
+    drop_files(&mut h, at, &files[1..2]);
+    assert_eq!(regions(&h, 0, 1).len(), 2);
+    assert!(!h.state().status.contains("first of"), "{}", h.state().status);
+}

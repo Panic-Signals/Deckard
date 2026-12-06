@@ -444,8 +444,9 @@ song, on a Sound's row of the Song view. The design is in
   speed, and is placed afresh only when the song's position jumps. Exports and stems
   include them.
 - **The Song view:** `apps/viewer/src/layout/song_rows.rs` gives every row its place
-  (`Rows`): a Group's row, and under an open Group a 40 px row per Sound up to the last
-  one with something loaded. `layout/song_regions.rs` draws and edits the regions on
+  (`Rows`): a Group's row, and under an open Group a 40 px row per Sound through one
+  past the last with something loaded (at least one, so a new project's Group has a row
+  to drop audio onto). `layout/song_regions.rs` draws and edits the regions on
   those rows and takes drops; `regions_ui.rs` does the edits (one undo step each), keeps
   the selection and open Groups, and works out waveforms on worker threads, cached by
   file and range.

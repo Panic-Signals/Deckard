@@ -38,8 +38,10 @@ fn an_open_group_pushes_the_next_down() {
     assert_eq!(SOUND_ROW, 40.0);
     assert_eq!(rows.sound_top(0, 0), Some(ROW));
     assert_eq!(rows.sound_top(0, 1), Some(ROW + SOUND_ROW));
-    assert_eq!(rows.group_top(1), 24.0 + 80.0);
-    assert_eq!(rows.height(), 24.0 + 80.0 + 24.0 + 24.0);
+    // (And the empty Sound 3 after them, to drop onto.)
+    assert_eq!(rows.sound_top(0, 2), Some(ROW + 2.0 * SOUND_ROW));
+    assert_eq!(rows.group_top(1), 24.0 + 120.0);
+    assert_eq!(rows.height(), 24.0 + 120.0 + 24.0 + 24.0);
 }
 
 #[test]
@@ -51,25 +53,33 @@ fn at_finds_the_row() {
     assert_eq!(rows.at(23.9), Some(Row::Group(0)));
     assert_eq!(rows.at(24.0), Some(Row::Sound(0, 0)));
     assert_eq!(rows.at(63.9), Some(Row::Sound(0, 0)));
-    assert_eq!(rows.at(64.0), Some(Row::Group(1)));
-    assert_eq!(rows.at(87.9), Some(Row::Group(1)));
-    assert_eq!(rows.at(88.0), None, "the \"+\" row is no Group's");
+    assert_eq!(rows.at(64.0), Some(Row::Sound(0, 1)));
+    assert_eq!(rows.at(104.0), Some(Row::Group(1)));
+    assert_eq!(rows.at(127.9), Some(Row::Group(1)));
+    assert_eq!(rows.at(128.0), None, "the \"+\" row is no Group's");
     assert_eq!(rows.at(-1.0), None);
 }
 
 #[test]
-fn trailing_empty_sounds_are_not_listed() {
+fn sounds_are_listed_through_one_past_the_last_used() {
     let mut p = project(1);
     p.groups[0].sounds[1] = used();
     p.groups[0].sounds[3] = used();
     let rows = Rows::of(&p, &|_| true);
-    // The empty ones between used ones show; the ones after the last don't.
-    for s in 0..4 {
+    // The empty ones between used ones show, and one after the last (to drop onto); the
+    // rest don't.
+    for s in 0..5 {
         assert_eq!(rows.sound_top(0, s), Some(ROW + s as f32 * SOUND_ROW), "sound {s}");
     }
-    assert_eq!(rows.sound_top(0, 4), None);
-    assert_eq!(rows.height(), ROW + 4.0 * SOUND_ROW + ROW);
-    // An open Group with nothing loaded has no Sound rows.
+    assert_eq!(rows.sound_top(0, 5), None);
+    assert_eq!(rows.height(), ROW + 5.0 * SOUND_ROW + ROW);
+    // An open Group with nothing loaded has one Sound row: its first.
     let rows = Rows::of(&project(1), &|_| true);
-    assert_eq!(rows.height(), 2.0 * ROW);
+    assert_eq!(rows.sound_top(0, 0), Some(ROW));
+    assert_eq!(rows.sound_top(0, 1), None);
+    assert_eq!(rows.height(), 2.0 * ROW + SOUND_ROW);
+    // The last Sound used: no row past the Group's Sounds.
+    let mut p = project(1);
+    p.groups[0].sounds[15] = used();
+    assert_eq!(Rows::of(&p, &|_| true).height(), ROW + 16.0 * SOUND_ROW + ROW);
 }

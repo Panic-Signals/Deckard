@@ -46,14 +46,16 @@ fn the_triangle_opens_a_groups_sounds() {
 
     click(&mut h, triangle.center());
     assert!(h.state().group_open(0));
-    // Sounds 1 to 3 are listed (the empty ones before Kick too), 40 px each.
+    // Sounds 1 to 4 are listed (the empty ones before Kick too, and one after it to drop
+    // onto), 40 px each.
     let kick = noted(&h, "sound row 0 2").expect("Kick's header");
     assert_eq!(kick.top(), a.bottom() + 2.0 * 40.0);
     assert_eq!(kick.height(), 40.0);
     assert!(drawn(&h, "Kick", kick), "the Sound's name is drawn in its row");
-    assert!(noted(&h, "sound row 0 3").is_none(), "no row for the empty Sounds after Kick");
+    assert!(noted(&h, "sound row 0 3").is_some(), "a row for the empty Sound after Kick");
+    assert!(noted(&h, "sound row 0 4").is_none(), "none for the ones after that");
     let moved = noted(&h, "group row 1").unwrap();
-    assert_eq!(moved.top(), b.top() + 3.0 * 40.0, "Group B moved down under A's Sounds");
+    assert_eq!(moved.top(), b.top() + 4.0 * 40.0, "Group B moved down under A's Sounds");
 
     let at = noted(&h, "group disclosure 0").unwrap().center();
     click(&mut h, at);
