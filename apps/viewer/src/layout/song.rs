@@ -2,6 +2,8 @@
 
 use super::*;
 
+#[path = "song_regions.rs"]
+mod song_regions;
 #[path = "song_rows.rs"]
 mod song_rows;
 
@@ -369,6 +371,7 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
         resp.menu_on_right_click(|ui| song_menus::section_menu(ui, app, p, i, acts));
     }
     clip_lanes(ui, app, p, tracks, &track_rows, rows_top - y0, &x_of, ppb, acts);
+    song_regions::regions(ui, app, p, tracks, &track_rows, rows_top - y0, &x_of, ppb, head, acts);
     song_rows::closed_strips(ui, &tp, p, &track_rows, &open, rows_top - y0, &x_of);
     // Section ends, over the headers: drag to make a section longer or shorter.
     let mut start = 0i64;

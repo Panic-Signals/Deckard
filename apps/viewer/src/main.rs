@@ -1916,6 +1916,7 @@ impl App {
     fn open(&mut self, path: &Path) {
         self.show_document(Document::open(path));
         self.path = Some(path.to_path_buf());
+        self.say_missing_regions();
     }
 
     /// File › New: the default project's content when one is set and there (BUGS #10),

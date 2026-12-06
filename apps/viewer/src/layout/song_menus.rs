@@ -162,6 +162,18 @@ pub fn clip_menu(ui: &mut Ui, p: &Project, g: usize, c: usize, acts: &mut Vec<Ac
     item(ui, "Delete", true, || Act::Clip(g, c, ClipAct::Delete), acts);
 }
 
+/// An audio clip's menu (region `.2` of sound `.1` of group `.0`), as a clip's, with
+/// Split at `tick`, where it was right-clicked.
+pub fn region_menu(ui: &mut Ui, p: &Project, (g, s, i): (usize, usize, usize), tick: i64, acts: &mut Vec<Act>) {
+    use crate::regions_ui::RegionAct;
+    ui.set_min_width(150.0);
+    let Some(r) = p.groups.get(g).and_then(|x| x.sounds.get(s)).and_then(|x| x.regions.get(i)) else { return };
+    let inside = tick > r.position && tick < r.end(p);
+    item(ui, "Split", inside, || Act::Region(g, s, i, RegionAct::Split(tick)), acts);
+    item(ui, "Duplicate", true, || Act::Region(g, s, i, RegionAct::Duplicate), acts);
+    item(ui, "Delete", true, || Act::Region(g, s, i, RegionAct::Delete), acts);
+}
+
 /// The menu of pattern `pi` of group `g` where section `section` plays it: the
 /// pattern's own menu, then Convert to Clip and Remove (from the section's scene).
 pub fn pattern_block_menu(ui: &mut Ui, p: &Project, section: usize, g: usize, pi: usize, acts: &mut Vec<Act>) {

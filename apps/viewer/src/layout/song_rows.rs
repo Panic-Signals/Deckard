@@ -56,7 +56,6 @@ impl Rows {
     }
 
     /// Sound `s` of Group `g`'s top: `None` while its Group is closed (or it isn't listed).
-    #[cfg_attr(not(test), allow(dead_code))] // for the regions on the Sound rows
     pub(super) fn sound_top(&self, g: usize, s: usize) -> Option<f32> {
         self.rows.iter().find(|&&(r, _)| r == Row::Sound(g, s)).map(|&(_, y)| y)
     }
@@ -67,7 +66,6 @@ impl Rows {
     }
 
     /// The row at `y` (from the first Group's top).
-    #[cfg_attr(not(test), allow(dead_code))] // for the regions on the Sound rows
     pub(super) fn at(&self, y: f32) -> Option<Row> {
         self.rows.iter().find(|&&(r, top)| y >= top && y < top + r.height()).map(|&(r, _)| r)
     }

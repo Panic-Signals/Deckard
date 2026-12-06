@@ -1,16 +1,19 @@
 //! Audio regions in the app (docs/superpowers/specs, "Arranger tracks"): dropping an
 //! audio file on a sound adds a region of it, and the Song view selects, moves, trims,
 //! splits, duplicates and deletes them. The document's side is `deckard_doc`'s regions.
-//! What's selected and which Groups are open in the Song view is kept here, not on the
-//! `App`, and let go of when a project is opened.
+//! What's selected, which Groups are open in the Song view and the regions' waveforms
+//! are kept here, not on the `App`, and let go of when a project is opened.
 
 use crate::App;
 use deckard_engine::sample::Sample;
 use deckard_model::Project;
-use deckard_model::region::{Region, seconds_between, stored_path, tick_after};
+use deckard_model::region::{Region, resolved_path, seconds_between, stored_path, tick_after};
+use eframe::egui;
 use std::cell::RefCell;
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RegionAct {
@@ -26,12 +29,42 @@ pub enum RegionAct {
     Delete,
 }
 
+/// A region's waveform: the low and high of each of its columns.
+#[derive(Clone)]
+pub(crate) enum Peaks {
+    /// Being worked out.
+    Pending,
+    Ready(Arc<Vec<(f32, f32)>>),
+    /// The file isn't found (or doesn't read).
+    Missing,
+}
+
+/// Which waveform: the file, and the frames of it the region plays.
+type PeaksKey = (PathBuf, u64, u64);
+
+/// How many columns a region's waveform has.
+const COLUMNS: usize = 1024;
+
 #[derive(Default)]
 struct State {
     /// The selected region: (group, sound, index).
     selected: Option<(usize, usize, usize)>,
     /// Groups opened to show their sounds' tracks.
     open: HashSet<usize>,
+    peaks: HashMap<PeaksKey, Peaks>,
+    /// Where the workers send the waveforms they've worked out.
+    done: Option<(Sender<(PeaksKey, Peaks)>, Receiver<(PeaksKey, Peaks)>)>,
+}
+
+impl State {
+    /// Take in the waveforms the workers have finished.
+    fn collect(&mut self) {
+        if let Some((_, rx)) = &self.done {
+            for (key, peaks) in rx.try_iter() {
+                self.peaks.insert(key, peaks);
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -41,6 +74,70 @@ thread_local! {
 /// Forget the selection and the open Groups (a project was opened).
 pub(crate) fn forget() {
     STATE.with(|s| *s.borrow_mut() = State::default());
+}
+
+/// Whether any region's waveform is still being worked out.
+#[cfg(test)]
+pub(crate) fn peaks_pending() -> bool {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.collect();
+        s.peaks.values().any(|p| matches!(p, Peaks::Pending))
+    })
+}
+
+/// The waveform of frames `start..start + frames` of `file`. The first ask starts a
+/// worker on it (`Pending` till it's done, and `ctx` repaints then); a file that isn't
+/// there is `Missing` straight away.
+pub(crate) fn peaks(ctx: &egui::Context, file: &Path, start: u64, frames: u64) -> Peaks {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.collect();
+        let key = (file.to_path_buf(), start, frames);
+        if let Some(p) = s.peaks.get(&key) {
+            return p.clone();
+        }
+        let p = if file.is_file() { Peaks::Pending } else { Peaks::Missing };
+        s.peaks.insert(key.clone(), p.clone());
+        if matches!(p, Peaks::Pending) {
+            let tx = s.done.get_or_insert_with(channel).0.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let peaks = Sample::load(&key.0).map_or(Peaks::Missing, |smp| Peaks::Ready(Arc::new(columns(&smp, start, frames))));
+                if tx.send((key, peaks)).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        p
+    })
+}
+
+/// The low and high (of the channels' mix) in each of [`COLUMNS`] columns of frames
+/// `start..start + frames` of `smp`.
+fn columns(smp: &Sample, start: u64, frames: u64) -> Vec<(f32, f32)> {
+    let len = smp.frames.len();
+    let a = (start as usize).min(len);
+    let b = (start.saturating_add(frames) as usize).min(len);
+    let n = b - a;
+    if n == 0 {
+        return Vec::new();
+    }
+    let cols = COLUMNS.min(n);
+    (0..cols)
+        .map(|c| {
+            let (f0, f1) = (a + n * c / cols, (a + n * (c + 1) / cols).max(a + n * c / cols + 1));
+            smp.frames[f0..f1.min(b)].iter().fold((0f32, 0f32), |(lo, hi), f| {
+                let v = (f[0] + f[1]) * 0.5;
+                (lo.min(v), hi.max(v))
+            })
+        })
+        .collect()
+}
+
+/// Nothing selected (a pattern clip was).
+pub(crate) fn deselect() {
+    select(None);
 }
 
 fn select(at: Option<(usize, usize, usize)>) {
@@ -86,9 +183,33 @@ fn trimmed_end(p: &Project, r: &Region, tick: i64) -> Region {
 }
 
 impl App {
-    /// The selected region (group, sound, index).
+    /// The selected region (group, sound, index): `None` once that no longer names one
+    /// (an undo, or its Group or Sound gone).
     pub(crate) fn selected_region(&self) -> Option<(usize, usize, usize)> {
-        STATE.with(|s| s.borrow().selected)
+        let (g, s, i) = STATE.with(|s| s.borrow().selected)?;
+        let doc = self.doc.as_ref()?.try_borrow().ok()?;
+        let there = doc.project().groups.get(g).and_then(|x| x.sounds.get(s)).is_some_and(|x| i < x.regions.len());
+        there.then_some((g, s, i))
+    }
+
+    /// The status line names how many regions' files aren't found (the project was just
+    /// opened).
+    pub(crate) fn say_missing_regions(&mut self) {
+        let Some(doc) = self.doc.clone() else { return };
+        let d = doc.borrow();
+        let n = d
+            .project()
+            .groups
+            .iter()
+            .flat_map(|g| &g.sounds)
+            .flat_map(|s| &s.regions)
+            .filter(|r| !resolved_path(d.path(), &r.path).is_file())
+            .count();
+        match n {
+            0 => {}
+            1 => self.status = "1 audio clip's file is missing".into(),
+            n => self.status = format!("{n} audio clips' files are missing"),
+        }
     }
 
     /// Whether Group `g` is open in the Song view.
@@ -118,6 +239,11 @@ impl App {
 
     /// Add a region of `file` on sound `s` of group `g`, whole, at `tick`.
     pub(crate) fn drop_audio(&mut self, g: usize, s: usize, tick: i64, file: PathBuf) {
+        // Dropped from the desktop onto the Song view's row: the drop is the row's, so
+        // the app doesn't also load the files onto the focused sound.
+        if self.dropped_samples.contains(&file) {
+            self.dropped_samples.clear();
+        }
         let Some(doc) = self.doc.clone() else { return };
         let name = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
         let (rate, length) = match Sample::load(&file) {
@@ -145,7 +271,14 @@ impl App {
             v
         };
         match act {
-            RegionAct::Select => select(Some((g, s, i))),
+            RegionAct::Select => {
+                // One selection at a time: the region takes the keys from a pattern
+                // clip and from the Pattern Editor's notes.
+                select(Some((g, s, i)));
+                self.clip = None;
+                self.selected.clear();
+                self.key_focus = crate::layout::KeyFocus::Events;
+            }
             RegionAct::Move(to, tick) => match {
                 let moved = doc.borrow_mut().move_region((g, s, i), to, tick.max(0));
                 moved

@@ -21,6 +21,7 @@ mod sampling_editor;
 mod scale_fold;
 mod scrolling_sampler;
 mod song_coverage;
+mod song_regions;
 mod song_rows;
 mod window_and_transport;
 
