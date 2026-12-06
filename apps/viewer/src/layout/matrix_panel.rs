@@ -7,24 +7,16 @@
 
 use super::*;
 use crate::mod_slots::{Destination, destinations};
-use deckard_model::mod_matrix::{ModRoute, ModSource, RouteMode, choices};
+use deckard_model::mod_matrix::{ModRoute, ModSource, choices};
 
 /// The divider's height, and the least height of either half.
 const DIVIDER: f32 = 7.0;
 const LEAST: f32 = 90.0;
 /// The table's row height and its columns' widths (Sound, Source, Module, Parameter,
-/// Mode, Low, High, Curve).
+/// Depth, Curve).
 const ROW: f32 = 24.0;
-const COLUMNS: [(&str, f32); 8] = [
-    ("SOUND", 190.0),
-    ("SOURCE", 120.0),
-    ("MODULE", 150.0),
-    ("PARAMETER", 150.0),
-    ("MODE", 90.0),
-    ("LOW", 70.0),
-    ("HIGH", 70.0),
-    ("CURVE", 70.0),
-];
+const COLUMNS: [(&str, f32); 6] =
+    [("SOUND", 190.0), ("SOURCE", 120.0), ("MODULE", 150.0), ("PARAMETER", 150.0), ("DEPTH", 90.0), ("CURVE", 70.0)];
 
 /// The page in `r`: the LFO panel over the matrix.
 pub fn page(ui: &mut Ui, app: &App, d: &deckard_doc::Document, r: Rect, acts: &mut Vec<Act>) {
@@ -147,11 +139,18 @@ fn pick(ui: &mut Ui, id: &str, w: f32, text: String, list: impl FnOnce(&mut Ui))
 }
 
 /// A percentage `w` wide; the new value (0..1) when it was changed.
-fn percent(ui: &mut Ui, w: f32, v: f32, name: &str) -> Option<f32> {
-    let mut pct = (v * 100.0).round() as i32;
-    let resp = ui.add_sized(Vec2::new(w - 8.0, ROW - 4.0), egui::DragValue::new(&mut pct).range(0..=100).suffix(" %"));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
-    resp.changed().then_some(pct as f32 / 100.0)
+/// Route `r`'s Depth, dragged: around the knob, negative the other way. An LFO or pitch
+/// reads ±50 at most (half its Depth either side), a push ±100.
+fn depth(ui: &mut Ui, w: f32, r: &ModRoute) -> Option<f32> {
+    let unit = if r.swings() { 50.0 } else { 100.0 };
+    let mut pct = (r.depth() * unit).round() as i32;
+    let reach = unit as i32;
+    let drag = egui::DragValue::new(&mut pct).range(-reach..=reach).prefix(if r.swings() { "±" } else { "" }).suffix(" %");
+    let resp = ui.add_sized(Vec2::new(w - 8.0, ROW - 4.0), drag);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Depth"));
+    resp.on_hover_text("How far it moves the parameter from its knob; negative turns it the other way")
+        .changed()
+        .then_some(pct as f32 / unit)
 }
 
 /// Route `i` of sound (`g`, `s`) as a row; its edits as acts.
@@ -201,18 +200,11 @@ fn row(ui: &mut Ui, app: &App, p: &Project, (g, s, i): (usize, usize, usize), ac
                 }
             }
         });
-        pick(ui, "mode", COLUMNS[4].1, if r.mode == RouteMode::Add { "Add" } else { "Range" }.into(), |ui| {
-            ui.selectable_value(&mut n.mode, RouteMode::Range, "Range");
-            ui.selectable_value(&mut n.mode, RouteMode::Add, "Add");
-        });
-        if let Some(v) = percent(ui, COLUMNS[5].1, r.low, "Low") {
-            n.low = v;
-        }
-        if let Some(v) = percent(ui, COLUMNS[6].1, r.high, "High") {
-            n.high = v;
+        if let Some(v) = depth(ui, COLUMNS[4].1, r) {
+            n.set_depth(v);
         }
         let mut curve = i32::from(r.curve);
-        if ui.add_sized(Vec2::new(COLUMNS[7].1 - 8.0, ROW - 4.0), egui::DragValue::new(&mut curve).range(0..=100)).changed() {
+        if ui.add_sized(Vec2::new(COLUMNS[5].1 - 8.0, ROW - 4.0), egui::DragValue::new(&mut curve).range(0..=100)).changed() {
             n.curve = curve as u8;
         }
         gone = ui.small_button("×").on_hover_text("Remove this route").clicked();

@@ -42,23 +42,25 @@ fn modulation_moves_an_effects_parameter_while_playing() {
     assert!((feedback_now(&e) - base).abs() < 1e-6, "back to {base}: {}", feedback_now(&e));
 }
 
-/// Pressure moves an effect's parameter from Low to High; let go, it rests at Low;
-/// the route removed, it has the knob's value again.
+/// Pressure pushes an effect's parameter from its knob by its Depth (here down: a
+/// negative Depth); let go, it rests at the knob; the route removed, it has the
+/// knob's value again.
 #[test]
 fn pressure_moves_an_effects_parameter() {
     use deckard_model::mod_matrix::ModSource;
     let (_tmp, mut p, base) = modulated_project();
     p.groups[0].patterns[0].mods.clear();
     let mut r = route(ModSource::Pressure, 1, &p.groups[0].sounds[1].slots[1].module.clone(), field("feedback"));
-    r.low = 0.1;
+    r.set_depth(-0.4);
     p.groups[0].sounds[1].mod_routes = vec![r];
     let mut cache = SampleCache::default();
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     press(&mut e, 1.0, 20);
-    assert!((feedback_now(&e) - 1.0).abs() < 1e-3, "{}", feedback_now(&e));
+    let pressed = (base - 0.4).max(0.0);
+    assert!((feedback_now(&e) - pressed).abs() < 1e-3, "{} vs {pressed}", feedback_now(&e));
     e.note_release(0, 1, 60);
     blocks(&mut e, 20);
-    assert!((feedback_now(&e) - 0.1).abs() < 1e-3, "{}", feedback_now(&e));
+    assert!((feedback_now(&e) - base).abs() < 1e-3, "{}", feedback_now(&e));
     let mut plain = p.clone();
     plain.groups[0].sounds[1].mod_routes.clear();
     let (fresh, _) = Engine::new_after(&plain, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
@@ -82,7 +84,9 @@ fn pressure_moves_the_samplers_cutoff() {
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     press(&mut e, 0.5, 2);
     let cutoff = |e: &Engine| e.sounds[0][1].as_ref().unwrap().settings_cutoff();
-    assert!((cutoff(&e) - 0.5).abs() < 1e-4, "{}", cutoff(&e));
+    // Half pressure: half the Depth (0.6) up from the knob.
+    let want = (knob + 0.3).clamp(0.0, 1.0);
+    assert!((f64::from(cutoff(&e)) - want).abs() < 1e-4, "{} vs {want}", cutoff(&e));
     let mut plain = p.clone();
     plain.groups[0].sounds[1].mod_routes.clear();
     let (fresh, _) = Engine::new_after(&plain, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
@@ -91,12 +95,14 @@ fn pressure_moves_the_samplers_cutoff() {
     assert!((f64::from(cutoff(&e)) - knob).abs() < 1e-4, "{} vs {knob}", cutoff(&e));
 }
 
-/// The mod wheel (CC 1 coming in to the sound) moves the Sampler's cutoff, and stays
-/// where it was left; another sound's wheel doesn't count.
+/// The mod wheel (CC 1 coming in to the sound) pushes the Sampler's cutoff up from its
+/// knob, and stays where it was left; another sound's wheel doesn't count.
 #[test]
 fn the_mod_wheel_moves_the_samplers_cutoff() {
     use deckard_model::mod_matrix::ModSource;
     let (_tmp, mut p) = eight_project();
+    let knob = p.groups[0].sounds[1].sampler.as_ref().unwrap().get("cutoff") as f32;
+    let (rest, top) = (knob, (knob + 0.6).min(1.0));
     let mut r = route(ModSource::ModWheel, 0, "Sampler", field("cutoff"));
     (r.low, r.high) = (0.2, 0.8);
     p.groups[0].sounds[1].mod_routes = vec![r];
@@ -109,24 +115,25 @@ fn the_mod_wheel_moves_the_samplers_cutoff() {
         blocks(e, 2);
     };
     blocks(&mut e, 2);
-    assert!((cutoff(&e) - 0.2).abs() < 1e-4, "at rest: Low ({})", cutoff(&e));
+    assert!((cutoff(&e) - rest).abs() < 1e-4, "at rest: the knob ({})", cutoff(&e));
     wheel(&mut e, 1, 127);
-    assert!((cutoff(&e) - 0.8).abs() < 1e-4, "{}", cutoff(&e));
+    assert!((cutoff(&e) - top).abs() < 1e-4, "{}", cutoff(&e));
     blocks(&mut e, 20);
-    assert!((cutoff(&e) - 0.8).abs() < 1e-4, "it stays: {}", cutoff(&e));
+    assert!((cutoff(&e) - top).abs() < 1e-4, "it stays: {}", cutoff(&e));
     wheel(&mut e, 0, 0);
-    assert!((cutoff(&e) - 0.8).abs() < 1e-4, "another sound's wheel: {}", cutoff(&e));
+    assert!((cutoff(&e) - top).abs() < 1e-4, "another sound's wheel: {}", cutoff(&e));
     wheel(&mut e, 1, 0);
-    assert!((cutoff(&e) - 0.2).abs() < 1e-4, "{}", cutoff(&e));
+    assert!((cutoff(&e) - rest).abs() < 1e-4, "{}", cutoff(&e));
     // A rebuilt engine (an edit) keeps the wheel where it is.
     wheel(&mut e, 1, 127);
     let (fresh, _) = Engine::new_after(&p, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
     drop(e.adopt(fresh, &p));
     blocks(&mut e, 2);
-    assert!((cutoff(&e) - 0.8).abs() < 1e-4, "after an edit: {}", cutoff(&e));
+    assert!((cutoff(&e) - top).abs() < 1e-4, "after an edit: {}", cutoff(&e));
 }
 
-/// Pressure moves a drum synth's parameter.
+/// Pressure moves a drum synth's parameter: a quarter pressure, a quarter of the
+/// Depth (0.5) up from the knob (0.5).
 #[test]
 fn pressure_moves_a_drum_synths_parameter() {
     use deckard_model::mod_matrix::ModSource;
@@ -145,11 +152,11 @@ fn pressure_moves_a_drum_synths_parameter() {
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     press(&mut e, 0.25, 2);
     let v = e.sounds[0][1].as_ref().unwrap().synth_param("decay").unwrap();
-    assert!((v - 0.25).abs() < 1e-6, "{v}");
+    assert!((v - 0.625).abs() < 1e-6, "{v}");
 }
 
-/// A Square LFO at 1/4: the decay is at High for the first half beat, at Low for
-/// the second.
+/// A Square LFO at 1/4, Depth 0.5 around the decay's knob (0.5): ±25%, so 0.75 for
+/// the first half beat, 0.25 for the second.
 #[test]
 fn an_lfo_moves_a_routed_parameter() {
     use deckard_model::lfo::{Lfo, Shape};
@@ -159,11 +166,11 @@ fn an_lfo_moves_a_routed_parameter() {
     let mut cache = SampleCache::default();
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     blocks(&mut e, 1);
-    assert!((decay_now(&e) - 1.0).abs() < 1e-6, "{}", decay_now(&e));
+    assert!((decay_now(&e) - 0.75).abs() < 1e-6, "{}", decay_now(&e));
     let n = (e.samples_per_tick() * 480.0 / 256.0).ceil() as usize;
     blocks(&mut e, n);
     assert!((480.0..960.0).contains(&e.position()), "{}", e.position());
-    assert!(decay_now(&e).abs() < 1e-6, "{}", decay_now(&e));
+    assert!((decay_now(&e) - 0.25).abs() < 1e-6, "{}", decay_now(&e));
 }
 
 /// What the UI is handed says where each LFO is in its wave: an LFO at 1/4 is half a
@@ -193,15 +200,17 @@ fn a_wander_lfo_moves_a_routed_parameter_and_retriggers() {
     let (_tmp, p) = lfo_project(1, vec![l.clone()]);
     let mut cache = SampleCache::default();
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
+    // Around the knob (0.5), by half the Depth (0.5) either side.
+    let around = |w: f32| 0.5 + 0.5 * (f64::from(w) - 0.5);
     blocks(&mut e, 1);
     let at_start = decay_now(&e);
-    assert!((at_start - f64::from(l.wave_at(0.0))).abs() < 1e-5, "{at_start}");
+    assert!((at_start - around(l.wave_at(0.0))).abs() < 1e-5, "{at_start}");
     let one_beat = (e.samples_per_tick() * 960.0 / 256.0).round() as usize;
     blocks(&mut e, one_beat - 1);
     let c1 = e.lfo_cycles(&e.lfos[0]);
     blocks(&mut e, 1);
-    assert!((decay_now(&e) - f64::from(l.wave_at(c1))).abs() < 1e-5);
-    assert!((decay_now(&e) - at_start).abs() > 1e-2, "a cycle later is a new point on the curve");
+    assert!((decay_now(&e) - around(l.wave_at(c1))).abs() < 1e-5);
+    assert!((decay_now(&e) - at_start).abs() > 5e-3, "a cycle later is a new point on the curve");
 
     let trig = Lfo { shape: Shape::Wander, trigger: Some((0, 1)), fade: 2.0, ..Lfo::new(1) };
     let (_tmp, p) = lfo_project(1, vec![trig.clone()]);
@@ -233,13 +242,13 @@ fn route_travels_are_published() {
     let key = meters::route_key(&p.groups[0].sounds[1].mod_routes[0]);
     assert_eq!(board.get(0, 1, 0, key), None, "nothing yet");
     blocks(&mut e, 1);
-    assert_eq!(board.get(0, 1, 0, key), Some(1.0), "High");
+    assert_eq!(board.get(0, 1, 0, key), Some(0.75), "the top of its swing");
     // Another route read at its place (the document's list changed first): none.
     let other = route(deckard_model::mod_matrix::ModSource::Lfo(1), 0, "Kick", field("tone"));
     assert_eq!(board.get(0, 1, 0, meters::route_key(&other)), None, "not the engine's route");
     let n = (e.samples_per_tick() * 480.0 / 256.0).ceil() as usize;
     blocks(&mut e, n);
-    assert_eq!(board.get(0, 1, 0, key), Some(0.0), "Low");
+    assert_eq!(board.get(0, 1, 0, key), Some(0.25), "the bottom");
     // The route removed: none.
     let mut q = p.clone();
     q.groups[0].sounds[1].mod_routes.clear();
@@ -294,7 +303,7 @@ fn a_muted_lfo_leaves_the_knob_alone() {
     let (fresh, _) = Engine::new_after(&q, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
     drop(e.adopt(fresh, &q));
     blocks(&mut e, 1);
-    assert!((decay_now(&e) - 1.0).abs() < 1e-6, "{}", decay_now(&e));
+    assert!((decay_now(&e) - 0.75).abs() < 1e-6, "{}", decay_now(&e));
     let t = Lfo { trigger: Some((0, 1)), muted: true, ..Lfo::new(1) };
     let (_tmp, p) = lfo_project(1, vec![t]);
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
@@ -492,7 +501,7 @@ fn a_triggered_lfo_starts_at_its_phase_point() {
     // A quarter beat on: still the cycle's first half.
     blocks(&mut e, 23);
     assert_eq!(e.lfo_value(1), Some(1.0));
-    assert!((decay_now(&e) - 1.0).abs() < 1e-6, "{}", decay_now(&e));
+    assert!((decay_now(&e) - 0.75).abs() < 1e-6, "{}", decay_now(&e));
 }
 
 /// An LFO driving a plug-in's parameter is removed (the route stays): the plug-in
@@ -619,7 +628,8 @@ fn an_envelope_follows_a_held_pad() {
     assert!((v - 256.0 / 480.0).abs() < 1e-3, "rising: {v}");
     blocks(&mut e, 10);
     assert!((env_now(&e) - 0.5).abs() < 1e-6, "sustain: {}", env_now(&e));
-    assert!((decay_now(&e) - 0.5).abs() < 1e-6, "the route follows: {}", decay_now(&e));
+    // An envelope rests at 0, so it pushes up from the knob (0.5): half its Depth (0.5).
+    assert!((decay_now(&e) - 0.75).abs() < 1e-6, "the route follows: {}", decay_now(&e));
     e.note_release(0, 1, 60);
     blocks(&mut e, 1);
     let v = env_now(&e);
@@ -1012,7 +1022,11 @@ fn pressure_moves_a_native_plugins_parameter() {
     let (mut e, _) = Engine::new(&p, None, 48_000, Mode::Arrangement, &mut cache);
     press(&mut e, 0.75, 2);
     let plugin = e.instruments[0][1].as_ref().unwrap().plugin.clone();
-    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), Some(0.75));
+    // Three-quarter pressure: three quarters of the Depth (0.5) up from the knob.
+    let knob = plugin.park(deckard_plugins::Why::Test).knob_value(id);
+    let want = (knob + 0.375).clamp(0.0, 1.0);
+    let got = plugin.park(deckard_plugins::Why::Test).modulated(id).expect("modulated");
+    assert!((got - want).abs() < 1e-5, "{got} vs {want}");
     let mut plain = p.clone();
     plain.groups[0].sounds[1].mod_routes.clear();
     let (fresh, _) = Engine::new_after(&plain, Some((&p, &[])), None, 48_000, Mode::Arrangement, &mut cache);
@@ -1026,7 +1040,8 @@ fn pressure_moves_a_native_plugins_parameter() {
         let _busy = plugin.park(deckard_plugins::Why::Test);
         drop(e.adopt(fresh, &plain));
     }
-    assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), Some(0.5), "still held");
+    let held = plugin.park(deckard_plugins::Why::Test).modulated(id).expect("still held");
+    assert!((held - (knob + 0.25).clamp(0.0, 1.0)).abs() < 1e-5, "half pressure, still held: {held}");
     blocks(&mut e, 1);
     assert_eq!(plugin.park(deckard_plugins::Why::Test).modulated(id), None, "let go once free");
 }

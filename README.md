@@ -284,23 +284,29 @@ A **route** connects a source to a knob:
   - **LFO 1–16** and **envelopes**, from the LFO panel.
 - **Targets:** any continuous knob in a sound's chain. That includes the Sampler, a
   drum synth, a built-in effect, Replicant, Plaits, or a hosted plug-in's parameter.
-- **Depth:** each route has a **Low** and a **High**. The knob sweeps between them as
-  the source moves, and setting Low above High turns it upside down. **Curve** bends
-  the response.
+- **Depth:** the knob is always the centre, and a route moves the parameter around it
+  by up to its **Depth**, a percentage of the knob's travel:
+  - an LFO or Pitch swings either side of the knob (**±25%**);
+  - Pressure, Slide and the Mod Wheel rest at the knob and push away from it
+    (**+50%**);
+  - a negative Depth turns either the other way, so pressure can pull a knob that
+    sits at the top down.
+
+  Routes on the same knob add up. **Curve** bends the response.
 
 While a route drives a knob, the knob moves on screen and on the MK3 so you can see
-it. Turning the knob yourself still sets its own value.
+it. Turning the knob yourself still moves the centre, live.
 
 To make a route in the software:
 
 1. Pick a sound and a module in the Control area.
 2. Open the Assignment area with the small arrow under the Control area's icons, and
    choose its **MOD** tab.
-3. Click **Assign** under a knob, then pick a source and its range.
+3. Click **Assign** under a knob, then pick a source and its Depth.
 
 **ROUTES** at the right lists every route of the sound in one place. The LFOs page
 lists every route in the project under the LFO panel: **+ Add route** makes one on the
-focused sound, and each row sets its sound, source, module, parameter and range.
+focused sound, and each row sets its sound, source, module, parameter, Depth and Curve.
 
 ### LFOs and envelopes
 

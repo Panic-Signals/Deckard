@@ -271,15 +271,14 @@ pub(crate) fn routes_of(project: &deckard_model::Project, plugins: &deckard_plug
 }
 
 impl Engine {
-    /// Apply one sum per target after the lanes, over the knob (or the last active
-    /// Range sweep). No target lookup, allocation or blocking lock on this path.
+    /// Apply one sum per target after the lanes, around the knob: every route adds its
+    /// part to the knob's travel. No target lookup, allocation or blocking lock on this path.
     pub(crate) fn apply_routes(&mut self) {
-        use deckard_model::mod_matrix::{ModSource, RouteMode};
+        use deckard_model::mod_matrix::ModSource;
         for i in 0..self.mod_routes.len() {
             let t = &self.mod_routes[i];
             let (g, s) = (t.group, t.sound);
             let mut sum = 0.0f64;
-            let mut range = None;
             let mut active = false;
             for r in &t.routes {
                 let x = match r.route.source {
@@ -292,18 +291,12 @@ impl Engine {
                         None => continue,
                     },
                 };
-                let v = match r.route.mode {
-                    RouteMode::Range => r.route.travel(x),
-                    RouteMode::Add => r.route.contribution(x, r.rest),
-                };
+                let v = r.route.contribution(x, r.rest);
                 if !v.is_finite() {
                     continue;
                 }
                 active = true;
-                match r.route.mode {
-                    RouteMode::Range => range = Some(f64::from(v)),
-                    RouteMode::Add => sum += f64::from(v),
-                }
+                sum += f64::from(v);
             }
             let t = &mut self.mod_routes[i];
             t.now = f32::NAN;
@@ -315,7 +308,7 @@ impl Engine {
                             let Some(base) = params.iter().find(|(k, _)| k == field).map(|(_, v)| *v).filter(|v| v.is_finite()) else {
                                 continue;
                             };
-                            let travel = (range.unwrap_or_else(|| scale.travel(base)) + sum).clamp(0.0, 1.0);
+                            let travel = (scale.travel(base) + sum).clamp(0.0, 1.0);
                             let value = scale.at(travel);
                             if !value.is_finite() {
                                 continue;
@@ -338,7 +331,7 @@ impl Engine {
                     }
                 }
                 RouteTarget::Sound { field, scale, base } if active && base.is_finite() => {
-                    let travel = (range.unwrap_or_else(|| scale.travel(*base)) + sum).clamp(0.0, 1.0);
+                    let travel = (scale.travel(*base) + sum).clamp(0.0, 1.0);
                     let value = scale.at(travel);
                     if value.is_finite()
                         && let Some(Some(snd)) = self.sounds.get_mut(g).and_then(|x| x.get_mut(s))
@@ -351,7 +344,7 @@ impl Engine {
                 RouteTarget::Plugin { plugin, id } => {
                     if let Ok(mut p) = plugin.try_audio() {
                         if active {
-                            let base = range.unwrap_or_else(|| p.knob_value(*id));
+                            let base = p.knob_value(*id);
                             if base.is_finite() {
                                 t.now = (base + sum).clamp(0.0, 1.0) as f32;
                                 if t.sent != t.now {

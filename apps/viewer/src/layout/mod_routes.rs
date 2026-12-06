@@ -6,7 +6,7 @@
 use super::*;
 use deckard_doc::Chain;
 use deckard_model::lfo::Lfo;
-use deckard_model::mod_matrix::{ModParam, ModRoute, ModSource, RouteMode, choices};
+use deckard_model::mod_matrix::{ModParam, ModRoute, ModSource, choices};
 
 /// What a route from knob `edit` would drive, in chain `c`: the sound (group, sound),
 /// the slot, the slot's module (or plug-in id) and the parameter. Continuous knobs of a
@@ -49,18 +49,9 @@ pub fn lfo_name(lfos: &[Lfo], s: ModSource) -> String {
     }
 }
 
-/// A route's range: "10–90".
-fn route_range(r: &ModRoute) -> String {
-    if r.mode == RouteMode::Add {
-        return format!("Add {:+.0}%", (r.high - r.low) * 100.0);
-    }
-    let pct = |x: f32| (x * 100.0).round() as i32;
-    format!("{}–{}", pct(r.low), pct(r.high))
-}
-
-/// How a route reads in its field: "Pressure 10–90".
+/// How a route reads in its field: its source and Depth, "Pressure +40%", "LFO 1 ±25%".
 pub fn route_text(lfos: &[Lfo], r: &ModRoute) -> String {
-    format!("{} {}", lfo_name(lfos, r.source), route_range(r))
+    format!("{} {}", lfo_name(lfos, r.source), r.depth_text())
 }
 
 /// The field under a knob: its route (click: edit it) or "Assign" (click: pick a source).
@@ -243,19 +234,14 @@ fn route_editor(
         return;
     };
     let mut n = r.clone();
-    let (mut low, mut high) = ((n.low * 100.0).round() as i32, (n.high * 100.0).round() as i32);
+    // Depth as the screens show it: an LFO or pitch swings half its Depth either side of
+    // the knob, so its slider reads ±50 at most; a push its whole Depth, ±100.
+    let unit = if r.swings() { 50.0 } else { 100.0 };
+    let mut depth = (n.depth() * unit).round() as i32;
     egui::Grid::new("mod-route").num_columns(2).show(ui, |ui| {
-        ui.label("Mode");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut n.mode, RouteMode::Range, "Range");
-            ui.selectable_value(&mut n.mode, RouteMode::Add, "Add");
-        });
-        ui.end_row();
-        ui.label("Low");
-        ui.add(egui::Slider::new(&mut low, 0..=100).suffix(" %"));
-        ui.end_row();
-        ui.label("High");
-        ui.add(egui::Slider::new(&mut high, 0..=100).suffix(" %"));
+        ui.label("Depth");
+        let reach = unit as i32;
+        ui.add(egui::Slider::new(&mut depth, -reach..=reach).prefix(if r.swings() { "±" } else { "" }).suffix(" %"));
         ui.end_row();
         ui.label("Curve");
         ui.add(egui::Slider::new(&mut n.curve, 0..=100).suffix(" %"));
@@ -266,16 +252,18 @@ fn route_editor(
             ui.end_row();
         }
     });
-    if low != (r.low * 100.0).round() as i32 {
-        n.low = low as f32 / 100.0;
-    }
-    if high != (r.high * 100.0).round() as i32 {
-        n.high = high as f32 / 100.0;
+    if depth != (r.depth() * unit).round() as i32 {
+        n.set_depth(depth as f32 / unit);
     }
     if n != r {
         set(Some(n));
     }
-    ui.label(egui::RichText::new("Low above High inverts. Pitch rests halfway.").weak());
+    let how = if r.swings() {
+        "The knob is the centre: this swings the parameter up to the Depth either side of it."
+    } else {
+        "The knob is where it rests: this pushes the parameter up from it by up to the Depth."
+    };
+    ui.label(egui::RichText::new(format!("{how} A negative Depth turns it the other way.")).weak());
     if ui.button("Remove").clicked() {
         set(None);
         ui.close();
@@ -296,7 +284,7 @@ pub(super) fn routes_list(ui: &mut Ui, r: Rect, sound: &deckard_model::Sound, lf
         for (i, r) in routes.iter().enumerate() {
             ui.horizontal(|ui| {
                 let off = if route_live(sound, r) { "" } else { "  (inactive: another module)" };
-                ui.label(format!("{}: {} / {}  {}{off}", lfo_name(lfos, r.source), slot_name(sound, r), param_name(r), route_range(r)));
+                ui.label(format!("{}: {} / {}  {}{off}", lfo_name(lfos, r.source), slot_name(sound, r), param_name(r), r.depth_text()));
                 if ui.small_button("×").on_hover_text("Remove this route").clicked() {
                     let mut list = routes.clone();
                     list.remove(i);
@@ -467,9 +455,11 @@ mod tests {
     }
 
     #[test]
-    fn routes_read_as_source_and_range() {
+    fn routes_read_as_source_and_depth() {
         let r = ModRoute { low: 0.1, high: 0.9, ..ModRoute::new(ModSource::Slide, 0, "Sampler", ModParam::Field("cutoff".into())) };
-        assert_eq!(route_text(&[], &r), "Slide 10–90");
+        assert_eq!(route_text(&[], &r), "Slide +80%");
+        let r = ModRoute { low: 0.6, high: 0.0, ..r };
+        assert_eq!(route_text(&[], &r), "Slide −60%");
     }
 
     #[test]
@@ -478,6 +468,6 @@ mod tests {
         assert_eq!(lfo_name(&[Lfo::new(3)], ModSource::Lfo(3)), "LFO 3");
         assert_eq!(lfo_name(&[], ModSource::Pitch), "Pitch");
         let r = ModRoute { low: 0.1, high: 0.9, ..ModRoute::new(ModSource::Lfo(3), 0, "Sampler", ModParam::Field("cutoff".into())) };
-        assert_eq!(route_text(&[], &r), "LFO 3 (none) 10–90");
+        assert_eq!(route_text(&[], &r), "LFO 3 (none) ±40%");
     }
 }
