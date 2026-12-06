@@ -411,3 +411,86 @@ fn a_region_at_the_songs_start_plays_from_its_first_frame_after_a_count_in() {
         assert!((out[count + f] - want).abs() < 0.002, "frame {f}: {} for {want}", out[count + f]);
     }
 }
+
+/// The app's tempo change by hand is a document edit: a new engine, built from the
+/// project at the new tempo, is adopted while a region sounds. Its end on the song moved
+/// with the tempo; its head stays where it was.
+#[test]
+fn a_new_engine_at_another_tempo_leaves_it_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let n = 3 * 48_000;
+    ramp(tmp.path(), "r.wav", 48_000, n);
+    let p = song(4, vec![region(0, "r.wav", 48_000, n as u64)]);
+    let mut slower = p.clone();
+    slower.tempo = 90.0;
+    let mut cache = SampleCache::default();
+    let (mut e, report) = Engine::new(&p, Some(&song_path(tmp.path())), SR, Mode::Arrangement, &mut cache);
+    let mut k = 0;
+    let out = render_by(&mut e, 2 * 48_000, 256, |e| {
+        // Half a second in, the tempo is changed.
+        if k == 94 {
+            let fresh = Engine::new_after(&slower, Some((&p, &report.chains)), Some(&song_path(tmp.path())), SR, e.mode(), &mut cache).0;
+            let mut timelines = Timelines::of(&slower, &[e.mode()]);
+            drop(e.adopt_with(fresh, &mut timelines));
+        }
+        k += 1;
+    });
+    assert_eq!(e.tempo(), 90.0, "the new tempo plays");
+    let ramp_step = 1.0 / n as f32;
+    for (f, w) in out.windows(2).enumerate().skip(FADE) {
+        assert!((w[1] - w[0]).abs() <= 2.0 * ramp_step, "frame {f}: {} then {}", w[0], w[1]);
+    }
+}
+
+/// Section 1 (a bar) at the song's 120 BPM, section 2's scene at 60; a ramp from the
+/// song's start reaches into section 2. Played from the middle of section 2, it's where a
+/// play-through from the start has it there: 2 s of section 1 and 1 s of section 2 in.
+#[test]
+fn a_seek_past_a_scene_tempo_plays_from_the_right_frame() {
+    let tmp = tempfile::tempdir().unwrap();
+    let n = 6 * 48_000;
+    ramp(tmp.path(), "r.wav", 48_000, n);
+    let mut p = song(1, vec![region(0, "r.wav", 48_000, n as u64)]);
+    p.scenes.push(Scene { patterns: vec![(0, 0)], tempo: Some(60.0), ..Default::default() });
+    p.sections.push(Section { scene: Some(1), length: 8 * PPQ, auto: false });
+    let through = render(&mut engine_in(&p, tmp.path(), Mode::Arrangement), 4 * 48_000);
+    let mut e = engine_in(&p, tmp.path(), Mode::Arrangement);
+    render(&mut e, 1024);
+    // A beat into section 2.
+    e.seek(5 * PPQ);
+    let out = render(&mut e, 24_000);
+    assert_eq!(e.tempo(), 60.0, "section 2's tempo");
+    for f in FADE..24_000 {
+        let (v, want) = (out[f], through[3 * 48_000 + f]);
+        assert!((v - want).abs() < 0.002, "frame {f}: {v} for {want}");
+    }
+}
+
+/// Spans of 2048, 256 and 2048 frames. A region sounds through most of the first, nothing
+/// in the second, and in the third a short one plays in its first part, before section 2
+/// starts (where the span is split). What the first span's region left in the sound's
+/// input past the second span's length isn't heard in the third span's later part.
+#[test]
+fn an_earlier_spans_region_audio_is_not_heard_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    wav(tmp.path(), "a.wav", 48_000, 2000, |_| 0.5);
+    wav(tmp.path(), "b.wav", 48_000, 600, |_| 0.5);
+    let (a, b) = (2000, 600);
+    // 25 frames a tick at 120 BPM. The first span from frame 92_672, the third from
+    // 94_976: section 2 starts 1024 frames into it.
+    let mut p = song(1, vec![region(3707, "a.wav", 48_000, a), region(3804, "b.wav", 48_000, b)]);
+    p.sections.push(Section { scene: Some(0), length: 4 * PPQ, auto: false });
+    let mut e = engine_in(&p, tmp.path(), Mode::Arrangement);
+    render_by(&mut e, 92_672, 512, |_| {});
+    let mut spans = Vec::new();
+    for frames in [2048, 256, 2048] {
+        let mut buf = vec![0f32; frames * 2];
+        e.process(&mut buf);
+        spans.push(buf.chunks(2).map(|f| f[0]).collect::<Vec<_>>());
+    }
+    assert!(loudest(&spans[0][FADE..1900]) > 0.4, "the first region plays");
+    assert_eq!(loudest(&spans[1]), 0.0, "nothing in the second span");
+    assert!(loudest(&spans[2][124..724]) > 0.4, "the second region plays");
+    let past = &spans[2][800..];
+    assert_eq!(loudest(past), 0.0, "and then nothing; heard from {:?}", past.iter().position(|v| *v != 0.0).map(|f| f + 800));
+}

@@ -10,7 +10,7 @@
 use super::{Engine, Mode, SampleCache, SoundBufs};
 use crate::sample::Sample;
 use deckard_model::region::{Region, resolved_path};
-use deckard_model::{Project, SampleRef, Sound};
+use deckard_model::{PPQ, Project, SampleRef, Sound};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -28,9 +28,11 @@ struct Placed {
     sample: Option<Arc<Sample>>,
 }
 
+/// The same region, whatever its end on the song: a tempo change moves that, and the
+/// head reading it plays on.
 impl PartialEq for Placed {
     fn eq(&self, o: &Placed) -> bool {
-        (self.position, self.end, self.start, self.stop) == (o.position, o.end, o.start, o.stop)
+        (self.position, self.start, self.stop) == (o.position, o.start, o.stop)
             && match (&self.sample, &o.sample) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (a, b) => a.is_none() && b.is_none(),
@@ -118,13 +120,14 @@ fn each_sounds(p: &Project) -> impl Iterator<Item = &Vec<Region>> {
 
 /// Add `frames` of each sound's region audio into its input buffer (`inp` from frame
 /// `at`, `inp_on` set) for the block starting at song tick `tick` (none: the song isn't
-/// playing, and only what's fading out is heard) with `spt` samples a tick, at `sr`.
-/// No allocating.
+/// playing, and only what's fading out is heard) with `spt` samples a tick, at `sr`. A
+/// head is placed through the song's tempo map `tempos` (see [`seconds_between`]); none
+/// (a clock sets the tempo), at the tempo now. No allocating.
 pub(crate) fn feed(
     rts: &mut [RegionRt],
     bufs: &mut [Vec<Option<Box<SoundBufs>>>],
     tick: Option<f64>,
-    spt: f64,
+    (spt, tempos): (f64, Option<TempoMap>),
     (at, frames): (usize, usize),
     sr: f64,
 ) {
@@ -139,7 +142,7 @@ pub(crate) fn feed(
         if let Some(t) = tick
             && !rt.placed
         {
-            rt.place(t, spt, sr);
+            rt.place(t, spt, sr, tempos);
         }
         // (A region starting in this block.)
         let starts = tick.zip(rt.regions.get(rt.next)).is_some_and(|(t, r)| (r.position as f64 - t) * spt < frames as f64);
@@ -152,9 +155,10 @@ pub(crate) fn feed(
         if b.inp.len() < inp.end {
             b.inp.resize(inp.end, 0.0);
         }
-        // Not taking input already this span: what's there is from before.
+        // Not taking input already this span: what's there is from before, here and in
+        // the span's later blocks (an earlier, longer span's).
         if !b.inp_on {
-            b.inp[inp.clone()].fill(0.0);
+            b.inp[inp.start..].fill(0.0);
         }
         let mut heard = false;
         let mut f = 0;
@@ -214,13 +218,17 @@ impl RegionRt {
     }
 
     /// The head where the song is at `tick`: in the latest-starting region covering it.
-    fn place(&mut self, tick: f64, spt: f64, sr: f64) {
+    fn place(&mut self, tick: f64, spt: f64, sr: f64, tempos: Option<TempoMap>) {
         let k = self.regions.partition_point(|r| r.position as f64 <= tick);
         (self.next, self.placed) = (k, true);
         let Some(i) = k.checked_sub(1).filter(|&i| tick < self.regions[i].end as f64) else { return };
         let r = &self.regions[i];
         let Some(smp) = &r.sample else { return };
-        let at = r.start as f64 + (tick - r.position as f64) * spt / sr * smp.rate as f64;
+        let seconds = match tempos {
+            Some((map, song)) => seconds_between(map, song, r.position as f64, tick),
+            None => (tick - r.position as f64) * spt / sr,
+        };
+        let at = r.start as f64 + seconds * smp.rate as f64;
         self.head = Some(Head { region: i, at, gain: 0.0, out: false });
     }
 
@@ -234,6 +242,24 @@ impl RegionRt {
         let r = &self.regions[i];
         self.head = r.sample.as_ref().map(|_| Head { region: i, at: r.start as f64, gain: 0.0, out: false });
     }
+}
+
+/// A song's tempo map: from each tick on, in order, the scene's own tempo or (none) the
+/// song's, and the song's (as [`super::Timeline::tempos`] has them).
+pub(crate) type TempoMap<'a> = (&'a [(i64, Option<f64>)], f64);
+
+/// Seconds from tick `a` to tick `b` (not before it) through the tempo map `map` at
+/// `song` BPM, as `deckard_model::region::seconds_between` has them on the project.
+fn seconds_between(map: &[(i64, Option<f64>)], song: f64, a: f64, b: f64) -> f64 {
+    let per_tick = |bpm: f64| 60.0 / (bpm * PPQ as f64);
+    let k = map.partition_point(|t| t.0 as f64 <= a);
+    let mut bpm = k.checked_sub(1).and_then(|i| map[i].1).unwrap_or(song);
+    let (mut from, mut seconds) = (a, 0.0);
+    for &(tick, tempo) in map[k..].iter().take_while(|t| (t.0 as f64) < b) {
+        seconds += (tick as f64 - from) * per_tick(bpm);
+        (from, bpm) = (tick as f64, tempo.unwrap_or(song));
+    }
+    seconds + (b - from) * per_tick(bpm)
 }
 
 /// `h` reading `r` into `out` (interleaved, added to) at the device's rate `sr`, its
@@ -281,6 +307,8 @@ impl Engine {
             replace(&mut self.regions);
         }
         let (tick, spt) = (playing.then(|| self.position()), self.samples_per_tick());
-        feed(&mut self.regions, &mut self.bufs, tick, spt, (at, frames), self.sr);
+        // (A clock sets the tempo: the scenes' own don't count.)
+        let tempos = (!self.followed).then_some((&self.timeline.tempos[..], self.song_tempo));
+        feed(&mut self.regions, &mut self.bufs, tick, (spt, tempos), (at, frames), self.sr);
     }
 }
