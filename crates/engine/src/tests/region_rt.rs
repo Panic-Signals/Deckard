@@ -136,7 +136,7 @@ fn a_seek_into_it_plays_from_the_right_frame() {
 #[test]
 fn the_songs_loop_replays_it() {
     let tmp = tempfile::tempdir().unwrap();
-    // 1.5 s from bar 2 of a 2-bar song: it runs on past the loop's end.
+    // 1.5 s from bar 2 of a 2-bar song: it ends half a second before the loop does.
     ramp(tmp.path(), "r.wav", 48_000, 72_000);
     let p = song(2, vec![region(4 * PPQ, "r.wav", 48_000, 72_000)]);
     let mut e = engine_in(&p, tmp.path(), Mode::Arrangement);
@@ -328,5 +328,86 @@ fn an_edit_elsewhere_leaves_it_playing() {
     let ramp_step = 1.0 / n as f32;
     for (f, w) in out.windows(2).enumerate().skip(FADE) {
         assert!((w[1] - w[0]).abs() <= 2.0 * ramp_step, "frame {f}: {} then {}", w[0], w[1]);
+    }
+}
+
+/// Review Focus 2, through an edit: the tempo changed since it started, and then a new
+/// engine is adopted; its head stays where it was (it isn't placed afresh from the song's
+/// position, which the tempo change moved away from it).
+#[test]
+fn an_edit_after_a_tempo_change_leaves_it_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let n = 3 * 48_000;
+    ramp(tmp.path(), "r.wav", 48_000, n);
+    let p = song(4, vec![region(0, "r.wav", 48_000, n as u64)]);
+    let mut edited = p.clone();
+    edited.groups[0].sounds[0].name = "Renamed".into();
+    let mut cache = SampleCache::default();
+    let (mut e, report) = Engine::new(&p, Some(&song_path(tmp.path())), SR, Mode::Arrangement, &mut cache);
+    let mut k = 0;
+    let out = render_by(&mut e, 2 * 48_000, 256, |e| {
+        // Half a second in, half the tempo; a second in, an edit.
+        if k == 94 {
+            e.set_tempo(60.0);
+        }
+        if k == 188 {
+            let fresh = Engine::new_after(&edited, Some((&p, &report.chains)), Some(&song_path(tmp.path())), SR, e.mode(), &mut cache).0;
+            drop(e.adopt(fresh, &edited));
+        }
+        k += 1;
+    });
+    let ramp_step = 1.0 / n as f32;
+    for (f, w) in out.windows(2).enumerate().skip(FADE) {
+        assert!((w[1] - w[0]).abs() <= 2.0 * ramp_step, "frame {f}: {} then {}", w[0], w[1]);
+    }
+}
+
+/// The song loops one bar; a region of 3 s starts on it. Each pass it starts again on
+/// the frame the loop comes round, from the file's first frame.
+#[test]
+fn a_region_at_the_loops_start_is_whole_on_every_pass() {
+    let tmp = tempfile::tempdir().unwrap();
+    let n = 3 * 48_000;
+    ramp(tmp.path(), "r.wav", 48_000, n);
+    let p = song(1, vec![region(0, "r.wav", 48_000, n as u64)]);
+    let mut e = engine_in(&p, tmp.path(), Mode::Arrangement);
+    e.looping = true;
+    e.set_loop_range(0, 4 * PPQ);
+    // (Blocks of 1000 frames: the loop comes round inside one.)
+    let out = render_by(&mut e, 3 * BAR, 1000, |_| {});
+    for pass in 0..3 {
+        let at = pass * BAR;
+        for f in FADE..BAR - 1 {
+            let want = f as f32 / n as f32;
+            assert!((out[at + f] - want).abs() < 0.002, "pass {pass}, frame {f}: {} for {want}", out[at + f]);
+        }
+        // Coming round: the last pass's audio fades out within the fade, and the file's
+        // first frames fade in.
+        if pass > 0 {
+            let was = (BAR as f32) / n as f32;
+            for f in 0..FADE {
+                assert!(out[at + f] <= was + f as f32 / n as f32 + 0.002, "pass {pass}, frame {f}: {}", out[at + f]);
+            }
+        }
+    }
+}
+
+/// A count-in that ends inside a block: the song, and its region at the start, begin on
+/// the frame after it, from the region's first frame.
+#[test]
+fn a_region_at_the_songs_start_plays_from_its_first_frame_after_a_count_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let n = 48_000;
+    ramp(tmp.path(), "r.wav", 48_000, n);
+    let p = song(2, vec![region(0, "r.wav", 48_000, n as u64)]);
+    let mut e = engine_in(&p, tmp.path(), Mode::Arrangement);
+    e.set_metronome_volume(0.0);
+    let count = 10_300;
+    e.count_in(count as u64);
+    let out = render_by(&mut e, count + 24_000, 512, |_| {});
+    assert_eq!(loudest(&out[..count]), 0.0, "the count-in");
+    for f in FADE..20_000 {
+        let want = f as f32 / n as f32;
+        assert!((out[count + f] - want).abs() < 0.002, "frame {f}: {} for {want}", out[count + f]);
     }
 }

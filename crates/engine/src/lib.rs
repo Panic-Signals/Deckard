@@ -4028,6 +4028,9 @@ impl Engine {
             self.pattern_sigs_mode = self.mode;
         }
         let len = self.timeline.length as f64;
+        if self.looping && len > 0.0 && ticks >= len {
+            region_rt::replace(&mut self.regions);
+        }
         let ticks = if self.looping && len > 0.0 { ticks % len } else { ticks };
         self.frame = (ticks * self.samples_per_tick()).round().max(0.0) as u64;
         self.next =
@@ -4578,6 +4581,7 @@ impl Engine {
         self.frame = self.frame_of(to.max(0));
         self.next = self.timeline.events.iter().position(|e| e.tick >= to).unwrap_or(self.timeline.events.len());
         self.jump = None;
+        region_rt::replace(&mut self.regions);
         self.recue();
     }
 
@@ -4597,7 +4601,6 @@ impl Engine {
     /// The Audio plug-ins' loops as they'd be where the song now is (the last cue before
     /// it, for each): the song started or jumped into a pattern, past its start.
     fn recue(&mut self) {
-        region_rt::replace(&mut self.regions);
         for k in 0..self.audio_sounds.len() {
             let (g, s) = self.audio_sounds[k];
             let last = self.timeline.events[..self.next].iter().rev().find(|e| e.cue.is_some() && e.group == g && e.sound == s);
@@ -4621,6 +4624,7 @@ impl Engine {
         self.frame = 0;
         self.next = 0;
         self.sequencing = true;
+        region_rt::replace(&mut self.regions);
         self.recue();
     }
 
@@ -6169,7 +6173,6 @@ impl Engine {
         }
         let frames = out.len() / 2;
         self.take_input(frames);
-        self.feed_regions(frames);
         // Players' notes for the frames ahead of this span.
         self.send_ahead(frames as u64);
         self.repeat_ahead(frames);
@@ -6224,6 +6227,7 @@ impl Engine {
                         self.pass += 1;
                         self.mode = mode;
                         self.timeline = timeline;
+                        region_rt::replace(&mut self.regions);
                         self.recue();
                         end = self.frame_of(self.loop_range().1);
                         continue;
@@ -6232,6 +6236,7 @@ impl Engine {
                         self.frame = start_frame + self.frame.saturating_sub(end);
                         self.next = self.timeline.events.iter().position(|e| e.tick >= loop_start).unwrap_or(self.timeline.events.len());
                         self.pass += 1;
+                        region_rt::replace(&mut self.regions);
                         self.recue();
                         continue;
                     }
@@ -6309,6 +6314,7 @@ impl Engine {
                 b.clear();
                 b.resize(until * 2, 0.0);
             }
+            self.feed_regions(done, until);
             self.inp_at = done;
             for pass in 0..2 {
                 self.render_pass(&mut out[done * 2..(done + until) * 2], ext, at + done * 2, pass);

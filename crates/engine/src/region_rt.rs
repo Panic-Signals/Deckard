@@ -116,10 +116,18 @@ fn each_sounds(p: &Project) -> impl Iterator<Item = &Vec<Region>> {
     p.groups.iter().flat_map(|g| &g.sounds).map(|s| &s.regions)
 }
 
-/// Add `frames` of each sound's region audio into its input buffer (`inp`, `inp_on` set)
-/// for the block starting at song tick `tick` (none: the song isn't playing, and only
-/// what's fading out is heard) with `spt` samples a tick, at `sr`. No allocating.
-pub(crate) fn feed(rts: &mut [RegionRt], bufs: &mut [Vec<Option<Box<SoundBufs>>>], tick: Option<f64>, spt: f64, frames: usize, sr: f64) {
+/// Add `frames` of each sound's region audio into its input buffer (`inp` from frame
+/// `at`, `inp_on` set) for the block starting at song tick `tick` (none: the song isn't
+/// playing, and only what's fading out is heard) with `spt` samples a tick, at `sr`.
+/// No allocating.
+pub(crate) fn feed(
+    rts: &mut [RegionRt],
+    bufs: &mut [Vec<Option<Box<SoundBufs>>>],
+    tick: Option<f64>,
+    spt: f64,
+    (at, frames): (usize, usize),
+    sr: f64,
+) {
     let fade = (1.0 / (FADE_SECONDS * sr)) as f32;
     for rt in rts {
         let tick = if rt.muted {
@@ -140,11 +148,13 @@ pub(crate) fn feed(rts: &mut [RegionRt], bufs: &mut [Vec<Option<Box<SoundBufs>>>
         }
         let Some(b) = bufs.get_mut(rt.g).and_then(|r| r.get_mut(rt.s)).and_then(Option::as_mut) else { continue };
         // (Within the room it was made with: no allocating.)
-        if b.inp.len() < frames * 2 {
-            b.inp.resize(frames * 2, 0.0);
+        let inp = at * 2..(at + frames) * 2;
+        if b.inp.len() < inp.end {
+            b.inp.resize(inp.end, 0.0);
         }
+        // Not taking input already this span: what's there is from before.
         if !b.inp_on {
-            b.inp[..frames * 2].fill(0.0);
+            b.inp[inp.clone()].fill(0.0);
         }
         let mut heard = false;
         let mut f = 0;
@@ -157,7 +167,7 @@ pub(crate) fn feed(rts: &mut [RegionRt], bufs: &mut [Vec<Option<Box<SoundBufs>>>
             for h in [&mut rt.head, &mut rt.tail] {
                 if let Some(x) = h {
                     heard = true;
-                    if !play(x, &rt.regions[x.region], &mut b.inp[f * 2..until * 2], sr, fade) {
+                    if !play(x, &rt.regions[x.region], &mut b.inp[(at + f) * 2..(at + until) * 2], sr, fade) {
                         *h = None;
                     }
                 }
@@ -258,10 +268,11 @@ fn play(h: &mut Head, r: &Placed, out: &mut [f32], sr: f64, fade: f32) -> bool {
 }
 
 impl Engine {
-    /// Each sound's region audio for the span of `frames` starting now, into its input
-    /// (after [`Engine::take_input`]): only while the song plays (Arrangement); otherwise
-    /// what's sounding fades out, and is placed afresh when it plays again.
-    pub(crate) fn feed_regions(&mut self, frames: usize) {
+    /// Each sound's region audio for the `frames` from `at` in the span (where the song
+    /// is now), into its input (after [`Engine::take_input`]): only while the song plays
+    /// (Arrangement); otherwise what's sounding fades out, and is placed afresh when it
+    /// plays again.
+    pub(crate) fn feed_regions(&mut self, at: usize, frames: usize) {
         if self.regions.is_empty() {
             return;
         }
@@ -270,6 +281,6 @@ impl Engine {
             replace(&mut self.regions);
         }
         let (tick, spt) = (playing.then(|| self.position()), self.samples_per_tick());
-        feed(&mut self.regions, &mut self.bufs, tick, spt, frames, self.sr);
+        feed(&mut self.regions, &mut self.bufs, tick, spt, (at, frames), self.sr);
     }
 }
