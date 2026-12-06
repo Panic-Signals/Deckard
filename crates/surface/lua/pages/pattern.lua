@@ -145,7 +145,7 @@ function pattern.leds()
   deckard.led("DUPLICATE", "dim")
   deckard.led("LEFT", page > 1 and "dim" or "off")
   deckard.led("RIGHT", page < PAGES and "dim" or "off")
-  for _, arrow in ipairs({ "UP", "LEFT", "RIGHT", "DOWN" }) do deckard.led("WHEEL_" .. arrow, 16, false) end
+  for _, arrow in ipairs({ "UP", "LEFT", "RIGHT", "DOWN" }) do deckard.led("WHEEL_" .. arrow, 16) end
   local list, at = patterns(s), places(s)
   for i = 1, PADS do
     local n = at[(bank - 1) * PADS + i]

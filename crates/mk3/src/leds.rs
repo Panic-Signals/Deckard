@@ -190,36 +190,85 @@ pub fn button_brightness(level: f64) -> u8 {
     if b >= ON { b } else { ((b as f64 * 0.7).round() as u8).max(BACKLIGHT) }
 }
 
-/// The palette byte nearest an RGB colour (0..127 a channel): its hue picks the
-/// colour, its brightness dim or bright.
+/// The scripts' `LEDColors` index + 1 (17 is white), as **the hardware's** list: what each palette
+/// index looks like on the glass. Maschine keeps two colour spaces — `Colors.qml` for the software's
+/// screens, `LEDColors` for an LED — and they are not the same list: index 9 is a cyan on a screen
+/// and a blue on the glass.
+///
+/// This table serves the device path: [`palette_rgb`] turns a colour into the *light* nearest it for
+/// the hardware to show. The virtual panels deliberately do **not** read it (`apps/viewer`'s
+/// `led_palette` re-exports the app's own table instead): a picture of DECKARD should use DECKARD's
+/// colours, or a cyan group lights blue beside its own cyan bar in the arranger.
+///
+/// It lives here, rather than being read from the Lua theme, because [`palette_rgb`] needs the real
+/// values: a hand-written table of hues drifted from the colours it described (off by up to 23
+/// degrees, so a teal picked the cyan above it).
+pub const PALETTE: [[u8; 3]; 17] = [
+    [0xff, 0x13, 0x0f],
+    [0xff, 0x3c, 0x14],
+    [0xff, 0x78, 0x00],
+    [0xff, 0xb9, 0x00],
+    [0xff, 0xff, 0x00],
+    [0x92, 0xff, 0x00],
+    [0x26, 0xff, 0x26],
+    [0x00, 0xd1, 0x81],
+    [0x00, 0xb4, 0xe9],
+    [0x00, 0x78, 0xff],
+    [0x00, 0x48, 0xff],
+    [0x82, 0x00, 0xff],
+    [0xa2, 0x00, 0xc8],
+    [0xf5, 0x00, 0xc8],
+    [0xff, 0x00, 0x78],
+    [0xf7, 0x07, 0x3e],
+    [0xff, 0xff, 0xff],
+];
+
+/// The palette byte nearest an RGB colour (0..127 a channel): its hue picks the colour, its
+/// brightness dim or bright.
+///
+/// The comparison is against [`PALETTE`] itself, entry by entry, rather than against a hand-written
+/// list of hues: a second table of angles drifts from the colours it claims to describe, and then a
+/// teal is lit with the cyan above it. Achromatic colours (and the LEDs that are not colours) fall
+/// back to grey or white by brightness.
 pub fn palette_rgb(r: u8, g: u8, b: u8) -> u8 {
-    let (r, g, b) = (r as f64 / 127.0, g as f64 / 127.0, b as f64 / 127.0);
+    let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
-    if max < 0.05 {
+    if max < 6.0 {
         return 0;
     }
-    let state = if max > 0.6 { 4 } else { 2 };
+    // Brightness on this scale (half of 255 is 127): above 0.6 the light is a bright one.
+    let state = if max / 127.0 > 0.6 { 4 } else { 2 };
+    // Grey (and near-grey) is white or nothing: no palette entry is a shade, so a hue match would
+    // pick a colour at random.
     if max - min < 0.2 * max {
         return palette(16, state);
     }
-    let d = max - min;
-    let h = if max == r {
-        60.0 * ((g - b) / d).rem_euclid(6.0)
-    } else if max == g {
-        60.0 * ((b - r) / d + 2.0)
-    } else {
-        60.0 * ((r - g) / d + 4.0)
+    let hue = |[r, g, b]: [u8; 3]| {
+        let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
+        let max = r.max(g).max(b);
+        let d = max - r.min(g).min(b);
+        if d <= 0.0 {
+            return 0.0;
+        }
+        let h = if max == r {
+            60.0 * ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        h
     };
-    // The hues of LEDColors 0..15, red round to fuchsia.
-    const HUES: [f64; 16] = [0.0, 6.0, 23.0, 35.0, 52.0, 78.0, 120.0, 135.0, 177.0, 212.0, 240.0, 258.0, 280.0, 331.0, 346.0, 355.0];
-    let dist = |a: f64| (h - a).abs().min(360.0 - (h - a).abs());
-    let colour = (0..16).min_by(|&a, &b| dist(HUES[a]).total_cmp(&dist(HUES[b]))).unwrap_or(0);
+    let want = hue([r as u8, g as u8, b as u8]);
+    let apart = |a: f64| (want - a).abs().min(360.0 - (want - a).abs());
+    // The 16 colours, red round to crimson: white is not a hue and only a grey asks for it.
+    let colour = (0..16).min_by(|&a, &b| apart(hue(PALETTE[a])).total_cmp(&apart(hue(PALETTE[b])))).unwrap_or(0);
     palette(colour as i64, state)
 }
 
 /// Both LED reports.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Leds {
     pub buttons: [u8; 63],
     pub pads: [u8; 42],

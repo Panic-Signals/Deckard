@@ -134,7 +134,8 @@ impl Editor {
     pub fn open(plugin: &Shared, title: &str) -> Result<Editor, String> {
         #[cfg(target_os = "macos")]
         {
-            let au = plugin.peek_wait().audio_unit_shared();
+            // Peeked, not locked: the blocker's own thread must not be held while an editor opens.
+            let au = plugin.peek().ok_or("the plug-in is unavailable")?.audio_unit_shared();
             if let Some(au) = au {
                 return crate::au::Editor::open(plugin, au, title).map(Editor::AudioUnit);
             }

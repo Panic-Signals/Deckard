@@ -264,6 +264,61 @@ impl App {
                 self.user_chords = user_chords::UserChords::load();
                 self.recent = menu::load_recent();
                 self.settings = settings::Settings::load();
+                // A flag belongs to this run: it turns the panel on without saving that as
+                // the preference, and without touching whether the device drives anything.
+                if self.mk3_panel {
+                    self.settings.mk3_panel = true;
+                }
+                if self.serve.is_some() {
+                    self.settings.serve = self.serve;
+                }
+                if self.settings.mk3_panel {
+                    self.mk3_sinks.set_panel_open(true);
+                }
+                // The Jam's panel and page, the same way: the flag turns either on for this
+                // session, and the persisted setting stands otherwise.
+                if self.jam_panel_flag {
+                    self.settings.jam_panel = true;
+                }
+                if self.jam_serve_flag.is_some() {
+                    self.settings.jam_serve = self.jam_serve_flag;
+                }
+                if self.settings.jam_panel {
+                    self.jam_panel =
+                        Some(std::sync::Arc::new(std::sync::Mutex::new(crate::onscreen_jam::Host { open: true, ..Default::default() })));
+                }
+                if let Some(port) = self.settings.serve {
+                    // The panel's protocol: a listen failure is reported, never swallowed —
+                    // the flag asked for a server and there is no server.
+                    let started = if self.settings.serve_token {
+                        crate::mk3_server::Server::start_paired(Some(port))
+                    } else {
+                        crate::mk3_server::Server::start(Some(port))
+                    };
+                    match started {
+                        Ok((server, bound)) => {
+                            self.mk3_serve = Some(bound);
+                            self.mk3_sinks.add(server);
+                        }
+                        Err(e) => self.mk3_serve_error = Some(format!("port {port}: {e}")),
+                    }
+                }
+                if let Some(port) = self.settings.jam_serve {
+                    // Pairing on binds all interfaces with a fresh token; off binds loopback, so a
+                    // non-loopback listen never exists without a token.
+                    let started = if self.settings.jam_serve_token {
+                        crate::jam_server::Server::start_paired(Some(port))
+                    } else {
+                        crate::jam_server::Server::start(Some(port))
+                    };
+                    match started {
+                        Ok((server, bound)) => {
+                            self.jam_serve = Some((bound, server.token()));
+                            self.jam_server = Some(server);
+                        }
+                        Err(e) => self.status = format!("can't serve the Jam page: port {port}: {e}"),
+                    }
+                }
                 self.browser.routing = self.settings.load_group_routing;
                 self.browser.patterns = self.settings.load_group_patterns;
                 Outcome::Ok
@@ -283,10 +338,11 @@ impl App {
                 Outcome::Ok
             }
             Step::Mk3 => {
-                let mk3 = mk3_io::Mk3Io::start();
+                let mk3 = std::sync::Arc::new(mk3_io::Mk3Io::start());
                 mk3.set_display_brightness(self.settings.display_brightness);
                 // (It's looked for on its own thread: wait for that first look.)
                 let outcome = found(mk3.found(FIRST_LOOK));
+                self.mk3_sinks.enable_device((*mk3).clone());
                 self.mk3 = Some(mk3);
                 outcome
             }

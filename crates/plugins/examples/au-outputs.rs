@@ -17,7 +17,7 @@ fn main() {
     let inst = host.instance(Slot::Master { slot: 0 }, &id, &args[2], &chunk, 48_000.0).expect("load");
     let t = Transport { tempo: 120.0, playing: true, numerator: 4, denominator: 4, ..Transport::default() };
     let tone: Vec<f32> = (0..MAX_BLOCK).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-    let mut p = inst.lock().unwrap();
+    let mut p = inst.park(deckard_plugins::Why::Inspect);
     let n = p.output_count();
     println!("{id}: {n} output pair(s)");
     for b in 0..n {

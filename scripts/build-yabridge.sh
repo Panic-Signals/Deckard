@@ -75,7 +75,9 @@ missing() {
     }
     # `command -v` isn't enough for the tools: a version manager's shim can be on the
     # PATH with nothing behind it, so each must answer `--version` with a number.
-    answers() { "$1" --version 2>/dev/null | grep -qE '[0-9]+\.[0-9]+'; }
+    # Read the version, then match it: `grep -q` at the end of a pipeline exits on the first
+    # match, the tool takes SIGPIPE, and pipefail then fails on a tool that answered (SC2337).
+    answers() { grep -qE '[0-9]+\.[0-9]+' <<<"$("$1" --version 2>/dev/null)"; }
     answers git || pkg git git git
     answers meson || pkg meson meson meson
     answers ninja || pkg ninja-build ninja-build ninja

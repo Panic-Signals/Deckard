@@ -1,0 +1,121 @@
+// The page's touch policy: the two things a controller page must take off the browser.
+//
+// 1. The double tap. iOS zooms the viewport on it and ignores `user-scalable=no`. `touch-action`
+//    on the page covers this in a modern engine but not reliably inside a cross-origin frame, which
+//    is how the /both page carries the panels — so the second tap's default is refused here, in
+//    each document. The controls read pointer events, and a cancelled touch does not disturb a
+//    pointer, so a quick second press still lands: only the zoom is taken away.
+//
+// 2. The toolbars. A browser will not enter fullscreen without a gesture, so the first touch asks
+//    for it. The request goes out on pointerup, after the press it belongs to has been dispatched,
+//    so the resize cannot land under the finger and steal the tap.
+//
+// iOS Safari has no element fullscreen at all. There the metas in the page's head are the route:
+// Add to Home Screen, and it launches without chrome.
+(function () {
+"use strict";
+const DOUBLE_TAP_MS = 350;
+let lastTap = 0;
+
+// Refused on touchend, not touchstart: that is the event Safari honours for the double-tap zoom,
+// and by then the press has already reached the page as a pointer event, so no control loses a tap.
+// Only this listener may touch `lastTap` — two would keep refreshing it and refuse every tap.
+//
+// Controls keep their clicks. Refusing the default suppresses the compatibility mouse events, and
+// the join screen submits on a click: "tap the field, tap Join" quickly would lose the submit. The
+// trade is deliberate — a double tap on a field or a button can still zoom, but those live only on
+// the join screen, not on a panel anyone drums on. The panels' own controls are not elements the
+// browser acts on, so their fast taps are refused.
+const INTERACTIVE = "input,button,a,select,textarea,label";
+
+addEventListener(
+  "touchend",
+  function (event) {
+    const now = Date.now();
+    const onControl = event.target instanceof Element && event.target.closest(INTERACTIVE) !== null;
+    if (now - lastTap < DOUBLE_TAP_MS && !onControl) event.preventDefault();
+    lastTap = now;
+  },
+  { passive: false }
+);
+
+// Pinch, and the last lever there is for it. Safari ignores `user-scalable=no` and only half honours
+// `touch-action`, but it does fire its own gesture events — refusing those is what stops a zoom the
+// page never asked for. The touchmove guard covers the same gesture where the events do not fire.
+for (const gesture of ["gesturestart", "gesturechange", "gestureend"]) {
+  addEventListener(gesture, function (event) { event.preventDefault(); }, { passive: false });
+}
+addEventListener(
+  "touchmove",
+  function (event) {
+    // Two fingers are a gesture, never a play: pointer events still reach the controls, so this
+    // takes the zoom and nothing else.
+    if (event.touches.length > 1) event.preventDefault();
+  },
+  { passive: false }
+);
+
+// A pinch that survives a reload shrinks the visible area without firing `resize`, so the page
+// would keep its old fit and draw past the edge. Re-fit whenever the visible area changes — and
+// follow it when it is *panned*, not just zoomed: the fit sizes the surface inside the layout
+// viewport, which a zoom can leave showing a corner of the page rather than the panel.
+let visibleFrame = 0;
+let lastWidth = 0;
+let lastHeight = 0;
+
+function followVisibleArea() {
+  const view = window.visualViewport;
+  if (!view) return;
+  // Only a change in size needs a re-fit. The offsets are deliberately not acted on: these pages
+  // are `overflow: hidden`, so nothing can scroll to them, and re-issuing a scroll that cannot take
+  // would fight the pan on every event. The fit below sizes the surface to the visible area, which
+  // is the part that can be helped; a pan of a refused gesture is not.
+  if (view.width !== lastWidth || view.height !== lastHeight) {
+    lastWidth = view.width;
+    lastHeight = view.height;
+    window.dispatchEvent(new Event("resize"));
+  }
+}
+
+function scheduleVisibleArea() {
+  if (visibleFrame) return;
+  visibleFrame = requestAnimationFrame(function () {
+    visibleFrame = 0;
+    followVisibleArea();
+  });
+}
+
+if (window.visualViewport) {
+  lastWidth = window.visualViewport.width;
+  lastHeight = window.visualViewport.height;
+  window.visualViewport.addEventListener("resize", scheduleVisibleArea);
+  window.visualViewport.addEventListener("scroll", scheduleVisibleArea);
+}
+
+// iOS/iPadOS is excluded on purpose. In Safari's fullscreen, "drag down to exit" is a system
+// gesture, and a downward drag is how a hand turns the Jam's encoder — so fullscreen would be left
+// by playing a knob. The chrome-free route there is Add to Home Screen, which has no such gesture;
+// Android and the desktop keep the request.
+function appleTouch() {
+  const ua = navigator.userAgent;
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  // iPadOS reports itself as a Mac; touch points are what give it away.
+  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+}
+
+function ask() {
+  if (appleTouch()) return;
+  const el = document.documentElement;
+  const enter = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!enter) return;
+  try {
+    const pending = enter.call(el);
+    if (pending && pending.catch) pending.catch(function () {
+      // guard: a refused fullscreen request is not an error worth reporting
+    });
+  } catch {
+    // guard: fullscreen is a convenience; a browser that refuses keeps its toolbars
+  }
+}
+addEventListener("pointerup", ask, { once: true, capture: true });
+})();

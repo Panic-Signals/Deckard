@@ -286,10 +286,10 @@ function browse.leds()
   local down = #b.products > 0 and b.product ~= #b.products and (b.product ~= nil or not last)
   deckard.led("LEFT", up and "dim" or "off")
   deckard.led("RIGHT", down and "dim" or "off")
-  if up then deckard.led("WHEEL_UP", 16, false) end
-  if down then deckard.led("WHEEL_DOWN", 16, false) end
-  if next_focus(b, -1) ~= focus then deckard.led("WHEEL_LEFT", 16, false) end
-  if focus < RESULTS then deckard.led("WHEEL_RIGHT", 16, false) end
+  if up then deckard.led("WHEEL_UP", 16) end
+  if down then deckard.led("WHEEL_DOWN", 16) end
+  if next_focus(b, -1) ~= focus then deckard.led("WHEEL_LEFT", 16) end
+  if focus < RESULTS then deckard.led("WHEEL_RIGHT", 16) end
 end
 
 -- The theme's style `name`, in another colour or size.
