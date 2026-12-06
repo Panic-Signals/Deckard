@@ -104,7 +104,7 @@ impl Plugin {
         let has_sidechain = self.has_sidechain();
         let chunk_fp = Arc::clone(&self.chunk_fp);
         let sample_rate = self.sample_rate();
-        Arc::new(SharedPlugin {
+        let shared = Arc::new(SharedPlugin {
             ui_params,
             faulted,
             native,
@@ -126,7 +126,11 @@ impl Plugin {
             parked_why: AtomicU8::new(0),
             events: Queue::new(EVENTS),
             chunk_fp,
-        })
+        });
+        // Locked once here, so the audio thread's first lock doesn't allocate: on macOS a
+        // std `Mutex` makes its pthread mutex (on the heap) the first time it's locked.
+        drop(shared.plugin.try_lock());
+        shared
     }
 }
 

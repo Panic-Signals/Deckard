@@ -218,6 +218,10 @@ impl Panel {
         // the contact is still down somewhere, so the old control must not stick.
         self.release_drag(finger);
         self.down.insert(finger, control);
+        // A pad, knob or anything but a button between two taps: not a double-tap.
+        if !matches!(control.kind, Kind::Button) {
+            self.last_tap = None;
+        }
         let state = match control.kind {
             Kind::Pad => {
                 match pad_number(control.id) {
