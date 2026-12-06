@@ -87,6 +87,9 @@ pub struct View {
     /// the bank (0..15), as `deckard_model::scale_tables` lists them.
     pub scale_bank: i64,
     pub scale_kind: i64,
+    /// The software's piano roll is folded to the scale (Fold to Scale): Keyboard mode's
+    /// rows on the screens are too.
+    pub scale_fold: bool,
     /// The user chords: 16 sets of 12, each the semitones above the root it plays
     /// (none: an empty chord).
     pub user_chords: Vec<Vec<Vec<i64>>>,
@@ -2251,6 +2254,8 @@ mod launchpad_tests;
 mod mikro_tests;
 #[cfg(test)]
 mod pad_pictures_tests;
+#[cfg(test)]
+mod pitch_rows_tests;
 #[cfg(test)]
 mod sampling_tests;
 #[cfg(test)]

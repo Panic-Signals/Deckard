@@ -5,6 +5,7 @@
 
 local widgets = require("lib.widgets")
 local pads = require("lib.pads")
+local pitch_rows = require("lib.pitch_rows")
 
 local editor = {}
 
@@ -194,20 +195,31 @@ end
 editor.loop_lane = loop_lane
 
 -- Keyboard mode's highest pitch in `rows` rows: the focused sound's notes in the
--- middle (C3 without any).
+-- middle (C3 without any). The rows are lib/pitch_rows.lua's: folded to the scale
+-- when the software's piano roll is.
 function editor.pitch_top(s, rows)
-  local low, high
-  for _, n in ipairs(s.notes) do
-    if n.sound == s.sound then low, high = math.min(low or n.pitch, n.pitch), math.max(high or n.pitch, n.pitch) end
-  end
-  local centre = low and (low + high) // 2 or 60
-  return math.max(rows - 1, math.min(127, centre + rows // 2))
+  return pitch_rows.centred(s, rows)
 end
 
--- The white keys' rows lighter, `high` the pitch of the top one.
-local function shade_rows(screen, theme, x, y, w, row, rows, high)
+-- Keyboard mode's top pitch `high` moved `steps` rows up (down, negative).
+function editor.pitch_scroll(s, high, steps, rows)
+  return pitch_rows.scroll(s, high, steps, rows)
+end
+
+-- Which of `rows` rows from `high` a note of the focused sound is on (none: not shown).
+function editor.pitch_row(s, high, rows)
+  return function(n)
+    return n.sound == s.sound and pitch_rows.row(s, high, rows, n.pitch) or nil
+  end
+end
+
+-- The white keys' rows lighter and those out of the scale shaded (unless `own`, a
+-- page shading them itself), `high` the pitch of the top one.
+local function shade_rows(screen, theme, s, x, y, w, row, rows, high, own)
   for r = 1, rows do
-    if not BLACK[(high - r + 1) % 12] then screen:rect(x, y + (r - 1) * row, w, row - 1, mark(theme, 10, "grid_row")) end
+    local p = pitch_rows.pitch(s, high, rows, r)
+    if p and not BLACK[p % 12] then screen:rect(x, y + (r - 1) * row, w, row - 1, mark(theme, 10, "grid_row")) end
+    if p and not own and not pitch_rows.in_scale(s, p) then screen:rect(x, y + (r - 1) * row, w, row - 1, pitch_rows.OUT) end
   end
 end
 
@@ -242,17 +254,18 @@ function editor.draw(screen, theme, s, x, y, w, h, detail, from, to, probability
     -- Keyboard mode: the focused sound's notes by pitch.
     local rows = (h - HEADER) // ROLL_ROW
     local high = editor.pitch_top(s, rows)
-    shade_rows(screen, theme, x, y + HEADER, w, ROLL_ROW, rows, high)
+    shade_rows(screen, theme, s, x, y + HEADER, w, ROLL_ROW, rows, high)
     loop_lane(screen, theme, s, sounds, s.sound, at, x, w, t0, t1, y + HEADER, h - HEADER, true)
+    local row_of = editor.pitch_row(s, high, rows)
     note_tails(screen, theme, s, at, x, w, sounds, function(n)
-      local r = high - n.pitch + 1
-      if n.sound == s.sound and r >= 1 and r <= rows then
+      local r = row_of(n)
+      if r and r >= 1 and r <= rows then
         return y + HEADER + (r - 1) * ROLL_ROW, ROLL_ROW - 1
       end
     end)
     for _, n in ipairs(s.notes) do
-      local r = high - n.pitch + 1
-      if n.sound == s.sound and visible(n) and r >= 1 and r <= rows then
+      local r = row_of(n)
+      if r and visible(n) and r >= 1 and r <= rows then
         local x0, x1 = span_of(n)
         note_box(screen, theme, x0, x1, y + HEADER + (r - 1) * ROLL_ROW, ROLL_ROW - 1, palette(n.sound), n)
       end
@@ -310,8 +323,9 @@ end
 
 -- The editor as lanes (the Events page's): ticks `o.from`..`o.to` in the box, `o.rows`
 -- rows of `o.row` pixels; `o.row_of(note)` says which row a note is in (none: not
--- shown), `o.focus` which row is lit; pitch lanes, `o.high` the top one's pitch, and
--- `o.tint(pitch)` a colour for a row of its own, or none.
+-- shown), `o.focus` which row is lit; pitch lanes, `o.high` the top one's pitch (the
+-- rows lib/pitch_rows.lua's, those out of the scale shaded), and `o.tint(pitch)` a
+-- colour for a row of its own, or none (a page with a tint shades the scale itself).
 function editor.lanes(screen, theme, s, x, y, w, h, o)
   local t0 = o.from or s.pattern_start
   local t1 = o.to or (s.pattern_start + math.max(1, s.pattern_length))
@@ -319,10 +333,11 @@ function editor.lanes(screen, theme, s, x, y, w, h, o)
   local group = s.groups[s.group]
   local sounds = group and group.sounds or {}
   if o.focus then screen:rect(x, y + HEADER + (o.focus - 1) * o.row, w, o.row, mark(theme, 30, "grid_beat")) end
-  if o.high then shade_rows(screen, theme, x, y + HEADER, w, o.row, o.rows, o.high) end
+  if o.high then shade_rows(screen, theme, s, x, y + HEADER, w, o.row, o.rows, o.high, o.tint ~= nil) end
   if o.high and o.tint then
     for r = 1, o.rows do
-      local c = o.tint(o.high - r + 1)
+      local p = pitch_rows.pitch(s, o.high, o.rows, r)
+      local c = p and o.tint(p)
       if c then screen:rect(x, y + HEADER + (r - 1) * o.row, w, o.row - 1, c) end
     end
   end
@@ -356,17 +371,22 @@ function editor.lanes(screen, theme, s, x, y, w, h, o)
 end
 
 -- Keyboard mode's keys beside pitch lanes: `rows` keys of `row` pixels in the box at
--- (`x`, `y`, `w` wide), `high` the pitch at the top; each C named; `tint(pitch)` a colour
--- for a key of its own, or none.
-function editor.keys(screen, theme, x, y, w, row, rows, high, name, tint)
+-- (`x`, `y`, `w` wide), `high` the pitch at the top (lib/pitch_rows.lua's rows); each C
+-- named (folded, each octave's lowest key); keys out of the scale shaded, or
+-- `tint(pitch)` a colour for a key of its own (none: as it is).
+function editor.keys(screen, theme, s, x, y, w, row, rows, high, name, tint)
   local font = theme.styles.default.font
   for r = 1, rows do
-    local p = high - (r - 1)
+    local p = pitch_rows.pitch(s, high, rows, r)
+    if not p then break end
     local top = y + (r - 1) * row
-    local black = ({ [1] = true, [3] = true, [6] = true, [8] = true, [10] = true })[p % 12]
-    local own = tint and tint(p)
+    local black = BLACK[p % 12]
+    local own
+    if tint then own = tint(p) elseif not pitch_rows.in_scale(s, p) then own = pitch_rows.KEY_OUT end
     screen:rect(x, top, w, row - 1, own or (black and { 20, 20, 20 } or { 200, 200, 200 }))
-    if p % 12 == 0 and name then
+    local named = p % 12 == 0
+    if s.scale.fold then named = pitch_rows.octave_base(s, high, rows, r) end
+    if named and name then
       screen:label(x + 1, top, w - 1, row, name(p), { font = font, size = 9, color = { 0, 0, 0 } }, "left", "center")
     end
   end

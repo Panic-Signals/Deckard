@@ -83,6 +83,12 @@ impl App {
                 let notes = if what.starts_with("nudge_shown") { self.shown_events(&all) } else { sel };
                 self.edit_events("Nudge", notes, |x, a, b| around(x, by, a, b));
             }
+            "pitch" if self.settings.scale_fold => {
+                // Folded to the scale (as the piano roll is): a step along the rows shown
+                // (the scale's, and those of the notes there are).
+                let rows = crate::layout::scale_fold::Rows::new(true, self.scale, own.iter().chain(&sel).map(|x| x.pitch));
+                self.edit_events("Pitch", sel, |x, _, _| Note { pitch: rows.moved(x.pitch, -n).unwrap_or(x.pitch), ..x });
+            }
             "pitch" => self.edit_events("Pitch", sel, |x, _, _| Note { pitch: (x.pitch + n).clamp(0, 127), ..x }),
             "transpose" => {
                 let notes = self.shown_events(&all);
