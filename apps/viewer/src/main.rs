@@ -175,6 +175,10 @@ mod manual_shots;
 mod master_fader_tests;
 #[cfg(test)]
 mod matrix_panel_tests;
+mod mcp;
+#[cfg(test)]
+mod mcp_tests;
+mod mcp_tools;
 mod menu;
 mod midi_devices;
 mod midi_file;
@@ -1325,6 +1329,7 @@ pub struct App {
     editors: Vec<(deckard_doc::Chain, usize, deckard_plugins::editor::Editor)>,
     /// Preferences and the installed plug-ins; the Preferences window (open, tab).
     settings: settings::Settings,
+    mcp: mcp::Mcp,
     catalog: settings::Catalog,
     /// The browser (LIBRARY / FILES), and the library it shows.
     browser: browser::Browser,
@@ -3747,6 +3752,7 @@ impl App {
             );
             ui.end_row();
         });
+        self.mcp_preferences(ui);
     }
 
     /// The icons to pick from, each drawn as it looks: the window, the taskbar and the Dock
@@ -15356,6 +15362,7 @@ impl eframe::App for App {
             self.boot_hidden(ctx);
             return;
         }
+        self.mcp_poll(ctx);
         if ctx.input(|i| i.viewport().visible()) != Some(false) {
             return;
         }
