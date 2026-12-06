@@ -48,11 +48,11 @@ impl Document {
         if ops.is_empty() { Ok(()) } else { self.apply("Move Audio Clip", ops) }
     }
 
-    /// Before saving to `path`: when its folder isn't the project's, each region file
-    /// stored relatively is copied to the same place under the new folder (one already
-    /// there is left, one that's missing is skipped). A copy that fails is an error
-    /// naming the file.
-    pub(crate) fn copy_region_files(&self, path: &Path) -> Result<(), String> {
+    /// Before saving (or saving a copy) to `path`: when its folder isn't the project's,
+    /// each region file stored relatively is copied to the same place under the new
+    /// folder (one already there is left, one that's missing is skipped). A copy that
+    /// fails is an error naming the file.
+    pub fn copy_region_files_for(&self, path: &Path) -> Result<(), String> {
         let (Some(old), Some(new)) = (self.path.as_deref().and_then(Path::parent), path.parent()) else { return Ok(()) };
         if old == new {
             return Ok(());

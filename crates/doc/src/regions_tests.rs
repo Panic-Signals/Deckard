@@ -240,6 +240,34 @@ fn save_as_skips_a_file_that_is_missing() {
     assert_eq!(regions(&Document::open(&b.join("Song.mxprj")).unwrap(), 0, 0).len(), 2, "the region stays");
 }
 
+/// Save a Copy As: the copy's relative region files are copied beside it, by the same
+/// rules as Save As, and the document stays where it was.
+#[test]
+fn a_copy_elsewhere_brings_its_relative_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    for dir in [&a, &b] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut d = Document::new_project().unwrap();
+    d.save_as(&a.join("Song.mxprj")).unwrap();
+    std::fs::create_dir_all(a.join("Recordings")).unwrap();
+    std::fs::write(a.join("Recordings/x.wav"), b"x").unwrap();
+    std::fs::write(a.join("Recordings/y.wav"), b"y").unwrap();
+    let regions = vec![region(0, "Recordings/x.wav"), region(960, "Recordings/y.wav"), region(1920, "Recordings/gone.wav")];
+    d.set_regions(0, 0, regions, "Record").unwrap();
+    // One already there is left.
+    std::fs::create_dir_all(b.join("Recordings")).unwrap();
+    std::fs::write(b.join("Recordings/y.wav"), b"edited").unwrap();
+    d.copy_region_files_for(&b.join("Copy.mxprj")).unwrap();
+    assert_eq!(std::fs::read(b.join("Recordings/x.wav")).unwrap(), b"x");
+    assert_eq!(std::fs::read(b.join("Recordings/y.wav")).unwrap(), b"edited");
+    assert!(!b.join("Recordings/gone.wav").exists(), "a missing one is skipped");
+    assert_eq!(d.path(), Some(a.join("Song.mxprj").as_path()), "the document stays where it was");
+    // Into its own folder: nothing to copy.
+    d.copy_region_files_for(&a.join("Copy.mxprj")).unwrap();
+}
+
 #[test]
 fn an_older_block_still_reads() {
     let b = Block { regions: vec![(0, 1, "0\t48000\t1\t0\t1\ta.wav\n".into())], ..Block::default() };

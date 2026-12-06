@@ -2751,7 +2751,9 @@ impl App {
         }
         let Some(path) = dialog.save_file() else { return };
         self.store_plugin_states();
-        let r = doc.borrow().to_bytes().and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
+        let d = doc.borrow();
+        let r =
+            d.copy_region_files_for(&path).and_then(|()| d.to_bytes()).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
         self.status = match r {
             Ok(()) => format!("saved a copy as {}", path.display()),
             Err(e) => format!("copy not saved: {e}"),

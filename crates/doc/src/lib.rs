@@ -1286,7 +1286,7 @@ impl Document {
     /// folder, the audio clips' files stored inside the project's folder are copied first.
     pub fn save_as(&mut self, path: &FsPath) -> Result<(), String> {
         let bytes = self.to_bytes()?;
-        self.copy_region_files(path)?;
+        self.copy_region_files_for(path)?;
         let tmp = path.with_extension("mxprj.saving");
         std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
