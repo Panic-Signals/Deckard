@@ -52,6 +52,11 @@ pub(super) fn regions(
     let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("region-ghost")));
     let selected = app.selected_region();
     let doc_path = app.doc.as_ref().and_then(|d| d.try_borrow().ok().and_then(|d| d.path().map(Path::to_path_buf)));
+    // A drag in progress, one at a time: the region (group, sound, index) and the part
+    // it holds, and where the press was.
+    let held = egui::Id::new("deckard-region-drag");
+    let released = ui.input(|i| i.pointer.any_released() || !i.pointer.primary_down());
+    let mut drawn = false;
     for (row, y) in rows.iter() {
         let Row::Sound(g, s) = row else { continue };
         let y = top + y;
@@ -76,24 +81,23 @@ pub(super) fn regions(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
-            // A drag in progress: which part, and where the press was.
-            let held = id.with("drag");
             for (resp, grip) in [(&body, Grip::Body), (&start, Grip::Start), (&end, Grip::End)] {
                 if resp.drag_started()
                     && let Some(origin) = ui.input(|i| i.pointer.press_origin())
                 {
-                    ui.data_mut(|d| d.insert_temp(held, (grip, origin)));
+                    ui.data_mut(|d| d.insert_temp(held, ((g, s, i), grip, origin)));
                 }
             }
             if body.clicked() || body.drag_started() || body.secondary_clicked() {
                 acts.push(Act::Region(g, s, i, RegionAct::Select));
             }
-            if let Some((grip, origin)) = ui.data(|d| d.get_temp::<(Grip, Pos2)>(held))
+            if let Some((at, grip, origin)) = ui.data(|d| d.get_temp::<((usize, usize, usize), Grip, Pos2)>(held))
+                && at == (g, s, i)
                 && let Some(pos) = ui.ctx().pointer_latest_pos()
             {
-                let released = ui.input(|i| i.pointer.any_released() || !i.pointer.primary_down());
+                drawn = true;
                 if released {
-                    ui.data_mut(|d| d.remove::<(Grip, Pos2)>(held));
+                    ui.data_mut(|d| d.remove::<((usize, usize, usize), Grip, Pos2)>(held));
                 }
                 match grip {
                     Grip::Body => {
@@ -143,6 +147,11 @@ pub(super) fn regions(
             };
             body.on_hover_text(hint).menu_on_right_click(|ui| song_menus::region_menu(ui, p, (g, s, i), tick, acts));
         }
+    }
+    // Let go of where its region wasn't drawn (scrolled away, its Group closed): it does
+    // nothing, then or when it's drawn again.
+    if !drawn && released {
+        ui.data_mut(|d| d.remove::<((usize, usize, usize), Grip, Pos2)>(held));
     }
     drops(ui, app, tracks, &sound_at, &|x| snap(tick_at(x)), rows, top, acts);
     keys(ui, app, p, head, acts);
@@ -255,16 +264,27 @@ fn drops(
 }
 
 /// The selected region's keys, while the keyboard isn't the Sound or Group list's (or
-/// typing): Delete / Backspace delete it (when no notes or span are selected for them
-/// to delete instead), ⌘D duplicates it, ⌘E splits it at the song's position.
+/// typing): Delete / Backspace delete it, ⌘D duplicates it, ⌘E splits it at the song's
+/// position.
+///
+/// They're the region's only while selecting it was the user's last pick: selecting it
+/// lets go of the pattern clip, the notes and the lane's span, so one of those picked
+/// since, or a press in the Pattern Editor, is a newer pick, and the region is
+/// deselected (this is the one place that decides).
 fn keys(ui: &Ui, app: &App, p: &Project, head: Option<Playhead>, acts: &mut Vec<Act>) {
     let Some((g, s, i)) = app.selected_region() else { return };
+    let editor = ui.data(|d| [d.get_temp::<Rect>(egui::Id::new("deckard-grid")), d.get_temp::<Rect>(egui::Id::new("deckard-lane"))]);
+    let in_editor =
+        ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|at| editor.iter().flatten().any(|r| r.contains(at))));
+    if app.clip.is_some() || !app.selected.is_empty() || app.lane_span.is_some() || in_editor {
+        regions_ui::deselect();
+        return;
+    }
     if ui.ctx().egui_wants_keyboard_input() || app.renaming.is_some() || app.key_focus != KeyFocus::Events {
         return;
     }
     let Some(r) = p.groups.get(g).and_then(|x| x.sounds.get(s)).and_then(|x| x.regions.get(i)) else { return };
-    let notes_take_delete = !app.selected.is_empty() || app.lane_span.is_some_and(|(l, ..)| l == app.lane);
-    if !notes_take_delete && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
+    if ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
         acts.push(Act::Region(g, s, i, RegionAct::Delete));
         return;
     }

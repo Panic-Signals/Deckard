@@ -171,3 +171,46 @@ fn open_groups_and_the_selection_belong_to_the_project() {
     assert!(!app.group_open(2));
     assert_eq!(app.selected_region(), None);
 }
+
+/// An undo that leaves another region at the selected index: the selection names
+/// nothing, not that one.
+#[test]
+fn a_selection_follows_its_region_not_its_index() {
+    let (mut app, dir) = app();
+    let a = dropped(&mut app, dir.path(), 1920);
+    // (Another label, so the undo takes this step alone.)
+    let d = Region { position: 0, path: "d.wav".into(), ..a.clone() };
+    app.doc.as_ref().unwrap().borrow_mut().set_regions(0, 0, vec![d, a.clone()], "Other").unwrap();
+    app.region_act(0, 0, 0, R::Select);
+    assert_eq!(app.selected_region(), Some((0, 0, 0)), "the new one, first");
+    assert!(app.doc.as_ref().unwrap().borrow_mut().undo());
+    assert_eq!(regions(&app, 0, 0), vec![a.clone()]);
+    assert_eq!(app.selected_region(), None, "its region is gone");
+    // Selected, it's found again wherever it moves to in the list.
+    app.region_act(0, 0, 0, R::Select);
+    app.drop_audio(0, 0, 0, wav(dir.path(), "e.wav", RATE));
+    app.region_act(0, 0, 1, R::Select);
+    assert_eq!(regions(&app, 0, 0)[1], a);
+    app.region_act(0, 0, 0, R::Delete);
+    assert_eq!(app.selected_region(), None, "deleting selects nothing");
+    app.region_act(0, 0, 0, R::Select);
+    assert!(app.doc.as_ref().unwrap().borrow_mut().undo());
+    assert_eq!(app.selected_region(), Some((0, 0, 1)), "the undo put e.wav's back before it");
+}
+
+/// Deleting an earlier Group shifts the next one into the selected one's place: the
+/// selection names nothing rather than that Group's region.
+#[test]
+fn a_selection_doesnt_slide_onto_a_neighbour() {
+    let (mut app, dir) = app();
+    for _ in 0..2 {
+        app.doc.as_ref().unwrap().borrow_mut().add_group().unwrap();
+    }
+    for g in 0..3 {
+        app.drop_audio(g, 0, 0, wav(dir.path(), &format!("{g}.wav"), RATE));
+    }
+    app.region_act(1, 0, 0, R::Select);
+    assert_eq!(app.selected_region(), Some((1, 0, 0)));
+    app.doc.as_ref().unwrap().borrow_mut().delete_group(0).unwrap();
+    assert_eq!(app.selected_region(), None);
+}

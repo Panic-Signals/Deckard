@@ -3,7 +3,7 @@
 //! drawn hatched when their file is gone.
 
 use super::*;
-use crate::layout::header_rect;
+use crate::layout::{Act, header_rect};
 use deckard_model::region::Region;
 use egui::Modifiers;
 
@@ -356,4 +356,100 @@ fn a_stale_selection_names_nothing() {
     h.key_press(egui::Key::Delete);
     h.run_steps(2);
     assert_eq!(regions(&h, 0, 0).len(), 1, "nothing deleted");
+}
+
+/// The pattern editor's notes: one at the start of a new pattern on Sound 1.
+fn a_note(h: &mut Harness<'static, App>) -> Note {
+    use crate::layout::apply_acts;
+    let n =
+        Note { ratchet: Default::default(), expr: None, sound: 0, position: 0, length: PPQ, pitch: 60, velocity: 100, probability: 100 };
+    let app = h.state_mut();
+    apply_acts(app, vec![Act::NewPattern(0, 0)]);
+    let pattern = app.editor_pattern();
+    apply_acts(app, vec![Act::EditNotes { g: 0, p: pattern, label: "Note", remove: Vec::new(), add: vec![n] }]);
+    h.run_steps(3);
+    n
+}
+
+fn notes(h: &Harness<'static, App>) -> usize {
+    let p = project_of(h);
+    p.groups[0].patterns.iter().map(|x| x.notes.len()).sum()
+}
+
+/// Selecting notes after a region takes the keys from it: Delete removes the notes,
+/// and again, nothing (the region isn't the user's selection any more).
+#[test]
+fn notes_selected_after_a_region_take_delete_from_it() {
+    let (mut h, _dir) = song();
+    let bar = bar(&h);
+    let n = a_note(&mut h);
+    assert_eq!(notes(&h), 1);
+    let at = on_row(&h, 0, bar + bar / 2);
+    click(&mut h, at);
+    assert_eq!(h.state().selected_region(), Some((0, 0, 0)));
+    // The Pattern Editor selects the note.
+    h.state_mut().selected = vec![n];
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert_eq!(notes(&h), 0, "the note went");
+    assert_eq!(regions(&h, 0, 0).len(), 1);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert_eq!(regions(&h, 0, 0).len(), 1, "the region stays");
+    assert_eq!(h.state().selected_region(), None);
+}
+
+/// A click in the Pattern Editor's grid, or a pattern clip made current, takes the
+/// keys from the region too.
+#[test]
+fn the_pattern_editor_or_a_clip_takes_the_keys_from_a_region() {
+    let (mut h, _dir) = song();
+    let bar = bar(&h);
+    let at = on_row(&h, 0, bar + bar / 2);
+    click(&mut h, at);
+    assert_eq!(h.state().selected_region(), Some((0, 0, 0)));
+    let grid: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-grid"))).expect("the grid");
+    click(&mut h, grid.center());
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert_eq!(regions(&h, 0, 0).len(), 1, "a click in the grid: the region stays");
+
+    let at = on_row(&h, 0, bar + bar / 2);
+    click(&mut h, at);
+    assert_eq!(h.state().selected_region(), Some((0, 0, 0)));
+    h.state_mut().create_empty_clip(12 * bar);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::D);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert_eq!(regions(&h, 0, 0).len(), 1, "a clip made current: the region stays, not copied");
+    assert_eq!(h.state().selected_region(), None);
+}
+
+/// An edge drag whose region stops being drawn before the release (its Group closed)
+/// does nothing, then or when it's drawn again.
+#[test]
+fn a_drag_whose_region_goes_out_of_sight_does_nothing() {
+    let (mut h, _dir) = song();
+    let bar = bar(&h);
+    let before = project_of(&h);
+    let from = on_row(&h, 0, 3 * bar);
+    let to = on_row(&h, 0, 2 * bar);
+    h.hover_at(from);
+    h.step();
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    for k in 1..=4 {
+        h.event(Event::PointerMoved(from + (to - from) * (k as f32 / 4.0)));
+        h.step();
+    }
+    h.state_mut().toggle_group_open(0);
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.state_mut().toggle_group_open(0);
+    h.run_steps(3);
+    assert_eq!(regions(&h, 0, 0), before.groups[0].sounds[0].regions, "no trim");
+    assert_eq!(h.state().doc.as_ref().unwrap().borrow().undo_label(), Some("t"), "no step");
 }

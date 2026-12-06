@@ -47,8 +47,9 @@ const COLUMNS: usize = 1024;
 
 #[derive(Default)]
 struct State {
-    /// The selected region: (group, sound, index).
-    selected: Option<(usize, usize, usize)>,
+    /// The selected region: its Sound (group, sound) and itself, found there afresh
+    /// each time (its index moves with edits and undos).
+    selected: Option<(usize, usize, Region)>,
     /// Groups opened to show their sounds' tracks.
     open: HashSet<usize>,
     peaks: HashMap<PeaksKey, Peaks>,
@@ -135,12 +136,13 @@ fn columns(smp: &Sample, start: u64, frames: u64) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// Nothing selected (a pattern clip was).
+/// Nothing selected: something else (a pattern clip, notes, the Pattern Editor) is the
+/// user's selection now, and takes the keys.
 pub(crate) fn deselect() {
     select(None);
 }
 
-fn select(at: Option<(usize, usize, usize)>) {
+fn select(at: Option<(usize, usize, Region)>) {
     STATE.with(|s| s.borrow_mut().selected = at);
 }
 
@@ -183,13 +185,13 @@ fn trimmed_end(p: &Project, r: &Region, tick: i64) -> Region {
 }
 
 impl App {
-    /// The selected region (group, sound, index): `None` once that no longer names one
-    /// (an undo, or its Group or Sound gone).
+    /// The selected region (group, sound, index): `None` once it's no longer on its
+    /// Sound (an undo, an edit, or its Group or Sound gone or shifted).
     pub(crate) fn selected_region(&self) -> Option<(usize, usize, usize)> {
-        let (g, s, i) = STATE.with(|s| s.borrow().selected)?;
+        let (g, s, r) = STATE.with(|s| s.borrow().selected.clone())?;
         let doc = self.doc.as_ref()?.try_borrow().ok()?;
-        let there = doc.project().groups.get(g).and_then(|x| x.sounds.get(s)).is_some_and(|x| i < x.regions.len());
-        there.then_some((g, s, i))
+        let i = doc.project().groups.get(g)?.sounds.get(s)?.regions.iter().position(|x| *x == r)?;
+        Some((g, s, i))
     }
 
     /// The status line names how many regions' files aren't found (the project was just
@@ -233,8 +235,8 @@ impl App {
             self.status = format!("can't edit the audio clip: {e}");
             return;
         }
-        let at = pick.and_then(|p| doc.borrow().project().groups[g].sounds[s].regions.iter().position(|r| r == p));
-        select(at.map(|i| (g, s, i)));
+        let there = pick.filter(|p| doc.borrow().project().groups[g].sounds[s].regions.contains(p));
+        select(there.map(|p| (g, s, p.clone())));
     }
 
     /// Add a region of `file` on sound `s` of group `g`, whole, at `tick`.
@@ -274,9 +276,10 @@ impl App {
             RegionAct::Select => {
                 // One selection at a time: the region takes the keys from a pattern
                 // clip and from the Pattern Editor's notes.
-                select(Some((g, s, i)));
+                select(Some((g, s, r)));
                 self.clip = None;
                 self.selected.clear();
+                self.lane_span = None;
                 self.key_focus = crate::layout::KeyFocus::Events;
             }
             RegionAct::Move(to, tick) => match {
@@ -285,8 +288,8 @@ impl App {
             } {
                 Ok(()) => {
                     let moved = Region { position: tick.max(0), ..r };
-                    let at = doc.borrow().project().groups[to.0].sounds[to.1].regions.iter().position(|x| *x == moved);
-                    select(at.map(|k| (to.0, to.1, k)));
+                    let there = doc.borrow().project().groups[to.0].sounds[to.1].regions.contains(&moved);
+                    select(there.then_some((to.0, to.1, moved)));
                 }
                 Err(e) => self.status = format!("can't move the audio clip: {e}"),
             },
