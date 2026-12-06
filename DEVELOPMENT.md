@@ -355,7 +355,7 @@ Writing:
 
 `crates/model` turns a decoded project into typed songs, groups, sounds, patterns
 (notes in ticks, 960 per quarter note), scenes and sections. It also models DECKARD's
-own parts: `mod_matrix` (routes: source, low/high/curve, target), `lfo` (16 LFO and
+own parts: `mod_matrix` (routes: source, Depth around the knob, curve, target), `lfo` (16 LFO and
 envelope slots) and `pad_touch`.
 
 ## The open project (`crates/doc`)
