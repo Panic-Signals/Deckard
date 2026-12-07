@@ -317,7 +317,8 @@ end
 -- SHIFT + a pad: the shortcut printed under it, before any page (as Maschine's
 -- `onPadEventShift`): undo and redo, quantize, nudge, clear, copy and paste,
 -- transpose. With ERASE held in Pad mode, the pad's sound removed (on the LFO page,
--- the page's ERASE + pad removes the LFO instead). Not while the
+-- the page's ERASE + pad removes the LFO instead, and on the Pattern page the pad's
+-- pattern). Not while the
 -- Events page selects (the pads select), nor on a page SHIFT + its button shows while
 -- that button is still held (Grid, Set Macro).
 local SHIFT_PADS = {
@@ -337,7 +338,7 @@ function global.shift_pad(n)
     return false
   end
   if deckard.held("ERASE") then
-    if pads.mode ~= "pad" or page == "lfo" then return false end
+    if pads.mode ~= "pad" or page == "lfo" or page == "pattern" then return false end
     local s = deckard.state()
     local group = s.groups[s.group]
     if group and n <= #group.sounds then deckard.reset_sound(n) end

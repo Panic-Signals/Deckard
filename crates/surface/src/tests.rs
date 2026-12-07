@@ -2828,6 +2828,26 @@ fn pattern_pads_are_places_with_gaps() {
     assert_eq!(pad(&mut s, &v, 4), [Action::NewPatternAt { group: 0, slot: 3 }], "an empty place");
 }
 
+/// On the Pattern page, ERASE (SHIFT too or not) + a pattern's pad deletes it, as on the
+/// Mikro and the JAM; an empty place makes nothing.
+#[test]
+fn erase_and_a_pattern_pad_delete_it() {
+    let mut s = Surface::new();
+    let mut v = view();
+    let at = |slot: usize| PatternView { color: 1, slot, ..Default::default() };
+    v.groups[0].patterns = vec![at(0), at(7)];
+    hold(&mut s, &v, "BUTTON_PATTERN", true);
+    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", true);
+    let pad = |s: &mut Surface, v: &View, n: usize| s.event(&Event::PadOn(n, 1.0), v, Instant::now());
+    assert_eq!(pad(&mut s, &v, 8), [Action::DeletePattern { group: 0, pattern: 1 }]);
+    assert_eq!(pad(&mut s, &v, 4), [], "an empty place: nothing");
+    hold(&mut s, &v, "BUTTON_SHIFT", true);
+    assert_eq!(pad(&mut s, &v, 1), [Action::DeletePattern { group: 0, pattern: 0 }], "with SHIFT too");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", false);
+    assert_eq!(pad(&mut s, &v, 1), [Action::PickPattern(0)], "ERASE let go: a pad picks again");
+}
+
 /// The Ideas view's knobs: the group above each steps through its patterns in the
 /// focused scene, round in a circle with none after the last (C36).
 #[test]
