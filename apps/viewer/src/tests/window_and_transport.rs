@@ -816,4 +816,18 @@ fn keyboard_restart_clears_parked_playhead_headless() {
     app.parked = park();
     press_space(&mut app, egui::Modifiers::ALT);
     assert!(app.parked.is_none(), "Alt+Space clears parked playhead");
+
+    // Plain Space still calls toggle_play, and Shift+Space on Sampling still auditions the zone.
+    press_space(&mut app, egui::Modifiers::NONE);
+    let tmp = tempfile::tempdir().unwrap();
+    let wav = tmp.path().join("tone.wav");
+    deckard_engine::edit::write_wav(&wav, &deckard_engine::sample::Sample { rate: 44_100, frames: vec![[0.25; 2]; 256] }).unwrap();
+    {
+        let doc = app.doc.clone().unwrap();
+        let mut d = doc.borrow_mut();
+        d.sampler_only(0, 0).unwrap();
+        d.set_zones(0, 0, &[crate::new_zone(&wav, 256, deckard_doc::ZoneFrom::Template)], "Load").unwrap();
+    }
+    app.sampling_open = true;
+    press_space(&mut app, egui::Modifiers::SHIFT);
 }
