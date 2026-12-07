@@ -152,6 +152,10 @@ struct Run {
 
 /// What the idle meter listens to: the source, its external inputs, the interface,
 /// monitoring, whether an engine runs (to tap, for the internal source), and the app.
+/// (Tests: the error callback an app capture is opened with.)
+#[cfg(test)]
+pub(crate) type AppErrorFn = Box<dyn FnMut(String) + Send>;
+
 type MeterKey = (usize, usize, usize, TapSource, Option<String>, bool, bool, Option<deckard_app_capture::AppId>);
 
 /// An open input: the interface's, or an application's. Dropping it stops it.
@@ -179,11 +183,13 @@ pub struct Recorder {
     meter_key: Option<MeterKey>,
     /// When the App source's list of applications was last looked up.
     pub(crate) apps_at: Option<Instant>,
-    /// Whether `view.error` is the failure of that lookup (so it's cleared with it).
-    pub(crate) apps_failed: bool,
+    /// The failure of that lookup that `view.error` took (cleared with it, if still shown).
+    pub(crate) apps_error: Option<String>,
+    /// An error the open app capture told from its own thread, for `poll` to show.
+    pub(crate) app_errors: Arc<Mutex<Option<String>>>,
     /// (Tests: what opens an app capture in place of `deckard_app_capture::open`.)
     #[cfg(test)]
-    pub(crate) app_opener: Option<fn(&deckard_app_capture::Target) -> Result<deckard_app_capture::Format, String>>,
+    pub(crate) app_opener: Option<fn(&deckard_app_capture::Target, AppErrorFn) -> Result<deckard_app_capture::Format, String>>,
     /// (Tests: what lists the applications in place of `deckard_app_capture::apps`;
     /// without one, the list is left as the test set it.)
     #[cfg(test)]
@@ -292,6 +298,8 @@ impl Recorder {
         let engine = with.output.is_some_and(Output::has_engine);
         // The App source neither follows the interface nor is monitored.
         let device = if v.source == SOURCE_APP { None } else { with.device.clone() };
+        // Nor does it care whether an engine runs.
+        let engine = engine && v.source != SOURCE_APP;
         let key = (v.source, v.ext_stereo, v.ext_mono, v.internal, device, self.monitoring(), engine, v.app.clone());
         if on && self.meter_key.as_ref() == Some(&key) {
             return;
@@ -555,9 +563,7 @@ impl Recorder {
 
     /// Take up what arrived (call every frame). Returns a finished recording.
     pub fn poll(&mut self, output: Option<&Output>, clock: Clock) -> Option<Finished> {
-        if self.view.source == SOURCE_APP {
-            self.refresh_apps();
-        }
+        self.poll_app();
         let now = Instant::now();
         let dt = self.polled_at.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         self.polled_at = Some(now);

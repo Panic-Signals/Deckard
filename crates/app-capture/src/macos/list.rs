@@ -3,7 +3,7 @@
 use super::ffi::{self, AudioObjectId, OsStatus};
 use crate::AppId;
 use objc2::rc::Retained;
-use objc2_app_kit::NSRunningApplication;
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_foundation::NSString;
 use std::ffi::c_void;
 
@@ -15,6 +15,8 @@ pub struct Process {
     pub name: String,
     /// Playing audio right now.
     pub playing: bool,
+    /// Belongs to an app with a Dock icon (not a daemon or a command-line tool).
+    pub regular: bool,
 }
 
 /// Every process object, with the app it belongs to.
@@ -29,11 +31,29 @@ pub fn own_object() -> Option<AudioObjectId> {
     ffi::get_with::<AudioObjectId, i32>(ffi::SYSTEM_OBJECT, ffi::HARDWARE_TRANSLATE_PID_TO_PROCESS_OBJECT, &[pid]).ok().filter(|&o| o != 0)
 }
 
+/// Whether any of the process objects a tap hears is playing (other than DECKARD's).
+pub fn any_playing(only: Option<&[AudioObjectId]>, except: &[AudioObjectId]) -> bool {
+    let all;
+    let objects = match only {
+        Some(o) => o,
+        None => {
+            all = ffi::get_ids(ffi::SYSTEM_OBJECT, ffi::HARDWARE_PROCESS_OBJECT_LIST).unwrap_or_default();
+            &all
+        }
+    };
+    let own = own_object();
+    objects.iter().filter(|o| !except.contains(o) && Some(**o) != own).any(|&o| is_playing(o))
+}
+
+fn is_playing(object: AudioObjectId) -> bool {
+    ffi::get::<u32>(object, ffi::PROCESS_IS_RUNNING_OUTPUT).is_ok_and(|v| v != 0)
+}
+
 fn process(object: AudioObjectId) -> Option<Process> {
     let pid: i32 = ffi::get(object, ffi::PROCESS_PID).ok()?;
-    let playing = ffi::get::<u32>(object, ffi::PROCESS_IS_RUNNING_OUTPUT).is_ok_and(|v| v != 0);
-    let (id, name) = identity(pid, &bundle_id(object));
-    Some(Process { object, pid, id, name, playing })
+    let playing = is_playing(object);
+    let (id, name, regular) = identity(pid, &bundle_id(object));
+    Some(Process { object, pid, id, name, playing, regular })
 }
 
 /// The process's bundle ID, or "" (a command-line tool has none).
@@ -50,8 +70,8 @@ fn bundle_id(object: AudioObjectId) -> String {
 }
 
 /// The app a process plays for: a helper (Chrome's renderers, Safari's WebKit GPU
-/// process) counts as the app responsible for it.
-fn identity(pid: i32, bundle: &str) -> (AppId, String) {
+/// process) counts as the app responsible for it. Also whether that app is a regular one.
+fn identity(pid: i32, bundle: &str) -> (AppId, String, bool) {
     if !bundle.is_empty()
         && let Some(parent) = responsible_pid(pid).filter(|&p| p != pid)
         && let Some(app) = running(parent)
@@ -59,18 +79,22 @@ fn identity(pid: i32, bundle: &str) -> (AppId, String) {
     {
         let id = parent_bundle.to_string();
         let name = app.localizedName().map(|n| n.to_string()).unwrap_or_else(|| id.clone());
-        return (AppId(id), name);
+        return (AppId(id), name, is_regular(Some(&app)));
     }
     let own = running(pid);
     if !bundle.is_empty() {
         let id = without_helper(bundle);
-        let name =
-            if id == bundle { own.as_ref().and_then(|a| a.localizedName()) } else { running_bundle(id).and_then(|a| a.localizedName()) };
-        return (AppId(id.to_string()), name.map(|n| n.to_string()).unwrap_or_else(|| id.to_string()));
+        let app = if id == bundle { own } else { running_bundle(id) };
+        let name = app.as_ref().and_then(|a| a.localizedName());
+        return (AppId(id.to_string()), name.map(|n| n.to_string()).unwrap_or_else(|| id.to_string()), is_regular(app.as_deref()));
     }
     let exe = process_name(pid);
-    let name = own.and_then(|a| a.localizedName()).map(|n| n.to_string()).unwrap_or_else(|| exe.clone());
-    (AppId(exe), name)
+    let name = own.as_ref().and_then(|a| a.localizedName()).map(|n| n.to_string()).unwrap_or_else(|| exe.clone());
+    (AppId(exe), name, is_regular(own.as_deref()))
+}
+
+fn is_regular(app: Option<&NSRunningApplication>) -> bool {
+    app.is_some_and(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular)
 }
 
 /// `com.google.Chrome.helper.Renderer` → `com.google.Chrome`.

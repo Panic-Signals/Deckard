@@ -2998,7 +2998,6 @@ pub enum RecParam {
     Layer,
     Monitor,
     /// The App source's application: -1 all of them, else `RecorderView::apps[k]`.
-    #[cfg_attr(not(test), allow(dead_code))] // Until the APP field turns it.
     App,
     Channel,
     NoteOnMs,

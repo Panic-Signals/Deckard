@@ -82,6 +82,8 @@ pub enum Target {
 pub struct AppInfo {
     pub id: AppId,
     pub name: String,
+    /// Playing audio right now (else only seen this session, or open but quiet).
+    pub live: bool,
 }
 
 /// The stream's format: interleaved `f32` at `rate` Hz.
@@ -107,7 +109,8 @@ impl CaptureStream {
     }
 }
 
-/// The applications that are playing audio, or have been this session.
+/// The applications that are playing audio, or have been this session (on macOS also
+/// those open but quiet); `live` tells which play now.
 pub fn apps() -> Result<Vec<AppInfo>, String> {
     backend::apps_impl()
 }

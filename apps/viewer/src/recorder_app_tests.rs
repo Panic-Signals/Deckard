@@ -1,7 +1,8 @@
 //! Sampling ▸ RECORD's App source: recording another application's audio.
 
 use crate::layout::sampling::{RecParam, RecStatus};
-use crate::recorder::{Clock, Finished, Recorder, SOURCE_APP, SOURCES, StartWith, THRESHOLD_OFF};
+use crate::recorder::{AppErrorFn, Clock, Finished, Recorder, SOURCE_APP, SOURCES, StartWith, THRESHOLD_OFF};
+use crate::recorder_app::app_choices;
 use deckard_app_capture::{AppId, AppInfo, Format, Target};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -21,7 +22,11 @@ fn with() -> StartWith<'static> {
 }
 
 fn spotify() -> AppInfo {
-    AppInfo { id: AppId("spotify".into()), name: "Spotify".into() }
+    AppInfo { id: AppId("spotify".into()), name: "Spotify".into(), live: true }
+}
+
+fn quiet(app: AppInfo) -> AppInfo {
+    AppInfo { live: false, ..app }
 }
 
 fn app_source() -> Recorder {
@@ -30,7 +35,7 @@ fn app_source() -> Recorder {
     r
 }
 
-fn ok_44k(_: &Target) -> Result<Format, String> {
+fn ok_44k(_: &Target, _: AppErrorFn) -> Result<Format, String> {
     Ok(Format { rate: 44_100, channels: 2 })
 }
 
@@ -57,10 +62,10 @@ fn auto_cannot_start_with_app() {
 fn all_apps_is_first_and_minus_one() {
     let mut r = app_source();
     r.view.apps = vec![spotify()];
-    assert_eq!(r.app_choices(), (vec!["All apps".to_string(), "Spotify".to_string()], 0, vec![-1, 0]));
+    assert_eq!(app_choices(&r.view), (vec!["All apps".to_string(), "Spotify".to_string()], 0, vec![-1, 0]));
     r.view.set(RecParam::App, 0);
     assert_eq!(r.view.app, Some(AppId("spotify".into())));
-    assert_eq!(r.app_choices().1, 1);
+    assert_eq!(app_choices(&r.view).1, 1);
     r.view.set(RecParam::App, -1);
     assert_eq!(r.view.app, None);
 }
@@ -70,7 +75,7 @@ fn a_chosen_app_that_left_the_list_stays_choosable() {
     let mut r = app_source();
     r.view.app = Some(AppId("spotify".into()));
     r.view.apps = vec![];
-    let (labels, at, values) = r.app_choices();
+    let (labels, at, values) = app_choices(&r.view);
     assert_eq!(labels, vec!["All apps".to_string(), "spotify".to_string()]);
     assert_eq!(at, 1);
     // Turning to it keeps it chosen.
@@ -109,7 +114,7 @@ fn app_audio_never_reaches_the_monitor() {
 
 static FAILING_OPENS: AtomicUsize = AtomicUsize::new(0);
 
-fn failing(_: &Target) -> Result<Format, String> {
+fn failing(_: &Target, _: AppErrorFn) -> Result<Format, String> {
     FAILING_OPENS.fetch_add(1, SeqCst);
     Err("App capture needs macOS 14.2 or later".into())
 }
@@ -126,7 +131,7 @@ fn a_failing_open_reports_once_and_the_meter_does_not_retry() {
 
 static OPENED: Mutex<Vec<Target>> = Mutex::new(Vec::new());
 
-fn recording_targets(t: &Target) -> Result<Format, String> {
+fn recording_targets(t: &Target, _: AppErrorFn) -> Result<Format, String> {
     OPENED.lock().unwrap().push(t.clone());
     Ok(Format { rate: 48_000, channels: 2 })
 }
@@ -169,13 +174,17 @@ fn waiting_text_names_the_app_until_it_is_live() {
     let mut r = app_source();
     r.with_app_opener(ok_44k);
     r.view.app = Some(AppId("spotify".into()));
-    r.view.apps = vec![];
+    // Listed (seen this session, or open), but not playing: named as the list names it.
+    r.view.apps = vec![quiet(spotify())];
     r.view.set(RecParam::Mode, 0);
     r.view.threshold = -12.0;
     r.start(with());
     assert_eq!(r.view.status, RecStatus::Waiting);
+    assert_eq!(r.waiting_for().as_deref(), Some("Waiting for Spotify..."));
+    assert_eq!(r.view.info, "Waiting for Spotify...");
+    // Not listed at all: its id.
+    r.view.apps = vec![];
     assert_eq!(r.waiting_for().as_deref(), Some("Waiting for spotify..."));
-    assert_eq!(r.view.info, "Waiting for spotify...");
     // Once it plays, it is waited for as any input is.
     r.view.apps = vec![spotify()];
     assert_eq!(r.waiting_for(), None);
@@ -223,7 +232,7 @@ fn turning_app_picks_the_next_app() {
 
 static ASKED: AtomicUsize = AtomicUsize::new(0);
 
-fn counting(_: &Target) -> Result<Format, String> {
+fn counting(_: &Target, _: AppErrorFn) -> Result<Format, String> {
     ASKED.fetch_add(1, SeqCst);
     Ok(Format { rate: 44_100, channels: 2 })
 }
@@ -243,7 +252,7 @@ fn the_hidden_monitor_and_the_interface_do_not_reopen_the_capture() {
 
 static RELEASED: AtomicUsize = AtomicUsize::new(0);
 
-fn counting_again(_: &Target) -> Result<Format, String> {
+fn counting_again(_: &Target, _: AppErrorFn) -> Result<Format, String> {
     RELEASED.fetch_add(1, SeqCst);
     Ok(Format { rate: 44_100, channels: 2 })
 }
@@ -259,39 +268,124 @@ fn releasing_the_interface_leaves_an_app_capture_alone() {
 }
 
 static LISTING_FAILS: AtomicBool = AtomicBool::new(false);
+static LISTED: AtomicUsize = AtomicUsize::new(0);
 
 fn listing() -> Result<Vec<AppInfo>, String> {
+    LISTED.fetch_add(1, SeqCst);
     if LISTING_FAILS.load(SeqCst) { Err("no list".into()) } else { Ok(vec![spotify()]) }
 }
 
 #[test]
-fn polling_looks_up_the_apps_and_a_failure_keeps_another_error() {
+fn a_failing_lookup_keeps_another_error_and_clears_only_its_own() {
     let mut r = app_source();
     r.with_app_lister(listing);
-    r.view.app = Some(AppId("spotify".into()));
-    r.view.status = RecStatus::Waiting;
-    assert!(r.waiting_for().is_some());
-    r.poll(None, Clock::default());
-    assert_eq!(r.view.apps, vec![spotify()]);
-    assert_eq!(r.waiting_for(), None, "it appeared while waiting");
     // A failing lookup doesn't replace another cause's error.
     LISTING_FAILS.store(true, SeqCst);
-    r.apps_at = None;
     r.view.error = Some("other".into());
-    r.poll(None, Clock::default());
+    r.refresh_apps();
     assert_eq!(r.view.error.as_deref(), Some("other"));
     // With none, it reports, and clears its own once the lookup works again.
     r.view.error = None;
     r.apps_at = None;
-    r.poll(None, Clock::default());
+    r.refresh_apps();
     assert_eq!(r.view.error.as_deref(), Some("no list"));
     LISTING_FAILS.store(false, SeqCst);
     r.apps_at = None;
-    r.poll(None, Clock::default());
+    r.refresh_apps();
     assert_eq!(r.view.error, None);
+    assert_eq!(r.view.apps, vec![spotify()]);
     // Another cause's error survives a good lookup.
     r.view.error = Some("other".into());
     r.apps_at = None;
-    r.poll(None, Clock::default());
+    r.refresh_apps();
     assert_eq!(r.view.error.as_deref(), Some("other"));
+    // Even when the lookup's own error came first and another replaced it since.
+    LISTING_FAILS.store(true, SeqCst);
+    r.view.error = None;
+    r.apps_at = None;
+    r.refresh_apps();
+    assert_eq!(r.view.error.as_deref(), Some("no list"));
+    r.view.error = Some("other".into());
+    LISTING_FAILS.store(false, SeqCst);
+    r.apps_at = None;
+    r.refresh_apps();
+    assert_eq!(r.view.error.as_deref(), Some("other"));
+}
+
+fn quiet_spotify() -> Result<Vec<AppInfo>, String> {
+    LISTED.fetch_add(1, SeqCst);
+    Ok(vec![quiet(spotify())])
+}
+
+#[test]
+fn polling_looks_up_the_apps_only_while_waiting_for_a_quiet_app() {
+    let mut r = app_source();
+    r.with_app_lister(quiet_spotify);
+    r.with_app_opener(ok_44k);
+    // Metering only: polling doesn't list (the meter does, while the tab shows).
+    let before = LISTED.load(SeqCst);
+    r.poll(None, Clock::default());
+    assert_eq!(LISTED.load(SeqCst), before);
+    // Armed for an app that isn't playing: it looks, until the app plays.
+    r.view.app = Some(AppId("spotify".into()));
+    r.view.set(RecParam::Mode, 0);
+    r.view.threshold = -12.0;
+    r.start(with());
+    assert_eq!(r.view.status, RecStatus::Waiting);
+    r.poll(None, Clock::default());
+    assert!(LISTED.load(SeqCst) > before);
+    assert_eq!(r.view.apps, vec![quiet(spotify())]);
+    assert_eq!(r.view.info, "Waiting for Spotify...");
+    r.with_app_lister(listing);
+    r.apps_at = None;
+    r.poll(None, Clock::default());
+    assert_eq!(r.view.apps, vec![spotify()]);
+    assert_eq!(r.waiting_for(), None, "it began to play while waited for");
+    let after = LISTED.load(SeqCst);
+    r.apps_at = None;
+    r.poll(None, Clock::default());
+    assert_eq!(LISTED.load(SeqCst), after, "playing: no more lookups");
+}
+
+static ERROR_FN: Mutex<Option<AppErrorFn>> = Mutex::new(None);
+
+fn keeps_its_error_fn(_: &Target, error: AppErrorFn) -> Result<Format, String> {
+    *ERROR_FN.lock().unwrap() = Some(error);
+    Ok(Format { rate: 48_000, channels: 2 })
+}
+
+#[test]
+fn an_error_after_the_capture_opened_reaches_the_view() {
+    let mut r = app_source();
+    r.with_app_opener(keeps_its_error_fn);
+    r.meter(true, with());
+    assert_eq!(r.view.error, None);
+    // From the capture's own thread, later.
+    let mut tell = ERROR_FN.lock().unwrap().take().expect("the error callback");
+    std::thread::spawn(move || tell("DECKARD isn't allowed to record".into())).join().unwrap();
+    r.poll(None, Clock::default());
+    assert_eq!(r.view.error.as_deref(), Some("DECKARD isn't allowed to record"));
+}
+
+static GROWING: AtomicBool = AtomicBool::new(false);
+
+fn growing() -> Result<Vec<AppInfo>, String> {
+    let audacity = AppInfo { id: AppId("audacity".into()), name: "Audacity".into(), live: true };
+    if GROWING.load(SeqCst) { Ok(vec![audacity, spotify()]) } else { Ok(vec![spotify()]) }
+}
+
+#[test]
+fn a_choice_drawn_before_the_list_grew_still_picks_its_app() {
+    let mut r = app_source();
+    r.with_app_lister(growing);
+    r.refresh_apps();
+    let (labels, _, values) = app_choices(&r.view);
+    assert_eq!(labels[1], "Spotify");
+    // An app sorting first appears between drawing the field and turning it.
+    GROWING.store(true, SeqCst);
+    r.apps_at = None;
+    r.refresh_apps();
+    assert_eq!(r.view.apps.len(), 2);
+    r.view.set(RecParam::App, values[1]);
+    assert_eq!(r.view.app, Some(AppId("spotify".into())));
 }

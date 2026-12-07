@@ -11,6 +11,7 @@ use objc2::runtime::AnyObject;
 use objc2_foundation::{NSArray, NSClassFromString, NSDictionary, NSNumber, NSString, NSUUID, ns_string};
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -74,8 +75,15 @@ impl Tap {
         Ok(made)
     }
 
-    /// Read the tap through a private aggregate device into `pump`.
-    pub fn start(&mut self, pump: Arc<Mutex<Pump>>) -> Result<(), String> {
+    /// Read the tap through a private aggregate device into `pump`; `heard` is set once
+    /// a sample other than zero arrives.
+    pub fn start(&mut self, pump: Arc<Mutex<Pump>>, heard: Arc<AtomicBool>) -> Result<(), String> {
+        self.attach(pump, heard)?;
+        self.run()
+    }
+
+    /// Make the aggregate device and its IO proc, not yet running (see `start`).
+    pub fn attach(&mut self, pump: Arc<Mutex<Pump>>, heard: Arc<AtomicBool>) -> Result<(), String> {
         let description = aggregate_description(&self.uuid);
         // SAFETY: an NSDictionary is a CFDictionaryRef (toll-free bridged).
         let status = unsafe { ffi::AudioHardwareCreateAggregateDevice(Retained::as_ptr(&description).cast(), &mut self.aggregate) };
@@ -86,6 +94,7 @@ impl Tap {
         let ch = self.format.channels;
         let ctx = Box::new(IoCtx {
             pump,
+            heard,
             channels: ch,
             stash: Vec::with_capacity(STASH_SAMPLES),
             scratch: Vec::with_capacity(SCRATCH_FRAMES * ch),
@@ -96,7 +105,12 @@ impl Tap {
         if status != 0 {
             return Err(failed(status));
         }
-        // SAFETY: a device and IO proc made above.
+        Ok(())
+    }
+
+    /// Start the IO proc made by `attach`.
+    pub fn run(&mut self) -> Result<(), String> {
+        // SAFETY: a device and IO proc made in `attach`.
         let status = unsafe { ffi::AudioDeviceStart(self.aggregate, self.io) };
         if status != 0 {
             return Err(failed(status));
@@ -183,6 +197,8 @@ fn aggregate_description(tap_uuid: &str) -> Retained<NSDictionary<NSString, AnyO
 /// What the IO proc owns.
 struct IoCtx {
     pump: Arc<Mutex<Pump>>,
+    /// Set once anything but exact zeros has come (see `Worker::check_signal`).
+    heard: Arc<AtomicBool>,
     channels: usize,
     /// Audio that came while the timer held the pump, pushed with the next buffer.
     stash: Vec<f32>,
@@ -219,6 +235,9 @@ impl IoCtx {
     }
 
     fn deliver(&mut self, data: &[f32], now: Instant) {
+        if !self.heard.load(Ordering::Relaxed) && data.iter().any(|&s| s != 0.0) {
+            self.heard.store(true, Ordering::Relaxed);
+        }
         match self.pump.try_lock() {
             Ok(mut pump) => {
                 if !self.stash.is_empty() {

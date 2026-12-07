@@ -17,7 +17,7 @@ use objc2::rc::autoreleasepool;
 use objc2_foundation::{NSClassFromString, NSProcessInfo, ns_string};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -27,6 +27,11 @@ pub(crate) const NEEDS_NEWER_MACOS: &str = "App capture needs macOS 14.2 or late
 pub(crate) const PERMISSION_DENIED: &str =
     "DECKARD isn't allowed to record other apps' audio (System Settings > Privacy & Security > Screen & System Audio Recording)";
 const TICK: Duration = Duration::from_millis(10);
+/// How long a tap may hear only exact zeros while what it hears plays before that is
+/// taken for a refused permission (macOS may then give silence rather than an error).
+pub(crate) const NO_SIGNAL: Duration = Duration::from_secs(3);
+/// How often the worker looks for that, while it hasn't heard anything.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 pub(crate) fn failed(status: OsStatus) -> String {
     format!("App capture failed (Core Audio error {})", ffi::status_text(status))
@@ -55,12 +60,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn apps_impl() -> Result<Vec<AppInfo>, String> {
     tap_fns()?;
     let processes = list::processes().map_err(failed)?;
-    let live: Vec<(u32, AppId, String)> = processes.into_iter().filter(|p| p.playing).map(|p| (p.pid as u32, p.id, p.name)).collect();
+    // Playing (any process), or open but quiet (regular apps only: not every daemon that
+    // has touched Core Audio), so a paused player can be chosen.
+    let (live, idle): (Vec<_>, Vec<_>) = processes.into_iter().filter(|p| p.playing || p.regular).partition(|p| p.playing);
+    let entries = |ps: Vec<list::Process>| -> Vec<(u32, AppId, String)> { ps.into_iter().map(|p| (p.pid as u32, p.id, p.name)).collect() };
     let now = Instant::now();
     let mut book = lock(&BOOK);
     let book = book.get_or_insert_with(|| AppBook::new(std::process::id()));
-    book.saw(&live, now);
+    book.saw(&entries(live), now);
+    book.saw_idle(&entries(idle), now);
     Ok(book.list(now))
+}
+
+/// Whether a tap that started at `started` and has heard nothing but zeros (`!heard`)
+/// while its processes play (`playing`) looks refused.
+pub(crate) fn looks_refused(heard: bool, started: Instant, now: Instant, playing: bool) -> bool {
+    !heard && playing && now.saturating_duration_since(started) >= NO_SIGNAL
 }
 
 /// The processes `target` means right now; `None` when it has none.
@@ -85,13 +100,15 @@ pub fn open_impl(target: &Target, data: DataFn, mut error: ErrorFn) -> Result<(C
     let mut tap = Tap::create(fns, current.as_ref().unwrap_or(&Selection::Only(Vec::new())))?;
     let format = tap.format;
     let pump = Arc::new(Mutex::new(Pump::new(format, data, Instant::now())));
+    let heard = Arc::new(AtomicBool::new(false));
     let tap = match current {
         Some(_) => {
-            tap.start(pump.clone())?;
+            tap.start(pump.clone(), heard.clone())?;
             Some(tap)
         }
         None => None,
     };
+    let started = tap.is_some().then(Instant::now);
 
     // From here the guard owns each part, so a failure below stops what has started.
     let mut running = Running { listener: Some(listener), tx, stop: Arc::new(AtomicBool::new(false)), timer: None, worker: None };
@@ -107,7 +124,7 @@ pub fn open_impl(target: &Target, data: DataFn, mut error: ErrorFn) -> Result<(C
     running.timer = Some(timer.map_err(|e| e.to_string())?);
     let worker = {
         let target = target.clone();
-        let mut w = Worker { fns, target, format, pump, tap, built: current, last_error: None };
+        let mut w = Worker { fns, target, format, pump, tap, built: current, last_error: None, heard, started, told_silent: false };
         thread::Builder::new().name("app-capture worker".into()).spawn(move || w.run(rx, &mut error))
     };
     running.worker = Some(worker.map_err(|e| e.to_string())?);
@@ -130,23 +147,37 @@ struct Worker {
     built: Option<Selection>,
     /// The last error told, so a retry that fails the same way isn't told again.
     last_error: Option<String>,
+    /// Whether any tap of this capture has heard anything but exact zeros.
+    heard: Arc<AtomicBool>,
+    /// When the running tap started.
+    started: Option<Instant>,
+    /// Whether the silence was told (once per capture).
+    told_silent: bool,
 }
 
 impl Worker {
     fn run(&mut self, rx: Receiver<Msg>, error: &mut ErrorFn) {
-        while let Ok(Msg::Changed) = rx.recv() {
-            // A burst of changes is one rebuild.
-            while let Ok(msg) = rx.try_recv() {
-                if let Msg::Stop = msg {
-                    return;
+        loop {
+            match rx.recv_timeout(CHECK_EVERY) {
+                Ok(Msg::Changed) => {
+                    // A burst of changes is one rebuild.
+                    while let Ok(msg) = rx.try_recv() {
+                        if let Msg::Stop = msg {
+                            return;
+                        }
+                    }
+                    autoreleasepool(|_| self.update(error));
                 }
+                Err(RecvTimeoutError::Timeout) => self.check_signal(error),
+                Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             }
-            autoreleasepool(|_| self.update(error));
         }
     }
 
     /// Rebuild if the target's processes changed. A failed listing keeps the running
-    /// tap; a failed build leaves no tap, so the next change tries again.
+    /// tap; a failed build leaves no tap, so the next change tries again. The old tap
+    /// feeds the pump until the new one is made, then makes way before it starts (the
+    /// two never feed it at once).
     fn update(&mut self, error: &mut ErrorFn) {
         let Ok(want) = selection(&self.target) else {
             return;
@@ -154,31 +185,60 @@ impl Worker {
         if want == self.built {
             return;
         }
+        let built = want.as_ref().map(|s| self.build(s));
         self.tap = None;
         self.built = None;
-        let Some(selection) = want else {
+        let (Some(selection), Some(built)) = (want, built) else {
             return;
         };
-        match self.build(&selection) {
+        match built.and_then(|mut tap| tap.run().map(|()| tap)) {
             Ok(tap) => {
                 self.tap = Some(tap);
                 self.built = Some(selection);
+                self.started = Some(Instant::now());
                 self.last_error = None;
             }
-            Err(e) if self.last_error.as_ref() != Some(&e) => {
-                self.last_error = Some(e.clone());
-                error(e);
-            }
-            Err(_) => {}
+            Err(e) => self.tell(e, error),
         }
     }
 
+    fn tell(&mut self, e: String, error: &mut ErrorFn) {
+        if self.last_error.as_ref() != Some(&e) {
+            self.last_error = Some(e.clone());
+            error(e);
+        }
+    }
+
+    /// A tap that hears only exact zeros while what it hears plays: most likely the
+    /// permission was refused (macOS gives silence then, not an error). Told once.
+    fn check_signal(&mut self, error: &mut ErrorFn) {
+        if self.told_silent || self.heard.load(Ordering::Relaxed) || self.tap.is_none() {
+            return;
+        }
+        let (Some(started), Some(built)) = (self.started, &self.built) else {
+            return;
+        };
+        let now = Instant::now();
+        if now.saturating_duration_since(started) < NO_SIGNAL {
+            return;
+        }
+        let playing = autoreleasepool(|_| match built {
+            Selection::Only(objects) => list::any_playing(Some(objects), &[]),
+            Selection::AllBut(except) => list::any_playing(None, except),
+        });
+        if looks_refused(self.heard.load(Ordering::Relaxed), started, now, playing) {
+            self.told_silent = true;
+            error(PERMISSION_DENIED.into());
+        }
+    }
+
+    /// A tap for `selection`, ready to `run`.
     fn build(&self, selection: &Selection) -> Result<Tap, String> {
         let mut tap = Tap::create(self.fns, selection)?;
         if tap.format != self.format {
             return Err(format!("App capture stopped: the audio changed from {} Hz to {} Hz", self.format.rate, tap.format.rate));
         }
-        tap.start(self.pump.clone())?;
+        tap.attach(self.pump.clone(), self.heard.clone())?;
         Ok(tap)
     }
 }

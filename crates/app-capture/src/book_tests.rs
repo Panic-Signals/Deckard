@@ -22,7 +22,7 @@ fn same_name_from_several_processes_is_one_entry() {
         ],
         t(0),
     );
-    assert_eq!(b.list(t(0)), vec![AppInfo { id: AppId("com.google.Chrome".into()), name: "Google Chrome".into() }]);
+    assert_eq!(b.list(t(0)), vec![AppInfo { id: AppId("com.google.Chrome".into()), name: "Google Chrome".into(), live: true }]);
 }
 
 #[test]
@@ -38,9 +38,23 @@ fn an_app_seen_earlier_stays_listed_after_its_stream_goes() {
     let spotify = AppId("spotify".into());
     b.saw(&[entry(7, "spotify", "Spotify")], t(0));
     assert!(b.is_live(&spotify));
+    assert!(b.list(t(0))[0].live);
     b.saw(&[], t(600));
     assert_eq!(b.list(t(600)).len(), 1);
     assert!(!b.is_live(&spotify));
+    assert!(!b.list(t(600))[0].live, "listed, but not playing");
+}
+
+#[test]
+fn an_app_present_but_not_playing_is_listed_as_not_live() {
+    let mut b = AppBook::new(4242);
+    b.saw(&[entry(7, "spotify", "Spotify")], t(0));
+    b.saw_idle(&[entry(8, "music", "Music"), entry(4242, "deckard", "DECKARD")], t(0));
+    let got: Vec<(String, bool)> = b.list(t(0)).into_iter().map(|a| (a.name, a.live)).collect();
+    assert_eq!(got, [("Music".to_string(), false), ("Spotify".to_string(), true)]);
+    // Seeing it idle doesn't make a playing app stop counting as live.
+    b.saw_idle(&[entry(9, "spotify", "Spotify")], t(0));
+    assert!(b.is_live(&AppId("spotify".into())));
 }
 
 #[test]

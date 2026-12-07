@@ -27,8 +27,9 @@ use std::time::{Duration, Instant};
 pub(crate) const FORMAT: Format = Format { rate: 48_000, channels: 2 };
 /// PipeWire runs, but another sound server (or none) plays the apps' audio.
 const NOT_HANDLING_AUDIO: &str = "PipeWire isn't handling audio here";
-/// How long listing waits for PipeWire to answer.
-const LIST_WAIT: Duration = Duration::from_secs(3);
+/// How long listing waits for PipeWire to answer (it runs on the UI thread; a slower
+/// answer gives the last list).
+const LIST_WAIT: Duration = Duration::from_millis(500);
 
 static BOOK: Mutex<Option<AppBook>> = Mutex::new(None);
 
@@ -46,9 +47,14 @@ pub fn apps_impl() -> Result<Vec<AppInfo>, String> {
     )?;
     let answer = rx.recv_timeout(LIST_WAIT);
     drop(session);
-    let live = answer.map_err(|_| "App capture failed (PipeWire didn't answer)".to_string())??;
     let now = Instant::now();
     let mut book = lock(&BOOK);
+    let live = match (answer, book.as_ref()) {
+        (Ok(answer), _) => answer?,
+        // Slow this time, but it has answered before: the last list.
+        (Err(_), Some(book)) => return Ok(book.list(now)),
+        (Err(_), None) => return Err("App capture failed (PipeWire didn't answer)".into()),
+    };
     let book = book.get_or_insert_with(|| AppBook::new(std::process::id()));
     book.saw(&live, now);
     Ok(book.list(now))

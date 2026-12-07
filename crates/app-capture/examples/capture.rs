@@ -19,7 +19,7 @@ fn main() {
         None | Some("list") => match apps() {
             Ok(list) => {
                 for app in list {
-                    println!("{}\t{}", app.id.0, app.name);
+                    println!("{}\t{}{}", app.id.0, app.name, if app.live { "\t(playing)" } else { "" });
                 }
             }
             Err(e) => fail(&e),
