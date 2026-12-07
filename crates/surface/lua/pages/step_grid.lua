@@ -22,6 +22,7 @@ local knobs = require("lib.knobs")
 local pads = require("lib.pads")
 local util = require("lib.util")
 local editor = require("lib.pattern_editor")
+local pitch_rows = require("lib.pitch_rows")
 local notes = require("lib.notes")
 
 local page = {}
@@ -206,7 +207,7 @@ local function keys_knob(s, n, amount)
   if n == 5 then
     pads.move(steps)
   elseif n == 8 then
-    top_pitch = util.clamp(pitch_top(s) + steps, KEY_ROWS - 1, 127)
+    top_pitch = editor.pitch_scroll(s, pitch_top(s), steps, KEY_ROWS)
   elseif pads.mode == "chords" and n == 7 then
     local list, _, key = pads.chord_list()
     change(pads.chord_types[key], steps, 1, #list, function(t) pads.chord_types[key] = t end)
@@ -320,10 +321,7 @@ local function show_picked(s)
     return
   end
   local low, high = math.min(table.unpack(to_show)), math.max(table.unpack(to_show))
-  local top = pitch_top(s)
-  if high > top then top = high end
-  if low < top - KEY_ROWS + 1 then top = low + KEY_ROWS - 1 end
-  top_pitch = util.clamp(top, KEY_ROWS - 1, 127)
+  top_pitch = pitch_rows.show(s, pitch_top(s), low, high, KEY_ROWS)
   to_show = nil
 end
 
@@ -366,13 +364,13 @@ function page.draw(screen, theme)
     local bound = scale_shown()
     editor.lanes(screen, theme, s, 480 + LIST_W, y, 480 - LIST_W, LANES_H, {
       from = from, to = to, rows = KEY_ROWS, row = KEY_ROW, high = high,
-      row_of = function(n) return n.sound == s.sound and high - n.pitch + 1 or nil end,
+      row_of = editor.pitch_row(s, high, KEY_ROWS),
       tint = function(pitch)
         if is_picked(pitch) then return ROW_PICKED end
         if bound and not pads.in_scale(pitch) then return ROW_OUT end
       end,
     })
-    editor.keys(screen, theme, 480, y + editor.HEADER, LIST_W, KEY_ROW, KEY_ROWS, high, pads.note_name, function(pitch)
+    editor.keys(screen, theme, s, 480, y + editor.HEADER, LIST_W, KEY_ROW, KEY_ROWS, high, pads.note_name, function(pitch)
       if is_picked(pitch) then return theme.colors.text end
       if bound and not pads.in_scale(pitch) then return KEY_OUT end
     end)

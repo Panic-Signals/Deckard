@@ -74,6 +74,7 @@ mod extra_outs;
 mod github;
 mod goodbye;
 mod group_move;
+mod held_pitches;
 mod icon;
 #[cfg(test)]
 mod quit_tests;
@@ -319,6 +320,12 @@ mod tempo_drag_tests;
 mod transport_sync;
 mod update;
 mod user_chords;
+mod whats_new;
+mod whats_new_feed;
+#[cfg(test)]
+mod whats_new_feed_tests;
+#[cfg(test)]
+mod whats_new_tests;
 mod wine;
 mod zhora_ui;
 
@@ -496,6 +503,12 @@ fn main() {
                 // The Dock and the taskbar's big icon, which the window's icon doesn't set
                 // (on every launch, splash or not).
                 icon::apply(&cc.egui_ctx, app_icon);
+            }
+            if app.screenshot.is_none()
+                && actions.is_empty()
+                && let Some(dir) = menu::settings_dir()
+            {
+                stems::prewarm_after_boot(dir);
             }
             if splash {
                 // The frame loop runs startup, a step a frame; there are no flags to apply.
@@ -1712,8 +1725,9 @@ pub struct App {
     /// The question's answer from the controller (0 save, 1 don't, 2 cancel), for the
     /// dialog to act on.
     confirm_choice: Option<u8>,
-    /// Just updated to this release: asks whether to open its release notes.
-    whats_new: Option<String>,
+    /// The What's New overlay is open: this release's updates, and what DECKARD
+    /// adds to Maschine (whats_new.rs).
+    whats_new: Option<whats_new::State>,
     /// The About box is open.
     about: Option<about::State>,
     /// The update check and what it found.
@@ -2910,6 +2924,8 @@ impl App {
             C::DeckardManual => ctx.open_url(egui::OpenUrl::new_tab("https://panicsignals.tv/software/deckard/manual/")),
             C::Splice => splice::open(ctx, None),
             C::About => self.about = Some(about::State::open()),
+            C::WhatsNew => self.open_whats_new(whats_new_feed::Tab::New, ""),
+            C::BeyondMaschine => self.open_whats_new(whats_new_feed::Tab::Beyond, ""),
             C::Preferences => self.prefs = Some(self.prefs.unwrap_or(0)),
             C::Mixer => self.set_mixer(!self.mixer),
         }
@@ -4325,49 +4341,24 @@ impl App {
         }
     }
 
-    /// At launch: a release newer than the last one run was just updated to, so offer
-    /// its release notes; and remember this one.
+    /// At launch: open What's New unless "Don't show this again" was checked for this
+    /// release (a newer release opens it again), and remember this release (only a
+    /// release build's: another's version isn't a release).
     fn after_update(&mut self, version: &str) {
-        if !RELEASE_BUILD && !cfg!(test) {
-            return;
-        }
-        if update::just_updated(&self.settings.last_version, version) {
-            self.whats_new = Some(version.to_string());
-        }
-        if self.settings.last_version != version {
+        let before = self.settings.last_version.clone();
+        if (RELEASE_BUILD || cfg!(test)) && before != version {
             self.settings.last_version = version.to_string();
             #[cfg(not(test))]
             self.settings.save();
         }
+        if self.settings.whats_new_dismissed != version && self.whats_new.is_none() {
+            self.whats_new_at_launch(&before);
+        }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
-        if let Some(version) = self.whats_new.clone() {
-            let mut choice = None;
-            egui::Modal::new(egui::Id::new("whats-new")).show(ctx, |ui| {
-                crate::layout::fit_dialog(ui, |ui| {
-                    crate::layout::dialog_style(ui);
-                    ui.set_width(360.0);
-                    ui.label(egui::RichText::new(format!("DECKARD was updated to {version}")).strong());
-                    ui.add_space(4.0);
-                    ui.label("Would you like to see the release notes?");
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("See Release Notes").clicked() {
-                            choice = Some(true);
-                        }
-                        if ui.button("Not Now").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            choice = Some(false);
-                        }
-                    });
-                })
-            });
-            if let Some(open) = choice {
-                if open {
-                    ctx.open_url(egui::OpenUrl::new_tab(update::release_notes_url(&version)));
-                }
-                self.whats_new = None;
-            }
+        if self.whats_new.is_some() && !whats_new::show(self, ctx) {
+            self.whats_new = None;
         }
         // (An answer from the controller with no question left to answer is dropped.)
         let answered = self.confirm_choice.take();
@@ -6732,11 +6723,14 @@ impl App {
                 continue;
             }
             let lives = self.mk3_virtual_pads.hit(&route, pad, from_pressure);
-            if let (Some(o), Some(&deckard_engine::Live::NoteOn { velocity, .. })) = (&out, lives.first()) {
-                for l in &lives {
-                    o.live(*l);
+            if let Some(&deckard_engine::Live::NoteOn { group, sound, velocity, .. }) = lives.first() {
+                self.choke_prehear_for_pad(group, sound);
+                if let Some(o) = &out {
+                    for l in &lives {
+                        o.live(*l);
+                    }
+                    monitor.pad(pad, self.mk3_virtual_pads.sounding(pad).map(|x| x.2), crate::midi_monitor::Pad::On(velocity));
                 }
-                monitor.pad(pad, self.mk3_virtual_pads.sounding(pad).map(|x| x.2), crate::midi_monitor::Pad::On(velocity));
             }
         }
     }
@@ -7293,6 +7287,7 @@ impl App {
         v.fixed_velocity = d.num(deckard_doc::Target::Song, "pad_velocity_mode").is_some_and(|m| m as i64 == 1);
         v.velocity = d.num(deckard_doc::Target::Song, "fixed_velocity").map_or(100, |v| (v as i64).clamp(0, 127));
         (_, v.scale_bank, v.scale_kind) = self.scale;
+        v.scale_fold = self.settings.scale_fold;
         let song = |field: &str, default: f64| d.num(deckard_doc::Target::Song, field).unwrap_or(default) as i64;
         // The focused sound's Variation page (work-item 35).
         v.variation = self.doc.as_ref().map(|doc| {
@@ -7456,7 +7451,7 @@ impl App {
                     mix: deckard_surface::MixView {
                         aux: grp.aux,
                         swing: grp.swing.amount,
-                        tune: grp.sounds.iter().find_map(|s| s.sampler.as_ref().map(|x| x.tune)),
+                        tune: grp.sounds.iter().find_map(|s| s.sampler.as_ref().map(|x| x.tune * jam_io::SAMPLER_TUNE_SEMITONES)),
                         ..mix(grp.level, grp.pan, loudest, layout::Channel::Group(g), &grp.slots)
                     },
                     perform: self.perform_slot(g).map(|i| {
@@ -7515,10 +7510,11 @@ impl App {
                                     hits.sort_unstable();
                                     hits
                                 },
+                                held: self.held_pitches_of(g, s),
                                 mix: deckard_surface::MixView {
                                     aux: snd.aux,
                                     swing: snd.swing.amount,
-                                    tune: snd.sampler.as_ref().map(|x| x.tune),
+                                    tune: snd.sampler.as_ref().map(|x| x.tune * jam_io::SAMPLER_TUNE_SEMITONES),
                                     ..mix(snd.level, snd.pan, meter(g, s), layout::Channel::Sound(g, s), &snd.slots)
                                 },
                                 choke_group: snd.channel.choke_group,
@@ -8717,6 +8713,7 @@ impl App {
     /// Play a note now (a `Live::NoteOn`), starting the engine if none runs.
     fn play_note(&mut self, note: deckard_engine::Live) {
         let deckard_engine::Live::NoteOn { group, sound, pitch, velocity, length } = note else { return };
+        self.choke_prehear_for_pad(group, sound);
         let Some(doc) = self.doc.clone() else { return };
         let d = doc.borrow();
         let project = d.project();
@@ -8793,6 +8790,7 @@ impl App {
     /// a note pressed in the pattern editor); `frame` ends it on release.
     pub fn hold_pitch(&mut self, group: usize, sound: usize, pitch: i64) {
         self.release_held();
+        self.choke_prehear_for_pad(group, sound);
         let Some(doc) = self.doc.clone() else { return };
         let d = doc.borrow();
         let Ok(out) = self.output.get_or_insert_with(|| open_output(&self.settings, &mut self.output_fallback)) else { return };
@@ -11623,22 +11621,7 @@ impl App {
             }
             // A slice's pad: hear the slice (C63).
             C::Prehear(a, b) => {
-                if let Some(part) = self.sampling_part(a, b) {
-                    self.ensure_engine();
-                    // As loud as the sound is in the mix: its level, its group's, the master's
-                    // (the prehear itself goes round all three).
-                    let gain = self.doc.as_ref().map_or(1.0, |d| {
-                        let d = d.borrow();
-                        let p = d.project();
-                        let g = p.groups.get(self.group);
-                        let s = g.and_then(|g| g.sounds.get(self.sound));
-                        deckard_model::level_gain(p.master_level) * g.map_or(1.0, |g| g.level) * s.map_or(1.0, |s| s.level)
-                    });
-                    if let Some(Ok(out)) = &self.output {
-                        out.prehear(Some(std::sync::Arc::new(part)), gain as f32);
-                        self.prehear_from = Some((std::time::Instant::now(), a, b.min(self.sampling.len())));
-                    }
-                }
+                self.prehear_slice(a, b);
                 return;
             }
         };
@@ -15534,11 +15517,16 @@ impl App {
 
         self.follow_engine(ctx, BACKGROUND_PACE);
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            // SHIFT+Space on the Sampling page: its sample's PLAY / STOP.
-            let zone_key = (self.sampling_open && ctx.input(|i| i.modifiers.shift)).then(|| self.audition_key()).flatten();
-            match zone_key {
-                Some(pitch) => self.audition_toggle(pitch),
-                None => self.toggle_play(),
+            let mods = ctx.input(|i| i.modifiers);
+            if mods.ctrl || mods.alt {
+                self.restart();
+            } else {
+                // SHIFT+Space on the Sampling page: its sample's PLAY / STOP.
+                let zone_key = (self.sampling_open && mods.shift).then(|| self.audition_key()).flatten();
+                match zone_key {
+                    Some(pitch) => self.audition_toggle(pitch),
+                    None => self.toggle_play(),
+                }
             }
         }
         // The mouse modes' keys (not while the keys play notes).

@@ -179,21 +179,6 @@ fn an_update_shows_in_a_narrow_window() {
     assert!(button.is_none() && dot.is_some(), "no room for the button: the dot ({button:?}, {dot:?})");
 }
 
-/// Launched on a newer release than the last one run: it asks to open the release notes
-/// (once); the same release, or a first run, doesn't.
-#[test]
-fn a_new_release_offers_its_release_notes_once() {
-    let mut app = crate::App::default();
-    app.after_update("0.2.0");
-    assert_eq!(app.whats_new, None, "a first run");
-    assert_eq!(app.settings.last_version, "0.2.0");
-    app.after_update("0.2.0");
-    assert_eq!(app.whats_new, None, "the same release");
-    app.after_update("0.3.0");
-    assert_eq!(app.whats_new.as_deref(), Some("0.3.0"));
-    assert_eq!(app.settings.last_version, "0.3.0");
-}
-
 /// NEW on the MK3 with unsaved changes: the question is asked on its displays too, and
 /// answered there (DON'T SAVE starts the new project; CANCEL keeps this one).
 #[test]

@@ -1425,6 +1425,7 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
     scale.set("bank", v.scale_bank + 1)?;
     scale.set("kind", v.scale_kind + 1)?;
     scale.set("root", v.scale_root)?;
+    scale.set("fold", v.scale_fold)?;
     t.set("scale", scale)?;
     t.set("follow", v.follow)?;
     let grid = lua.create_table()?;
@@ -1675,6 +1676,7 @@ fn group_part(lua: &Lua, g: &crate::GroupView, part: &str) -> mlua::Result<Value
                 st.set("used", s.used)?;
                 st.set("playing", s.playing)?;
                 st.set("hits", lua.create_sequence_from(s.hits.iter().copied())?)?;
+                st.set("held", lua.create_sequence_from(s.held.iter().copied())?)?;
                 st.set("choke_group", s.choke_group)?;
                 st.set("choke_mode", s.choke_mode)?;
                 st.set("link_group", s.link_group)?;
@@ -1930,6 +1932,7 @@ fn sound_static_eq(old: &crate::SoundView, new: &crate::SoundView) -> bool {
         mix,
         playing: _,
         hits: _,
+        held: _,
     } = old;
     *name == new.name
         && *rgb == new.rgb
@@ -2023,6 +2026,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         scale_root,
         scale_bank,
         scale_kind,
+        scale_fold,
         user_chords,
         follow,
         grid,
@@ -2090,6 +2094,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         && *scale_root == new.scale_root
         && *scale_bank == new.scale_bank
         && *scale_kind == new.scale_kind
+        && *scale_fold == new.scale_fold
         && *user_chords == new.user_chords
         && *follow == new.follow
         && *grid == new.grid
@@ -2241,7 +2246,11 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) ->
             if (g_made & SOUNDS_BIT) != 0 {
                 let mut sounds_tbl: Option<Table> = None;
                 for (j, (os, ns)) in og.sounds.iter().zip(&ng.sounds).enumerate() {
-                    if os.playing == ns.playing && os.hits == ns.hits && os.mix.meter == ns.mix.meter && os.mix.headroom == ns.mix.headroom
+                    if os.playing == ns.playing
+                        && os.hits == ns.hits
+                        && os.held == ns.held
+                        && os.mix.meter == ns.mix.meter
+                        && os.mix.headroom == ns.mix.headroom
                     {
                         continue;
                     }
@@ -2258,6 +2267,9 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) ->
                     }
                     if os.hits != ns.hits {
                         st.raw_set("hits", lua.create_sequence_from(ns.hits.iter().copied())?)?;
+                    }
+                    if os.held != ns.held {
+                        st.raw_set("held", lua.create_sequence_from(ns.held.iter().copied())?)?;
                     }
                     patch_mix_telemetry(&st, &os.mix, &ns.mix)?;
                 }

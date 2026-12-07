@@ -2080,6 +2080,7 @@ fn edit_tab(
         };
         let text = match (op, stems) {
             (EditOp::Stems, Some((true, _, crate::stems::Phase::Installing))) => "MODEL…".to_string(),
+            (EditOp::Stems, Some((true, _, crate::stems::Phase::Warming))) => "GPU…".to_string(),
             (EditOp::Stems, Some((true, p, _))) => format!("{:.0} %", p * 100.0),
             _ => label.to_string(),
         };
@@ -2104,6 +2105,9 @@ fn edit_tab(
                         ui.close();
                     }
                 });
+        } else if let (EditOp::Stems, Some((true, _, crate::stems::Phase::Warming))) = (op, stems) {
+            ui.interact(r, ui.id().with("stems-warming"), Sense::hover())
+                .on_hover_text("Preparing GPU shaders for stem separation (click to cancel)");
         }
         if tool_button(ui, &painter, r, &text, enabled, false, label) {
             let to_group = op == EditOp::Stems && stems.is_none() && ui.input(|i| i.modifiers.shift);
@@ -2410,7 +2414,7 @@ fn zone_tab(ui: &mut Ui, app: &App, p: &Project, body: Rect, zi: usize, gcol: Co
         &[
             Field {
                 enter: num(move |v| Act::SetParam(zt, "tune", v.clamp(-36.0, 36.0))),
-                ..field("TUNE", format!("{tune:+.2}"), move |n| Act::SetParam(zt, "tune", (tune + n * 0.01).clamp(-36.0, 36.0)))
+                ..field("TUNE", format!("{tune:+.2}"), move |n| Act::SetParam(zt, "tune", (tune + n * 0.1).clamp(-36.0, 36.0)))
             },
             Field {
                 enter: read(move |t| value_entry::level(t).map(|v| Act::SetParam(zt, "gain", v))),
