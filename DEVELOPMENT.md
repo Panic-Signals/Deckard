@@ -125,6 +125,12 @@ Run the full suite once, at the end of a branch. CI runs it on all three systems
 | `crates/library` | `deckard-library` | The browser's library: NI's index (read-only) and DECKARD's own |
 | `crates/stems` | `deckard-stems` | Stem separation (Demucs v4 through demucs-rs) |
 | `crates/stretch` | `deckard-stretch` | Time-stretching and pitch-shifting (Signalsmith Stretch, vendored) |
+| `crates/app-capture` | `deckard-app-capture` | Other applications' audio for Sampling ▸ RECORD's App source: Core Audio process taps (macOS 14.2+), WASAPI process loopback (Windows 10 2004+), PipeWire (Linux) |
+
+App capture on Linux needs PipeWire as the sound server. DECKARD loads its library at
+run time, so it starts without it. To check a platform's capture by hand, run
+`mise exec -- cargo run -p deckard-app-capture --example capture -- list` (the apps with
+audio), `-- all 3` (everything but DECKARD, 3 seconds) or `-- <app id> 3`.
 
 ## Where code goes
 

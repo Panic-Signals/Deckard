@@ -2882,6 +2882,10 @@ fn record_tab(ui: &mut Ui, app: &App, p: &Project, body: Rect, gcol: Color32, ac
             let pick = set(if stereo { RecParam::ExtStereo } else { RecParam::ExtMono });
             fields.push(choice_field("INPUT", names, at, move |k| pick(shown.get(k).copied().unwrap_or(cur))));
         }
+        r::SOURCE_APP => {
+            let (labels, at, values) = crate::recorder_app::app_choices(rec);
+            fields.push(choice_field("APP", labels, at, move |k| sact(SamplingAct::Record(RecordAct::Set(RecParam::App, values[k])))));
+        }
         _ if auto => {
             // A sound to play and record: those with an instrument or a Sampler.
             let mut opts = vec![("None".to_string(), -1i64)];
@@ -2995,6 +2999,8 @@ pub enum RecParam {
     /// The layer chosen for the focused take (`RecorderView::layer_choice`).
     Layer,
     Monitor,
+    /// The App source's application: -1 all of them, else `RecorderView::apps[k]`.
+    App,
     Channel,
     NoteOnMs,
     SampleMs,
@@ -3097,9 +3103,12 @@ fn internal_from(v: i64) -> deckard_engine::TapSource {
 #[derive(Default)]
 pub struct RecorderView {
     pub status: RecStatus,
-    /// Ext. Ster., Ext. Mono or Internal, and each one's input: a stereo pair (0–15),
+    /// Ext. Ster., Ext. Mono, Internal or App, and each one's input: a stereo pair (0–15),
     /// a channel (0–31), the master, a group or a sound; Auto + Internal: the sound.
     pub source: usize,
+    /// App: the application recorded (`None`: all of them), and those there are to choose.
+    pub app: Option<deckard_app_capture::AppId>,
+    pub apps: Vec<deckard_app_capture::AppInfo>,
     pub ext_stereo: usize,
     pub ext_mono: usize,
     pub internal: deckard_engine::TapSource,
@@ -3151,7 +3160,7 @@ impl RecorderView {
         let a = &mut self.auto;
         let u8v = v.clamp(0, 127) as u8;
         match p {
-            RecParam::Source => self.source = v.clamp(0, 2) as usize,
+            RecParam::Source => self.source = v.clamp(0, 3) as usize,
             RecParam::ExtStereo => self.ext_stereo = v.clamp(0, 15) as usize,
             RecParam::ExtMono => self.ext_mono = v.clamp(0, 31) as usize,
             RecParam::Internal => self.internal = internal_from(v),
@@ -3164,6 +3173,13 @@ impl RecorderView {
             RecParam::Target => self.target = v.clamp(0, 2) as usize,
             RecParam::Layer => self.layer_choice = Some(v.clamp(crate::layers::NO_LAYER, deckard_model::layers::MAX_LAYERS as i64)),
             RecParam::Monitor => self.monitor = v != 0,
+            // Past the list: the chosen app that left it, kept.
+            RecParam::App if v < 0 => self.app = None,
+            RecParam::App => {
+                if let Some(a) = self.apps.get(v as usize) {
+                    self.app = Some(a.id.clone());
+                }
+            }
             RecParam::Channel => a.channel = v.clamp(1, 16) as u8,
             RecParam::NoteOnMs => {
                 a.note_on_ms = v.clamp(100, 30_000) as u32;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mxprj", "crates/model", "crates/doc", "apps/viewer", "crates/lua-host", "crates/engine", "crates/plugins", "apps/player", "crates/mk3", "crates/jam", "crates/mikro", "crates/nwl", "crates/mi", "crates/stems", "crates/stretch", "crates/library", "crates/link", "crates/surface", "crates/transit-audio-asio", "crates/transit-audio-backend", "crates/analysis"]
+members = ["crates/mxprj", "crates/model", "crates/doc", "apps/viewer", "crates/lua-host", "crates/engine", "crates/plugins", "apps/player", "crates/mk3", "crates/jam", "crates/mikro", "crates/nwl", "crates/mi", "crates/stems", "crates/stretch", "crates/library", "crates/link", "crates/surface", "crates/transit-audio-asio", "crates/transit-audio-backend", "crates/analysis", "crates/app-capture"]
 
 # The display renderer runs every time a screen changes: fast even in dev builds.
 [profile.dev.package.deckard-nwl]
@@ -15,6 +15,10 @@ opt-level = 3
 # The audio thread's code: a debug build has to keep up with the device too (a New
 # Sampler's voices each mix four stem lanes into a stretcher).
 [profile.dev.package.deckard-engine]
+opt-level = 2
+
+# Runs on audio threads (the silence pump and the mixer).
+[profile.dev.package.deckard-app-capture]
 opt-level = 2
 
 # Zhora's pitch detector has to keep up with the input, in dev builds too.

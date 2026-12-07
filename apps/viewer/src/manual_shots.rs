@@ -647,3 +647,32 @@ fn lfo_matrix_shots() {
         mk3(&mut h, "mk3-lfo.png");
     }
 }
+
+/// Sampling ▸ RECORD with Source App (manual: "Sampling from another app"): a stand-in
+/// list of applications, so nothing from this machine shows, and no real capture.
+#[test]
+#[ignore]
+fn record_app_shots() {
+    use crate::layout::sampling::RecParam;
+    use deckard_app_capture::{AppId, AppInfo, Format, Target};
+
+    fn apps() -> Result<Vec<AppInfo>, String> {
+        let app = |id: &str, name: &str| AppInfo { id: AppId(id.into()), name: name.into(), live: false };
+        Ok(vec![app("com.apple.Music", "Music"), app("org.mozilla.firefox", "Firefox"), app("com.spotify.client", "Spotify")])
+    }
+    fn open(_: &Target, _: crate::recorder::AppErrorFn) -> Result<Format, String> {
+        Ok(Format { rate: 48_000, channels: 2 })
+    }
+
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    quiet(&mut app);
+    app.new_project();
+    app.sampling_open = true;
+    app.sampling.tab = 0;
+    app.recorder.with_app_lister(apps);
+    app.recorder.with_app_opener(open);
+    app.recorder.view.set(RecParam::Source, crate::recorder::SOURCE_APP as i64);
+    let mut h = harness(app);
+    h.run_steps(10);
+    window(&mut h, "sampling-record-app.png", Some((208, 535, 900, 385)));
+}

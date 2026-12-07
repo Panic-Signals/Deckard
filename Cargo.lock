@@ -2143,6 +2143,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "deckard-analysis",
+ "deckard-app-capture",
  "deckard-doc",
  "deckard-engine",
  "deckard-jam",
@@ -2191,6 +2192,19 @@ dependencies = [
  "deckard-plugins",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "deckard-app-capture"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libloading 0.8.9",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
