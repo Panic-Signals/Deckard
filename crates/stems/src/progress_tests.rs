@@ -112,11 +112,7 @@ fn gpu_worker_warms_once_and_reuses_cached_model() {
 
 #[test]
 fn gpu_worker_cancels_promptly_and_records_panic_failure() {
-    let worker = GpuWorker::spawn(
-        |_| Ok(()),
-        |_| std::thread::sleep(Duration::from_millis(250)),
-        |_, _, _, _, _| Ok(Vec::new()),
-    );
+    let worker = GpuWorker::spawn(|_| Ok(()), |_| std::thread::sleep(Duration::from_millis(250)), |_, _, _, _, _| Ok(Vec::new()));
     let cancel = AtomicBool::new(false);
     let c2 = Arc::new(AtomicBool::new(false));
     let c2_bg = c2.clone();
@@ -133,4 +129,28 @@ fn gpu_worker_cancels_promptly_and_records_panic_failure() {
     assert!(failing.separate(b"m", &[[0.0; 2]], 44_100, |_| {}, |_| {}, &cancel).is_err());
     assert!(failing.failed.load(Ordering::Acquire));
     assert!(failing.separate(b"m", &[[0.0; 2]], 44_100, |_| {}, |_| {}, &cancel).is_err());
+}
+
+#[test]
+fn listener_and_worker_edge_cases() {
+    let cancel = AtomicBool::new(false);
+    let mut seen = Vec::new();
+    let mut listener = Listener { tracker: ProgressTracker::new(|p| seen.push(p), 1), cancel: &cancel };
+    listener.on_event(ForwardEvent::Denormalized);
+    assert!(!listener.is_cancelled());
+    cancel.store(true, Ordering::Relaxed);
+    assert!(listener.is_cancelled());
+    assert_eq!(seen.len(), 1);
+
+    assert!(separate(&[], &[[0.0; 2]; 16], 44_100, Device::Gpu, |_| {}, &cancel).is_err());
+
+    let worker = GpuWorker::spawn::<()>(|_| Err("bad init".into()), |_| {}, |_, _, _, _, _| Ok(Vec::new()));
+    let tmp = tempfile::tempdir().unwrap();
+    worker.prewarm(tmp.path().to_path_buf());
+    std::fs::write(tmp.path().join(MODEL_FILE), b"not the model").unwrap();
+    worker.prewarm(tmp.path().to_path_buf());
+
+    assert!(worker.separate(b"m", &[[0.0; 2]], 44_100, |_| {}, |_| {}, &AtomicBool::new(true)).is_err());
+    assert!(worker.separate(b"m", &[[0.0; 2]], 44_100, |_| {}, |_| {}, &AtomicBool::new(false)).is_err());
+    assert!(worker.failed.load(Ordering::Acquire));
 }

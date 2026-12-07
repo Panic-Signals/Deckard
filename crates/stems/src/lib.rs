@@ -140,11 +140,7 @@ impl<F: FnMut(f32)> ForwardListener for Listener<'_, F> {
 }
 
 fn expected_chunks(n_samples: usize, rate: u32) -> usize {
-    let n_44k = if rate == 44_100 || rate == 0 {
-        n_samples
-    } else {
-        (n_samples as f64 * 44_100.0 / f64::from(rate)).ceil() as usize
-    };
+    let n_44k = if rate == 44_100 || rate == 0 { n_samples } else { (n_samples as f64 * 44_100.0 / f64::from(rate)).ceil() as usize };
     demucs_core::num_chunks(n_44k).max(1)
 }
 
