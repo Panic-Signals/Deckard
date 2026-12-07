@@ -29,7 +29,9 @@ pub struct Loopback {
     capture: IAudioCaptureClient,
 }
 
-// SAFETY: activated in the multithreaded apartment, so usable from any thread.
+// SAFETY: made on the activator thread and used (and dropped) on the capture thread,
+// both in the multithreaded apartment: interface pointers from the MTA may be used by
+// any MTA thread without marshalling. Needed to hand the client over the channel.
 unsafe impl Send for Loopback {}
 
 impl Loopback {

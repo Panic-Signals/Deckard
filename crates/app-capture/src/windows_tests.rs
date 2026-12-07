@@ -61,3 +61,17 @@ fn a_process_whose_parent_is_itself_is_still_a_root() {
     let procs = [p(50, 50, "foo.exe"), p(60, 50, "foo.exe")];
     assert_eq!(roots(&procs, &id("foo")), vec![50]);
 }
+
+#[test]
+fn a_tree_is_followed_through_other_executables() {
+    // foo → helper → foo: the second foo is in the first one's tree.
+    let procs = [p(10, 4, "explorer.exe"), p(1, 10, "foo.exe"), p(2, 1, "helper.exe"), p(3, 2, "foo.exe"), p(7, 10, "foo.exe")];
+    assert_eq!(roots(&procs, &id("foo")), vec![1, 7]);
+}
+
+#[test]
+fn a_parent_chain_that_loops_ends() {
+    // Reused PIDs: 20 → 21 → 22 → 21.
+    let procs = [p(20, 21, "foo.exe"), p(21, 22, "bar.exe"), p(22, 21, "baz.exe")];
+    assert_eq!(roots(&procs, &id("foo")), vec![20]);
+}

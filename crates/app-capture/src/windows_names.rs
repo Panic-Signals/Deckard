@@ -42,15 +42,28 @@ pub struct Process {
     pub id: AppId,
 }
 
-/// The processes of `id` whose parent is not of `id` too: each starts a tree, and one
-/// process loopback client that includes the tree hears all of it.
+/// The processes of `id` with no process of `id` among their ancestors: each starts a
+/// tree, and one process loopback client that includes the tree hears all of it
+/// (`foo` → `helper` → `foo` is one tree).
 pub fn roots(procs: &[Process], id: &AppId) -> Vec<u32> {
-    let by_pid: HashMap<u32, &AppId> = procs.iter().map(|p| (p.pid, &p.id)).collect();
-    let mut out: Vec<u32> = procs
-        .iter()
-        .filter(|p| &p.id == id && (p.parent == p.pid || by_pid.get(&p.parent).is_none_or(|parent| *parent != id)))
-        .map(|p| p.pid)
-        .collect();
+    let by_pid: HashMap<u32, &Process> = procs.iter().map(|p| (p.pid, p)).collect();
+    let in_tree = |p: &Process| {
+        // PIDs are reused, so a parent chain can loop: stop at a PID seen before.
+        let mut seen = vec![p.pid];
+        let mut at = p.parent;
+        while !seen.contains(&at) {
+            let Some(parent) = by_pid.get(&at) else {
+                return false;
+            };
+            if &parent.id == id {
+                return true;
+            }
+            seen.push(at);
+            at = parent.parent;
+        }
+        false
+    };
+    let mut out: Vec<u32> = procs.iter().filter(|p| &p.id == id && !in_tree(p)).map(|p| p.pid).collect();
     out.sort_unstable();
     out
 }
