@@ -18,6 +18,22 @@ function rows.in_scale(s, pitch)
   return false
 end
 
+-- The focused sound's pitches sounding now (just started, or held down live), as a
+-- set, and its colour: the rows the software's piano roll lights.
+function rows.lit(s)
+  local group = s.groups[s.group]
+  local sound = group and group.sounds[s.sound]
+  local set = {}
+  if not sound then return set, { 255, 255, 255 } end
+  for _, p in ipairs(sound.hits or {}) do set[p] = true end
+  for _, p in ipairs(sound.held or {}) do set[p] = true end
+  return set, sound.color or { 255, 255, 255 }
+end
+
+-- A lit row's shade, a fifth of the sound's colour (as the software's), and its key's.
+function rows.LIT(c) return { c[1] // 5, c[2] // 5, c[3] // 5 } end
+function rows.KEY_LIT(c) return { c[1], c[2], c[3] } end
+
 -- (The pitches shown, by state: drawing asks for them many times a frame.)
 local made = setmetatable({}, { __mode = "k" })
 

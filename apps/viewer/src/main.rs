@@ -74,6 +74,7 @@ mod extra_outs;
 mod github;
 mod goodbye;
 mod group_move;
+mod held_pitches;
 mod icon;
 #[cfg(test)]
 mod quit_tests;
@@ -7516,6 +7517,7 @@ impl App {
                                     hits.sort_unstable();
                                     hits
                                 },
+                                held: self.held_pitches_of(g, s),
                                 mix: deckard_surface::MixView {
                                     aux: snd.aux,
                                     swing: snd.swing.amount,

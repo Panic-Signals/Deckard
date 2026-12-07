@@ -223,6 +223,17 @@ local function shade_rows(screen, theme, s, x, y, w, row, rows, high, own)
   end
 end
 
+-- The rows of the focused sound's pitches sounding now lit in its colour, as the
+-- software's piano roll lights them.
+local function light_rows(screen, s, x, y, w, row, rows, high)
+  local lit, c = pitch_rows.lit(s)
+  if next(lit) == nil then return end
+  for r = 1, rows do
+    local p = pitch_rows.pitch(s, high, rows, r)
+    if p and lit[p] then screen:rect(x, y + (r - 1) * row, w, row - 1, pitch_rows.LIT(c)) end
+  end
+end
+
 -- Where Step mode's detail puts a stem's top for value `v` (0..1) in the box at `y`,
 -- `h` high.
 function editor.value_y(y, h, v)
@@ -255,6 +266,7 @@ function editor.draw(screen, theme, s, x, y, w, h, detail, from, to, probability
     local rows = (h - HEADER) // ROLL_ROW
     local high = editor.pitch_top(s, rows)
     shade_rows(screen, theme, s, x, y + HEADER, w, ROLL_ROW, rows, high)
+    light_rows(screen, s, x, y + HEADER, w, ROLL_ROW, rows, high)
     loop_lane(screen, theme, s, sounds, s.sound, at, x, w, t0, t1, y + HEADER, h - HEADER, true)
     local row_of = editor.pitch_row(s, high, rows)
     note_tails(screen, theme, s, at, x, w, sounds, function(n)
@@ -341,6 +353,7 @@ function editor.lanes(screen, theme, s, x, y, w, h, o)
       if c then screen:rect(x, y + HEADER + (r - 1) * o.row, w, o.row - 1, c) end
     end
   end
+  if o.high then light_rows(screen, s, x, y + HEADER, w, o.row, o.rows, o.high) end
   -- Audio plug-in loops: a sound's in its lane (`o.sound_row`), or the focused sound's
   -- behind pitch lanes.
   if o.sound_row then
@@ -373,9 +386,11 @@ end
 -- Keyboard mode's keys beside pitch lanes: `rows` keys of `row` pixels in the box at
 -- (`x`, `y`, `w` wide), `high` the pitch at the top (lib/pitch_rows.lua's rows); each C
 -- named (folded, each octave's lowest key); keys out of the scale shaded, or
--- `tint(pitch)` a colour for a key of its own (none: as it is).
+-- `tint(pitch)` a colour for a key of its own (none: as it is); a key sounding now in
+-- the sound's colour.
 function editor.keys(screen, theme, s, x, y, w, row, rows, high, name, tint)
   local font = theme.styles.default.font
+  local lit, c = pitch_rows.lit(s)
   for r = 1, rows do
     local p = pitch_rows.pitch(s, high, rows, r)
     if not p then break end
@@ -383,6 +398,7 @@ function editor.keys(screen, theme, s, x, y, w, row, rows, high, name, tint)
     local black = BLACK[p % 12]
     local own
     if tint then own = tint(p) elseif not pitch_rows.in_scale(s, p) then own = pitch_rows.KEY_OUT end
+    if lit[p] then own = pitch_rows.KEY_LIT(c) end
     screen:rect(x, top, w, row - 1, own or (black and { 20, 20, 20 } or { 200, 200, 200 }))
     local named = p % 12 == 0
     if s.scale.fold then named = pitch_rows.octave_base(s, high, rows, r) end

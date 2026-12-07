@@ -90,3 +90,33 @@ fn step_and_events_shade_rows_out_of_the_scale() {
     s.event(&Event::Button("BUTTON_EVENTS", true), &v, now);
     assert!(red(&s, &v) > 1000, "the Events page's: {}", red(&s, &v));
 }
+
+/// Count the pixels of a lit row's shade (a fifth of the sound's colour) on the right screen.
+fn lit(s: &Surface, v: &View) -> usize {
+    let p = s.picture(v);
+    (0..272).flat_map(|y| (480..960).map(move |x| y * 960 + x)).filter(|&i| p[i] == [50, 20, 10, 255]).count()
+}
+
+/// A pitch played (held down, or just started) lights its row in Step mode's and the
+/// Events page's piano rolls, in the sound's colour, as the software's does.
+#[test]
+fn a_pitch_played_lights_its_row() {
+    let (mut s, mut v) = (Surface::new(), view());
+    let (g, n) = (v.group, v.sound);
+    v.groups[g].sounds[n].rgb = [250, 100, 50];
+    let now = Instant::now();
+    for b in ["BUTTON_KEYBOARD", "BUTTON_STEP"] {
+        s.event(&Event::Button(b, true), &v, now);
+        s.event(&Event::Button(b, false), &v, now);
+    }
+    assert_eq!(lit(&s, &v), 0, "nothing played");
+    v.groups[g].sounds[n].held = vec![60];
+    assert!(lit(&s, &v) > 100, "held: {}", lit(&s, &v));
+    v.groups[g].sounds[n].held.clear();
+    v.groups[g].sounds[n].hits = vec![60];
+    assert!(lit(&s, &v) > 100, "just started: {}", lit(&s, &v));
+    s.event(&Event::Button("BUTTON_STEP", true), &v, now);
+    s.event(&Event::Button("BUTTON_STEP", false), &v, now);
+    s.event(&Event::Button("BUTTON_EVENTS", true), &v, now);
+    assert!(lit(&s, &v) > 100, "the Events page's: {}", lit(&s, &v));
+}

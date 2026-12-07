@@ -460,6 +460,9 @@ pub struct SoundView {
     /// The pitches of its notes that have just started (sequenced or played): what its
     /// pad, and in Keyboard mode each note's pad, flashes white for.
     pub hits: Vec<i64>,
+    /// The pitches held down live (pads, a MIDI keyboard, the software's keys): with
+    /// `hits`, the rows the MK3's piano rolls light, as the software's does.
+    pub held: Vec<i64>,
     /// The Mixer: its level (dB, −∞ silent), pan (−1..1), meters (left, right;
     /// amplitude), headroom (its loudest since reset; amplitude) and plug-ins.
     pub mix: MixView,
