@@ -263,6 +263,9 @@ mod recorder_app;
 mod recorder_app_tests;
 mod remote;
 mod render_jobs;
+mod repaint_log;
+#[cfg(test)]
+mod repaint_log_tests;
 mod sampler_ui;
 mod sampling_hw;
 mod scale_lock;
@@ -15278,6 +15281,7 @@ impl eframe::App for App {
     /// While the window is covered or minimized eframe runs no `ui`, only this: keep the
     /// controller (scripts, LEDs, screens) and MIDI going, as `frame` does when shown.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        repaint_log::pass(ctx);
         if self.finish_quit(ctx) {
             return;
         }
@@ -15294,6 +15298,7 @@ impl eframe::App for App {
     /// `--input FILE`: feed scripted pointer input to the running app, for reproducing
     /// what a user does with plug-ins loaded (which tests can't, off the main thread).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        repaint_log::input(raw);
         if std::mem::take(&mut self.drag_release)
             && let Some(pos) = ctx.input(|i| i.pointer.latest_pos())
         {
