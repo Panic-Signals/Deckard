@@ -3,29 +3,41 @@
 //! interface's input does, so `Recorder::poll` treats it the same; it is never
 //! monitored (the application is heard already).
 
-use crate::recorder::{Input, Recorder, SOURCE_APP, StartWith};
+use crate::layout::sampling::RecorderView;
+use crate::recorder::{INCOMING_ROOM, Input, Recorder, SOURCE_APP, StartWith};
 use deckard_app_capture::{ALL_APPS, AppId, Target};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-/// Frames of an application's audio the callback can add between two polls without
-/// allocating (as `recorder`'s `INCOMING_ROOM`).
-const INCOMING_ROOM: usize = 16_384;
-
 impl Recorder {
     /// Look up the applications that can be recorded (at most once a second).
-    #[allow(dead_code)] // Until the APP field uses it.
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
         }
         self.apps_at = Some(Instant::now());
-        match deckard_app_capture::apps() {
-            Ok(apps) => self.view.apps = apps,
+        #[cfg(test)]
+        let listed = match self.app_lister {
+            Some(list) => list(),
+            None => return,
+        };
+        #[cfg(not(test))]
+        let listed = deckard_app_capture::apps();
+        match listed {
+            Ok(apps) => {
+                self.view.apps = apps;
+                if std::mem::take(&mut self.apps_failed) {
+                    self.view.error = None;
+                }
+            }
             Err(e) => {
                 self.view.apps.clear();
-                self.view.error = Some(e);
+                // Another cause's error stays.
+                if self.view.error.is_none() {
+                    self.view.error = Some(e);
+                    self.apps_failed = true;
+                }
             }
         }
     }
@@ -33,26 +45,8 @@ impl Recorder {
     /// The APP field's choices: their labels (All apps, then the applications, then the
     /// chosen one if it has left the list), the one chosen, and each one's
     /// `RecParam::App` value.
-    #[allow(dead_code)] // Until the APP field uses it.
     pub fn app_choices(&self) -> (Vec<String>, usize, Vec<i64>) {
-        let v = &self.view;
-        let mut labels = vec![ALL_APPS.to_string()];
-        let mut values = vec![-1];
-        labels.extend(v.apps.iter().map(|a| a.name.clone()));
-        values.extend(0..v.apps.len() as i64);
-        let at = match &v.app {
-            None => 0,
-            Some(id) => match v.apps.iter().position(|a| &a.id == id) {
-                Some(i) => i + 1,
-                None => {
-                    labels.push(id.0.clone());
-                    // Past the list: setting it keeps the choice.
-                    values.push(v.apps.len() as i64);
-                    labels.len() - 1
-                }
-            },
-        };
-        (labels, at, values)
+        app_choices(&self.view)
     }
 
     /// Start capturing the chosen application (or all of them); returns its rate.
@@ -112,9 +106,36 @@ impl Recorder {
         (!v.apps.iter().any(|a| &a.id == id)).then(|| format!("Waiting for {}...", id.0))
     }
 
+    /// (Tests: list applications with `f` in place of `deckard_app_capture::apps`.)
+    #[cfg(test)]
+    pub(crate) fn with_app_lister(&mut self, f: fn() -> Result<Vec<deckard_app_capture::AppInfo>, String>) {
+        self.app_lister = Some(f);
+    }
+
     /// (Tests: open app captures with `f` in place of `deckard_app_capture::open`.)
     #[cfg(test)]
     pub(crate) fn with_app_opener(&mut self, f: fn(&Target) -> Result<deckard_app_capture::Format, String>) {
         self.app_opener = Some(f);
     }
+}
+
+/// The APP field's choices (see [`Recorder::app_choices`]), from the view alone.
+pub fn app_choices(v: &RecorderView) -> (Vec<String>, usize, Vec<i64>) {
+    let mut labels = vec![ALL_APPS.to_string()];
+    let mut values = vec![-1];
+    labels.extend(v.apps.iter().map(|a| a.name.clone()));
+    values.extend(0..v.apps.len() as i64);
+    let at = match &v.app {
+        None => 0,
+        Some(id) => match v.apps.iter().position(|a| &a.id == id) {
+            Some(i) => i + 1,
+            None => {
+                labels.push(id.0.clone());
+                // Past the list: setting it keeps the choice.
+                values.push(v.apps.len() as i64);
+                labels.len() - 1
+            }
+        },
+    };
+    (labels, at, values)
 }

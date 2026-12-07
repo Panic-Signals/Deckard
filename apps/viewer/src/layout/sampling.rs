@@ -2880,6 +2880,10 @@ fn record_tab(ui: &mut Ui, app: &App, p: &Project, body: Rect, gcol: Color32, ac
             let pick = set(if stereo { RecParam::ExtStereo } else { RecParam::ExtMono });
             fields.push(choice_field("INPUT", names, at, move |k| pick(shown.get(k).copied().unwrap_or(cur))));
         }
+        r::SOURCE_APP => {
+            let (labels, at, values) = crate::recorder_app::app_choices(rec);
+            fields.push(choice_field("APP", labels, at, move |k| sact(SamplingAct::Record(RecordAct::Set(RecParam::App, values[k])))));
+        }
         _ if auto => {
             // A sound to play and record: those with an instrument or a Sampler.
             let mut opts = vec![("None".to_string(), -1i64)];

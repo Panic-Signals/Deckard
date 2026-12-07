@@ -136,6 +136,10 @@ pub fn knobs(rec: &RecorderView, io: &Settings, p: &Project, focus: (usize, usiz
             let p = if stereo { RecParam::ExtStereo } else { RecParam::ExtMono };
             input.push(choice("Input", "INPUT", &labels, at, Apply::Param(p, Some(shown.iter().map(|&i| i as i64).collect()))));
         }
+        r::SOURCE_APP => {
+            let (labels, at, values) = crate::recorder_app::app_choices(rec);
+            input.push(choice("App", "APP", &labels, at, Apply::Param(RecParam::App, Some(values))));
+        }
         // A sound to play and record: those with an instrument or a Sampler.
         _ if auto => {
             let mut opts = vec![("None".to_string(), -1i64)];

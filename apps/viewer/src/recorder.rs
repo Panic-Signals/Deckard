@@ -36,7 +36,7 @@ pub const INPUT_PAIRS: usize = 16;
 pub const THRESHOLD_OFF: f64 = -59.99;
 /// Frames of input the input's callback can add between two polls without allocating
 /// (0.34 s at 48 kHz; polls come at least a few times a second).
-const INCOMING_ROOM: usize = 16_384;
+pub(crate) const INCOMING_ROOM: usize = 16_384;
 
 /// `In k L+R`.
 pub fn stereo_input_name(i: usize) -> String {
@@ -179,9 +179,15 @@ pub struct Recorder {
     meter_key: Option<MeterKey>,
     /// When the App source's list of applications was last looked up.
     pub(crate) apps_at: Option<Instant>,
+    /// Whether `view.error` is the failure of that lookup (so it's cleared with it).
+    pub(crate) apps_failed: bool,
     /// (Tests: what opens an app capture in place of `deckard_app_capture::open`.)
     #[cfg(test)]
     pub(crate) app_opener: Option<fn(&deckard_app_capture::Target) -> Result<deckard_app_capture::Format, String>>,
+    /// (Tests: what lists the applications in place of `deckard_app_capture::apps`;
+    /// without one, the list is left as the test set it.)
+    #[cfg(test)]
+    pub(crate) app_lister: Option<fn() -> Result<Vec<deckard_app_capture::AppInfo>, String>>,
 }
 
 enum Done {
@@ -279,9 +285,14 @@ impl Recorder {
         if self.run.is_some() {
             return;
         }
+        if on && self.view.source == SOURCE_APP {
+            self.refresh_apps();
+        }
         let v = &self.view;
         let engine = with.output.is_some_and(Output::has_engine);
-        let key = (v.source, v.ext_stereo, v.ext_mono, v.internal, with.device.clone(), v.monitor, engine, v.app.clone());
+        // The App source neither follows the interface nor is monitored.
+        let device = if v.source == SOURCE_APP { None } else { with.device.clone() };
+        let key = (v.source, v.ext_stereo, v.ext_mono, v.internal, device, self.monitoring(), engine, v.app.clone());
         if on && self.meter_key.as_ref() == Some(&key) {
             return;
         }
@@ -474,7 +485,7 @@ impl Recorder {
     /// Let go of the interface's input, ending what it records. An ASIO driver can't take
     /// another buffer size while anything holds it. The meter opens it again by itself.
     pub fn release_input(&mut self) {
-        if self.stream.is_some() {
+        if matches!(self.stream, Some(Input::Device(_))) {
             self.meter_key = None;
             self.cancel(None);
         }
@@ -544,6 +555,9 @@ impl Recorder {
 
     /// Take up what arrived (call every frame). Returns a finished recording.
     pub fn poll(&mut self, output: Option<&Output>, clock: Clock) -> Option<Finished> {
+        if self.view.source == SOURCE_APP {
+            self.refresh_apps();
+        }
         let now = Instant::now();
         let dt = self.polled_at.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         self.polled_at = Some(now);

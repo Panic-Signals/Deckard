@@ -5,7 +5,7 @@ use crate::recorder::{Clock, Finished, Recorder, SOURCE_APP, SOURCES, StartWith,
 use deckard_app_capture::{AppId, AppInfo, Format, Target};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
 fn with() -> StartWith<'static> {
     StartWith {
@@ -188,4 +188,110 @@ fn all_apps_is_never_waited_for() {
     let mut r = app_source();
     r.view.status = RecStatus::Waiting;
     assert_eq!(r.waiting_for(), None);
+}
+
+fn knobs(r: &Recorder) -> deckard_lua_host::state::KnobPage {
+    let k =
+        crate::record_knobs::knobs(&r.view, &crate::settings::Settings::default(), &deckard_model::Project::default(), (0, 0), true, None);
+    k.pages.into_iter().find(|p| p.name == "INPUT").expect("the INPUT page")
+}
+
+#[test]
+fn app_source_shows_an_app_knob_and_no_monitor() {
+    let mut r = app_source();
+    r.view.apps = vec![spotify()];
+    let page = knobs(&r);
+    let names: Vec<(&str, &str)> = page.knobs.iter().map(|k| (k.name.as_str(), k.text.as_str())).collect();
+    assert_eq!(names, vec![("SOURCE", "App"), ("APP", "All apps")]);
+    // An interface's input still has MONITOR.
+    r.view.set(RecParam::Source, 0);
+    assert!(knobs(&r).knobs.iter().any(|k| k.name == "MONITOR"));
+}
+
+#[test]
+fn turning_app_picks_the_next_app() {
+    let mut r = app_source();
+    r.view.apps = vec![spotify()];
+    let k =
+        crate::record_knobs::knobs(&r.view, &crate::settings::Settings::default(), &deckard_model::Project::default(), (0, 0), true, None);
+    let crate::record_knobs::Apply::Param(p, Some(values)) = k.apply["App"].clone() else { panic!("a choice") };
+    assert_eq!(p, RecParam::App);
+    // One step on from All apps.
+    r.view.set(p, values[1]);
+    assert_eq!(r.view.app, Some(AppId("spotify".into())));
+}
+
+static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+fn counting(_: &Target) -> Result<Format, String> {
+    ASKED.fetch_add(1, SeqCst);
+    Ok(Format { rate: 44_100, channels: 2 })
+}
+
+#[test]
+fn the_hidden_monitor_and_the_interface_do_not_reopen_the_capture() {
+    let mut r = app_source();
+    r.with_app_opener(counting);
+    r.meter(true, with());
+    assert_eq!(ASKED.load(SeqCst), 1);
+    r.view.monitor = true;
+    let mut other = with();
+    other.device = Some("Another interface".into());
+    r.meter(true, other);
+    assert_eq!(ASKED.load(SeqCst), 1);
+}
+
+static RELEASED: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_again(_: &Target) -> Result<Format, String> {
+    RELEASED.fetch_add(1, SeqCst);
+    Ok(Format { rate: 44_100, channels: 2 })
+}
+
+#[test]
+fn releasing_the_interface_leaves_an_app_capture_alone() {
+    let mut r = app_source();
+    r.with_app_opener(counting_again);
+    r.meter(true, with());
+    r.release_input();
+    r.meter(true, with());
+    assert_eq!(RELEASED.load(SeqCst), 1, "still open, not reopened");
+}
+
+static LISTING_FAILS: AtomicBool = AtomicBool::new(false);
+
+fn listing() -> Result<Vec<AppInfo>, String> {
+    if LISTING_FAILS.load(SeqCst) { Err("no list".into()) } else { Ok(vec![spotify()]) }
+}
+
+#[test]
+fn polling_looks_up_the_apps_and_a_failure_keeps_another_error() {
+    let mut r = app_source();
+    r.with_app_lister(listing);
+    r.view.app = Some(AppId("spotify".into()));
+    r.view.status = RecStatus::Waiting;
+    assert!(r.waiting_for().is_some());
+    r.poll(None, Clock::default());
+    assert_eq!(r.view.apps, vec![spotify()]);
+    assert_eq!(r.waiting_for(), None, "it appeared while waiting");
+    // A failing lookup doesn't replace another cause's error.
+    LISTING_FAILS.store(true, SeqCst);
+    r.apps_at = None;
+    r.view.error = Some("other".into());
+    r.poll(None, Clock::default());
+    assert_eq!(r.view.error.as_deref(), Some("other"));
+    // With none, it reports, and clears its own once the lookup works again.
+    r.view.error = None;
+    r.apps_at = None;
+    r.poll(None, Clock::default());
+    assert_eq!(r.view.error.as_deref(), Some("no list"));
+    LISTING_FAILS.store(false, SeqCst);
+    r.apps_at = None;
+    r.poll(None, Clock::default());
+    assert_eq!(r.view.error, None);
+    // Another cause's error survives a good lookup.
+    r.view.error = Some("other".into());
+    r.apps_at = None;
+    r.poll(None, Clock::default());
+    assert_eq!(r.view.error.as_deref(), Some("other"));
 }
