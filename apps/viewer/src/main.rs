@@ -369,13 +369,12 @@ fn main() {
     deckard_plugins::mark_main_thread();
     no_automatic_tabbing();
     deckard_plugins::set_fault_logger(panic_log::record_plugin_fault);
-    // A panic would leave through the loaded plug-ins' exit-time destructors (which
-    // crash in Massive, Guitar Rig, Kontakt); report it and end the process instead.
+    // Keep `catch_unwind` (stems GPU fallback, --scan-vst3, surface widgets) functional by
+    // exiting via `deckard_plugins::exit` only when an uncaught panic leaves `run_native`.
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         panic_log::record(info);
         report(info);
-        deckard_plugins::exit(101)
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The plug-in scanner's helper process (see settings::Catalog::rescan).
@@ -477,6 +476,7 @@ fn main() {
         wgpu_options,
         ..Default::default()
     };
+    let _exit_on_main_unwind = panic_log::ExitOnPanic;
     let result = eframe::run_native(
         "DECKARD",
         options,
@@ -512,6 +512,7 @@ fn main() {
             }
             if app.screenshot.is_none()
                 && actions.is_empty()
+                && app.settings.stems_gpu
                 && let Some(dir) = menu::settings_dir()
             {
                 stems::prewarm_after_boot(dir);
@@ -598,6 +599,7 @@ fn main() {
             Ok(Box::new(app))
         }),
     );
+    std::mem::forget(_exit_on_main_unwind);
     if let Err(e) = &result {
         eprintln!("{e}");
     }
@@ -3761,9 +3763,14 @@ impl App {
                 .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
             ui.end_row();
             ui.label("Stems");
-            ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(
-                "Load separated stems into pad-playable Sampler sounds (synced to project tempo) instead of Audio plug-ins.",
-            );
+            ui.vertical(|ui| {
+                ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(
+                    "Load separated stems into pad-playable Sampler sounds (synced to project tempo) instead of Audio plug-ins.",
+                );
+                ui.checkbox(&mut self.settings.stems_gpu, "Use GPU for stem separation").on_hover_text(
+                    "Use the GPU when supported (macOS Metal or discrete Vulkan GPU). Disable to run stem separation on the CPU.",
+                );
+            });
             ui.end_row();
             ui.label("");
             ui.add(
@@ -9691,7 +9698,7 @@ impl App {
         let file = sref.path.rsplit(['/', '\\']).next().unwrap_or("Sample");
         let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem).to_string();
         self.status = format!("separating {name} into stems…");
-        let mut job = stems::Job::start(sample, name, (self.group, self.sound, self.zone), dir);
+        let mut job = stems::Job::start(sample, name, (self.group, self.sound, self.zone), dir, self.settings.stems_gpu);
         job.beats = beats;
         job.into_lanes = into_lanes;
         self.stems = Some(job);

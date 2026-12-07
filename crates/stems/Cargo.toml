@@ -11,6 +11,7 @@ demucs-core = { git = "https://github.com/nikhilunni/demucs-rs", rev = "805d6f72
 burn = { version = "0.20.1", default-features = false, features = ["std", "ndarray", "wgpu"] }
 pollster = "0.4"
 sha2 = "0.10"
+wgpu = "26.0.0"
 
 # The GPU through Metal on macOS, Vulkan elsewhere (the CPU when there's none).
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -58,9 +58,10 @@ fn wake_prewarm() {
 }
 
 /// Start compiling GPU shaders quietly in the background after app startup when the model
-/// is already on disk, so clicking `STEMS` starts separating immediately.
+/// is already on disk and a usable GPU backend is available, so clicking `STEMS` starts
+/// separating immediately.
 pub fn prewarm_after_boot(settings: PathBuf) {
-    if !installed(&settings) {
+    if !installed(&settings) || !deckard_stems::gpu_available() {
         return;
     }
     static ONCE: Once = Once::new();
@@ -77,11 +78,14 @@ pub fn prewarm_after_boot(settings: PathBuf) {
 
 impl Job {
     /// Start separating `sample`, with the model in `settings`' `models`.
-    pub fn start(sample: Arc<Sample>, name: String, source: (usize, usize, usize), settings: PathBuf) -> Job {
-        wake_prewarm();
+    pub fn start(sample: Arc<Sample>, name: String, source: (usize, usize, usize), settings: PathBuf, allow_gpu: bool) -> Job {
+        let use_gpu = allow_gpu && deckard_stems::gpu_available();
+        if use_gpu {
+            wake_prewarm();
+        }
         let progress = Arc::new(AtomicU32::new(0));
         let installing = Arc::new(AtomicBool::new(false));
-        let warming = Arc::new(AtomicBool::new(!deckard_stems::gpu_warmed()));
+        let warming = Arc::new(AtomicBool::new(use_gpu && !deckard_stems::gpu_warmed()));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, done) = mpsc::channel();
         let rate = sample.rate;
@@ -89,7 +93,7 @@ impl Job {
         std::thread::Builder::new()
             .name("stems".into())
             .spawn(move || {
-                let _ = tx.send(run(&sample, &settings, &p, &inst, &warm, &c));
+                let _ = tx.send(run(&sample, &settings, use_gpu, &p, &inst, &warm, &c));
             })
             .expect("a thread for the stems");
         Job { source, name, rate, beats: None, into_lanes: false, progress, installing, warming, cancel, done }
@@ -132,6 +136,7 @@ impl Job {
 fn run(
     sample: &Sample,
     settings: &Path,
+    use_gpu: bool,
     progress: &AtomicU32,
     installing: &AtomicBool,
     warming: &AtomicBool,
@@ -152,18 +157,19 @@ fn run(
     }
     let report = |p: f32| progress.store(p.to_bits(), Ordering::Relaxed);
     let on_warm = |w: bool| warming.store(w, Ordering::Relaxed);
-    // The GPU, else (it isn't there, or fails) the CPU.
-    let gpu = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        deckard_stems::separate_with_stage(&model, &sample.frames, sample.rate, deckard_stems::Device::Gpu, report, on_warm, cancel)
-    }));
-    match gpu {
-        Ok(Ok(stems)) => Ok(stems),
-        Ok(Err(e)) if cancel.load(Ordering::Relaxed) => Err(e),
-        _ => {
-            warming.store(false, Ordering::Relaxed);
-            deckard_stems::separate_with_stage(&model, &sample.frames, sample.rate, deckard_stems::Device::Cpu, report, |_| {}, cancel)
+    if use_gpu {
+        // The GPU, else (it isn't there, outputs invalid/silent stems, or fails) the CPU.
+        let gpu = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            deckard_stems::separate_with_stage(&model, &sample.frames, sample.rate, deckard_stems::Device::Gpu, report, on_warm, cancel)
+        }));
+        match gpu {
+            Ok(Ok(stems)) => return Ok(stems),
+            Ok(Err(e)) if cancel.load(Ordering::Relaxed) => return Err(e),
+            _ => {}
         }
     }
+    warming.store(false, Ordering::Relaxed);
+    deckard_stems::separate_with_stage(&model, &sample.frames, sample.rate, deckard_stems::Device::Cpu, report, |_| {}, cancel)
 }
 
 /// Run the model's installer (into `settings`, as the app reads it).

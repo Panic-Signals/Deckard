@@ -154,3 +154,62 @@ fn listener_and_worker_edge_cases() {
     assert!(worker.separate(b"m", &[[0.0; 2]], 44_100, |_| {}, |_| {}, &AtomicBool::new(false)).is_err());
     assert!(worker.failed.load(Ordering::Acquire));
 }
+
+#[test]
+fn adapter_selection_skips_cpu_and_linux_igpu() {
+    use burn::backend::wgpu::WgpuDevice;
+    use wgpu::DeviceType;
+
+    let igpu = AdapterCaps { device_type: DeviceType::IntegratedGpu, subgroups: true };
+    let igpu_no_sub = AdapterCaps { device_type: DeviceType::IntegratedGpu, subgroups: false };
+    let dgpu = AdapterCaps { device_type: DeviceType::DiscreteGpu, subgroups: true };
+    let dgpu_no_sub = AdapterCaps { device_type: DeviceType::DiscreteGpu, subgroups: false };
+    let cpu = AdapterCaps { device_type: DeviceType::Cpu, subgroups: true };
+    let vgpu = AdapterCaps { device_type: DeviceType::VirtualGpu, subgroups: true };
+
+    assert!(pick_gpu_device_from([], false, true, false).is_none());
+    assert!(pick_gpu_device_from([cpu, vgpu], false, true, false).is_none());
+    assert!(pick_gpu_device_from([igpu], false, true, false).is_none(), "Linux iGPU skipped by default");
+    assert_eq!(pick_gpu_device_from([igpu], false, true, true), Some(WgpuDevice::IntegratedGpu(0)));
+    assert_eq!(pick_gpu_device_from([igpu_no_sub], true, false, false), Some(WgpuDevice::IntegratedGpu(0)), "Apple Silicon Metal");
+    assert_eq!(pick_gpu_device_from([igpu], false, false, false), Some(WgpuDevice::IntegratedGpu(0)), "non-Linux iGPU with subgroups");
+    assert!(pick_gpu_device_from([dgpu_no_sub], false, true, false).is_none(), "Vulkan needs subgroups");
+    assert_eq!(pick_gpu_device_from([cpu, igpu, dgpu_no_sub, dgpu], false, true, false), Some(WgpuDevice::DiscreteGpu(1)));
+}
+
+#[test]
+fn gpu_worker_rejects_silent_and_nan_output_on_audible_input() {
+    let silent = GpuWorker::spawn(
+        |_| Ok(()),
+        |_| {},
+        |_m, frames, _, _, _| Ok(vec![Stem { kind: Kind::Drums, frames: vec![[0.0; 2]; frames.len()] }]),
+    );
+    let cancel = AtomicBool::new(false);
+    // Silent input may validly return silent stems.
+    assert!(silent.separate(b"m", &[[0.0; 2]; 8], 44_100, |_| {}, |_| {}, &cancel).is_ok());
+    // Audible input returning silent stems is rejected as a broken GPU run and marks failed.
+    let err = silent.separate(b"m", &[[0.25; 2]; 8], 44_100, |_| {}, |_| {}, &cancel).err().unwrap();
+    assert!(err.contains("silent"));
+    assert!(silent.failed.load(Ordering::Acquire));
+
+    let nan_worker = GpuWorker::spawn(
+        |_| Ok(()),
+        |_| {},
+        |_m, frames, _, _, _| Ok(vec![Stem { kind: Kind::Drums, frames: vec![[f32::NAN; 2]; frames.len()] }]),
+    );
+    assert!(nan_worker.separate(b"m", &[[0.25; 2]; 8], 44_100, |_| {}, |_| {}, &cancel).is_err());
+    assert!(nan_worker.failed.load(Ordering::Acquire));
+
+    assert!(!env_flag_on(None));
+    assert!(!env_flag_on(Some(std::ffi::OsStr::new(""))));
+    assert!(!env_flag_on(Some(std::ffi::OsStr::new("0"))));
+    assert!(env_flag_on(Some(std::ffi::OsStr::new("1"))));
+
+    let avail = gpu_available();
+    if !avail {
+        assert!(!gpu_warmed());
+        let tmp = tempfile::tempdir().unwrap();
+        prewarm(tmp.path().to_path_buf());
+        assert!(separate_with_stage(&[], &[[0.0; 2]; 4], 44_100, Device::Gpu, |_| {}, |_| {}, &cancel).is_err());
+    }
+}

@@ -92,6 +92,9 @@ pub struct Settings {
     /// Preferences ▸ General: load separated stems into pad-playable Sampler sounds
     /// (synced to project tempo) instead of Audio plug-ins in Loop mode (default on).
     pub stems_as_samplers: bool,
+    /// Preferences ▸ General: use the GPU for stem separation when a supported adapter is
+    /// available (default on). Disable to force CPU inference and skip GPU pre-warming.
+    pub stems_gpu: bool,
     /// The release that ran last: after an update, What's New shows what came since it.
     pub last_version: String,
     /// The release What's New was dismissed for ("don't show this again"): a newer
@@ -471,6 +474,7 @@ impl Default for Settings {
             check_updates: true,
             group_sound_auto_color: false,
             stems_as_samplers: true,
+            stems_gpu: true,
             last_version: String::new(),
             whats_new_dismissed: String::new(),
             app_icon: crate::icon::Style::default(),
@@ -650,6 +654,7 @@ impl Settings {
                 "check_updates" => s.check_updates = v != "false",
                 "group_sound_auto_color" => s.group_sound_auto_color = v == "true",
                 "stems_as_samplers" => s.stems_as_samplers = v != "false",
+                "stems_gpu" => s.stems_gpu = v != "false",
                 "last_version" => s.last_version = v.to_string(),
                 "whats_new_dismissed" => s.whats_new_dismissed = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
@@ -1147,14 +1152,15 @@ impl Settings {
         );
         let (bars, beats, sixteenths) = self.pattern_length;
         out += &format!(
-            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\ngroup_sound_auto_color = {}\nstems_as_samplers = {}\n",
+            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\ngroup_sound_auto_color = {}\nstems_as_samplers = {}\nstems_gpu = {}\n",
             self.reload_last,
             self.auto_backup,
             self.duplicate_patterns,
             self.link_duplicates,
             self.pattern_grow,
             self.group_sound_auto_color,
-            self.stems_as_samplers
+            self.stems_as_samplers,
+            self.stems_gpu
         );
         if let Some(p) = &self.default_project {
             out += &format!("default_project = {}\n", p.display());
@@ -1992,6 +1998,15 @@ mod wine_tests {
         assert!(Settings::parse("").stems_as_samplers, "a settings file from before");
         s.stems_as_samplers = false;
         assert!(!Settings::parse(&s.to_text()).stems_as_samplers);
+    }
+
+    #[test]
+    fn stems_gpu_is_on_unless_switched_off() {
+        let mut s = Settings::default();
+        assert!(s.stems_gpu);
+        assert!(Settings::parse("").stems_gpu, "a settings file from before");
+        s.stems_gpu = false;
+        assert!(!Settings::parse(&s.to_text()).stems_gpu);
     }
 
     /// only "off" is written, so other systems' settings files don't change.

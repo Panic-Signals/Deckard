@@ -254,6 +254,84 @@ fn drain_updates(rx: &mpsc::Receiver<GpuUpdate>, progress: &mut impl FnMut(f32),
     }
 }
 
+fn has_audible_signal(frames: &[[f32; 2]]) -> bool {
+    frames.iter().flatten().any(|v| v.is_finite() && v.abs() > 1e-6)
+}
+
+fn valid_gpu_output(input: &[[f32; 2]], stems: &[Stem]) -> bool {
+    let finite = stems.iter().all(|s| s.frames.iter().flatten().all(|v| v.is_finite()));
+    !stems.is_empty() && finite && (!has_audible_signal(input) || stems.iter().any(|s| has_audible_signal(&s.frames)))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AdapterCaps {
+    device_type: wgpu::DeviceType,
+    subgroups: bool,
+}
+
+fn env_flag_on(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+fn env_flag(name: &str) -> bool {
+    env_flag_on(std::env::var_os(name).as_deref())
+}
+
+fn pick_gpu_device_from(
+    adapters: impl IntoIterator<Item = AdapterCaps>,
+    is_macos: bool,
+    is_linux: bool,
+    allow_linux_igpu: bool,
+) -> Option<burn::backend::wgpu::WgpuDevice> {
+    use burn::backend::wgpu::WgpuDevice;
+    let (mut d_idx, mut i_idx) = (0usize, 0usize);
+    let mut discrete = None;
+    let mut integrated = None;
+    for a in adapters {
+        let ok = is_macos || a.subgroups;
+        match a.device_type {
+            wgpu::DeviceType::DiscreteGpu => {
+                if ok && discrete.is_none() {
+                    discrete = Some(WgpuDevice::DiscreteGpu(d_idx));
+                }
+                d_idx += 1;
+            }
+            wgpu::DeviceType::IntegratedGpu => {
+                // Linux iGPUs (e.g. Intel i915 / Mesa ANV) can trigger kernel fence timeouts
+                // during cubecl-wgpu autotuning or produce silent output; skip automatically
+                // unless explicitly opted in via `DECKARD_STEMS_GPU=1`.
+                if ok && (is_macos || !is_linux || allow_linux_igpu) && integrated.is_none() {
+                    integrated = Some(WgpuDevice::IntegratedGpu(i_idx));
+                }
+                i_idx += 1;
+            }
+            wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other => {}
+        }
+    }
+    discrete.or(integrated)
+}
+
+fn probe_gpu_device(allow_linux_igpu: bool) -> Option<burn::backend::wgpu::WgpuDevice> {
+    let backends = if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
+    let adapters = instance.enumerate_adapters(backends).into_iter().map(|a| AdapterCaps {
+        device_type: a.get_info().device_type,
+        subgroups: a.features().contains(wgpu::Features::SUBGROUP),
+    });
+    pick_gpu_device_from(adapters, cfg!(target_os = "macos"), cfg!(target_os = "linux"), allow_linux_igpu)
+}
+
+fn selected_gpu_device() -> Option<burn::backend::wgpu::WgpuDevice> {
+    if env_flag("DECKARD_STEMS_CPU") {
+        return None;
+    }
+    if env_flag("DECKARD_STEMS_GPU") {
+        return probe_gpu_device(true);
+    }
+    static PROBED: OnceLock<Option<burn::backend::wgpu::WgpuDevice>> = OnceLock::new();
+    PROBED.get_or_init(|| probe_gpu_device(false)).clone()
+}
+
 fn gpu_loop<M>(
     rx: mpsc::Receiver<GpuReq>,
     warmed: &AtomicBool,
@@ -280,7 +358,10 @@ fn gpu_loop<M>(
                         cached = Some((bytes, model));
                         warmed.store(true, Ordering::Release);
                     }
-                    _ => failed.store(true, Ordering::Release),
+                    _ => {
+                        warmed.store(false, Ordering::Release);
+                        failed.store(true, Ordering::Release);
+                    }
                 }
             }
             GpuReq::Separate { model: bytes, frames, rate, updates, cancel, reply } => {
@@ -311,16 +392,24 @@ fn gpu_loop<M>(
                     infer(model, &frames, rate, &mut report, &cancel)
                 }));
                 let out = match res {
-                    Ok(Ok(stems)) => Ok(stems),
+                    Ok(Ok(stems)) if valid_gpu_output(&frames, &stems) => Ok(stems),
+                    Ok(Ok(_)) => {
+                        cached = None;
+                        warmed.store(false, Ordering::Release);
+                        failed.store(true, Ordering::Release);
+                        Err("GPU stem separation produced silent or invalid output".into())
+                    }
                     Ok(Err(e)) => {
                         if !cancel.load(Ordering::Acquire) {
                             cached = None;
+                            warmed.store(false, Ordering::Release);
                             failed.store(true, Ordering::Release);
                         }
                         Err(e)
                     }
                     Err(_) => {
                         cached = None;
+                        warmed.store(false, Ordering::Release);
                         failed.store(true, Ordering::Release);
                         Err("GPU stem separation panicked".into())
                     }
@@ -331,26 +420,42 @@ fn gpu_loop<M>(
     }
 }
 
-fn gpu_worker() -> &'static GpuWorker {
+fn worker_slot() -> &'static OnceLock<GpuWorker> {
     static WORKER: OnceLock<GpuWorker> = OnceLock::new();
-    WORKER.get_or_init(|| {
+    &WORKER
+}
+
+fn gpu_worker() -> &'static GpuWorker {
+    worker_slot().get_or_init(|| {
         GpuWorker::spawn(
-            |bytes| Demucs::<burn::backend::Wgpu>::from_bytes(ModelOptions::FourStem, bytes, Default::default()).map_err(|e| e.to_string()),
+            |bytes| {
+                let device = selected_gpu_device().ok_or_else(|| "no suitable GPU adapter for stem separation".to_string())?;
+                Demucs::<burn::backend::Wgpu>::from_bytes(ModelOptions::FourStem, bytes, device).map_err(|e| e.to_string())
+            },
             |m| pollster::block_on(m.warmup()),
             |m, f, r, p, c| run_with_model(m, f, r, p, c),
         )
     })
 }
 
+/// Whether a usable GPU backend is available (respects `DECKARD_STEMS_CPU=1`, skips
+/// software/Linux integrated GPUs without explicit opt-in, and reflects prior GPU faults).
+pub fn gpu_available() -> bool {
+    selected_gpu_device().is_some() && !worker_slot().get().is_some_and(|w| w.failed.load(Ordering::Acquire))
+}
+
 /// Pre-load and compile GPU shaders in the background when the model is already on disk,
 /// so the first `STEMS` click runs without a cold shader-compilation pause.
 pub fn prewarm(models_dir: PathBuf) {
+    if !gpu_available() {
+        return;
+    }
     gpu_worker().prewarm(models_dir);
 }
 
 /// Whether the GPU stem separation backend has already finished its one-time warmup.
 pub fn gpu_warmed() -> bool {
-    gpu_worker().warmed.load(Ordering::Acquire)
+    worker_slot().get().is_some_and(|w| w.warmed.load(Ordering::Acquire))
 }
 
 /// Separate stereo `frames` at `rate` into the four stems (at the same rate and length).
@@ -380,7 +485,13 @@ pub fn separate_with_stage(
         return Err("cancelled".into());
     }
     match device {
-        Device::Gpu => gpu_worker().separate(model, frames, rate, progress, on_warming, cancel),
+        Device::Gpu => {
+            if !gpu_available() {
+                on_warming(false);
+                return Err("no suitable GPU adapter for stem separation".into());
+            }
+            gpu_worker().separate(model, frames, rate, progress, on_warming, cancel)
+        }
         Device::Cpu => {
             on_warming(false);
             run::<burn::backend::NdArray<f32>>(model, frames, rate, Default::default(), progress, cancel)
