@@ -179,28 +179,56 @@ impl App {
         }
     }
 
+    /// Prehear `part` through the focused sound's mixer gain, clearing range stop tracking.
+    pub(crate) fn prehear_sample(&mut self, part: Sample) {
+        self.ensure_engine();
+        let gain = self.doc.as_ref().map_or(1.0, |d| {
+            let d = d.borrow();
+            let p = d.project();
+            let g = p.groups.get(self.group);
+            let s = g.and_then(|g| g.sounds.get(self.sound));
+            deckard_model::level_gain(p.master_level) * g.map_or(1.0, |g| g.level) * s.map_or(1.0, |s| s.level)
+        });
+        if let Some(Ok(out)) = &self.output {
+            out.prehear(Some(std::sync::Arc::new(part)), gain as f32);
+            self.prehear_from = None;
+        }
+    }
+
     /// MUNGE's HEAR: the munged range played, nothing kept.
     pub(crate) fn munge_hear(&mut self) {
         let made = self.munge_plan().and_then(|p| Ok((p.make()?, p.range.0)));
         match made {
             Ok(((out, end), from)) => {
                 let part = Sample { rate: out.rate, frames: out.frames[from.min(end)..end].to_vec() };
-                self.ensure_engine();
-                let gain = self.doc.as_ref().map_or(1.0, |d| {
-                    let d = d.borrow();
-                    let p = d.project();
-                    let g = p.groups.get(self.group);
-                    let s = g.and_then(|g| g.sounds.get(self.sound));
-                    deckard_model::level_gain(p.master_level) * g.map_or(1.0, |g| g.level) * s.map_or(1.0, |s| s.level)
-                });
-                if let Some(Ok(out)) = &self.output {
-                    out.prehear(Some(std::sync::Arc::new(part)), gain as f32);
-                    self.prehear_from = None;
-                }
+                self.prehear_sample(part);
                 self.status = "MUNGE: playing it (APPLY keeps it)".into();
             }
             Err(e) => self.status = format!("can't munge: {e}"),
         }
+    }
+
+    /// STRETCH's APPLY: time-stretch / pitch-shift the edit range, closing the stretch bar.
+    pub(crate) fn stretch_apply(&mut self) {
+        let (Some(s), Some(r), Some(sx)) = (self.sampling.sample.clone(), self.edit_range(), self.sampling.stretch) else { return };
+        self.status = "stretching…".into();
+        let (factor, tune) = (sx.factor(), sx.tune);
+        let out = deckard_engine::edit::stretch(&s, r, factor, tune);
+        self.sampling.stretch = None;
+        let lane = move |l: &Sample| deckard_engine::edit::stretch(l, r, factor, tune);
+        self.store_edit(out, "Stretch", Some((&lane, (0, true))), None);
+    }
+
+    /// STRETCH's HEAR: play the stretched range without writing or applying changes.
+    pub(crate) fn stretch_hear(&mut self) {
+        let (Some(s), Some(r), Some(sx)) = (self.sampling.sample.clone(), self.edit_range(), self.sampling.stretch) else { return };
+        let part = deckard_engine::edit::stretch_range(&s, r, sx.factor(), sx.tune);
+        if part.frames.is_empty() {
+            self.status = "STRETCH: nothing selected to play".into();
+            return;
+        }
+        self.prehear_sample(part);
+        self.status = "STRETCH: playing it (APPLY keeps it)".into();
     }
 
     /// The focused sound's Slice Motion (a New Sampler's; one undo step).

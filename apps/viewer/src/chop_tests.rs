@@ -558,6 +558,35 @@ fn a_drag_out_gives_the_part_as_a_file() {
 }
 
 #[test]
+fn stretch_hear_and_apply_work_and_undo_in_one_step() {
+    let (mut app, _tmp) = loop_at_120(true);
+    let before = zone0(&app);
+    app.sampling_act(S::StretchOpen(true));
+    let mut sx = app.sampling.stretch.expect("the stretch bar opens");
+    sx.beat = false;
+    sx.speed = 50.0;
+    sx.tune = 3.0;
+    app.sampling_act(S::SetStretch(sx));
+
+    app.sampling_act(S::StretchHear);
+    assert_eq!(zone0(&app), before, "HEAR leaves the zone unchanged");
+    assert!(app.sampling.stretch.is_some(), "HEAR keeps the stretch bar open");
+    assert!(app.status.contains("STRETCH: playing it"), "{}", app.status);
+
+    app.sampling_act(S::StretchApply);
+    assert!(app.sampling.stretch.is_none(), "APPLY closes the stretch bar");
+    let z = zone0(&app);
+    assert_ne!(z.sample.path, before.sample.path, "wrote a new file: {}", app.status);
+    let made = Sample::load(std::path::Path::new(&z.sample.path)).unwrap();
+    // 50% speed = 2x length (factor 2.0 on 44,100 frames).
+    assert!((made.frames.len() as f64 - 88_200.0).abs() <= 2.0, "{}", made.frames.len());
+    assert_eq!(z.play_range, (0, made.frames.len() as i64 - 1));
+
+    app.undo();
+    assert_eq!(zone0(&app), before, "one undo step restores the original zone");
+}
+
+#[test]
 fn slice_prehear_respects_mute_and_choke_groups() {
     use crate::chop_app::{should_choke_prehear, slice_prehear_gain};
     use deckard_doc::Target;

@@ -485,6 +485,8 @@ pub enum SamplingAct {
     StretchOpen(bool),
     SetStretch(Stretch),
     StretchApply,
+    /// Play the stretched range without keeping it.
+    StretchHear,
     MungeOpen(bool),
     SetMunge(deckard_engine::munge::Munge),
     MungeApply,
@@ -1964,30 +1966,26 @@ fn edit_tab(
     let has_sel = st.selection.is_some();
     let y = tools.top() + 6.0;
     if let Some(sx) = st.stretch {
-        // The stretch bar: APPLY / CANCEL and the settings.
+        // The stretch bar: APPLY / CANCEL / HEAR and the settings.
         let mut x = tools.left() + 12.0;
-        if tool_button(
-            ui,
-            &painter,
-            Rect::from_min_size(Pos2::new(x, y), Vec2::new(62.0, 40.0)),
-            "APPLY",
-            sx.new_bpm >= sx.src_bpm / 10.0,
-            false,
-            "stretch-apply",
-        ) {
-            acts.push(sact(SamplingAct::StretchApply));
+        let can_apply = !sx.beat || (sx.src_bpm > 0.0 && sx.new_bpm >= sx.src_bpm / 10.0);
+        for (label, id, act, enabled) in [
+            ("APPLY", "stretch-apply", SamplingAct::StretchApply, can_apply),
+            ("CANCEL", "stretch-cancel", SamplingAct::StretchOpen(false), true),
+            ("HEAR", "stretch-hear", SamplingAct::StretchHear, can_apply),
+        ] {
+            if tool_button(ui, &painter, Rect::from_min_size(Pos2::new(x, y), Vec2::new(62.0, 40.0)), label, enabled, false, id) {
+                acts.push(sact(act));
+            }
+            x += 70.0;
         }
-        x += 70.0;
-        if tool_button(ui, &painter, Rect::from_min_size(Pos2::new(x, y), Vec2::new(62.0, 40.0)), "CANCEL", true, false, "stretch-cancel") {
-            acts.push(sact(SamplingAct::StretchOpen(false)));
-        }
-        x += 80.0;
+        x += 10.0;
         let stretch = |s: Stretch| sact(SamplingAct::SetStretch(s));
         let mut fields = vec![
             Field {
                 enter: num(move |v| stretch(Stretch { tune: v.clamp(-24.0, 24.0), ..sx })),
                 ..field("TUNE", format!("{:+.2}", sx.tune), move |n| {
-                    stretch(Stretch { tune: (sx.tune + n * 0.01).clamp(-24.0, 24.0), ..sx })
+                    stretch(Stretch { tune: (sx.tune + n * 0.1).clamp(-24.0, 24.0), ..sx })
                 })
             },
             toggle_field("MODE BEAT", sx.beat, move || stretch(Stretch { beat: !sx.beat, ..sx })),
