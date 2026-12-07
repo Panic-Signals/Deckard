@@ -13,6 +13,8 @@ Prepared on branch `maschine-mikro-mk2` before hardware arrival. This folder sep
 - `mk2-hardware-unknowns.md` - Hardware/protocol questions to answer when the unit arrives.
 - `web-research-mk2.md` - Community web/GitHub research findings (verify on hardware).
 - `mk2-mapping-workbook.md` - Control/SHIFT label workbook and hardware capture sequence.
+- `mk2-deckard-mapping.md` - MK2 manual controls mapped to proposed Deckard actions.
+- `MASCHINE_MIKRO_MK2_2.7.6_Getting_Started_English.txt` - Extracted manual text for searching.
 - `references.md` - Code references and external leads.
 - `captures/` - Place for raw hardware captures when the unit arrives (gitignored by default).
 - `images/` - Reference photos/images.
