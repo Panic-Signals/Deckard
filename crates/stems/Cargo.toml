@@ -9,6 +9,8 @@ description = "Stem separation (Maschine's EDIT ▸ STEMS): Demucs v4 (htdemucs)
 # (MIT); the weights are fetched at install (scripts/install-demucs.sh), never bundled.
 demucs-core = { git = "https://github.com/nikhilunni/demucs-rs", rev = "805d6f72ede20282832ac78c634e8767716c0b21", features = ["ndarray", "wgpu", "fusion", "autotune"] }
 burn = { version = "0.20.1", default-features = false, features = ["std", "ndarray", "wgpu"] }
+# Restore multi-threads (rayon + matrixmultiply/threading), which burn's facade drops when default-features = false.
+burn-ndarray = { version = "0.20.1", default-features = false, features = ["std", "simd", "multi-threads"] }
 pollster = "0.4"
 sha2 = "0.10"
 wgpu = "26.0.0"

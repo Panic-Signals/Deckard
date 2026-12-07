@@ -92,6 +92,7 @@ impl Job {
         let (p, inst, warm, c) = (progress.clone(), installing.clone(), warming.clone(), cancel.clone());
         std::thread::Builder::new()
             .name("stems".into())
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let _ = tx.send(run(&sample, &settings, use_gpu, &p, &inst, &warm, &c));
             })
