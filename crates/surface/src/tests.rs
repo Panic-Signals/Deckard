@@ -2848,6 +2848,24 @@ fn erase_and_a_pattern_pad_delete_it() {
     assert_eq!(pad(&mut s, &v, 1), [Action::PickPattern(0)], "ERASE let go: a pad picks again");
 }
 
+/// On the Scene page, ERASE (SHIFT too or not) + a scene's pad deletes it, as on the
+/// Mikro and the JAM; the "+" after the last makes nothing.
+#[test]
+fn erase_and_a_scene_pad_delete_it() {
+    let (mut s, mut v) = (Surface::new(), view());
+    song(&mut v);
+    hold(&mut s, &v, "BUTTON_SCENE", true);
+    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", true);
+    let pad = |s: &mut Surface, v: &View, n: usize| s.event(&Event::PadOn(n, 1.0), v, Instant::now());
+    assert_eq!(pad(&mut s, &v, 2), [Action::DeleteScene(1)]);
+    assert_eq!(pad(&mut s, &v, 4), [], "the \"+\": nothing");
+    hold(&mut s, &v, "BUTTON_SHIFT", true);
+    assert_eq!(pad(&mut s, &v, 1), [Action::DeleteScene(0)], "with SHIFT too");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", false);
+    assert_eq!(pad(&mut s, &v, 1), [Action::FocusScene(0)], "ERASE let go: a pad focuses again");
+}
+
 /// The Ideas view's knobs: the group above each steps through its patterns in the
 /// focused scene, round in a circle with none after the last (C36).
 #[test]
