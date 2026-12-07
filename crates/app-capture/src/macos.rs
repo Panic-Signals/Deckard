@@ -1,3 +1,228 @@
-//! Until this OS has its own backend: not available.
+//! macOS: Core Audio process taps (macOS 14.2+), read through a private aggregate device.
+//!
+//! The tap API is newer than DECKARD's deployment target (12.0), so its functions and
+//! `CATapDescription` are looked up at run time. A worker rebuilds the tap when the
+//! target's processes come and go; the `Pump` outlives the rebuilds, so the gap is
+//! silence and the stream keeps its timing.
 
-pub use crate::unsupported::*;
+mod ffi;
+mod list;
+mod tap;
+
+use crate::book::AppBook;
+use crate::pump::Pump;
+use crate::{AppId, AppInfo, CaptureStream, DataFn, ErrorFn, Format, Target};
+use ffi::{OsStatus, PropertyAddress, TapFns};
+use objc2_foundation::{NSClassFromString, NSProcessInfo, ns_string};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use tap::{Selection, Tap};
+
+pub(crate) const NEEDS_NEWER_MACOS: &str = "App capture needs macOS 14.2 or later";
+pub(crate) const PERMISSION_DENIED: &str =
+    "DECKARD isn't allowed to record other apps' audio (System Settings > Privacy & Security > Screen & System Audio Recording)";
+const TICK: Duration = Duration::from_millis(10);
+
+pub(crate) fn failed(status: OsStatus) -> String {
+    format!("App capture failed (Core Audio error {})", ffi::status_text(status))
+}
+
+/// Process taps arrived in macOS 14.2.
+pub(crate) fn is_supported(major: isize, minor: isize) -> bool {
+    (major, minor) >= (14, 2)
+}
+
+/// The tap functions, if this Mac has them.
+fn tap_fns() -> Result<TapFns, String> {
+    let v = NSProcessInfo::processInfo().operatingSystemVersion();
+    if !is_supported(v.majorVersion, v.minorVersion) || NSClassFromString(ns_string!("CATapDescription")).is_none() {
+        return Err(NEEDS_NEWER_MACOS.into());
+    }
+    TapFns::load().ok_or_else(|| NEEDS_NEWER_MACOS.into())
+}
+
+static BOOK: Mutex<Option<AppBook>> = Mutex::new(None);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn apps_impl() -> Result<Vec<AppInfo>, String> {
+    tap_fns()?;
+    let processes = list::processes().map_err(failed)?;
+    let live: Vec<(u32, AppId, String)> = processes.into_iter().filter(|p| p.playing).map(|p| (p.pid as u32, p.id, p.name)).collect();
+    let now = Instant::now();
+    let mut book = lock(&BOOK);
+    let book = book.get_or_insert_with(|| AppBook::new(std::process::id()));
+    book.saw(&live, now);
+    Ok(book.list(now))
+}
+
+/// The processes `target` means right now; `None` when it has none.
+fn selection(target: &Target) -> Option<Selection> {
+    match target {
+        Target::All => Some(Selection::AllBut(list::own_object().into_iter().collect())),
+        Target::App(id) => {
+            let mut objects: Vec<u32> = list::processes().ok()?.into_iter().filter(|p| &p.id == id).map(|p| p.object).collect();
+            objects.sort_unstable();
+            (!objects.is_empty()).then_some(Selection::Only(objects))
+        }
+    }
+}
+
+pub fn open_impl(target: &Target, data: DataFn, mut error: ErrorFn) -> Result<(CaptureStream, Format), String> {
+    let fns = tap_fns()?;
+    let current = selection(target);
+    // With nothing to tap yet, an empty tap still gives the format (and asks permission).
+    let mut tap = Tap::create(fns, current.as_ref().unwrap_or(&Selection::Only(Vec::new())))?;
+    let format = tap.format;
+    let pump = Arc::new(Mutex::new(Pump::new(format, data, Instant::now())));
+    let tap = match current {
+        Some(_) => {
+            tap.start(pump.clone())?;
+            Some(tap)
+        }
+        None => None,
+    };
+
+    let (tx, rx) = mpsc::sync_channel::<Msg>(4);
+    let listener = Listener::add(tx.clone())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let timer = {
+        let (pump, stop) = (pump.clone(), stop.clone());
+        thread::Builder::new()
+            .name("app-capture timer".into())
+            .spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    thread::sleep(TICK);
+                    lock(&pump).tick(Instant::now());
+                }
+            })
+            .map_err(|e| e.to_string())?
+    };
+    let worker = {
+        let target = target.clone();
+        let mut w = Worker { fns, target, format, pump, tap, current };
+        thread::Builder::new().name("app-capture worker".into()).spawn(move || w.run(rx, &mut error)).map_err(|e| e.to_string())?
+    };
+    let running = Running { listener: Some(listener), tx, stop, timer: Some(timer), worker: Some(worker) };
+    Ok((CaptureStream::new(running), format))
+}
+
+enum Msg {
+    Changed,
+    Stop,
+}
+
+/// Rebuilds the tap when the target's processes change.
+struct Worker {
+    fns: TapFns,
+    target: Target,
+    format: Format,
+    pump: Arc<Mutex<Pump>>,
+    tap: Option<Tap>,
+    current: Option<Selection>,
+}
+
+impl Worker {
+    fn run(&mut self, rx: Receiver<Msg>, error: &mut ErrorFn) {
+        while let Ok(Msg::Changed) = rx.recv() {
+            // A burst of changes is one rebuild.
+            while let Ok(msg) = rx.try_recv() {
+                if let Msg::Stop = msg {
+                    return;
+                }
+            }
+            let want = selection(&self.target);
+            if want == self.current {
+                continue;
+            }
+            self.tap = None;
+            self.current = want;
+            if let Some(selection) = &self.current {
+                match self.build(selection) {
+                    Ok(tap) => self.tap = Some(tap),
+                    Err(e) => error(e),
+                }
+            }
+        }
+    }
+
+    fn build(&self, selection: &Selection) -> Result<Tap, String> {
+        let mut tap = Tap::create(self.fns, selection)?;
+        if tap.format != self.format {
+            return Err(format!("App capture stopped: the audio changed from {} Hz to {} Hz", self.format.rate, tap.format.rate));
+        }
+        tap.start(self.pump.clone())?;
+        Ok(tap)
+    }
+}
+
+const PROCESS_LIST: PropertyAddress = PropertyAddress::global(ffi::HARDWARE_PROCESS_OBJECT_LIST);
+
+/// Hears the process list change and tells the worker; nothing more.
+struct Listener {
+    sender: *mut SyncSender<Msg>,
+}
+
+impl Listener {
+    fn add(tx: SyncSender<Msg>) -> Result<Listener, String> {
+        let sender = Box::into_raw(Box::new(tx));
+        // SAFETY: the sender stays alive until `drop` removes the listener.
+        let status = unsafe { ffi::AudioObjectAddPropertyListener(ffi::SYSTEM_OBJECT, &PROCESS_LIST, on_change, sender.cast()) };
+        if status != 0 {
+            // SAFETY: not registered, so ours alone.
+            drop(unsafe { Box::from_raw(sender) });
+            return Err(failed(status));
+        }
+        Ok(Listener { sender })
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // SAFETY: removed before the sender it was given is freed.
+        unsafe {
+            ffi::AudioObjectRemovePropertyListener(ffi::SYSTEM_OBJECT, &PROCESS_LIST, on_change, self.sender.cast());
+            drop(Box::from_raw(self.sender));
+        }
+    }
+}
+
+unsafe extern "C" fn on_change(_object: u32, _count: u32, _addresses: *const PropertyAddress, client: *mut c_void) -> OsStatus {
+    // SAFETY: `client` is the Listener's sender.
+    let tx = unsafe { &*client.cast::<SyncSender<Msg>>() };
+    let _ = tx.try_send(Msg::Changed);
+    0
+}
+
+/// The capture's guard: dropping it stops everything.
+struct Running {
+    listener: Option<Listener>,
+    tx: SyncSender<Msg>,
+    stop: Arc<AtomicBool>,
+    timer: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+// SAFETY: the listener's pointer is a boxed sender, which is Send.
+unsafe impl Send for Running {}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.listener = None;
+        let _ = self.tx.send(Msg::Stop);
+        // The worker drops the tap: IO proc stopped, aggregate and tap destroyed.
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.timer.take() {
+            let _ = t.join();
+        }
+    }
+}

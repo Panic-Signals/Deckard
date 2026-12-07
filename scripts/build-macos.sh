@@ -70,6 +70,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>DECKARD records audio from your inputs when you sample.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>DECKARD records audio other applications play when you sample from an app.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

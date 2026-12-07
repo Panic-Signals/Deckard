@@ -5,13 +5,14 @@
 //! `linux`; the logic they share (the app list, silence filling, mixing several
 //! streams) lives in `book`, `pump` and `mixer`.
 
-// Until the OS backends use them.
-#[allow(dead_code)]
+// Until the Windows and Linux backends use them (the mixer is Linux's alone).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod book;
 #[allow(dead_code)]
 mod mixer;
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod pump;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod unsupported;
 
 #[cfg(target_os = "macos")]
@@ -31,6 +32,8 @@ use unsupported as backend;
 
 #[cfg(test)]
 mod book_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests;
 #[cfg(test)]
 mod mixer_tests;
 #[cfg(test)]
@@ -75,7 +78,7 @@ pub struct CaptureStream {
 
 impl CaptureStream {
     /// For the backends: wrap whatever stops the capture when dropped.
-    #[allow(dead_code)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn new(guard: impl std::any::Any + Send) -> Self {
         CaptureStream { _guard: Box::new(guard) }
     }

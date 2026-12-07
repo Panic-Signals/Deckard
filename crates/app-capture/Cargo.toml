@@ -3,3 +3,9 @@ name = "deckard-app-capture"
 version = "0.1.0"
 edition = "2024"
 description = "Records another desktop application's audio (macOS process tap, Windows process loopback, Linux PipeWire) for the Sampling RECORD source App"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
