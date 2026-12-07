@@ -262,8 +262,9 @@ impl Capture {
                 }
             }
         }
-        // Every client drained: an error told before may be told again if it recurs.
-        if all_well {
+        // Every client drained and nothing is failing or starting: an error told before
+        // may be told again if it recurs.
+        if all_well && self.retry_at.is_empty() && self.pending.is_empty() {
             self.last_error = None;
         }
         let Capture { mixer, pump, .. } = self;
