@@ -10,6 +10,10 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 
+# Opens libpipewire-0.3 at run time: no link-time dependency, no new system package.
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
 # The versions cpal already brings in, so no new crates for Windows (`#[implement]`
 # names windows-core).
 [target.'cfg(windows)'.dependencies]

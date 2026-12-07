@@ -5,15 +5,23 @@
 //! `linux`; the logic they share (the app list, silence filling, mixing several
 //! streams) lives in `book`, `pump` and `mixer`.
 
-// Until the Linux backend uses them (the mixer is Windows' and Linux's).
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+// Used by every backend but the unsupported one (the mixer is Windows' and Linux's).
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod book;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod mixer;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod pump;
-#[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", target_os = "windows", target_os = "linux"), allow(dead_code))]
 mod unsupported;
+// Plain logic of the Linux backend (the format pod, which nodes are apps, the queue off
+// PipeWire's real-time thread), built everywhere so its tests run on any OS.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod pipewire_pod;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod pipewire_props;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod ring;
 // Plain logic of the Windows backend, built everywhere so its tests run on any OS.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod windows_names;
@@ -40,7 +48,13 @@ mod macos_tests;
 #[cfg(test)]
 mod mixer_tests;
 #[cfg(test)]
+mod pipewire_pod_tests;
+#[cfg(test)]
+mod pipewire_props_tests;
+#[cfg(test)]
 mod pump_tests;
+#[cfg(test)]
+mod ring_tests;
 #[cfg(test)]
 mod windows_tests;
 
@@ -83,7 +97,7 @@ pub struct CaptureStream {
 
 impl CaptureStream {
     /// For the backends: wrap whatever stops the capture when dropped.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
     pub(crate) fn new(guard: impl std::any::Any + Send) -> Self {
         CaptureStream { _guard: Box::new(guard) }
     }
