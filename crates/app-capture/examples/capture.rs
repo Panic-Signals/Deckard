@@ -3,6 +3,9 @@
 //!   cargo run -p deckard-app-capture --example capture -- list
 //!   cargo run -p deckard-app-capture --example capture -- all 3
 //!   cargo run -p deckard-app-capture --example capture -- <app id> 3
+//!
+//! An app id is what `list` prints first: a bundle ID on macOS (`com.spotify.client`),
+//! the executable's name without `.exe`, lowercased, on Windows (`spotify`, `msedge`).
 
 use deckard_app_capture::{AppId, Target, apps, open};
 use std::sync::{Arc, Mutex};
