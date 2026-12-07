@@ -402,3 +402,21 @@ The cancel and undo paths are `FinishedRecordingHandler::cancelRecording` and `R
   its own back; DECKARD opens the output device last picked (the system's default while it isn't connected).
 - The engine renders each external output (`Engine::process_outputs`): what's routed to the master's output plays as
   before, and Ext. n elsewhere fills Out n; the audio callback puts each output channel on its interface channel.
+
+## DECKARD: Source App
+
+DECKARD adds a Source, **App**, to Sampling ▸ RECORD (Maschine doesn't have it): it records another application's audio.
+
+- The **APP** field lists **All apps** (everything the computer plays except DECKARD), then each application with audio
+  by name. Applications seen earlier in the session stay listed.
+- Arm, then press play in the application: capture can be armed before the application plays. It follows pauses, track
+  changes and the application's audio coming and going; silence fills the gaps. While the application has no audio the
+  info bar reads "Waiting for <name>...".
+- MONITOR is hidden with App: you hear the application directly. Auto can't start with App.
+- The App source and field aren't saved in the project, like the other RECORD fields.
+- **macOS 14.2+** (Core Audio process taps). macOS asks for permission the first time (System Settings ▸ Privacy &
+  Security ▸ Screen & System Audio Recording). Below 14.2 the panel reads "App capture needs macOS 14.2 or later".
+- **Windows 10 version 2004+** (WASAPI process loopback). Applications running as administrator aren't listed. A paused
+  application stays listed, because Windows reports its sessions.
+- **Linux:** PipeWire must be the sound server (DECKARD loads it at run time, so it starts without it). Errors:
+  "PipeWire isn't running", "PipeWire isn't handling audio here", "Couldn't connect to <app>'s audio".
