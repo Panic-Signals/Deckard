@@ -14,7 +14,7 @@ use ::windows::Win32::System::Threading::WaitForSingleObject;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -58,8 +58,9 @@ pub fn run(target: Target, data: DataFn, mut error: ErrorFn, stop: &AtomicBool, 
         let event = event.clone();
         thread::Builder::new().name("app-capture activator".into()).spawn(move || activate(&event, asked, answer))
     };
-    // Not joined: on stop it finishes the activation under way (at most 5 s), finds no
-    // one to answer and ends, dropping what it made.
+    // Not joined: on stop it finishes the activation under way (its wait for Windows is
+    // capped at 5 s; setting up the client comes on top), finds no one to answer and
+    // ends, dropping what it made. Requests still queued are never started.
     if let Err(e) = activator {
         let _ = ready.send(Err(e.to_string()));
         return;
@@ -208,14 +209,26 @@ impl Capture {
 
     /// Take the clients the activator has started (or failed to).
     fn receive(&mut self, now: Instant) {
-        while let Ok((pid, made)) = self.answers.try_recv() {
+        loop {
+            let (pid, made) = match self.answers.try_recv() {
+                Ok(answer) => answer,
+                Err(TryRecvError::Empty) => return,
+                // The activator has died: what it was starting won't come, so `open`
+                // (waiting on the pending ones) isn't left waiting for ever.
+                Err(TryRecvError::Disconnected) => {
+                    for pid in std::mem::take(&mut self.pending) {
+                        self.retry_at.insert(pid, now + RETRY);
+                        self.errors.push("App capture failed (its activation thread stopped)".into());
+                    }
+                    return;
+                }
+            };
             self.pending.retain(|p| *p != pid);
             match made {
                 // A client for a process that went while it started is dropped.
                 Ok(client) if self.want.iter().any(|(p, _)| *p == pid) => {
                     self.mixer.add(pid);
                     self.clients.push((pid, client));
-                    self.last_error = None;
                 }
                 Ok(_) => {}
                 Err(e) => self.failed(pid, e, now),
@@ -235,17 +248,23 @@ impl Capture {
     /// has gone.
     fn drain(&mut self, now: Instant) {
         let mut i = 0;
+        let mut all_well = !self.clients.is_empty();
         while i < self.clients.len() {
             let pid = self.clients[i].0;
             let Capture { clients, mixer, zeros, .. } = self;
             match clients[i].1.drain(zeros, &mut |d| mixer.push(pid, d, now)) {
                 Ok(()) => i += 1,
                 Err(e) => {
+                    all_well = false;
                     self.clients.swap_remove(i);
                     self.mixer.remove(pid);
                     self.failed(pid, failed(e), now);
                 }
             }
+        }
+        // Every client drained: an error told before may be told again if it recurs.
+        if all_well {
+            self.last_error = None;
         }
         let Capture { mixer, pump, .. } = self;
         mixer.flush(now, &mut |d| pump.push(d, now));

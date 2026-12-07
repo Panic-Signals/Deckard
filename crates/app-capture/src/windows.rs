@@ -81,7 +81,8 @@ pub fn open_impl(target: &Target, data: DataFn, error: ErrorFn) -> Result<(Captu
 }
 
 /// The capture's guard: dropping it stops the capture thread, which stops its clients
-/// (within one 10 ms wait; an activation under way is left to finish on its own).
+/// (within one 10 ms wait; an activation under way is left to finish on its own, its
+/// wait for Windows capped at 5 s).
 struct Running {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
