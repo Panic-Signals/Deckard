@@ -59,3 +59,18 @@ fn tune_leaves_the_rest_of_the_sample() {
     let tail = s.frames.len() - b;
     assert_eq!(out.frames[out.frames.len() - tail..], s.frames[b..]);
 }
+
+#[test]
+fn stretch_range_extracts_stretched_selection_and_handles_micro_clips() {
+    use crate::edit::stretch_range;
+
+    let s = tone(440.0, 1.0);
+    let part = stretch_range(&s, (10_000, 30_000), 1.5, 5.0);
+    assert_eq!(part.rate, s.rate);
+    assert_eq!(part.frames.len(), 30_000, "1.5x of 20,000 frames");
+
+    let micro = tone(440.0, 0.002);
+    assert!(micro.frames.len() < 128);
+    let slowed = stretch_range(&micro, (0, micro.frames.len()), 2.0, 0.0);
+    assert_eq!(slowed.frames.len(), micro.frames.len() * 2);
+}

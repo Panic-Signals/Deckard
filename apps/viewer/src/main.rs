@@ -10211,7 +10211,7 @@ impl App {
             let file_edit = match &a {
                 S::Edit(op) => !matches!(op, EditOp::Stems | EditOp::AutoLoop | EditOp::Munge),
                 S::Open(_) | S::Tab(_) | S::Stereo | S::View(_) | S::Select(_) => true,
-                S::StretchOpen(_) | S::SetStretch(_) | S::StretchApply => true,
+                S::StretchOpen(_) | S::SetStretch(_) | S::StretchApply | S::StretchHear => true,
                 S::Record(_) | S::Layer(..) | S::Morph(_) | S::Sampler(_) | S::SamplerAnswer(_) => true,
                 _ => false,
             };
@@ -10348,15 +10348,8 @@ impl App {
                     on.then_some(layout::sampling::Stretch { beat: true, tune: 0.0, src_bpm: tempo, new_bpm: tempo, speed: 100.0 });
             }
             S::SetStretch(sx) => self.sampling.stretch = Some(sx),
-            S::StretchApply => {
-                let (Some(s), Some(r), Some(sx)) = (self.sampling.sample.clone(), self.edit_range(), self.sampling.stretch) else { return };
-                self.status = "stretching…".into();
-                let out = edit::stretch(&s, r, sx.factor(), sx.tune);
-                self.sampling.stretch = None;
-                let (factor, tune) = (sx.factor(), sx.tune);
-                let lane = move |l: &deckard_engine::sample::Sample| edit::stretch(l, r, factor, tune);
-                self.store_edit(out, "Stretch", Some((&lane, (0, true))), None);
-            }
+            S::StretchApply => self.stretch_apply(),
+            S::StretchHear => self.stretch_hear(),
             S::SliceMode(m) => {
                 let fresh_manual = m == 3 && self.sampling.slice_mode != 3;
                 if fresh_manual {
