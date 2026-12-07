@@ -18,6 +18,10 @@ pub struct Settings {
     pub use_au: bool,
     /// Rescan when the app starts.
     pub scan_on_start: bool,
+    /// Preferences > AI control: the MCP server runs (`crate::mcp`), on this port of
+    /// this machine only.
+    pub mcp_enabled: bool,
+    pub mcp_port: u16,
     /// Linux: run `yabridgectl sync` before each rescan, so Windows plug-ins installed
     /// into Wine are bridged.
     pub bridge_windows: bool,
@@ -474,6 +478,8 @@ impl Default for Settings {
             tablet_port_mk3: DEFAULT_TABLET_MK3_PORT,
             tablet_panel: crate::tablet_view::Panel::default(),
             scan_on_start: false,
+            mcp_enabled: false,
+            mcp_port: crate::mcp::DEFAULT_PORT,
             bridge_windows: true,
             dirs: Vec::new(),
             disabled: BTreeSet::new(),
@@ -624,6 +630,8 @@ impl Settings {
                 "use_vst2" => s.use_vst2 = v == "true",
                 "use_au" => s.use_au = v == "true",
                 "scan_on_start" => s.scan_on_start = v == "true",
+                "mcp_enabled" => s.mcp_enabled = v == "true",
+                "mcp_port" => s.mcp_port = v.parse().unwrap_or(crate::mcp::DEFAULT_PORT),
                 "bridge_windows" => s.bridge_windows = v == "true",
                 "show_waveform" => s.show_waveform = v == "true",
                 "scrolling_sampler" => s.scrolling_sampler = v == "true",
@@ -1168,6 +1176,7 @@ impl Settings {
         if let Some(h) = self.song_panel_h {
             out += &format!("song_panel_h = {h}\n");
         }
+        out += &format!("mcp_enabled = {}\nmcp_port = {}\n", self.mcp_enabled, self.mcp_port);
         match self.controller {
             ControllerChoice::Automatic => out += "controller = automatic\n",
             ControllerChoice::Deckard => out += "controller = deckard\n",
