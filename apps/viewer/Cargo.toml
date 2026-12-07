@@ -17,6 +17,7 @@ deckard-lua-host = { path = "../../crates/lua-host" }
 deckard-jam = { path = "../../crates/jam" }
 deckard-mk3 = { path = "../../crates/mk3" }
 deckard-mikro = { path = "../../crates/mikro" }
+deckard-mikro-mk2 = { path = "../../crates/mikro-mk2" }
 deckard-surface = { path = "../../crates/surface" }
 deckard-stems = { path = "../../crates/stems" }
 deckard-model = { path = "../../crates/model" }

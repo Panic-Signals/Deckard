@@ -183,6 +183,7 @@ mod midi_io;
 mod midi_monitor;
 mod midi_ports;
 mod mikro_io;
+mod mikro_mk2_io;
 #[cfg(test)]
 mod mikro_tests;
 mod mk3_io;
@@ -1503,6 +1504,11 @@ pub struct App {
     mikro_device: Option<deckard_surface::device::Device>,
     /// The last Mikro script error shown.
     mikro_error: Option<String>,
+    /// The Maschine Mikro MK2 over USB, and its script while it's connected.
+    mikro_mk2: Option<mikro_mk2_io::MikroMk2Io>,
+    mikro_mk2_device: Option<deckard_surface::device::Device>,
+    /// The last Mikro MK2 script error shown.
+    mikro_mk2_error: Option<String>,
     /// MIDI controllers run by scripts (the Launchpad Pro); none found in tests.
     midi_devices: midi_devices::MidiDevices,
     /// The last MIDI controller script error shown.
@@ -3590,6 +3596,9 @@ impl App {
         );
         ui.checkbox(&mut self.settings.mikro_enabled, "Maschine Mikro MK3").on_hover_text(
             "DECKARD drives a Maschine Mikro MK3 plugged in over USB. Switch it off when another application should have the controller to itself.",
+        );
+        ui.checkbox(&mut self.settings.mikro_mk2_enabled, "Maschine Mikro MK2").on_hover_text(
+            "DECKARD drives a Maschine Mikro MK2 plugged in over USB. Switch it off when another application should have the controller to itself.",
         );
         if ni_services::SUPPORTED {
             let seen = self.ni_services.seen;
@@ -15269,6 +15278,7 @@ impl App {
         self.mk3_sync(ctx, &mut requests, true);
         self.jam_sync(ctx, true);
         self.mikro_sync(ctx, true);
+        self.mikro_mk2_sync(ctx, true);
         self.frame_surface_view = None;
         self.handle(requests);
         self.sync_selection();
@@ -15351,6 +15361,9 @@ impl eframe::App for App {
             j.shut_down();
         }
         if let Some(m) = &self.mikro {
+            m.shut_down();
+        }
+        if let Some(m) = &self.mikro_mk2 {
             m.shut_down();
         }
         // The app leaves without running destructors: an ASIO driver is let go of here.
@@ -15629,6 +15642,7 @@ impl App {
         self.mk3_sync(ui.ctx(), &mut hw_requests, false);
         self.jam_sync(ui.ctx(), false);
         self.mikro_sync(ui.ctx(), false);
+        self.mikro_mk2_sync(ui.ctx(), false);
         self.frame_surface_view = None;
         if !hw_requests.is_empty() {
             self.handle(hw_requests);
