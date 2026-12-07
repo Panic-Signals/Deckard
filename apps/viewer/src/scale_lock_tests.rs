@@ -65,10 +65,13 @@ fn folded_the_pitch_knob_moves_each_note_a_step_of_the_scale() {
 fn folded_keyboard_transpose_moves_along_the_scale_and_shift_by_octaves() {
     let mut app = app(&[note(0, 60), note(240, 64)], true);
     app.surface_act(A::Events("select_none", 0));
-    app.surface_act(A::Events("transpose", 1));
+    app.surface_act(A::Events("transpose_scale", 1));
     assert_eq!(pitches(&app), [62, 65]);
-    app.surface_act(A::Events("transpose", -12));
+    app.surface_act(A::Events("transpose_scale", -12));
     assert_eq!(pitches(&app), [50, 53], "an octave is twelve semitones");
+    // The SEMITONE shortcuts (SHIFT + pads, the Mikro's and the JAM's) stay chromatic.
+    app.surface_act(A::Events("transpose", 1));
+    assert_eq!(pitches(&app), [51, 54]);
 }
 
 #[test]

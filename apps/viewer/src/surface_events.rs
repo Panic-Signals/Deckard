@@ -87,6 +87,11 @@ impl App {
             "pitch" => self.edit_events("Pitch", sel, |x, _, _| Note { pitch: moved(x.pitch, n), ..x }),
             "transpose" => {
                 let notes = self.shown_events(&all);
+                self.edit_events("Transpose", notes, |x, _, _| Note { pitch: (x.pitch + n).clamp(0, 127), ..x });
+            }
+            // The 4-D encoder's up / down in Keyboard mode: along the scale when folded.
+            "transpose_scale" => {
+                let notes = self.shown_events(&all);
                 self.edit_events("Transpose", notes, |x, _, _| Note { pitch: moved(x.pitch, n), ..x });
             }
             "velocity" => self.edit_events("Velocity", sel, |x, _, _| Note { velocity: (x.velocity + n).clamp(1, 127), ..x }),
