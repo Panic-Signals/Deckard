@@ -72,6 +72,9 @@ pub struct Browser {
     rev: u64,
     asked: u64,
     shown: u64,
+    /// Whether the selected item has something to prehear, as last looked up, and when
+    /// ([`Browser::can_prehear_selected`]).
+    prehear_known: std::cell::RefCell<Option<(PathBuf, std::time::Instant, bool)>>,
 }
 
 impl Default for Browser {
@@ -98,6 +101,7 @@ impl Default for Browser {
             rev: 1,
             asked: 0,
             shown: 0,
+            prehear_known: std::cell::RefCell::new(None),
         }
     }
 }
@@ -430,6 +434,23 @@ impl Browser {
 
     pub fn selected_item(&self) -> Option<&Item> {
         self.selected.and_then(|i| self.results.items.get(i))
+    }
+
+    /// Whether the selected item has something to prehear ([`can_prehear`]). The panel
+    /// asks every frame, and asking is up to six file lookups, so the answer is kept
+    /// until the selection changes, or for a second (a preview saved meanwhile).
+    pub fn can_prehear_selected(&self) -> bool {
+        let Some(item) = self.selected_item() else { return false };
+        let mut known = self.prehear_known.borrow_mut();
+        if let Some((path, at, can)) = known.as_ref()
+            && *path == item.path
+            && at.elapsed() < std::time::Duration::from_secs(1)
+        {
+            return *can;
+        }
+        let can = can_prehear(item);
+        *known = Some((item.path.clone(), std::time::Instant::now(), can));
+        can
     }
 }
 
