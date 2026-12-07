@@ -114,6 +114,16 @@ impl State {
     }
 }
 
+/// Whether What's New was dismissed (`dismissed`, the release it was closed for with
+/// "Don't show this again") for `version`. A bug-fix release counts as the release it
+/// fixes: closed for 0.10.0, it stays closed in 0.10.1, and opens again in 0.11.0.
+pub(crate) fn dismissed_for(dismissed: &str, version: &str) -> bool {
+    match (crate::github::parse_version(dismissed), crate::github::parse_version(version)) {
+        (Some((dm, dn, _)), Some((vm, vn, _))) => (dm, dn) == (vm, vn),
+        _ => dismissed == version,
+    }
+}
+
 impl App {
     /// Open What's New on `tab` (Help ▸ What's New, Help ▸ Beyond Maschine), the New
     /// tab counting from `since`.

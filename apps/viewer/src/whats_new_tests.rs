@@ -52,6 +52,24 @@ fn it_opens_until_dismissed_for_the_release() {
     assert_eq!(app.settings.last_version, "0.9.0");
 }
 
+/// A bug-fix release doesn't open again what was closed for the release it fixes; the
+/// next release does.
+#[test]
+fn a_bug_fix_release_keeps_it_closed() {
+    let mut app = crate::App::default();
+    app.settings.last_version = "0.10.0".into();
+    app.settings.whats_new_dismissed = "0.10.0".into();
+    app.after_update("0.10.1");
+    assert!(app.whats_new.is_none(), "closed for 0.10.0, closed in 0.10.1");
+    app.settings.whats_new_dismissed = "0.10.1".into();
+    app.after_update("0.10.2");
+    assert!(app.whats_new.is_none(), "closed in 0.10.1, closed in 0.10.2");
+    app.after_update("0.11.0");
+    assert!(app.whats_new.is_some(), "a new release opens it");
+    assert!(crate::whats_new::dismissed_for("main", "main"), "a version that isn't a release: as it is");
+    assert!(!crate::whats_new::dismissed_for("", "0.10.1"), "never dismissed");
+}
+
 /// The window: it flips with the arrows and the dots, changes tab, and closing it with
 /// the box checked dismisses it for the release, while closing it unchecked keeps it
 /// for the next launch.
