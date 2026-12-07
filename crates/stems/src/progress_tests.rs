@@ -213,3 +213,26 @@ fn gpu_worker_rejects_silent_and_nan_output_on_audible_input() {
         assert!(separate_with_stage(&[], &[[0.0; 2]; 4], 44_100, Device::Gpu, |_| {}, |_| {}, &cancel).is_err());
     }
 }
+
+#[test]
+fn autotune_cache_points_to_writable_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    assert_eq!(writable_cache_dir(Some(&cache)), cache);
+    assert!(cache.is_dir());
+
+    let blocking_file = tmp.path().join("not-a-dir");
+    std::fs::write(&blocking_file, b"x").unwrap();
+    let fallback = writable_cache_dir(Some(&blocking_file.join("nested")));
+    assert_ne!(fallback, blocking_file.join("nested"));
+    assert!(fallback.is_dir());
+
+    let models = tmp.path().join("models");
+    set_cache_dir(cache.clone());
+    configure_autotune_cache(Some(&models));
+    let cfg = cubecl_runtime::config::GlobalConfig::get();
+    let cubecl_runtime::config::cache::CacheConfig::File(configured) = &cfg.autotune.cache else {
+        panic!("expected File cache config, got {:?}", cfg.autotune.cache);
+    };
+    assert!(configured.is_dir());
+}

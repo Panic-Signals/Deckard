@@ -2357,6 +2357,7 @@ version = "0.1.0"
 dependencies = [
  "burn",
  "burn-ndarray",
+ "cubecl-runtime",
  "demucs-core",
  "hound",
  "pollster 0.4.0",

@@ -12,7 +12,7 @@ use demucs_core::{Demucs, ModelOptions};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Once, OnceLock, mpsc};
 use std::time::Duration;
 
 /// The model's file, as Hugging Face's `set-soft/audio_separation` serves it, and its
@@ -420,12 +420,45 @@ fn gpu_loop<M>(
     }
 }
 
+static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Set the writable root directory for CubeCL's GPU autotune cache (e.g. DECKARD's
+/// `<settings>/cache` folder), so packaged builds launched from read-only locations like
+/// `/` on macOS do not panic trying to write `/target/autotune`.
+pub fn set_cache_dir(dir: PathBuf) {
+    let _ = CACHE_DIR.set(dir);
+}
+
+fn writable_cache_dir(preferred: Option<&Path>) -> PathBuf {
+    let temp = std::env::temp_dir().join("deckard-cache");
+    for dir in [preferred, Some(temp.as_path())].into_iter().flatten() {
+        if std::fs::create_dir_all(dir).is_ok() {
+            return dir.to_path_buf();
+        }
+    }
+    std::env::temp_dir()
+}
+
+fn configure_autotune_cache(models_dir: Option<&Path>) {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let fallback = models_dir.and_then(Path::parent).map(|p| p.join("cache"));
+        let root = writable_cache_dir(CACHE_DIR.get().map(PathBuf::as_path).or(fallback.as_deref()));
+        let mut config = cubecl_runtime::config::GlobalConfig::default();
+        config.autotune.cache = cubecl_runtime::config::cache::CacheConfig::File(root);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cubecl_runtime::config::GlobalConfig::set(config);
+        }));
+    });
+}
+
 fn worker_slot() -> &'static OnceLock<GpuWorker> {
     static WORKER: OnceLock<GpuWorker> = OnceLock::new();
     &WORKER
 }
 
 fn gpu_worker() -> &'static GpuWorker {
+    configure_autotune_cache(None);
     worker_slot().get_or_init(|| {
         GpuWorker::spawn(
             |bytes| {
@@ -450,6 +483,7 @@ pub fn prewarm(models_dir: PathBuf) {
     if !gpu_available() {
         return;
     }
+    configure_autotune_cache(Some(&models_dir));
     gpu_worker().prewarm(models_dir);
 }
 

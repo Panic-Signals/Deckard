@@ -11,6 +11,7 @@ demucs-core = { git = "https://github.com/nikhilunni/demucs-rs", rev = "805d6f72
 burn = { version = "0.20.1", default-features = false, features = ["std", "ndarray", "wgpu"] }
 # Restore multi-threads (rayon + matrixmultiply/threading), which burn's facade drops when default-features = false.
 burn-ndarray = { version = "0.20.1", default-features = false, features = ["std", "simd", "multi-threads"] }
+cubecl-runtime = { version = "0.9.0", default-features = false, features = ["std"] }
 pollster = "0.4"
 sha2 = "0.10"
 wgpu = "26.0.0"

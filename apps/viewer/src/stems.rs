@@ -61,6 +61,7 @@ fn wake_prewarm() {
 /// is already on disk and a usable GPU backend is available, so clicking `STEMS` starts
 /// separating immediately.
 pub fn prewarm_after_boot(settings: PathBuf) {
+    deckard_stems::set_cache_dir(settings.join("cache"));
     if !installed(&settings) || !deckard_stems::gpu_available() {
         return;
     }
@@ -79,6 +80,7 @@ pub fn prewarm_after_boot(settings: PathBuf) {
 impl Job {
     /// Start separating `sample`, with the model in `settings`' `models`.
     pub fn start(sample: Arc<Sample>, name: String, source: (usize, usize, usize), settings: PathBuf, allow_gpu: bool) -> Job {
+        deckard_stems::set_cache_dir(settings.join("cache"));
         let use_gpu = allow_gpu && deckard_stems::gpu_available();
         if use_gpu {
             wake_prewarm();
