@@ -34,14 +34,17 @@ impl AppBook {
         }
     }
 
-    /// Everything seen this session (no expiry), by name, ignoring case.
+    /// Everything seen this session (no expiry), by name ignoring case, then by id.
     pub fn list(&self, _now: Instant) -> Vec<AppInfo> {
         let mut out: Vec<(&AppId, &Seen)> = self.seen.iter().filter(|(id, _)| !self.own.contains(*id)).collect();
-        out.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()).then(a.1.last_seen.cmp(&b.1.last_seen)));
+        out.sort_by(|a, b| {
+            a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()).then(a.1.last_seen.cmp(&b.1.last_seen)).then(a.0.0.cmp(&b.0.0))
+        });
         out.into_iter().map(|(id, s)| AppInfo { id: id.clone(), name: s.name.clone() }).collect()
     }
 
     /// Does this app have a stream right now?
+    #[allow(dead_code)] // for the Windows and Linux backends
     pub fn is_live(&self, id: &AppId) -> bool {
         self.live.contains(id)
     }

@@ -54,3 +54,25 @@ fn a_gap_after_audio_fills_only_the_missing_time() {
     assert_eq!(got.len(), (4_800 + 9_600) * 2);
     assert!(got[4_800 * 2..].iter().all(|&s| s == 0.0));
 }
+
+#[test]
+fn buffers_longer_than_the_gap_do_not_get_silence_between_them() {
+    // 1_024-frame buffers (21.3 ms at 48 kHz), the first arriving a little after the
+    // start as a device's would, with the 10 ms timer ticking in between.
+    let t = Instant::now();
+    let (mut p, got) = pump(t);
+    let at = |k: u64| t + Duration::from_micros(5_000 + k * 21_300);
+    let mut tick = 0;
+    for k in 0..10 {
+        p.push(&vec![0.5; 1_024 * 2], at(k));
+        while ms(t, tick) < at(k + 1) {
+            if ms(t, tick) > at(k) {
+                p.tick(ms(t, tick));
+            }
+            tick += 10;
+        }
+    }
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 10 * 1_024 * 2);
+    assert!(got.iter().all(|&s| s == 0.5));
+}

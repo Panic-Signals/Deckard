@@ -50,3 +50,13 @@ fn sorted_by_name_case_insensitively() {
     let names: Vec<String> = b.list(t(0)).into_iter().map(|a| a.name).collect();
     assert_eq!(names, ["apple music", "Firefox", "spotify"]);
 }
+
+#[test]
+fn apps_with_the_same_name_are_ordered_by_id() {
+    let mut b = AppBook::new(1);
+    let ids: Vec<String> = (0..20).map(|i| format!("app.{i:02}")).collect();
+    let seen: Vec<(u32, AppId, String)> = ids.iter().rev().enumerate().map(|(pid, id)| entry(pid as u32 + 2, id, "Same")).collect();
+    b.saw(&seen, t(0));
+    let got: Vec<String> = b.list(t(0)).into_iter().map(|a| a.id.0).collect();
+    assert_eq!(got, ids);
+}
