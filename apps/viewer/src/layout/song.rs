@@ -2,6 +2,11 @@
 
 use super::*;
 
+#[path = "song_regions.rs"]
+mod song_regions;
+#[path = "song_rows.rs"]
+mod song_rows;
+
 /// Actions available when creating content directly from an absolute Song
 /// timeline position.
 pub(super) fn song_timeline_menu(ui: &mut Ui, tick: i64, acts: &mut Vec<Act>) {
@@ -28,10 +33,12 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
     label(&painter, title, 8.0, "Song", 15.0, white(245));
     let rows_top = col.top() + 50.0;
     let rows = Rect::from_min_max(Pos2::new(rect.left(), rows_top), rect.max);
-    let y0 = scroll(ui, "song-rows", rows, (p.groups.len() + 1) as f32 * ROW);
+    let open = |g: usize| app.group_open(g);
+    let track_rows = song_rows::Rows::of(p, &open);
+    let y0 = scroll(ui, "song-rows", rows, track_rows.height());
     let row_painter = painter.with_clip_rect(Rect::from_min_max(Pos2::new(col.left(), rows_top), col.max));
     for g in 0..p.groups.len() {
-        let r = Rect::from_min_size(Pos2::new(col.left(), rows_top + g as f32 * ROW - y0), Vec2::new(COLUMN, ROW));
+        let r = Rect::from_min_size(Pos2::new(col.left(), rows_top + track_rows.group_top(g) - y0), Vec2::new(COLUMN, ROW));
         if !r.intersects(rows) {
             continue;
         }
@@ -49,9 +56,11 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
             app.meter(g, None),
         );
         row_input(ui, app, p, r, rows, Target::Group(g), &gr.name, Act::FocusGroup(g), acts);
+        song_rows::disclosure(ui, &row_painter, g, open(g), r, rows, acts);
     }
+    song_rows::sound_headers(ui, &row_painter, p, &track_rows, col.left(), rows_top - y0, rows);
     // "+" after the last group: a new empty group.
-    let plus = Rect::from_min_size(Pos2::new(col.left(), rows_top + p.groups.len() as f32 * ROW - y0), Vec2::new(COLUMN, ROW));
+    let plus = Rect::from_min_size(Pos2::new(col.left(), rows_top + track_rows.group_top(p.groups.len()) - y0), Vec2::new(COLUMN, ROW));
     if plus.intersects(rows) {
         let resp = ui.interact(plus.intersect(rows), ui.id().with("song-add-group"), Sense::click());
         if resp.hovered() {
@@ -239,12 +248,13 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
     }
     let tp = painter.with_clip_rect(tracks);
     for g in 0..p.groups.len() {
-        let y = rows_top + g as f32 * ROW - y0;
+        let y = rows_top + track_rows.group_top(g) - y0;
         if g == app.group {
             tp.rect_filled(Rect::from_min_size(Pos2::new(ed.left(), y), Vec2::new(ed.width(), ROW)), 0.0, white(12));
         }
         tp.hline(ed.x_range(), y + ROW - 0.5, Stroke::new(1.0, white(10)));
     }
+    song_rows::sound_lanes(&tp, &track_rows, ed.x_range(), rows_top - y0);
     let playing_section = head.filter(|h| h.mode == Mode::Arrangement).and_then(|h| section_at(p, h.position));
     let queued = app.queued_section();
     let time = ui.input(|i| i.time);
@@ -323,7 +333,7 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
                 label(&ep, r, indent, &scene_name(p, s), 12.0, white(245));
             }
             for &(g, pi) in &p.scenes[s].patterns {
-                let y = rows_top + g as f32 * ROW - y0;
+                let y = rows_top + track_rows.group_top(g) - y0;
                 let plen = pattern_len(p, g, pi);
                 let mut t = 0;
                 while t < sec.length {
@@ -360,7 +370,9 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
         }
         resp.menu_on_right_click(|ui| song_menus::section_menu(ui, app, p, i, acts));
     }
-    clip_lanes(ui, app, p, tracks, rows_top - y0, &x_of, ppb, acts);
+    clip_lanes(ui, app, p, tracks, &track_rows, rows_top - y0, &x_of, ppb, acts);
+    song_regions::regions(ui, app, p, tracks, &track_rows, rows_top - y0, &x_of, ppb, head, acts);
+    song_rows::closed_strips(ui, &tp, p, &track_rows, &open, rows_top - y0, &x_of);
     // Section ends, over the headers: drag to make a section longer or shorter.
     let mut start = 0i64;
     for (i, sec) in p.sections.iter().enumerate() {
@@ -419,12 +431,22 @@ pub(super) fn song_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: O
 /// coloured: click to select, drag to move (by bars), drag the end to resize,
 /// right-click for Duplicate, Double, Delete.
 #[allow(clippy::too_many_arguments)]
-fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of: &dyn Fn(f64) -> f32, ppb: f32, acts: &mut Vec<Act>) {
+fn clip_lanes(
+    ui: &mut Ui,
+    app: &App,
+    p: &Project,
+    tracks: Rect,
+    rows: &song_rows::Rows,
+    top: f32,
+    x_of: &dyn Fn(f64) -> f32,
+    ppb: f32,
+    acts: &mut Vec<Act>,
+) {
     let bar = p.bar_length().max(1);
     let tp = ui.painter_at(tracks);
     let snap = |ticks: f32| ((ticks / bar as f32).round() as i64 * bar).max(0);
     for (g, grp) in p.groups.iter().enumerate() {
-        let y = top + g as f32 * ROW;
+        let y = top + rows.group_top(g);
         // Empty portions of a group lane are creation targets. Clip rectangles
         // themselves are deliberately excluded so their drag/resize widgets own
         // all pointer events inside the clip container.

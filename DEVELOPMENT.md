@@ -423,6 +423,34 @@ playback engine and the controller layers all share it (`Rc<RefCell<Document>>`)
 - **Exit:** the app and player end with `deckard_plugins::exit`, which skips plug-ins'
   exit-time destructors (Massive's and Reaktor's crash in them).
 
+## Arranger tracks
+
+Audio regions ("audio clips" to the user) are stretches of audio files placed on the
+song, on a Sound's row of the Song view. The design is in
+[docs/superpowers/specs/2026-12-06-arranger-tracks-design.md](docs/superpowers/specs/2026-12-06-arranger-tracks-design.md).
+
+- **The model:** `deckard_model::region::Region` (position in ticks, the file's path,
+  rate and length, and the frames it plays), kept on `Sound::regions` sorted by
+  position. A region lasts as long as its audio, so where it ends depends on the tempo
+  (`Region::end`). A path inside the project's folder is stored relative to it
+  (`stored_path`, `resolved_path`).
+- **Where they're kept:** in the open document, a `deckard:regions` text field on the
+  Sound's object, so they move, copy and undo with their Sound; in the saved file, a
+  section at the end of the DECKARD block ([docs/deckard-block.md](docs/deckard-block.md),
+  version 16). Save As copies the files named by relative path beside the new project.
+- **Playing them:** `crates/engine/src/region_rt.rs`, a source per Sound with regions,
+  adds the region under the song's position to the Sound's input, ahead of its effects.
+  A region is tied to the song at its start; once sounding it plays at the file's own
+  speed, and is placed afresh only when the song's position jumps. Exports and stems
+  include them.
+- **The Song view:** `apps/viewer/src/layout/song_rows.rs` gives every row its place
+  (`Rows`): a Group's row, and under an open Group a 40 px row per Sound through one
+  past the last with something loaded (at least one, so a new project's Group has a row
+  to drop audio onto). `layout/song_regions.rs` draws and edits the regions on
+  those rows and takes drops; `regions_ui.rs` does the edits (one undo step each), keeps
+  the selection and open Groups, and works out waveforms on worker threads, cached by
+  file and range.
+
 ## Ableton Link and MIDI clock (`crates/link`)
 
 The header's LINK joins an Ableton Link session. That shares tempo and beat phase with

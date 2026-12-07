@@ -1047,6 +1047,12 @@ pub enum Act {
     ConvertSectionToClips(usize),
     /// Clip `.1` of group `.0` (the Song view's clips).
     Clip(usize, usize, ClipAct),
+    /// Audio region `.2` of sound `.1` of group `.0`.
+    Region(usize, usize, usize, crate::regions_ui::RegionAct),
+    /// Open or close Group `.0`'s Sound rows in the Song view.
+    ToggleGroupRows(usize),
+    /// Add a region of a dropped audio file to sound `.1` of group `.0` at tick `.2`.
+    DropAudio(usize, usize, i64, std::path::PathBuf),
     /// Create an empty clip for the focused group at an absolute Song tick.
     CreateClip(i64),
     /// Create an empty clip in group `.0` at an absolute Song tick.
@@ -1662,6 +1668,9 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::ConvertToClip => app.convert_focused_to_clip(),
             Act::ConvertSectionToClips(i) => app.convert_section_to_clips(i),
             Act::Clip(g, c, a) => app.clip_act(g, c, a),
+            Act::Region(g, s, i, a) => app.region_act(g, s, i, a),
+            Act::ToggleGroupRows(g) => app.toggle_group_open(g),
+            Act::DropAudio(g, s, tick, path) => app.drop_audio(g, s, tick, path),
             Act::CreateClip(position) => app.create_empty_clip(position),
             Act::CreateClipIn(g, position) => app.create_empty_clip_in(g, position),
             Act::Song(a) => app.song_act(a),

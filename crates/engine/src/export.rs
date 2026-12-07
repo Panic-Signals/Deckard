@@ -108,10 +108,37 @@ pub fn playing(p: &Project, range: Range) -> (Project, Mode, f64) {
             let a = a.min(b);
             q.sections = p.sections.get(a..=b).map(<[_]>::to_vec).unwrap_or_default();
             let offset: i64 = p.sections.iter().take(a).map(|s| s.length).sum();
+            let end = offset + q.sections.iter().map(|s| s.length).sum::<i64>();
+            cut_regions(p, &mut q, offset, end);
             (q, Mode::Arrangement, offset as f64)
         }
         Range::Scene(s) => (p.clone(), Mode::Scene(s), 0.0),
         Range::Pattern(g, pi) => (p.clone(), Mode::Pattern(g, pi), 0.0),
+    }
+}
+
+/// Cut `q`'s sounds' regions (placed by `p`'s song) to the ticks `from..to`, which `q`
+/// plays from its start: one before `from` loses its first frames, one past `to` its last,
+/// one wholly outside goes. The regions' files keep their lengths.
+fn cut_regions(p: &Project, q: &mut Project, from: i64, to: i64) {
+    use deckard_model::region::{Region, seconds_between};
+    let frames = |r: &Region, a: i64, b: i64| (seconds_between(p, a, b) * r.rate as f64).round() as u64;
+    for snd in q.groups.iter_mut().flat_map(|g| g.sounds.iter_mut()) {
+        let kept = std::mem::take(&mut snd.regions).into_iter().filter_map(|mut r| {
+            if r.position >= to || r.end(p) <= from {
+                return None;
+            }
+            if r.position < from {
+                let skip = frames(&r, r.position, from).min(r.frames);
+                r.start += skip;
+                r.frames -= skip;
+                r.position = from;
+            }
+            r.frames = r.frames.min(frames(&r, r.position, to));
+            r.position -= from;
+            (r.frames > 0).then_some(r)
+        });
+        snd.regions = kept.collect();
     }
 }
 
@@ -213,7 +240,7 @@ fn extra_stem_project(mut q: Project, i: usize) -> Project {
 
 /// A sound slot with nothing loaded.
 pub fn sound_is_empty(snd: &deckard_model::Sound) -> bool {
-    snd.slots.is_empty() && snd.sampler.is_none() && snd.audio.is_none() && snd.plugin.is_none()
+    snd.slots.is_empty() && snd.sampler.is_none() && snd.audio.is_none() && snd.plugin.is_none() && snd.regions.is_empty()
 }
 
 /// The groups the panel lists: those with a sound loaded.

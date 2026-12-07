@@ -41,6 +41,9 @@ mod controller;
 #[cfg(test)]
 mod controller_quality_tests;
 mod controller_timing;
+mod regions_ui;
+#[cfg(test)]
+mod regions_ui_tests;
 #[cfg(test)]
 mod scrolling_sampler_tests;
 /// A zone's meta after an edit took its sample from `old_len` frames to `new_len`:
@@ -1930,6 +1933,7 @@ impl App {
     fn open(&mut self, path: &Path) {
         self.show_document(Document::open(path));
         self.path = Some(path.to_path_buf());
+        self.say_missing_regions();
     }
 
     /// File › New: the default project's content when one is set and there (BUGS #10),
@@ -2018,6 +2022,7 @@ impl App {
 
     /// Let go of what belongs to the open document (playback, caches, plug-in views).
     fn leave_document(&mut self) {
+        regions_ui::forget();
         self.sound_selection.clear();
         self.sound_anchor = None;
         self.zone_of = None;
@@ -2763,7 +2768,9 @@ impl App {
         }
         let Some(path) = dialog.save_file() else { return };
         self.store_plugin_states();
-        let r = doc.borrow().to_bytes().and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
+        let d = doc.borrow();
+        let r =
+            d.copy_region_files_for(&path).and_then(|()| d.to_bytes()).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
         self.status = match r {
             Ok(()) => format!("saved a copy as {}", path.display()),
             Err(e) => format!("copy not saved: {e}"),

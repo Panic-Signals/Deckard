@@ -44,6 +44,7 @@ mod performance_regressions;
 pub mod pool;
 mod prehear;
 pub mod queue;
+mod region_rt;
 pub mod render;
 pub mod repeat;
 pub mod scrolling;
@@ -442,7 +443,8 @@ pub fn timeline(p: &Project, mode: Mode) -> Timeline {
 
 /// The groups' clips over the song: each plays its pattern (repeated to fill it), and
 /// what the group's section pattern would play inside it (notes, controller events,
-/// loop cues, modulation) goes; a clip past the last section lengthens the song.
+/// loop cues, modulation) goes; a clip (or a sound's audio region) past the last section
+/// lengthens the song.
 fn add_clips(p: &Project, t: &mut Timeline) {
     for (g, grp) in p.groups.iter().enumerate() {
         for c in grp.clips.iter().filter(|c| c.length > 0) {
@@ -456,6 +458,7 @@ fn add_clips(p: &Project, t: &mut Timeline) {
             t.length = t.length.max(span.end);
         }
     }
+    t.length = t.length.max(region_rt::song_end(p));
 }
 
 /// The take a cue starts and the beat its first frame falls on (none: it stops).
@@ -2565,6 +2568,8 @@ pub struct Engine {
     zhoras: Vec<zhora_rt::ZhoraRt>,
     zhora_in: (Vec<f32>, Vec<f32>),
     zhora_cv_owned: u32,
+    /// The sounds' audio regions ([`region_rt`]): each feeds its sound's input.
+    regions: Vec<region_rt::RegionRt>,
 }
 
 /// A note sent to a MIDI port, until its note-off: where it went, and its recorded
@@ -2798,6 +2803,7 @@ pub struct PreloadedSamples {
 }
 
 fn collect_sound_sample_refs(s: &deckard_model::Sound, out: &mut Vec<deckard_model::SampleRef>) {
+    out.extend(region_rt::sample_refs(s));
     if synth_of(s).is_some() {
         return;
     }
@@ -3474,6 +3480,7 @@ impl Engine {
             instruments.push(row);
         }
         let zhoras = zhora_rt::zhoras_of(project, cache);
+        let regions = region_rt::regions_of(project, project_path, cache);
         let mod_routes = mod_rt::routes_of(project, &cache.plugins);
         let (faders, sound_faders, bus_faders) = channel_faders(project);
         // The playing timeline stays when the edit didn't change what makes it.
@@ -3530,6 +3537,8 @@ impl Engine {
                             || sound_buses[g][s]
                             // Its CV leaves with the outputs.
                             || zhora_rt::is_zhora(snd)
+                            // Its regions feed its input, as the interface's does.
+                            || !snd.regions.is_empty()
                     })
                     .collect()
             })
@@ -3545,7 +3554,9 @@ impl Engine {
             .map(|(g, gr)| {
                 (0..gr.sounds.len())
                     .map(|s| {
-                        let takes_in = in_routes.iter().any(|r| (r.0, r.1) == (g, s)) || zhoras.iter().any(|z| (z.g, z.s) == (g, s));
+                        let takes_in = in_routes.iter().any(|r| (r.0, r.1) == (g, s))
+                            || zhoras.iter().any(|z| (z.g, z.s) == (g, s))
+                            || regions.iter().any(|r| (r.g, r.s) == (g, s));
                         let has = sounds.get(g).and_then(|r| r.get(s)).is_some_and(Option::is_some)
                             || instruments.get(g).and_then(|r| r.get(s)).is_some_and(Option::is_some)
                             || takes_in
@@ -3784,6 +3795,7 @@ impl Engine {
             zhoras,
             zhora_in: (vec![0.0; JOB_FRAMES], vec![0.0; JOB_FRAMES]),
             zhora_cv_owned: 0,
+            regions,
         };
         (engine, report)
     }
@@ -3923,6 +3935,7 @@ impl Engine {
         self.refresh_strips();
         std::mem::swap(&mut self.in_routes, &mut fresh.in_routes);
         std::mem::swap(&mut self.zhoras, &mut fresh.zhoras);
+        region_rt::adopt(&mut self.regions, &mut fresh.regions);
         std::mem::swap(&mut self.sound_muted, &mut fresh.sound_muted);
         std::mem::swap(&mut self.silent, &mut fresh.silent);
         std::mem::swap(&mut self.pads, &mut fresh.pads);
@@ -4015,6 +4028,9 @@ impl Engine {
             self.pattern_sigs_mode = self.mode;
         }
         let len = self.timeline.length as f64;
+        if self.looping && len > 0.0 && ticks >= len {
+            region_rt::replace(&mut self.regions);
+        }
         let ticks = if self.looping && len > 0.0 { ticks % len } else { ticks };
         self.frame = (ticks * self.samples_per_tick()).round().max(0.0) as u64;
         self.next =
@@ -4565,6 +4581,7 @@ impl Engine {
         self.frame = self.frame_of(to.max(0));
         self.next = self.timeline.events.iter().position(|e| e.tick >= to).unwrap_or(self.timeline.events.len());
         self.jump = None;
+        region_rt::replace(&mut self.regions);
         self.recue();
     }
 
@@ -4607,6 +4624,7 @@ impl Engine {
         self.frame = 0;
         self.next = 0;
         self.sequencing = true;
+        region_rt::replace(&mut self.regions);
         self.recue();
     }
 
@@ -6209,6 +6227,7 @@ impl Engine {
                         self.pass += 1;
                         self.mode = mode;
                         self.timeline = timeline;
+                        region_rt::replace(&mut self.regions);
                         self.recue();
                         end = self.frame_of(self.loop_range().1);
                         continue;
@@ -6217,6 +6236,7 @@ impl Engine {
                         self.frame = start_frame + self.frame.saturating_sub(end);
                         self.next = self.timeline.events.iter().position(|e| e.tick >= loop_start).unwrap_or(self.timeline.events.len());
                         self.pass += 1;
+                        region_rt::replace(&mut self.regions);
                         self.recue();
                         continue;
                     }
@@ -6294,6 +6314,7 @@ impl Engine {
                 b.clear();
                 b.resize(until * 2, 0.0);
             }
+            self.feed_regions(done, until);
             self.inp_at = done;
             for pass in 0..2 {
                 self.render_pass(&mut out[done * 2..(done + until) * 2], ext, at + done * 2, pass);
@@ -6699,7 +6720,7 @@ impl Engine {
         }
         render_sound(smp, inst, chain, &mut b, (frames, self.inp_at), self.frame, base, spt, &self.sc_bufs);
         b.inp[self.inp_at * 2..(self.inp_at + frames) * 2].fill(0.0);
-        b.inp_on = self.in_routes.iter().any(|r| (r.0, r.1) == (g, s));
+        b.inp_on = self.in_routes.iter().any(|r| (r.0, r.1) == (g, s)) || self.regions.iter().any(|r| (r.g, r.s) == (g, s));
         self.bufs[g][s] = Some(b);
         let mut loud = false;
         for kind in [0u8, 1] {
@@ -7493,6 +7514,7 @@ fn same_timelines(a: &Project, b: &Project) -> bool {
     a.scenes == b.scenes
         && a.sections == b.sections
         && a.swing == b.swing
+        && region_rt::same_ends(a, b)
         && (a.numerator, a.denominator) == (b.numerator, b.denominator)
         && a.groups.len() == b.groups.len()
         && a.groups.iter().zip(&b.groups).all(|(x, y)| {

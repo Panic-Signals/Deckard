@@ -17,6 +17,7 @@ pub mod mod_matrix;
 pub mod new_sampler;
 pub mod pad_touch;
 pub mod ratchet;
+pub mod region;
 pub mod sampling_view;
 pub mod scale_tables;
 pub mod scales;
@@ -498,6 +499,8 @@ pub struct Sound {
     pub pad_touch: pad_touch::PadTouch,
     /// Its modulation routes (DECKARD's; [`mod_matrix`]).
     pub mod_routes: Vec<mod_matrix::ModRoute>,
+    /// Its audio regions on the arrangement (DECKARD's; [`region`]).
+    pub regions: Vec<region::Region>,
     /// PROB LOCK: its notes' chances rolled once and kept (DECKARD's [`PROB_LOCK`]
     /// field; Maschine's sound has its own, not in its saved projects).
     pub probability_locked: bool,
@@ -1559,7 +1562,8 @@ impl Project {
 
     /// Length of the arrangement in ticks.
     pub fn arrangement_length(&self) -> i64 {
-        self.sections.iter().map(|s| s.length).sum()
+        let regions = self.groups.iter().flat_map(|g| &g.sounds).flat_map(|s| &s.regions).map(|r| r.end(self)).max();
+        regions.unwrap_or(0).max(self.sections.iter().map(|s| s.length).sum())
     }
 }
 
@@ -1774,6 +1778,10 @@ fn sound_own(ix: &Index, s: &Obj) -> Sound {
         pad_touch: pad_touch::PadTouch::from_values(pad_touch::FIELDS.map(|f| s.get(f).and_then(Value::as_int))),
         mod_routes: match s.get(mod_matrix::FIELD) {
             Some(Value::Str(t)) => mod_matrix::from_text(t),
+            _ => Vec::new(),
+        },
+        regions: match s.get(region::FIELD) {
+            Some(Value::Str(t)) => region::from_text(t),
             _ => Vec::new(),
         },
         probability_locked: s.get(PROB_LOCK).and_then(Value::as_int).is_some_and(|v| v != 0),
