@@ -74,6 +74,7 @@ mod extra_outs;
 mod github;
 mod goodbye;
 mod group_move;
+mod held_pitches;
 mod icon;
 #[cfg(test)]
 mod quit_tests;
@@ -496,6 +497,12 @@ fn main() {
                 // The Dock and the taskbar's big icon, which the window's icon doesn't set
                 // (on every launch, splash or not).
                 icon::apply(&cc.egui_ctx, app_icon);
+            }
+            if app.screenshot.is_none()
+                && actions.is_empty()
+                && let Some(dir) = menu::settings_dir()
+            {
+                stems::prewarm_after_boot(dir);
             }
             if splash {
                 // The frame loop runs startup, a step a frame; there are no flags to apply.
@@ -7298,6 +7305,7 @@ impl App {
         v.fixed_velocity = d.num(deckard_doc::Target::Song, "pad_velocity_mode").is_some_and(|m| m as i64 == 1);
         v.velocity = d.num(deckard_doc::Target::Song, "fixed_velocity").map_or(100, |v| (v as i64).clamp(0, 127));
         (_, v.scale_bank, v.scale_kind) = self.scale;
+        v.scale_fold = self.settings.scale_fold;
         let song = |field: &str, default: f64| d.num(deckard_doc::Target::Song, field).unwrap_or(default) as i64;
         // The focused sound's Variation page (work-item 35).
         v.variation = self.doc.as_ref().map(|doc| {
@@ -7520,6 +7528,7 @@ impl App {
                                     hits.sort_unstable();
                                     hits
                                 },
+                                held: self.held_pitches_of(g, s),
                                 mix: deckard_surface::MixView {
                                     aux: snd.aux,
                                     swing: snd.swing.amount,
@@ -15488,11 +15497,16 @@ impl App {
 
         self.follow_engine(ctx, BACKGROUND_PACE);
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            // SHIFT+Space on the Sampling page: its sample's PLAY / STOP.
-            let zone_key = (self.sampling_open && ctx.input(|i| i.modifiers.shift)).then(|| self.audition_key()).flatten();
-            match zone_key {
-                Some(pitch) => self.audition_toggle(pitch),
-                None => self.toggle_play(),
+            let mods = ctx.input(|i| i.modifiers);
+            if mods.ctrl || mods.alt {
+                self.restart();
+            } else {
+                // SHIFT+Space on the Sampling page: its sample's PLAY / STOP.
+                let zone_key = (self.sampling_open && mods.shift).then(|| self.audition_key()).flatten();
+                match zone_key {
+                    Some(pitch) => self.audition_toggle(pitch),
+                    None => self.toggle_play(),
+                }
             }
         }
         // The mouse modes' keys (not while the keys play notes).

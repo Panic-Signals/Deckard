@@ -41,6 +41,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("pages/browse.lua", include_str!("../lua/pages/browse.lua")),
     ("pages/module.lua", include_str!("../lua/pages/module.lua")),
     ("lib/pattern_editor.lua", include_str!("../lua/lib/pattern_editor.lua")),
+    ("lib/pitch_rows.lua", include_str!("../lua/lib/pitch_rows.lua")),
     ("lib/util.lua", include_str!("../lua/lib/util.lua")),
     ("lib/chain.lua", include_str!("../lua/lib/chain.lua")),
     ("lib/zhora.lua", include_str!("../lua/lib/zhora.lua")),

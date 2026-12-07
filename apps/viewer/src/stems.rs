@@ -15,12 +15,14 @@ use deckard_model::new_sampler::{BpmSource, NewSampler, PlayMode, ZoneMeta};
 use mxprj::decode::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, mpsc};
+use std::time::Duration;
 
-/// Separating, or still installing the model first.
+/// Separating, preparing GPU shaders, or still installing the model first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Installing,
+    Warming,
     Separating,
 }
 
@@ -36,26 +38,61 @@ pub struct Job {
     pub into_lanes: bool,
     progress: Arc<AtomicU32>,
     installing: Arc<AtomicBool>,
+    warming: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     done: mpsc::Receiver<Result<Vec<deckard_stems::Stem>, String>>,
+}
+
+static PREWARM_WAKE: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+
+fn prewarm_gate() -> &'static (Mutex<bool>, Condvar) {
+    PREWARM_WAKE.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+
+fn wake_prewarm() {
+    let (lock, cv) = prewarm_gate();
+    if let Ok(mut w) = lock.lock() {
+        *w = true;
+        cv.notify_all();
+    }
+}
+
+/// Start compiling GPU shaders quietly in the background after app startup when the model
+/// is already on disk, so clicking `STEMS` starts separating immediately.
+pub fn prewarm_after_boot(settings: PathBuf) {
+    if !installed(&settings) {
+        return;
+    }
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = std::thread::Builder::new().name("stems-prewarm".into()).spawn(move || {
+            let (lock, cv) = prewarm_gate();
+            if let Ok(guard) = lock.lock() {
+                let _ = cv.wait_timeout_while(guard, Duration::from_secs(2), |w| !*w);
+            }
+            deckard_stems::prewarm(settings.join("models"));
+        });
+    });
 }
 
 impl Job {
     /// Start separating `sample`, with the model in `settings`' `models`.
     pub fn start(sample: Arc<Sample>, name: String, source: (usize, usize, usize), settings: PathBuf) -> Job {
+        wake_prewarm();
         let progress = Arc::new(AtomicU32::new(0));
         let installing = Arc::new(AtomicBool::new(false));
+        let warming = Arc::new(AtomicBool::new(!deckard_stems::gpu_warmed()));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, done) = mpsc::channel();
         let rate = sample.rate;
-        let (p, inst, c) = (progress.clone(), installing.clone(), cancel.clone());
+        let (p, inst, warm, c) = (progress.clone(), installing.clone(), warming.clone(), cancel.clone());
         std::thread::Builder::new()
             .name("stems".into())
             .spawn(move || {
-                let _ = tx.send(run(&sample, &settings, &p, &inst, &c));
+                let _ = tx.send(run(&sample, &settings, &p, &inst, &warm, &c));
             })
             .expect("a thread for the stems");
-        Job { source, name, rate, beats: None, into_lanes: false, progress, installing, cancel, done }
+        Job { source, name, rate, beats: None, into_lanes: false, progress, installing, warming, cancel, done }
     }
 
     /// How far it is, 0..1.
@@ -64,7 +101,13 @@ impl Job {
     }
 
     pub fn phase(&self) -> Phase {
-        if self.installing.load(Ordering::Relaxed) { Phase::Installing } else { Phase::Separating }
+        if self.installing.load(Ordering::Relaxed) {
+            Phase::Installing
+        } else if self.warming.load(Ordering::Relaxed) {
+            Phase::Warming
+        } else {
+            Phase::Separating
+        }
     }
 
     /// Stop it (between chunks of the work; the result is then an error).
@@ -91,6 +134,7 @@ fn run(
     settings: &Path,
     progress: &AtomicU32,
     installing: &AtomicBool,
+    warming: &AtomicBool,
     cancel: &AtomicBool,
 ) -> Result<Vec<deckard_stems::Stem>, String> {
     let models = settings.join("models");
@@ -107,14 +151,18 @@ fn run(
         return Err("cancelled".into());
     }
     let report = |p: f32| progress.store(p.to_bits(), Ordering::Relaxed);
+    let on_warm = |w: bool| warming.store(w, Ordering::Relaxed);
     // The GPU, else (it isn't there, or fails) the CPU.
     let gpu = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        deckard_stems::separate(&model, &sample.frames, sample.rate, deckard_stems::Device::Gpu, report, cancel)
+        deckard_stems::separate_with_stage(&model, &sample.frames, sample.rate, deckard_stems::Device::Gpu, report, on_warm, cancel)
     }));
     match gpu {
         Ok(Ok(stems)) => Ok(stems),
         Ok(Err(e)) if cancel.load(Ordering::Relaxed) => Err(e),
-        _ => deckard_stems::separate(&model, &sample.frames, sample.rate, deckard_stems::Device::Cpu, report, cancel),
+        _ => {
+            warming.store(false, Ordering::Relaxed);
+            deckard_stems::separate_with_stage(&model, &sample.frames, sample.rate, deckard_stems::Device::Cpu, report, |_| {}, cancel)
+        }
     }
 }
 
@@ -292,3 +340,7 @@ fn populate_stem_sampler(
     d.rename(Target::Sound(group, k), title)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "stems_tests.rs"]
+mod stems_tests;
