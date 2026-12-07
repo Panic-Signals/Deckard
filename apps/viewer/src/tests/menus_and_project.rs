@@ -634,7 +634,8 @@ fn ni_resources_pictures_resolve_slots_and_browser_products() {
     let kontakt = tmp.path().join("kontakt");
     let monark = tmp.path().join("monark");
     let prism = tmp.path().join("prism");
-    for d in [&omni_art, &omni_vendor, &kontakt, &monark, &prism] {
+    let guitar = tmp.path().join("session guitarist - electric sunburst");
+    for d in [&omni_art, &omni_vendor, &kontakt, &monark, &prism, &guitar] {
         std::fs::create_dir_all(d).unwrap();
     }
     std::fs::write(omni_art.join("MST_artwork.png"), thumb_png).unwrap();
@@ -646,18 +647,20 @@ fn ni_resources_pictures_resolve_slots_and_browser_products() {
     std::fs::write(monark.join("MST_logo.png"), logo_png).unwrap();
     std::fs::write(prism.join("MST_plugin.png"), thumb_png).unwrap();
     std::fs::write(prism.join("MST_logo.png"), logo_png).unwrap();
+    std::fs::write(guitar.join("MST_plugin.png"), thumb_png).unwrap();
+    std::fs::write(guitar.join("MST_logo.png"), logo_png).unwrap();
 
     let prev = std::env::var_os("DECKARD_NI_IMAGE_DIR");
     // SAFETY: scoped to this unit test; `with_ni_pictures` rescans when the path changes.
     unsafe { std::env::set_var("DECKARD_NI_IMAGE_DIR", tmp.path()) };
     let s = deckard_surface::Surface::new();
-    assert_eq!(plugin_pictures::slot_key(&s, "Omnisphere").as_deref(), Some("omnisphere"));
+    assert_eq!(plugin_pictures::slot_key(&s, "Omnisphere", "").as_deref(), Some("omnisphere"));
     assert!(s.has_picture("omnisphere", true) && s.has_picture("omnisphere", false));
-    assert_eq!(plugin_pictures::slot_key(&s, "Kontakt 7").as_deref(), Some("kontakt7"));
+    assert_eq!(plugin_pictures::slot_key(&s, "Kontakt 7", "").as_deref(), Some("kontakt7"));
     assert!(s.has_picture("kontakt7", true) && s.has_picture("kontakt7", false));
-    assert_eq!(plugin_pictures::slot_key(&s, "Monark").as_deref(), Some("monark"));
+    assert_eq!(plugin_pictures::slot_key(&s, "Monark", "").as_deref(), Some("monark"));
     assert!(s.has_picture("monark", true) && s.has_picture("monark", false));
-    assert_eq!(plugin_pictures::slot_key(&s, "Prism FX").as_deref(), Some("prismfx"));
+    assert_eq!(plugin_pictures::slot_key(&s, "Prism FX", "").as_deref(), Some("prismfx"));
     assert!(s.has_picture("prismfx", true) && s.has_picture("prismfx", false));
     let mut app = App::default();
     app.new_project();
@@ -670,14 +673,43 @@ fn ni_resources_pictures_resolve_slots_and_browser_products() {
             chunk: Vec::new(),
             pages: Vec::new(),
         },
+        None,
     )
     .unwrap();
     let doc = app.doc.as_ref().unwrap().borrow();
     let slot = &doc.project().groups[0].sounds[0].slots[0];
     assert_eq!(slot.name, "Monark");
-    assert_eq!(plugin_pictures::slot_key(&s, &slot.name).as_deref(), Some("monark"));
+    assert_eq!(plugin_pictures::slot_key(&s, &slot.name, "").as_deref(), Some("monark"));
     plugin_pictures::ensure_browser_product(&s, "Omnisphere");
     assert!(s.has_picture("artwork:omnisphere", true) && s.has_picture("artwork:omnisphere", false));
+    drop(doc);
+
+    // A Kontakt instrument from a library is tagged with it, and shows its pictures, as
+    // Maschine does, not Kontakt's.
+    let item = deckard_library::Item {
+        name: "Bonfire".into(),
+        vendor: "Native Instruments".into(),
+        kind: deckard_library::Kind::Instrument,
+        bank: vec!["Session Guitarist - Electric Sunburst".into()],
+        ..Default::default()
+    };
+    let kontakt7 = deckard_plugins::nks::Resolved {
+        id: "Native Instruments:VST3:INSTR:5653544E694B377B6B6F6E74616B7420".into(),
+        name: "Kontakt 7".into(),
+        chunk: Vec::new(),
+        pages: Vec::new(),
+    };
+    app.load_resolved_preset("Bonfire", (0, 0), kontakt7, Some(&item)).unwrap();
+    let libraries = app.slot_libraries();
+    assert_eq!(libraries, ["Session Guitarist - Electric Sunburst"]);
+    let key = plugin_pictures::slot_key(&s, "Kontakt 7", &libraries[0]);
+    assert_eq!(key.as_deref(), Some("library:sessionguitarist-electricsunburst"));
+    assert!(s.has_picture(key.as_deref().unwrap(), true) && s.has_picture(key.as_deref().unwrap(), false));
+    // A library without pictures here: the plug-in's.
+    assert_eq!(plugin_pictures::slot_key(&s, "Kontakt 7", "Not Installed Here").as_deref(), Some("kontakt7"));
+    // Undone, the tags go with the slot: one step.
+    app.doc.as_ref().unwrap().borrow_mut().undo();
+    assert_eq!(app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].slots[0].name, "Monark");
     match prev {
         Some(v) => unsafe { std::env::set_var("DECKARD_NI_IMAGE_DIR", v) },
         None => unsafe { std::env::remove_var("DECKARD_NI_IMAGE_DIR") },

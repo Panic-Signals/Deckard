@@ -72,10 +72,19 @@ pub fn give(s: &mut deckard_surface::Surface) {
     }
 }
 
-/// The picture key for a chain slot (`s.name`): DECKARD's own built-in picture if it
+/// The picture key for a chain slot (`s.name`): the pictures of the library its preset
+/// came from (`library`, from the slot's tags: a Kontakt instrument's own, as Maschine
+/// shows it) if `NI Resources\image` has them; else DECKARD's own built-in picture if it
 /// has one, else the plug-in's thumbnail and logo from `NI Resources\image` (loaded on
 /// demand into `s`).
-pub fn slot_key(s: &deckard_surface::Surface, name: &str) -> Option<String> {
+pub fn slot_key(s: &deckard_surface::Surface, name: &str, library: &str) -> Option<String> {
+    let lib = deckard_lua_host::plugin_picture_key(library);
+    if !lib.is_empty() && !has(&lib) {
+        let key = format!("library:{lib}");
+        if s.has_picture(&key, true) || s.has_picture(&key, false) || with_ni_pictures(|ni| ni.load_slot(s, library, &key)) {
+            return Some(key);
+        }
+    }
     let key = deckard_lua_host::plugin_picture_key(name);
     if key.is_empty() {
         return None;
@@ -100,6 +109,27 @@ pub fn ensure_browser_product(s: &deckard_surface::Surface, product: &str) {
     with_ni_pictures(|ni| {
         ni.load_browser_product(s, &lower, &key);
     });
+}
+
+impl crate::App {
+    /// The library each slot of the focused chain was loaded from (its tags' first
+    /// level), for a hosted plug-in; empty for the rest (DECKARD's own modules are tagged
+    /// "Maschine").
+    pub(crate) fn slot_libraries(&self) -> Vec<String> {
+        let native = deckard_plugins::native::VENDOR;
+        let Some(doc) = self.doc.as_ref().map(|d| d.borrow()) else { return Vec::new() };
+        let c = self.chain();
+        let banks = doc.slot_banks(c);
+        doc.chain_slots(c)
+            .unwrap_or_default()
+            .iter()
+            .zip(banks)
+            .map(|(x, bank)| match &x.plugin {
+                Some(p) if !p.id.starts_with(native) => bank.into_iter().next().unwrap_or_default(),
+                _ => String::new(),
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Default)]
