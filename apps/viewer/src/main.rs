@@ -15588,6 +15588,9 @@ impl App {
         }
 
         layout::header(self, ui);
+        if let Some(spin) = repaint_log::alarm() {
+            ui.colored_label(egui::Color32::LIGHT_RED, spin);
+        }
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F4)) {
             self.browse(browser::BrowseAct::Toggle);
         }
