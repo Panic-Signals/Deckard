@@ -155,12 +155,44 @@ fn run(
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
-    let report = |p: f32| progress.store(p.to_bits(), Ordering::Relaxed);
-    let on_warm = |w: bool| warming.store(w, Ordering::Relaxed);
+    let mut report = |p: f32| progress.store(p.to_bits(), Ordering::Relaxed);
+    let mut on_warm = |w: bool| warming.store(w, Ordering::Relaxed);
+    separate_with_fallback(
+        &model,
+        &sample.frames,
+        sample.rate,
+        use_gpu,
+        &mut report,
+        &mut on_warm,
+        warming,
+        cancel,
+        |m, f, r, d, p, w, c| deckard_stems::separate_with_stage(m, f, r, d, p, w, c),
+    )
+}
+
+fn separate_with_fallback(
+    model: &[u8],
+    frames: &[[f32; 2]],
+    rate: u32,
+    use_gpu: bool,
+    report: &mut dyn FnMut(f32),
+    on_warm: &mut dyn FnMut(bool),
+    warming: &AtomicBool,
+    cancel: &AtomicBool,
+    run_dev: impl Fn(
+        &[u8],
+        &[[f32; 2]],
+        u32,
+        deckard_stems::Device,
+        &mut dyn FnMut(f32),
+        &mut dyn FnMut(bool),
+        &AtomicBool,
+    ) -> Result<Vec<deckard_stems::Stem>, String>,
+) -> Result<Vec<deckard_stems::Stem>, String> {
     if use_gpu {
         // The GPU, else (it isn't there, outputs invalid/silent stems, or fails) the CPU.
         let gpu = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            deckard_stems::separate_with_stage(&model, &sample.frames, sample.rate, deckard_stems::Device::Gpu, report, on_warm, cancel)
+            run_dev(model, frames, rate, deckard_stems::Device::Gpu, report, on_warm, cancel)
         }));
         match gpu {
             Ok(Ok(stems)) => return Ok(stems),
@@ -169,7 +201,7 @@ fn run(
         }
     }
     warming.store(false, Ordering::Relaxed);
-    deckard_stems::separate_with_stage(&model, &sample.frames, sample.rate, deckard_stems::Device::Cpu, report, |_| {}, cancel)
+    run_dev(model, frames, rate, deckard_stems::Device::Cpu, report, &mut |_| {}, cancel)
 }
 
 /// Run the model's installer (into `settings`, as the app reads it).

@@ -104,3 +104,86 @@ fn sampling_edit_tab_shows_gpu_label_while_warming() {
     let tool = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-tool", "STEMS".to_string()))));
     assert!(tool.is_some(), "STEMS/GPU button rendered during Warming");
 }
+
+#[test]
+fn separate_with_fallback_handles_gpu_panic_error_cancel_and_cpu_override() {
+    use deckard_stems::{Device, Kind, Stem};
+    use std::cell::RefCell;
+
+    let stem = || vec![Stem { kind: Kind::Drums, frames: vec![[0.5; 2]; 4] }];
+    let warming = AtomicBool::new(true);
+    let cancel = AtomicBool::new(false);
+    let progress = AtomicU32::new(0);
+    let mut report = |p: f32| progress.store(p.to_bits(), Ordering::Relaxed);
+    let warm_log = RefCell::new(Vec::new());
+    let mut on_warm = |w: bool| warm_log.borrow_mut().push(w);
+
+    // 1. GPU succeeds without touching CPU.
+    let seen = RefCell::new(Vec::new());
+    let out =
+        separate_with_fallback(&[], &[[0.5; 2]; 4], 44_100, true, &mut report, &mut on_warm, &warming, &cancel, |_, _, _, d, p, w, _| {
+            seen.borrow_mut().push(d);
+            w(false);
+            p(1.0);
+            Ok(stem())
+        })
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(*seen.borrow(), vec![Device::Gpu]);
+    assert_eq!(f32::from_bits(progress.load(Ordering::Relaxed)), 1.0);
+    assert_eq!(*warm_log.borrow(), vec![false]);
+
+    // 2. GPU panic is caught and falls back to CPU cleanly.
+    seen.borrow_mut().clear();
+    let out =
+        separate_with_fallback(&[], &[[0.5; 2]; 4], 44_100, true, &mut report, &mut on_warm, &warming, &cancel, |_, _, _, d, p, _, _| {
+            seen.borrow_mut().push(d);
+            if d == Device::Gpu {
+                panic!("wgpu device lost");
+            }
+            p(0.75);
+            Ok(stem())
+        })
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(*seen.borrow(), vec![Device::Gpu, Device::Cpu]);
+    assert!(!warming.load(Ordering::Relaxed));
+    assert_eq!(f32::from_bits(progress.load(Ordering::Relaxed)), 0.75);
+
+    // 3. GPU non-cancel error falls back to CPU cleanly.
+    seen.borrow_mut().clear();
+    let out =
+        separate_with_fallback(&[], &[[0.5; 2]; 4], 44_100, true, &mut report, &mut on_warm, &warming, &cancel, |_, _, _, d, _, _, _| {
+            seen.borrow_mut().push(d);
+            if d == Device::Gpu {
+                return Err("silent output".into());
+            }
+            Ok(stem())
+        })
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(*seen.borrow(), vec![Device::Gpu, Device::Cpu]);
+
+    // 4. Cancelled GPU error stops immediately without falling back to CPU.
+    seen.borrow_mut().clear();
+    let cancel_err =
+        separate_with_fallback(&[], &[[0.5; 2]; 4], 44_100, true, &mut report, &mut on_warm, &warming, &cancel, |_, _, _, d, _, _, c| {
+            seen.borrow_mut().push(d);
+            c.store(true, Ordering::Relaxed);
+            Err("cancelled".into())
+        });
+    assert!(cancel_err.is_err());
+    assert_eq!(*seen.borrow(), vec![Device::Gpu]);
+
+    // 5. `use_gpu = false` skips GPU and runs CPU directly.
+    seen.borrow_mut().clear();
+    cancel.store(false, Ordering::Relaxed);
+    let out =
+        separate_with_fallback(&[], &[[0.5; 2]; 4], 44_100, false, &mut report, &mut on_warm, &warming, &cancel, |_, _, _, d, _, _, _| {
+            seen.borrow_mut().push(d);
+            Ok(stem())
+        })
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(*seen.borrow(), vec![Device::Cpu]);
+}

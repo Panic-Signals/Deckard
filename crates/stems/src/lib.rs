@@ -314,10 +314,10 @@ fn pick_gpu_device_from(
 fn probe_gpu_device(allow_linux_igpu: bool) -> Option<burn::backend::wgpu::WgpuDevice> {
     let backends = if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
-    let adapters = instance.enumerate_adapters(backends).into_iter().map(|a| AdapterCaps {
-        device_type: a.get_info().device_type,
-        subgroups: a.features().contains(wgpu::Features::SUBGROUP),
-    });
+    let adapters = instance
+        .enumerate_adapters(backends)
+        .into_iter()
+        .map(|a| AdapterCaps { device_type: a.get_info().device_type, subgroups: a.features().contains(wgpu::Features::SUBGROUP) });
     pick_gpu_device_from(adapters, cfg!(target_os = "macos"), cfg!(target_os = "linux"), allow_linux_igpu)
 }
 
