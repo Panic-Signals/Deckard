@@ -7464,7 +7464,7 @@ impl App {
                     mix: deckard_surface::MixView {
                         aux: grp.aux,
                         swing: grp.swing.amount,
-                        tune: grp.sounds.iter().find_map(|s| s.sampler.as_ref().map(|x| x.tune)),
+                        tune: grp.sounds.iter().find_map(|s| s.sampler.as_ref().map(|x| x.tune * jam_io::SAMPLER_TUNE_SEMITONES)),
                         ..mix(grp.level, grp.pan, loudest, layout::Channel::Group(g), &grp.slots)
                     },
                     perform: self.perform_slot(g).map(|i| {
@@ -7527,7 +7527,7 @@ impl App {
                                 mix: deckard_surface::MixView {
                                     aux: snd.aux,
                                     swing: snd.swing.amount,
-                                    tune: snd.sampler.as_ref().map(|x| x.tune),
+                                    tune: snd.sampler.as_ref().map(|x| x.tune * jam_io::SAMPLER_TUNE_SEMITONES),
                                     ..mix(snd.level, snd.pan, meter(g, s), layout::Channel::Sound(g, s), &snd.slots)
                                 },
                                 choke_group: snd.channel.choke_group,
