@@ -84,7 +84,10 @@ impl App {
             };
             takes.push((TakeSpec { file, frames, rate, beats }, play));
         }
-        let tune = zones.first().map_or(0.0, |z| z.tune);
+        const SAMPLER_TUNE_SEMITONES: f64 = 36.0;
+        let sound_tune = snd.sampler.as_ref().map_or(0.0, |x| x.tune * SAMPLER_TUNE_SEMITONES);
+        let zone_tune = zones.first().map_or(0.0, |z| z.tune);
+        let tune = (sound_tune + zone_tune).clamp(-SAMPLER_TUNE_SEMITONES, SAMPLER_TUNE_SEMITONES);
         if let Err(e) = doc.borrow_mut().sampler_to_audio(g, s, &takes, tune) {
             self.status = format!("can't change it: {e}");
         }

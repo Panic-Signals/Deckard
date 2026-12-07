@@ -76,6 +76,7 @@ impl App {
         let sel = self.selected_events(&all);
         let own: Vec<Note> = all.iter().filter(|x| x.sound == self.sound).copied().collect();
         let nudge = self.nudge.ticks(self.grid);
+        let moved = self.pitch_mover();
         let around = move |x: Note, by: i64, a: i64, b: i64| Note { position: a + (x.position + by - a).rem_euclid((b - a).max(1)), ..x };
         match what {
             "nudge" | "nudge_fine" | "nudge_shown" | "nudge_shown_fine" => {
@@ -83,10 +84,15 @@ impl App {
                 let notes = if what.starts_with("nudge_shown") { self.shown_events(&all) } else { sel };
                 self.edit_events("Nudge", notes, |x, a, b| around(x, by, a, b));
             }
-            "pitch" => self.edit_events("Pitch", sel, |x, _, _| Note { pitch: (x.pitch + n).clamp(0, 127), ..x }),
+            "pitch" => self.edit_events("Pitch", sel, |x, _, _| Note { pitch: moved(x.pitch, n), ..x }),
             "transpose" => {
                 let notes = self.shown_events(&all);
                 self.edit_events("Transpose", notes, |x, _, _| Note { pitch: (x.pitch + n).clamp(0, 127), ..x });
+            }
+            // The 4-D encoder's up / down in Keyboard mode: along the scale when folded.
+            "transpose_scale" => {
+                let notes = self.shown_events(&all);
+                self.edit_events("Transpose", notes, |x, _, _| Note { pitch: moved(x.pitch, n), ..x });
             }
             "velocity" => self.edit_events("Velocity", sel, |x, _, _| Note { velocity: (x.velocity + n).clamp(1, 127), ..x }),
             "probability" => self.edit_events("Probability", sel, |x, _, _| Note { probability: (x.probability + n).clamp(0, 100), ..x }),

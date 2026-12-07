@@ -895,7 +895,8 @@ fn mikro_quick_param_latch_and_sound_group_targeting() {
         ],
     );
     run(&mut app, vec![Event::PadOn(2, 0.8), Event::EncoderTurn(2), Event::PadOff(2)]);
-    assert_eq!(doc.borrow().project().groups[0].sounds[1].sampler.as_ref().unwrap().tune, 2.0);
+    assert!((doc.borrow().project().groups[0].sounds[1].sampler.as_ref().unwrap().tune - 2.0 / 36.0).abs() < 1e-9);
+    assert!((app.surface_view().groups[0].sounds[1].mix.tune.unwrap() - 2.0).abs() < 1e-9);
 
     run(
         &mut app,
@@ -907,7 +908,8 @@ fn mikro_quick_param_latch_and_sound_group_targeting() {
             Event::Button("BUTTON_GROUP", false),
         ],
     );
-    assert_eq!(doc.borrow().project().groups[1].sounds[0].sampler.as_ref().unwrap().tune, -4.0);
+    assert!((doc.borrow().project().groups[1].sounds[0].sampler.as_ref().unwrap().tune + 4.0 / 36.0).abs() < 1e-9);
+    assert!((app.surface_view().groups[1].mix.tune.unwrap() + 4.0).abs() < 1e-9);
 
     press(&mut app, "BUTTON_TEMPO");
     let (leds, _screen, _) = run(&mut app, vec![]);

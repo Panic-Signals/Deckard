@@ -59,6 +59,11 @@ pub enum Command {
     /// Splice, through DECKARD's referral link.
     Splice,
     About,
+    /// Help ▸ What's New: the overlay of this release's updates and of what
+    /// DECKARD adds to Maschine.
+    WhatsNew,
+    /// Help ▸ Beyond Maschine: What's New, on what DECKARD does that Maschine doesn't.
+    BeyondMaschine,
     Preferences,
     Mixer,
     /// Show or hide the waveform on the Sampler pages.
@@ -293,6 +298,8 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         cmd("DECKARD Manual", Command::DeckardManual),
         cmd("MASCHINE Software Manual", Command::Manual),
         cmd("Sounds on Splice", Command::Splice),
+        cmd("What's New", Command::WhatsNew),
+        cmd("Beyond Maschine", Command::BeyondMaschine),
         cmd("About DECKARD", Command::About),
     ];
     vec![("File", file), ("Edit", edit), ("View", view), ("Controller", controller), ("Help", help)]
@@ -556,6 +563,7 @@ pub mod native {
         // The application menu (macOS titles it with the app's name).
         let app = NSMenu::new(mtm);
         add(mtm, &app, &target, &super::cmd("About DECKARD", Command::About));
+        add(mtm, &app, &target, &super::cmd("What's New", Command::WhatsNew));
         app.addItem(&NSMenuItem::separatorItem(mtm));
         add(mtm, &app, &target, &super::cmd("Preferences…", Command::Preferences).key(eframe::egui::Key::Comma, false));
         app.addItem(&NSMenuItem::separatorItem(mtm));
