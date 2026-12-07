@@ -89,9 +89,11 @@ pub struct Settings {
     /// Preferences ▸ General: colour each sound's row from the 16-colour palette,
     /// by its position in the group (default off).
     pub group_sound_auto_color: bool,
-    /// The release that ran last: one newer at launch was just updated to, and offers
-    /// its release notes.
+    /// The release that ran last: after an update, What's New shows what came since it.
     pub last_version: String,
+    /// The release What's New was dismissed for ("don't show this again"): a newer
+    /// release shows it again.
+    pub whats_new_dismissed: String,
     /// Preferences ▸ General: the icon the window, the taskbar and the Dock show.
     pub app_icon: crate::icon::Style,
     /// The tablet view's port: fixed, so a tablet's home-screen icon still points at a live server
@@ -466,6 +468,7 @@ impl Default for Settings {
             check_updates: true,
             group_sound_auto_color: false,
             last_version: String::new(),
+            whats_new_dismissed: String::new(),
             app_icon: crate::icon::Style::default(),
             tablet_port: DEFAULT_TABLET_PORT,
             tablet_port_mk3: DEFAULT_TABLET_MK3_PORT,
@@ -643,6 +646,7 @@ impl Settings {
                 "check_updates" => s.check_updates = v != "false",
                 "group_sound_auto_color" => s.group_sound_auto_color = v == "true",
                 "last_version" => s.last_version = v.to_string(),
+                "whats_new_dismissed" => s.whats_new_dismissed = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
                 "tablet_ports" => saw_tablet_ports = true,
                 "tablet_port" => s.tablet_port = v.parse().unwrap_or(DEFAULT_TABLET_PORT),
@@ -1054,6 +1058,9 @@ impl Settings {
         }
         if !self.last_version.is_empty() {
             out += &format!("last_version = {}\n", self.last_version);
+        }
+        if !self.whats_new_dismissed.is_empty() {
+            out += &format!("whats_new_dismissed = {}\n", self.whats_new_dismissed);
         }
         if self.app_icon != crate::icon::Style::default() {
             out += &format!("app_icon = {}\n", self.app_icon.key());

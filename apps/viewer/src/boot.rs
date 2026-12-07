@@ -334,7 +334,11 @@ impl App {
             }
             Step::UpdateCheck => {
                 self.update = update::Notice::start(self.settings.check_updates);
-                self.after_update(crate::VERSION);
+                // (Not in tests: What's New would cover every window the tests drive;
+                // its own tests call after_update.)
+                if !cfg!(test) {
+                    self.after_update(crate::VERSION);
+                }
                 Outcome::Ok
             }
             Step::Mk3 => {

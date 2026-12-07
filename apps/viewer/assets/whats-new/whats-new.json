@@ -1,0 +1,356 @@
+{
+ "format": 1,
+ "images": "https://panicsignals.tv/whats-new/",
+ "releases": [
+  {
+   "version": "0.9.0",
+   "date": "2026-12-02",
+   "pages": [
+    {
+     "title": "The Song has clips of its own",
+     "body": "Make a clip on a group's lane, select it to edit its notes in the piano roll or drum grid, and move, resize, duplicate, double or delete it, apart from the scene's patterns. The Song view's right-click menus follow Maschine's.",
+     "image": "song-clips.png"
+    },
+    {
+     "title": "A scrolling sampler",
+     "body": "DECKARD keeps the last stretch of the master output. Select part of its waveform and drag it onto a sound, as an Audio loop or a Sampler take.",
+     "image": "scrolling-sampler.png",
+     "beyond": true
+    },
+    {
+     "title": "The modulation matrix, on a page",
+     "body": "The LFOs page shows every route in the project in a table you can add to and edit. Mod Wheel is a source too.",
+     "image": "mod-matrix-page.png",
+     "beyond": true
+    },
+    {
+     "title": "LFOs that glow",
+     "body": "LFO pictures have a playhead, in the window and on the MK3, and are drawn as a glowing trace, so a fast LFO reads as one soft wave.",
+     "image": "lfo-glow.png"
+    },
+    {
+     "title": "The Maschine Mikro MK3",
+     "body": "Pad modes with Keyboard and Chords, Note Repeat and the Arpeggiator, strumming on the Smart Strip, Step mode, sampling, Lock snapshots, browsing, and its display and lights."
+    },
+    {
+     "title": "The Sampler's MP60 and S1200 engines",
+     "body": "Each is an engine of its own, with its filters, converter and way of pitching. Before, they sounded nearly alike."
+    },
+    {
+     "title": "Edit a plug-in's parameter pages",
+     "body": "Learn a parameter by touching it in the plug-in's window, rename and reorder parameters, and add, rename and delete pages."
+    }
+   ]
+  },
+  {
+   "version": "0.8.0",
+   "date": "2026-11-26",
+   "pages": [
+    {
+     "title": "Sampler Preview has three types",
+     "body": "Original (what the classic Sampler does), Advanced (tempo, key, stems and slices) or Layers (every sample a layer). On the MK3, a sound in Layers has LAYERS on display button 3."
+    },
+    {
+     "title": "A loop range in the Song",
+     "body": "Click Loop in the transport, then drag the range to move it or its edges to resize it. It's saved with the project.",
+     "image": "song-loop-region.png"
+    },
+    {
+     "title": "Edit and share controller themes",
+     "body": "Edit the MK3's themes in Preferences, and export and import them to share. A new theme, Deep, draws pictures over the knobs.",
+     "image": "theme-deep-control.png",
+     "beyond": true
+    },
+    {
+     "title": "Kontakt and Reaktor from the browser",
+     "body": "Load Kontakt instruments and snapshots, and Reaktor snapshots with their ensemble, straight from the browser."
+    },
+    {
+     "title": "Faster scans and loads",
+     "body": "Only plug-ins that are new or updated are scanned, groups load faster, and edits in a large project are quicker."
+    }
+   ]
+  },
+  {
+   "version": "0.7.0",
+   "date": "2026-11-23",
+   "pages": [
+    {
+     "title": "Sampler Preview",
+     "body": "A first look at DECKARD's new sampler: samples that follow the song's tempo and stay in key, slices that play in order or by motion, and up to eight layers a sound with a Morph between them.",
+     "image": "mk3-sampler-layers.png",
+     "beyond": true
+    },
+    {
+     "title": "Record a session to WAV",
+     "body": "DECKARD records its own master output to a WAV file, for a live set or a long jam.",
+     "image": "session-recorder.png",
+     "beyond": true
+    },
+    {
+     "title": "Edit several sounds at once",
+     "body": "Select sounds with Shift or ⌘ in the sound list or the mixer, and change their parameters together. Plug-ins copy and paste across chains."
+    },
+    {
+     "title": "Pads that flash, tiles that meter",
+     "body": "The MK3's pads flash white on notes, and its group and sound tiles show stereo level meters.",
+     "image": "mk3-levels.png"
+    },
+    {
+     "title": "An Audio & CPU Monitor",
+     "body": "Click the CPU meter, or View ▸ Audio & CPU Monitor, for the audio engine's, CPU's and memory's readings."
+    }
+   ]
+  },
+  {
+   "version": "0.6.0",
+   "date": "2026-11-15",
+   "pages": [
+    {
+     "title": "Record audio",
+     "body": "Record audio as Maschine does, edit and pick takes from the pads, and drag a pattern's audio along the grid. In Maschine a loop always starts on the first beat."
+    },
+    {
+     "title": "Ratchets on every note",
+     "body": "A ratchet plays a note several times inside its own length, with velocities that fall, rise or stay flat. Right-click a note and open Ratchet.",
+     "image": "ratchet-velocity.png",
+     "beyond": true
+    },
+    {
+     "title": "Modular synths over CV",
+     "body": "LFOs and envelopes can go out as CV, and Zhora plays a modular voice and keeps it in tune.",
+     "image": "mk3-zhora-outs.png",
+     "beyond": true
+    },
+    {
+     "title": "Live Groove views on the MK3",
+     "body": "Euclidean and Random views on the Groove page show the pattern as you turn the knobs, with a Root knob.",
+     "image": "mk3-euclidean.png"
+    },
+    {
+     "title": "Aux sends, and NKS presets saved",
+     "body": "Aux 1 and 2 sends with Pre and Post in the mixer, effects dragged between strips, and Save Preset writes NKS presets for VST3 plug-ins."
+    }
+   ]
+  },
+  {
+   "version": "0.5.0",
+   "date": "2026-11-08",
+   "pages": [
+    {
+     "title": "The Maschine JAM",
+     "body": "The JAM works as a controller, beside the MK3 and the Launchpad."
+    },
+    {
+     "title": "Effects drawn on the MK3's screens",
+     "body": "The right screen draws the built-in effect you're editing: the EQ and filter curves, the dynamics, the delays, the reverbs, and each Perform FX mode."
+    },
+    {
+     "title": "A plug-in's extra outputs, in the mixer",
+     "body": "Each extra output of a multi-output plug-in gets a mixer strip of its own, with no routing into other sounds to set up.",
+     "image": "outs-mixer.png",
+     "beyond": true
+    },
+    {
+     "title": "NKS presets and favourites in the browser",
+     "body": "Load NKS presets, Maschine's favourites included, and favourite any item with the heart on its row."
+    },
+    {
+     "title": "Side-chains, and modulation for plug-ins",
+     "body": "Route a side-chain into plug-ins and groups, and modulate the Sampler's and plug-ins' parameters."
+    }
+   ]
+  },
+  {
+   "version": "0.4.1",
+   "date": "2026-11-04",
+   "pages": [
+    {
+     "title": "The Maschine+, as a controller",
+     "body": "DECKARD drives a Maschine+ in controller mode the way it drives an MK3: pads, buttons, knobs, lights and both screens."
+    }
+   ]
+  },
+  {
+   "version": "0.4.0",
+   "date": "2026-11-04",
+   "pages": [
+    {
+     "title": "A Windows installer, and the MK3's screens on Windows",
+     "body": "DECKARD installs on Windows without an administrator, with a Start menu entry and an uninstaller. The MK3's screens now work there: DECKARD offers to move just the screens to Windows' own driver."
+    },
+    {
+     "title": "Your expansions, wherever they are",
+     "body": "Expansion samples are found in your installed libraries even when the project was saved on another computer. The library has a Refresh button, and a sample dropped on a group's row loads onto its pad."
+    },
+    {
+     "title": "LFO pictures that follow the rate",
+     "body": "A faster LFO shows more waves; a slow one keeps two whole waves, with lines behind them that show how long they take.",
+     "image": "theme-maschine-lfo.png"
+    },
+    {
+     "title": "Free software",
+     "body": "DECKARD is licensed under the GNU General Public License, version 2."
+    }
+   ]
+  },
+  {
+   "version": "0.3.0",
+   "date": "2026-11-03",
+   "pages": [
+    {
+     "title": "Audio Units on macOS",
+     "body": "DECKARD hosts Audio Units on macOS, beside VST3 plug-ins."
+    },
+    {
+     "title": "A tempo for each scene",
+     "body": "Right-click a scene to give it a tempo of its own. Its tab gets a metronome, and the header shows the tempo in effect. Scenes and sections also change over MIDI, for controllers already set up for Maschine."
+    },
+    {
+     "title": "A step grid on the MK3",
+     "body": "SHIFT + STEP opens a step grid in pad, keyboard and chord modes. On the Launchpad Pro MK3, queued patterns flash and Left and Right scroll the scene tabs."
+    },
+    {
+     "title": "Sampler editing, closer to Maschine",
+     "body": "Zoom with the scroll bar, read values in samples, set play start apart from loop start, and watch the waveform follow the zone of the note you play. Double-click any parameter to type its value."
+    }
+   ]
+  },
+  {
+   "version": "0.2.0",
+   "date": "2026-11-01",
+   "pages": [
+    {
+     "title": "Plug-ins on Linux and Windows",
+     "body": "VST3 plug-ins are hosted on Linux and Windows, as on macOS. On Linux, Preferences installs Wine and yabridge, so your Windows plug-ins run there too.",
+     "beyond": true
+    },
+    {
+     "title": "Updates from inside DECKARD",
+     "body": "DECKARD checks for a new release when it opens, and downloads, verifies and installs it from Help ▸ About. Help ▸ Sounds on Splice opens Splice."
+    },
+    {
+     "title": "Recording and copying, smoothed out",
+     "body": "Recording into a group with no pattern makes one, and an Auto-length pattern grows for as long as you record. ⌘C and ⌘V (Ctrl on Linux and Windows) copy and paste sounds, groups, notes and macros."
+    }
+   ]
+  },
+  {
+   "version": "0.1.0",
+   "date": "2026-10-30",
+   "pages": [
+    {
+     "title": "DECKARD opens Maschine projects",
+     "body": "The first release. Scenes and patterns in the Ideas view, the Song view, groups of sixteen sounds, the pattern editor and piano roll, the Sampler, the drum synths, the effects and the mixer, working as NI's manual describes. DECKARD saves in Maschine's own format, so a project moves between the two.",
+     "image": "ideas.png"
+    },
+    {
+     "title": "Played from a Maschine MK3",
+     "body": "DECKARD drives the MK3 itself: its pads, buttons, knobs, lights and both screens. A Novation Launchpad Pro MK3 can play alongside it as a session grid.",
+     "image": "mk3-lfo.png"
+    },
+    {
+     "title": "Expressive recording",
+     "body": "MPE, polyphonic aftertouch and pad pressure are recorded as curves on each note, and edited in the lanes under the notes.",
+     "image": "expression.png",
+     "beyond": true
+    },
+    {
+     "title": "A mod matrix, with sixteen LFOs",
+     "body": "Up to sixteen LFOs and envelopes a project, routed to any sound's parameters from the MK3's mod matrix (SHIFT + SOLO) or a knob's Assign.",
+     "image": "mk3-mod-matrix.png",
+     "beyond": true
+    },
+    {
+     "title": "Replicant and Plaits",
+     "body": "Two synths of DECKARD's own: Replicant, a subtractive synth with a supersaw, and Plaits, Mutable Instruments' macro oscillator with its twenty-four engines.",
+     "image": "synths.png",
+     "beyond": true
+    },
+    {
+     "title": "Themes and scripts for the screens",
+     "body": "The MK3's screens are drawn by DECKARD, so they can be themed, and each of the controller's pages is a script you can open and change.",
+     "image": "theme-palenight-lfo.png",
+     "beyond": true
+    }
+   ]
+  }
+ ],
+ "beyond_maschine": [
+  {
+   "title": "DECKARD and Maschine",
+   "body": "DECKARD opens Maschine projects and saves them in Maschine's own format, and most of Maschine works as NI's manual describes. These pages are what DECKARD does that Maschine doesn't.",
+   "image": "ideas.png"
+  },
+  {
+   "title": "Expressive recording",
+   "body": "MPE, polyphonic aftertouch and pad pressure are recorded as curves on each note. Each sound's Pad Touch setting turns pad pressure into aftertouch or a CC; in Maschine it only shapes Note Repeat.",
+   "image": "expression.png",
+   "since": "0.1.0"
+  },
+  {
+   "title": "A modulation matrix",
+   "body": "Up to sixteen LFOs and envelopes a project, the mod wheel and pad pressure, routed to any sound's parameters. The LFOs page lists every route in a table.",
+   "image": "mod-matrix-page.png",
+   "since": "0.1.0"
+  },
+  {
+   "title": "Synths of its own",
+   "body": "Replicant, a subtractive synth with a supersaw and sixteen voices, and Plaits, Mutable Instruments' macro oscillator with its twenty-four engines.",
+   "image": "synths.png",
+   "since": "0.1.0"
+  },
+  {
+   "title": "Themes and scripts for the controller",
+   "body": "The MK3's screens are drawn by DECKARD: theme them, edit a theme in Preferences and share it. Each of the controller's pages is a script you can change.",
+   "image": "theme-palenight-lfo.png",
+   "since": "0.1.0"
+  },
+  {
+   "title": "Linux, and the Launchpad Pro MK3",
+   "body": "DECKARD runs on Linux as well as macOS and Windows, with your Windows plug-ins through Wine and yabridge. A Launchpad Pro MK3 plays alongside the MK3 as a session grid.",
+   "since": "0.2.0"
+  },
+  {
+   "title": "A plug-in's extra outputs, in the mixer",
+   "body": "Each extra output of a multi-output plug-in gets its own mixer strip. In Maschine you route them into other sounds' audio inputs.",
+   "image": "outs-mixer.png",
+   "since": "0.5.0"
+  },
+  {
+   "title": "Ratchets on every note",
+   "body": "A ratchet plays a note up to sixteen times inside its own length, with velocities that fall, rise or stay flat.",
+   "image": "ratchet-velocity.png",
+   "since": "0.6.0"
+  },
+  {
+   "title": "Modular synths over CV",
+   "body": "LFOs and envelopes go out as CV, and Zhora plays a modular voice and keeps it in tune.",
+   "image": "mk3-zhora-outs.png",
+   "since": "0.6.0"
+  },
+  {
+   "title": "Small things that add up",
+   "body": "Slide an audio loop off the pattern's first beat. Paste notes at the playhead. Jump back up to thirty steps with Edit ▸ Undo History. AUTO on the MK3 is a switch, not a button to hold.",
+   "since": "0.7.0"
+  },
+  {
+   "title": "Sampler Preview",
+   "body": "DECKARD's new sampler: samples that follow the tempo and stay in key, slices that play in order or by motion, and up to eight layers with a Morph between them.",
+   "image": "mk3-sampler-layers.png",
+   "since": "0.7.0"
+  },
+  {
+   "title": "Record a session to WAV",
+   "body": "DECKARD records its own master output to a WAV file, for capturing a live set.",
+   "image": "session-recorder.png",
+   "since": "0.7.0"
+  },
+  {
+   "title": "A scrolling sampler",
+   "body": "DECKARD keeps the last stretch of what it played. Select part of it and drag it onto a sound.",
+   "image": "scrolling-sampler.png",
+   "since": "0.9.0"
+  }
+ ]
+}
