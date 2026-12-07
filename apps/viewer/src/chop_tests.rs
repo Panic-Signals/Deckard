@@ -556,3 +556,39 @@ fn a_drag_out_gives_the_part_as_a_file() {
     // Nothing was changed in the project.
     assert_eq!(std::path::PathBuf::from(zone0(&app).sample.path), original);
 }
+
+#[test]
+fn slice_prehear_respects_mute_and_choke_groups() {
+    use crate::chop_app::{should_choke_prehear, slice_prehear_gain};
+    use deckard_doc::Target;
+    use mxprj::decode::Value;
+
+    let (mut app, _tmp) = app();
+    let doc = app.doc.clone().unwrap();
+    {
+        let p = doc.borrow();
+        assert!(slice_prehear_gain(p.project(), 0, 0) > 0.0);
+    }
+    doc.borrow_mut().set("Mute", Target::Sound(0, 0), "mute", Value::Int(1)).unwrap();
+    assert_eq!(slice_prehear_gain(doc.borrow().project(), 0, 0), 0.0, "muted sound zeroes slice prehear gain");
+    doc.borrow_mut().set("Unmute", Target::Sound(0, 0), "mute", Value::Int(0)).unwrap();
+    doc.borrow_mut().set("Mute Group", Target::Group(0), "mute", Value::Int(1)).unwrap();
+    assert_eq!(slice_prehear_gain(doc.borrow().project(), 0, 0), 0.0, "muted group zeroes slice prehear gain");
+    doc.borrow_mut().set("Unmute Group", Target::Group(0), "mute", Value::Int(0)).unwrap();
+
+    // Sound 0 in choke group 2 (Master), sound 1 in choke group 2 (Send vs Receive), sound 2 ungrouped.
+    doc.borrow_mut().set("Choke", Target::Sound(0, 0), "choke_group", Value::Int(2)).unwrap();
+    doc.borrow_mut().set("Choke", Target::Sound(0, 1), "choke_group", Value::Int(2)).unwrap();
+    assert!(should_choke_prehear(doc.borrow().project(), (0, 0), (0, 1)), "same choke group Send cuts prehear");
+    assert!(!should_choke_prehear(doc.borrow().project(), (0, 0), (0, 2)), "other sound does not choke");
+    doc.borrow_mut().set("Receive", Target::Sound(0, 1), "choke_mode", Value::Int(1)).unwrap();
+    assert!(!should_choke_prehear(doc.borrow().project(), (0, 0), (0, 1)), "Receive-only sound does not cut prehear");
+
+    // App::choke_prehear_for_pad clears prehear_from only when the hit chokes the previewed sound.
+    doc.borrow_mut().set("Send", Target::Sound(0, 1), "choke_mode", Value::Int(0)).unwrap();
+    app.prehear_from = Some((std::time::Instant::now(), 0, 1000));
+    app.choke_prehear_for_pad(0, 2);
+    assert!(app.prehear_from.is_some(), "unrelated pad keeps slice prehear active");
+    app.choke_prehear_for_pad(0, 1);
+    assert!(app.prehear_from.is_none(), "pad in same choke group cuts active slice prehear");
+}

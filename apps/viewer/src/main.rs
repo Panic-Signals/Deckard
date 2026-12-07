@@ -6739,11 +6739,14 @@ impl App {
                 continue;
             }
             let lives = self.mk3_virtual_pads.hit(&route, pad, from_pressure);
-            if let (Some(o), Some(&deckard_engine::Live::NoteOn { velocity, .. })) = (&out, lives.first()) {
-                for l in &lives {
-                    o.live(*l);
+            if let Some(&deckard_engine::Live::NoteOn { group, sound, velocity, .. }) = lives.first() {
+                self.choke_prehear_for_pad(group, sound);
+                if let Some(o) = &out {
+                    for l in &lives {
+                        o.live(*l);
+                    }
+                    monitor.pad(pad, self.mk3_virtual_pads.sounding(pad).map(|x| x.2), crate::midi_monitor::Pad::On(velocity));
                 }
-                monitor.pad(pad, self.mk3_virtual_pads.sounding(pad).map(|x| x.2), crate::midi_monitor::Pad::On(velocity));
             }
         }
     }
@@ -8726,6 +8729,7 @@ impl App {
     /// Play a note now (a `Live::NoteOn`), starting the engine if none runs.
     fn play_note(&mut self, note: deckard_engine::Live) {
         let deckard_engine::Live::NoteOn { group, sound, pitch, velocity, length } = note else { return };
+        self.choke_prehear_for_pad(group, sound);
         let Some(doc) = self.doc.clone() else { return };
         let d = doc.borrow();
         let project = d.project();
@@ -8802,6 +8806,7 @@ impl App {
     /// a note pressed in the pattern editor); `frame` ends it on release.
     pub fn hold_pitch(&mut self, group: usize, sound: usize, pitch: i64) {
         self.release_held();
+        self.choke_prehear_for_pad(group, sound);
         let Some(doc) = self.doc.clone() else { return };
         let d = doc.borrow();
         let Ok(out) = self.output.get_or_insert_with(|| open_output(&self.settings, &mut self.output_fallback)) else { return };
@@ -11639,22 +11644,7 @@ impl App {
             }
             // A slice's pad: hear the slice (C63).
             C::Prehear(a, b) => {
-                if let Some(part) = self.sampling_part(a, b) {
-                    self.ensure_engine();
-                    // As loud as the sound is in the mix: its level, its group's, the master's
-                    // (the prehear itself goes round all three).
-                    let gain = self.doc.as_ref().map_or(1.0, |d| {
-                        let d = d.borrow();
-                        let p = d.project();
-                        let g = p.groups.get(self.group);
-                        let s = g.and_then(|g| g.sounds.get(self.sound));
-                        deckard_model::level_gain(p.master_level) * g.map_or(1.0, |g| g.level) * s.map_or(1.0, |s| s.level)
-                    });
-                    if let Some(Ok(out)) = &self.output {
-                        out.prehear(Some(std::sync::Arc::new(part)), gain as f32);
-                        self.prehear_from = Some((std::time::Instant::now(), a, b.min(self.sampling.len())));
-                    }
-                }
+                self.prehear_slice(a, b);
                 return;
             }
         };
