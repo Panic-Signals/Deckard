@@ -1,0 +1,136 @@
+use super::*;
+use demucs_core::listener::Domain;
+
+fn push_chunk_stages(tracker: &mut ProgressTracker<impl FnMut(f32)>) {
+    for l in 0..4 {
+        tracker.on_event(&ForwardEvent::EncoderDone { domain: Domain::Freq, layer: l, num_layers: 4, stats: None });
+    }
+    for l in 0..4 {
+        tracker.on_event(&ForwardEvent::EncoderDone { domain: Domain::Time, layer: l, num_layers: 4, stats: None });
+    }
+    tracker.on_event(&ForwardEvent::TransformerDone { freq_stats: None, time_stats: None });
+    for l in 0..4 {
+        tracker.on_event(&ForwardEvent::DecoderDone { domain: Domain::Freq, layer: l, num_layers: 4, stats: None });
+    }
+    for l in 0..4 {
+        tracker.on_event(&ForwardEvent::DecoderDone { domain: Domain::Time, layer: l, num_layers: 4, stats: None });
+    }
+    tracker.on_event(&ForwardEvent::Denormalized);
+}
+
+#[test]
+fn single_segment_reports_intra_chunk_progress() {
+    let mut seen = Vec::new();
+    let mut tracker = ProgressTracker::new(|p| seen.push(p), 1);
+    push_chunk_stages(&mut tracker);
+    tracker.emit(1.0);
+
+    assert_eq!(seen.len(), 19);
+    assert!(seen[0] > 0.0 && seen[0] < 0.1, "starts ticking immediately: {:?}", seen[0]);
+    assert!(seen.windows(2).all(|w| w[0] < w[1]), "strictly increasing: {seen:?}");
+    assert_eq!(seen.last().copied(), Some(1.0));
+}
+
+#[test]
+fn multi_chunk_progress_stays_monotonic_across_chunks() {
+    let mut seen = Vec::new();
+    let mut tracker = ProgressTracker::new(|p| seen.push(p), 3);
+    for c in 0..3 {
+        tracker.on_event(&ForwardEvent::ChunkStarted { index: c, total: 3 });
+        push_chunk_stages(&mut tracker);
+        tracker.on_event(&ForwardEvent::ChunkDone { index: c, total: 3 });
+    }
+
+    assert!(seen.windows(2).all(|w| w[0] < w[1]), "strictly increasing: {seen:?}");
+    assert!(seen.iter().any(|&p| (p - 1.0 / 3.0).abs() < 1e-5));
+    assert!(seen.iter().any(|&p| (p - 2.0 / 3.0).abs() < 1e-5));
+    assert_eq!(seen.last().copied(), Some(1.0));
+}
+
+#[test]
+fn expected_chunks_accounts_for_sample_rate() {
+    assert_eq!(expected_chunks(44_100 * 3, 44_100), 1);
+    assert_eq!(expected_chunks(48_000 * 16, 48_000), 3);
+}
+
+#[test]
+fn pre_cancelled_separate_returns_immediately() {
+    let cancel = AtomicBool::new(true);
+    let mut warmed = Vec::new();
+    let err = separate_with_stage(&[], &[[0.0; 2]; 128], 44_100, Device::Gpu, |_| {}, |w| warmed.push(w), &cancel);
+    assert!(err.is_err());
+    assert!(warmed.is_empty());
+}
+
+#[test]
+fn cpu_device_reports_not_warming_on_error() {
+    let cancel = AtomicBool::new(false);
+    let mut warmed = Vec::new();
+    let err = separate_with_stage(b"bad", &[[0.0; 2]; 64], 44_100, Device::Cpu, |_| {}, |w| warmed.push(w), &cancel);
+    assert!(err.is_err());
+    assert_eq!(warmed, vec![false]);
+}
+
+#[test]
+fn gpu_worker_warms_once_and_reuses_cached_model() {
+    use std::sync::atomic::AtomicUsize;
+
+    static INITS: AtomicUsize = AtomicUsize::new(0);
+    static WARMS: AtomicUsize = AtomicUsize::new(0);
+    INITS.store(0, Ordering::SeqCst);
+    WARMS.store(0, Ordering::SeqCst);
+
+    let worker = GpuWorker::spawn(
+        |b| {
+            INITS.fetch_add(1, Ordering::SeqCst);
+            Ok(b.to_vec())
+        },
+        |_| {
+            WARMS.fetch_add(1, Ordering::SeqCst);
+        },
+        |_m, frames, _rate, progress, _cancel| {
+            progress(0.5);
+            progress(1.0);
+            Ok(vec![Stem { kind: Kind::Drums, frames: frames.to_vec() }])
+        },
+    );
+
+    let cancel = AtomicBool::new(false);
+    let mut warm_events = Vec::new();
+    let mut progress_events = Vec::new();
+    let stems = worker.separate(b"m1", &[[0.25; 2]; 4], 44_100, |p| progress_events.push(p), |w| warm_events.push(w), &cancel).unwrap();
+    assert_eq!(stems.len(), 1);
+    assert_eq!(warm_events, vec![true, true, false, false]);
+    assert_eq!(progress_events, vec![0.5, 1.0]);
+
+    warm_events.clear();
+    let stems2 = worker.separate(b"m1", &[[0.5; 2]; 4], 44_100, |_| {}, |w| warm_events.push(w), &cancel).unwrap();
+    assert_eq!(stems2.len(), 1);
+    assert_eq!(warm_events, vec![false, false]);
+    assert_eq!((INITS.load(Ordering::SeqCst), WARMS.load(Ordering::SeqCst)), (1, 1));
+}
+
+#[test]
+fn gpu_worker_cancels_promptly_and_records_panic_failure() {
+    let worker = GpuWorker::spawn(
+        |_| Ok(()),
+        |_| std::thread::sleep(Duration::from_millis(250)),
+        |_, _, _, _, _| Ok(Vec::new()),
+    );
+    let cancel = AtomicBool::new(false);
+    let c2 = Arc::new(AtomicBool::new(false));
+    let c2_bg = c2.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        c2_bg.store(true, Ordering::Release);
+    });
+    let Err(err) = worker.separate(b"m", &[[0.0; 2]], 44_100, |_| {}, |_| {}, &c2) else {
+        panic!("expected cancelled error");
+    };
+    assert!(err.contains("cancelled"));
+
+    let failing = GpuWorker::spawn::<()>(|_| panic!("boom"), |_| {}, |_, _, _, _, _| Ok(Vec::new()));
+    assert!(failing.separate(b"m", &[[0.0; 2]], 44_100, |_| {}, |_| {}, &cancel).is_err());
+    assert!(failing.failed.load(Ordering::Acquire));
+    assert!(failing.separate(b"m", &[[0.0; 2]], 44_100, |_| {}, |_| {}, &cancel).is_err());
+}

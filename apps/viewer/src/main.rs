@@ -497,6 +497,12 @@ fn main() {
                 // (on every launch, splash or not).
                 icon::apply(&cc.egui_ctx, app_icon);
             }
+            if app.screenshot.is_none()
+                && actions.is_empty()
+                && let Some(dir) = menu::settings_dir()
+            {
+                stems::prewarm_after_boot(dir);
+            }
             if splash {
                 // The frame loop runs startup, a step a frame; there are no flags to apply.
                 return Ok(Box::new(app));

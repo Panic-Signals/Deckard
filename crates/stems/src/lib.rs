@@ -10,8 +10,10 @@ use burn::prelude::Backend;
 use demucs_core::listener::{ForwardEvent, ForwardListener};
 use demucs_core::{Demucs, ModelOptions};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
 
 /// The model's file, as Hugging Face's `set-soft/audio_separation` serves it, and its
 /// SHA-256 (as published there).
@@ -67,22 +69,292 @@ pub enum Device {
     Cpu,
 }
 
-/// Progress (0..1, as each chunk finishes) and cancelling (checked between chunks).
-struct Listener<'a, F: FnMut(f32)> {
+const STAGES_PER_CHUNK: usize = 18;
+const STEPS_PER_CHUNK: usize = STAGES_PER_CHUNK + 1;
+
+/// Tracks `demucs_core::ForwardEvent` milestones into monotonic `0.0..=1.0` progress
+/// across both single-segment (short audio) and multi-chunk inference.
+struct ProgressTracker<F: FnMut(f32)> {
     progress: F,
+    total_chunks: usize,
+    chunk: usize,
+    stage: usize,
+    last: f32,
+}
+
+impl<F: FnMut(f32)> ProgressTracker<F> {
+    fn new(progress: F, total_chunks: usize) -> Self {
+        Self { progress, total_chunks: total_chunks.max(1), chunk: 0, stage: 0, last: 0.0 }
+    }
+
+    fn emit(&mut self, value: f32) {
+        let clamped = value.clamp(0.0, 1.0);
+        if clamped > self.last {
+            self.last = clamped;
+            (self.progress)(clamped);
+        }
+    }
+
+    fn on_event(&mut self, event: &ForwardEvent) {
+        match *event {
+            ForwardEvent::ChunkStarted { index, total } => {
+                self.total_chunks = total.max(1);
+                self.chunk = index;
+                self.stage = 0;
+            }
+            ForwardEvent::EncoderDone { .. }
+            | ForwardEvent::TransformerDone { .. }
+            | ForwardEvent::DecoderDone { .. }
+            | ForwardEvent::Denormalized => {
+                self.stage = (self.stage + 1).min(STAGES_PER_CHUNK);
+                let frac = self.stage as f32 / STEPS_PER_CHUNK as f32;
+                let p = ((self.chunk as f32 + frac) / self.total_chunks as f32).min(0.98);
+                self.emit(p);
+            }
+            ForwardEvent::ChunkDone { index, total } => {
+                self.total_chunks = total.max(1);
+                self.chunk = index + 1;
+                self.stage = 0;
+                self.emit((index + 1) as f32 / self.total_chunks as f32);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Progress (`0..1` across chunks and intra-chunk model stages) and cancelling
+/// (checked between chunks).
+struct Listener<'a, F: FnMut(f32)> {
+    tracker: ProgressTracker<F>,
     cancel: &'a AtomicBool,
 }
 
 impl<F: FnMut(f32)> ForwardListener for Listener<'_, F> {
     fn on_event(&mut self, event: ForwardEvent) {
-        if let ForwardEvent::ChunkDone { index, total } = event {
-            (self.progress)((index + 1) as f32 / total.max(1) as f32);
-        }
+        self.tracker.on_event(&event);
     }
 
     fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
+}
+
+fn expected_chunks(n_samples: usize, rate: u32) -> usize {
+    let n_44k = if rate == 44_100 || rate == 0 {
+        n_samples
+    } else {
+        (n_samples as f64 * 44_100.0 / f64::from(rate)).ceil() as usize
+    };
+    demucs_core::num_chunks(n_44k).max(1)
+}
+
+enum GpuUpdate {
+    Warming(bool),
+    Progress(f32),
+}
+
+enum GpuReq {
+    Warmup(PathBuf),
+    Separate {
+        model: Vec<u8>,
+        frames: Vec<[f32; 2]>,
+        rate: u32,
+        updates: mpsc::Sender<GpuUpdate>,
+        cancel: Arc<AtomicBool>,
+        reply: mpsc::Sender<Result<Vec<Stem>, String>>,
+    },
+}
+
+type InitFn<M> = fn(&[u8]) -> Result<M, String>;
+type WarmupFn<M> = fn(&M);
+type InferFn<M> = fn(&M, &[[f32; 2]], u32, &mut dyn FnMut(f32), &AtomicBool) -> Result<Vec<Stem>, String>;
+
+struct GpuWorker {
+    tx: mpsc::Sender<GpuReq>,
+    warmed: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
+}
+
+impl GpuWorker {
+    fn spawn<M: 'static>(init: InitFn<M>, warmup: WarmupFn<M>, infer: InferFn<M>) -> Self {
+        let (tx, rx) = mpsc::channel::<GpuReq>();
+        let warmed = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let (w, f) = (warmed.clone(), failed.clone());
+        std::thread::Builder::new()
+            .name("stems-gpu".into())
+            .spawn(move || gpu_loop(rx, &w, &f, init, warmup, infer))
+            .expect("a thread for the GPU stem worker");
+        Self { tx, warmed, failed }
+    }
+
+    fn prewarm(&self, models_dir: PathBuf) {
+        if self.warmed.load(Ordering::Acquire) || self.failed.load(Ordering::Acquire) || !models_dir.join(MODEL_FILE).is_file() {
+            return;
+        }
+        let _ = self.tx.send(GpuReq::Warmup(models_dir));
+    }
+
+    fn separate(
+        &self,
+        model: &[u8],
+        frames: &[[f32; 2]],
+        rate: u32,
+        mut progress: impl FnMut(f32),
+        mut on_warming: impl FnMut(bool),
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Stem>, String> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err("GPU stem separation failed earlier".into());
+        }
+        if !self.warmed.load(Ordering::Acquire) {
+            on_warming(true);
+        }
+        let (u_tx, u_rx) = mpsc::channel();
+        let (r_tx, r_rx) = mpsc::channel();
+        let worker_cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Relaxed)));
+        self.tx
+            .send(GpuReq::Separate {
+                model: model.to_vec(),
+                frames: frames.to_vec(),
+                rate,
+                updates: u_tx,
+                cancel: worker_cancel.clone(),
+                reply: r_tx,
+            })
+            .map_err(|_| "GPU stem worker stopped".to_string())?;
+        loop {
+            drain_updates(&u_rx, &mut progress, &mut on_warming);
+            if cancel.load(Ordering::Relaxed) {
+                worker_cancel.store(true, Ordering::Release);
+            }
+            match r_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(res) => {
+                    drain_updates(&u_rx, &mut progress, &mut on_warming);
+                    on_warming(false);
+                    return res;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if cancel.load(Ordering::Relaxed) && !self.warmed.load(Ordering::Acquire) {
+                        on_warming(false);
+                        return Err("cancelled".into());
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    on_warming(false);
+                    return Err("GPU stem worker stopped".into());
+                }
+            }
+        }
+    }
+}
+
+fn drain_updates(rx: &mpsc::Receiver<GpuUpdate>, progress: &mut impl FnMut(f32), on_warming: &mut impl FnMut(bool)) {
+    for u in rx.try_iter() {
+        match u {
+            GpuUpdate::Warming(w) => on_warming(w),
+            GpuUpdate::Progress(p) => progress(p),
+        }
+    }
+}
+
+fn gpu_loop<M>(
+    rx: mpsc::Receiver<GpuReq>,
+    warmed: &AtomicBool,
+    failed: &AtomicBool,
+    init: InitFn<M>,
+    warmup: WarmupFn<M>,
+    infer: InferFn<M>,
+) {
+    let mut cached: Option<(Vec<u8>, M)> = None;
+    for req in rx {
+        match req {
+            GpuReq::Warmup(models_dir) => {
+                if cached.is_some() || failed.load(Ordering::Acquire) {
+                    continue;
+                }
+                let Ok(bytes) = load(&models_dir) else { continue };
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let model = init(&bytes)?;
+                    warmup(&model);
+                    Ok::<_, String>(model)
+                }));
+                match res {
+                    Ok(Ok(model)) => {
+                        cached = Some((bytes, model));
+                        warmed.store(true, Ordering::Release);
+                    }
+                    _ => failed.store(true, Ordering::Release),
+                }
+            }
+            GpuReq::Separate { model: bytes, frames, rate, updates, cancel, reply } => {
+                if cancel.load(Ordering::Acquire) {
+                    let _ = reply.send(Err("cancelled".into()));
+                    continue;
+                }
+                if failed.load(Ordering::Acquire) {
+                    let _ = reply.send(Err("GPU stem separation failed earlier".into()));
+                    continue;
+                }
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if !matches!(&cached, Some((b, _)) if *b == bytes) {
+                        let _ = updates.send(GpuUpdate::Warming(true));
+                        let model = init(&bytes)?;
+                        warmup(&model);
+                        warmed.store(true, Ordering::Release);
+                        cached = Some((bytes, model));
+                    }
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("cancelled".into());
+                    }
+                    let _ = updates.send(GpuUpdate::Warming(false));
+                    let (_, model) = cached.as_ref().expect("cached GPU model");
+                    let mut report = |p: f32| {
+                        let _ = updates.send(GpuUpdate::Progress(p));
+                    };
+                    infer(model, &frames, rate, &mut report, &cancel)
+                }));
+                let out = match res {
+                    Ok(Ok(stems)) => Ok(stems),
+                    Ok(Err(e)) => {
+                        if !cancel.load(Ordering::Acquire) {
+                            cached = None;
+                            failed.store(true, Ordering::Release);
+                        }
+                        Err(e)
+                    }
+                    Err(_) => {
+                        cached = None;
+                        failed.store(true, Ordering::Release);
+                        Err("GPU stem separation panicked".into())
+                    }
+                };
+                let _ = reply.send(out);
+            }
+        }
+    }
+}
+
+fn gpu_worker() -> &'static GpuWorker {
+    static WORKER: OnceLock<GpuWorker> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        GpuWorker::spawn(
+            |bytes| Demucs::<burn::backend::Wgpu>::from_bytes(ModelOptions::FourStem, bytes, Default::default()).map_err(|e| e.to_string()),
+            |m| pollster::block_on(m.warmup()),
+            |m, f, r, p, c| run_with_model(m, f, r, p, c),
+        )
+    })
+}
+
+/// Pre-load and compile GPU shaders in the background when the model is already on disk,
+/// so the first `STEMS` click runs without a cold shader-compilation pause.
+pub fn prewarm(models_dir: PathBuf) {
+    gpu_worker().prewarm(models_dir);
+}
+
+/// Whether the GPU stem separation backend has already finished its one-time warmup.
+pub fn gpu_warmed() -> bool {
+    gpu_worker().warmed.load(Ordering::Acquire)
 }
 
 /// Separate stereo `frames` at `rate` into the four stems (at the same rate and length).
@@ -95,9 +367,28 @@ pub fn separate(
     progress: impl FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Vec<Stem>, String> {
+    separate_with_stage(model, frames, rate, device, progress, |_| {}, cancel)
+}
+
+/// Like [`separate`], also notifying `on_warming` while GPU shaders are being compiled.
+pub fn separate_with_stage(
+    model: &[u8],
+    frames: &[[f32; 2]],
+    rate: u32,
+    device: Device,
+    progress: impl FnMut(f32),
+    mut on_warming: impl FnMut(bool),
+    cancel: &AtomicBool,
+) -> Result<Vec<Stem>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
     match device {
-        Device::Gpu => run::<burn::backend::Wgpu>(model, frames, rate, Default::default(), progress, cancel),
-        Device::Cpu => run::<burn::backend::NdArray<f32>>(model, frames, rate, Default::default(), progress, cancel),
+        Device::Gpu => gpu_worker().separate(model, frames, rate, progress, on_warming, cancel),
+        Device::Cpu => {
+            on_warming(false);
+            run::<burn::backend::NdArray<f32>>(model, frames, rate, Default::default(), progress, cancel)
+        }
     }
 }
 
@@ -110,15 +401,25 @@ fn run<B: Backend>(
     cancel: &AtomicBool,
 ) -> Result<Vec<Stem>, String> {
     let demucs = Demucs::<B>::from_bytes(ModelOptions::FourStem, model, device).map_err(|e| e.to_string())?;
+    run_with_model(&demucs, frames, rate, progress, cancel)
+}
+
+fn run_with_model<B: Backend>(
+    demucs: &Demucs<B>,
+    frames: &[[f32; 2]],
+    rate: u32,
+    progress: impl FnMut(f32),
+    cancel: &AtomicBool,
+) -> Result<Vec<Stem>, String> {
     let left: Vec<f32> = frames.iter().map(|f| f[0]).collect();
     let right: Vec<f32> = frames.iter().map(|f| f[1]).collect();
-    let mut listener = Listener { progress, cancel };
+    let total_chunks = expected_chunks(frames.len(), rate);
+    let mut listener = Listener { tracker: ProgressTracker::new(progress, total_chunks), cancel };
     let stems = pollster::block_on(demucs.separate_with_listener(&left, &right, rate, &mut listener)).map_err(|e| e.to_string())?;
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
-    // Audio shorter than the model's segment is one piece, without chunks to report.
-    (listener.progress)(1.0);
+    listener.tracker.emit(1.0);
     let mut out: Vec<Stem> = stems
         .into_iter()
         .filter_map(|s| {
@@ -139,6 +440,9 @@ fn run<B: Backend>(
     out.sort_by_key(|s| Kind::ALL.iter().position(|k| *k == s.kind));
     Ok(out)
 }
+
+#[cfg(test)]
+mod progress_tests;
 
 #[cfg(test)]
 mod tests {
