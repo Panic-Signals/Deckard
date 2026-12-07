@@ -213,16 +213,36 @@ mod platform {
             let entry = symbol(bundle, c"bundleEntry");
             if !entry.is_null() {
                 let entry: unsafe extern "C" fn(CFTypeRef) -> bool = std::mem::transmute(entry);
-                if !entry(bundle) {
-                    return Err("the plug-in's bundleEntry failed".into());
-                }
+                call_entry(entry, bundle)?;
             }
             let get = symbol(bundle, c"GetPluginFactory");
             if get.is_null() {
                 return Err("the plug-in has no GetPluginFactory".into());
             }
             let get: unsafe extern "C" fn() -> *mut IPluginFactory = std::mem::transmute(get);
-            Ok(get())
+            let factory = deckard_call_factory(get);
+            if factory.is_null() {
+                return Err("the plug-in's GetPluginFactory failed".into());
+            }
+            Ok(factory)
+        }
+    }
+
+    unsafe extern "C" {
+        // src/entry_guard.cpp: the calls, with a C++ exception caught.
+        fn deckard_call_entry(entry: unsafe extern "C" fn(CFTypeRef) -> bool, arg: CFTypeRef) -> i32;
+        fn deckard_call_factory(get: unsafe extern "C" fn() -> *mut IPluginFactory) -> *mut IPluginFactory;
+        #[cfg(test)]
+        pub(crate) fn deckard_entry_that_throws(arg: CFTypeRef) -> bool;
+    }
+
+    /// Run `bundleEntry`. A C++ exception it throws is caught (a plug-in whose own
+    /// files aren't all installed may throw one) and the load fails, not the process.
+    pub(crate) unsafe fn call_entry(entry: unsafe extern "C" fn(CFTypeRef) -> bool, arg: CFTypeRef) -> Result<(), String> {
+        match unsafe { deckard_call_entry(entry, arg) } {
+            1 => Ok(()),
+            -1 => Err("the plug-in's bundleEntry threw an exception (is it fully installed?)".into()),
+            _ => Err("the plug-in's bundleEntry failed".into()),
         }
     }
 }
@@ -349,6 +369,10 @@ mod platform {
 pub fn plugin_file(bundle: &Path) -> Option<PathBuf> {
     platform::plugin_file(bundle)
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "entry_guard_tests.rs"]
+mod entry_guard_tests;
 
 #[cfg(test)]
 mod tests {

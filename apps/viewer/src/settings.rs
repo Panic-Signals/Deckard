@@ -1266,7 +1266,7 @@ impl Catalog {
     pub fn load(settings: &Settings) -> Catalog {
         let mut c = Catalog::default();
         if let Some(text) = file("plugins.txt").and_then(|f| std::fs::read_to_string(f).ok()) {
-            c.entries = text.lines().filter(|l| !l.starts_with('#')).filter_map(Entry::from_line).collect();
+            c.entries = without_repeats(text.lines().filter(|l| !l.starts_with('#')).filter_map(Entry::from_line).collect());
         }
         if c.entries.is_empty() || settings.scan_on_start {
             c.rescan(settings);
@@ -1297,16 +1297,7 @@ impl Catalog {
                 let _ = tx.send(ScanMsg::Progress("Syncing Windows plug-ins (yabridge)…".into()));
                 let _ = crate::wine::sync();
             }
-            // Bundles scanned before, with the stamp of their binary, and their entries.
-            let mut known: Vec<(String, String, Vec<Entry>)> = Vec::new();
-            for line in old.lines() {
-                if let Some(rest) = line.strip_prefix("#bundle\t") {
-                    let (p, t) = rest.rsplit_once('\t').unwrap_or((rest, "0"));
-                    known.push((p.to_string(), t.to_string(), Vec::new()));
-                } else if let (Some(e), Some(last)) = (Entry::from_line(line), known.last_mut()) {
-                    last.2.push(e);
-                }
-            }
+            let known = known_bundles(&old);
             let _ = tx.send(ScanMsg::Progress("Checking plug-ins…".into()));
             let dirs = s.scan_dirs();
             let (entries, bundles, scanned) = collect_vst3(&dirs, &known, |b| {
@@ -1366,6 +1357,36 @@ impl Catalog {
         }
         changed
     }
+}
+
+/// The VST3 bundles of the last scan (`plugins.txt`), with the stamp of their binary
+/// and their entries. Only a bundle's own VST3 classes are its entries: the VST2s and
+/// Audio Units after `#other` are listed afresh on every scan, and taking them as the
+/// last bundle's would add another copy of each every time.
+fn known_bundles(old: &str) -> Vec<(String, String, Vec<Entry>)> {
+    let mut known: Vec<(String, String, Vec<Entry>)> = Vec::new();
+    let mut in_bundle = false;
+    for line in old.lines() {
+        if let Some(rest) = line.strip_prefix("#bundle\t") {
+            let (p, t) = rest.rsplit_once('\t').unwrap_or((rest, "0"));
+            known.push((p.to_string(), t.to_string(), Vec::new()));
+            in_bundle = true;
+        } else if line.starts_with('#') {
+            in_bundle = false;
+        } else if let (true, Some(e), Some(last)) = (in_bundle, Entry::from_line(line), known.last_mut()) {
+            if e.kind == Kind::Vst3 && e.location == last.0 {
+                last.2.push(e);
+            }
+        }
+    }
+    known
+}
+
+/// `entries` with each plug-in once, in the order first seen (a cache written before
+/// [`known_bundles`] kept only a bundle's own classes repeats every VST2 and AU).
+fn without_repeats(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut seen = std::collections::HashSet::new();
+    entries.into_iter().filter(|e| seen.insert(e.to_line())).collect()
 }
 
 /// VST3 bundles in `dirs`: entries kept from `known` when the binary is unchanged,
@@ -1725,6 +1746,10 @@ mod catalog_tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+#[path = "plugin_cache_tests.rs"]
+mod plugin_cache_tests;
 
 #[cfg(test)]
 mod recording_tests {
