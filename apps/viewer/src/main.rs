@@ -209,6 +209,9 @@ mod modulation_tests;
 mod module_ui;
 mod ni_agent;
 mod ni_services;
+mod note_growth;
+#[cfg(test)]
+mod note_growth_tests;
 mod onscreen_jam;
 mod onscreen_jam_paint;
 #[cfg(test)]
@@ -5489,13 +5492,10 @@ impl App {
                                 } else if assign_to_ideas_scene {
                                     d.assign_pattern(scene, g, Some(made))?;
                                 }
-                                if ideas_scene && !add.is_empty() {
-                                    let furthest = add.iter().map(|n| n.position.saturating_add(n.length.max(1))).max().unwrap_or(0);
-                                    let current = d.project().groups[g].patterns[made].length;
-                                    let bar = d.project().bar_length().max(1);
-                                    let bars = furthest.saturating_add(bar - 1).div_euclid(bar);
-                                    let grown = current.max(length).max(bars.saturating_mul(bar));
-                                    if grown > current {
+                                // (Only new notes grow it, never an edit of its notes.)
+                                if ideas_scene && remove.is_empty() {
+                                    let pat = &d.project().groups[g].patterns[made];
+                                    if let Some(grown) = note_growth::grown_length(pat.start, pat.length, &add, d.project().bar_length()) {
                                         d.set_pattern_length(g, made, grown)?;
                                         grow_ideas_notes = Some((grown, add.clone()));
                                     }
