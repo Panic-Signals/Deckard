@@ -312,4 +312,66 @@ impl App {
             Err(e) => format!("can't key shift the slice: {e}"),
         };
     }
+
+    /// Prehear slice `[a, b)` of the focused sound, silencing it when muted and choking any
+    /// other sound in the focused sound's Send choke group.
+    pub(crate) fn prehear_slice(&mut self, a: usize, b: usize) {
+        let Some(part) = self.sampling_part(a, b) else { return };
+        self.ensure_engine();
+        let (gain, chokes) = self.doc.as_ref().map_or((1.0, Vec::new()), |d| {
+            let d = d.borrow();
+            let p = d.project();
+            let gain = slice_prehear_gain(p, self.group, self.sound);
+            let chokes = if gain > 0.0 {
+                let (_, mask) = deckard_engine::pads::Pads::of(p).hit(self.group, self.sound);
+                deckard_engine::pads::bits(mask).collect()
+            } else {
+                Vec::new()
+            };
+            (gain, chokes)
+        });
+        if let Some(Ok(out)) = &self.output {
+            for s in chokes {
+                out.live(deckard_engine::Live::ChokeSound { group: self.group, sound: s });
+            }
+            out.prehear(Some(std::sync::Arc::new(part)), gain);
+            self.prehear_from = Some((std::time::Instant::now(), a, b.min(self.sampling.len())));
+        }
+    }
+
+    /// Stop active slice prehear if triggering `(group, sound)` hits the previewed sound
+    /// itself or shares its choke group as a Send sound.
+    pub(crate) fn choke_prehear_for_pad(&mut self, group: usize, sound: usize) {
+        if self.prehear_from.is_none() {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let cut = should_choke_prehear(doc.borrow().project(), (self.group, self.sound), (group, sound));
+        if cut {
+            self.prehear_from = None;
+            self.stop_prehear();
+        }
+    }
+}
+
+/// Mix gain for slice prehear (`0.0` when either the group or sound is muted/soloed out).
+pub(crate) fn slice_prehear_gain(p: &deckard_model::Project, g: usize, s: usize) -> f32 {
+    let grp = p.groups.get(g);
+    let snd = grp.and_then(|grp| grp.sounds.get(s));
+    if grp.is_some_and(|g| g.muted) || snd.is_some_and(|s| s.muted) {
+        return 0.0;
+    }
+    (deckard_model::level_gain(p.master_level) * grp.map_or(1.0, |g| g.level) * snd.map_or(1.0, |s| s.level)) as f32
+}
+
+/// Whether triggering `hit` `(group, sound)` chokes an active slice prehear on `active`.
+pub(crate) fn should_choke_prehear(p: &deckard_model::Project, active: (usize, usize), hit: (usize, usize)) -> bool {
+    if active.0 != hit.0 {
+        return false;
+    }
+    if active.1 == hit.1 {
+        return true;
+    }
+    let (_, chokes) = deckard_engine::pads::Pads::of(p).hit(hit.0, hit.1);
+    active.1 < 32 && (chokes & (1u32 << active.1)) != 0
 }
