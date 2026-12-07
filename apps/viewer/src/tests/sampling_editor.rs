@@ -504,10 +504,10 @@ fn zone_tune_drags_at_tenths_of_a_semitone() {
     app.sampling_act(layout::sampling::SamplingAct::Open(true));
     app.sampling_act(layout::sampling::SamplingAct::Tab(3));
 
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut App| app.frame(ui),
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
     layout::style(&h.ctx);
     h.run_steps(3);
 
