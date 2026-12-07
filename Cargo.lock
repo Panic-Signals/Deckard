@@ -2143,6 +2143,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "deckard-analysis",
+ "deckard-app-capture",
  "deckard-doc",
  "deckard-engine",
  "deckard-jam",

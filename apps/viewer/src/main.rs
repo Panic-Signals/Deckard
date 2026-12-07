@@ -257,6 +257,9 @@ mod record;
 mod record_clip_tests;
 mod record_knobs;
 mod recorder;
+mod recorder_app;
+#[cfg(test)]
+mod recorder_app_tests;
 mod remote;
 mod render_jobs;
 mod sampler_ui;
