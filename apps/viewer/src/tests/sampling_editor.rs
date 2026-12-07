@@ -511,10 +511,10 @@ fn stretch_bar_has_hear_button_and_responsive_tune_drag() {
     app.sampling_act(layout::sampling::SamplingAct::Tab(1));
     app.sampling_act(layout::sampling::SamplingAct::StretchOpen(true));
 
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut App| app.frame(ui),
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
     layout::style(&h.ctx);
     h.run_steps(3);
 
@@ -547,10 +547,8 @@ fn stretch_bar_has_hear_button_and_responsive_tune_drag() {
     let tune = h.state().sampling.stretch.expect("stretch still open").tune;
     assert!(tune >= 0.45 && tune <= 0.65, "coarse TUNE drag moves ~0.1 st/step (got {tune})");
 
-    let hear_rect = h
-        .ctx
-        .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-tool", "stretch-hear".to_string()))))
-        .expect("HEAR rect");
+    let hear_rect =
+        h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-tool", "stretch-hear".to_string())))).expect("HEAR rect");
     let before = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].sample.path.clone();
     click(&mut h, hear_rect.center());
     assert!(h.state().status.contains("STRETCH: playing it"), "{}", h.state().status);
