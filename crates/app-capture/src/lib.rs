@@ -17,6 +17,8 @@ mod unsupported;
 // Plain logic of the Linux backend (the format pod, which nodes are apps, the queue off
 // PipeWire's real-time thread), built everywhere so its tests run on any OS.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod pipewire_links;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pipewire_pod;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pipewire_props;
@@ -47,6 +49,8 @@ mod book_tests;
 mod macos_tests;
 #[cfg(test)]
 mod mixer_tests;
+#[cfg(test)]
+mod pipewire_links_tests;
 #[cfg(test)]
 mod pipewire_pod_tests;
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Which PipeWire nodes count as apps, which is plain logic and runs anywhere.
 
 use crate::AppId;
-use crate::pipewire_props::{is_app_output, node_app};
+use crate::pipewire_props::{is_app_output, is_audio_sink, node_app};
 
 fn props(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -50,4 +50,11 @@ fn only_output_streams_are_worth_a_closer_look() {
     assert!(is_app_output(&props(&[("media.class", "Stream/Output/Audio")])));
     assert!(!is_app_output(&props(&[("media.class", "Audio/Sink")])));
     assert!(!is_app_output(&props(&[("node.name", "x")])));
+}
+
+#[test]
+fn a_sink_means_pipewire_handles_audio() {
+    assert!(is_audio_sink(&props(&[("media.class", "Audio/Sink")])));
+    assert!(!is_audio_sink(&props(&[("media.class", "Stream/Output/Audio")])));
+    assert!(!is_audio_sink(&props(&[])));
 }

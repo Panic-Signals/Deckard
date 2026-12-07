@@ -20,6 +20,9 @@ pub const ID_ANY: u32 = 0xffff_ffff;
 pub const VERSION_REGISTRY: u32 = 3;
 pub const VERSION_NODE: u32 = 3;
 pub const TYPE_NODE: &CStr = c"PipeWire:Interface:Node";
+pub const TYPE_LINK: &CStr = c"PipeWire:Interface:Link";
+/// `SPA_ID_INVALID`: what `pw_stream_get_node_id` gives before the node is bound.
+pub const ID_INVALID: u32 = 0xffff_ffff;
 /// `SPA_DIRECTION_INPUT`: a capture stream.
 pub const DIRECTION_INPUT: u32 = 0;
 /// `enum pw_stream_flags`.
@@ -336,7 +339,9 @@ functions! {
     stream_add_listener = b"pw_stream_add_listener\0":
         unsafe extern "C" fn(*mut Stream, *mut SpaHook, *const StreamEvents, *mut c_void);
     stream_connect = b"pw_stream_connect\0": unsafe extern "C" fn(*mut Stream, u32, u32, u32, *mut *const Pod, u32) -> c_int;
+    stream_disconnect = b"pw_stream_disconnect\0": unsafe extern "C" fn(*mut Stream) -> c_int;
     stream_destroy = b"pw_stream_destroy\0": unsafe extern "C" fn(*mut Stream);
+    stream_get_node_id = b"pw_stream_get_node_id\0": unsafe extern "C" fn(*mut Stream) -> u32;
     stream_dequeue_buffer = b"pw_stream_dequeue_buffer\0": unsafe extern "C" fn(*mut Stream) -> *mut PwBuffer;
     stream_queue_buffer = b"pw_stream_queue_buffer\0": unsafe extern "C" fn(*mut Stream, *mut PwBuffer) -> c_int;
 }

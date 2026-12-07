@@ -36,3 +36,9 @@ pub fn node_app(props: &[(String, String)], deckard_pid: u32) -> Option<NodeApp>
     let name = named("application.name").or_else(|| named("application.process.binary"))?;
     Some((pid, AppId(name.to_string()), name.to_string()))
 }
+
+/// Is the node an audio output device? With none, PipeWire isn't the sound server here
+/// (PulseAudio or bare ALSA is), and no app's audio goes through it.
+pub fn is_audio_sink(props: &[(String, String)]) -> bool {
+    prop(props, "media.class") == Some("Audio/Sink")
+}

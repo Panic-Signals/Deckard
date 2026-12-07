@@ -23,6 +23,12 @@ pub trait Handler: Send {
     fn app_node(&mut self, _pw: &Pw, _node: u32, _serial: Option<&str>, _app: &NodeApp) {}
     /// An app node has gone.
     fn node_gone(&mut self, _pw: &Pw, _node: u32) {}
+    /// Any global (nodes included, after an app node is bound), with its props.
+    fn global(&mut self, _pw: &Pw, _id: u32, _type: &CStr, _props: &[(String, String)]) {}
+    /// Any global has gone (after `node_gone`).
+    fn global_removed(&mut self, _pw: &Pw, _id: u32) {}
+    /// Called by `Session::tick`, from another thread with the loop locked.
+    fn tick(&mut self, _pw: &Pw) {}
     /// A `Pw::sync` round trip came back.
     fn done(&mut self, _pw: &Pw, _seq: c_int) {}
     /// The connection failed (`res` is a negative errno).
@@ -105,8 +111,9 @@ pub struct Session {
 }
 
 // SAFETY: the pointers are used on the loop's thread, or on another with the loop
-// locked, or after it has stopped; the handler is Send.
+// locked (`tick`), or after it has stopped (`drop`); the handler is Send.
 unsafe impl Send for Session {}
+unsafe impl Sync for Session {}
 
 static CORE_EVENTS: CoreEvents = CoreEvents {
     version: 0,
@@ -195,6 +202,15 @@ impl Session {
         }
     }
 
+    /// Let the handler look around, with the loop locked.
+    pub fn tick(&self) {
+        let _locked = self.lock();
+        // SAFETY: the state lives as long as the session; the loop is locked.
+        if let Some((pw, handler)) = unsafe { (*self.state).handler() } {
+            handler.tick(pw);
+        }
+    }
+
     fn lock(&self) -> Locked {
         // SAFETY: a live thread loop; unlocked when the guard drops.
         unsafe { (self.fns.thread_loop_lock)(self.thread_loop) };
@@ -267,13 +283,27 @@ unsafe extern "C" fn on_global(data: *mut c_void, id: u32, _permissions: u32, ty
     // SAFETY: as in `on_done`; the type and props are the event's.
     unsafe {
         let state = &mut *data.cast::<State>();
-        if type_.is_null() || CStr::from_ptr(type_) != ffi::TYPE_NODE {
+        if type_.is_null() {
             return;
         }
+        let type_ = CStr::from_ptr(type_);
         let props = ffi::dict_items(props);
-        if !is_app_output(&props) || state.nodes.contains_key(&id) {
-            return;
+        if type_ == ffi::TYPE_NODE && is_app_output(&props) && !state.nodes.contains_key(&id) {
+            bind_node(state, data, id, &props);
         }
+        if let Some((pw, handler)) = state.handler() {
+            handler.global(pw, id, type_, &props);
+        }
+    }
+}
+
+/// Bind an app output node and listen for its info.
+///
+/// # Safety
+/// On the loop's thread; `data` is `state`'s pointer.
+unsafe fn bind_node(state: &mut State, data: *mut c_void, id: u32, props: &[(String, String)]) {
+    // SAFETY: as the caller promises; the registry and the new proxy are live.
+    unsafe {
         let Some((RegistryMethods { bind: Some(bind), .. }, object)) = ffi::methods::<RegistryMethods>(state.registry.cast()) else {
             return;
         };
@@ -285,7 +315,7 @@ unsafe extern "C" fn on_global(data: *mut c_void, id: u32, _permissions: u32, ty
             (state.pw.fns.proxy_destroy)(proxy);
             return;
         };
-        let serial = prop(&props, "object.serial").map(str::to_string);
+        let serial = prop(props, "object.serial").map(str::to_string);
         let mut watch = Box::new(NodeWatch { hook: SpaHook::new(), state: data.cast(), id, serial, app: None });
         let watch_ptr: *mut NodeWatch = &mut *watch;
         add(node_object, &mut (*watch_ptr).hook, &NODE_EVENTS, watch_ptr.cast());
@@ -297,10 +327,12 @@ unsafe extern "C" fn on_global_remove(data: *mut c_void, id: u32) {
     // SAFETY: as in `on_done`.
     unsafe {
         let state = &mut *data.cast::<State>();
-        if state.drop_node(id) == Some(true)
-            && let Some((pw, handler)) = state.handler()
-        {
-            handler.node_gone(pw, id);
+        let app = state.drop_node(id) == Some(true);
+        if let Some((pw, handler)) = state.handler() {
+            if app {
+                handler.node_gone(pw, id);
+            }
+            handler.global_removed(pw, id);
         }
     }
 }
