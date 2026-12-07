@@ -2,6 +2,17 @@
 
 Collected 2026-12-03 from public web/GitHub sources. **Community-reported; verify every detail on real hardware before implementing.** Do not copy proprietary NI code.
 
+## Hardware-confirmed (2026-12-07, real MK2 `17cc:1200`)
+
+See `research/captures/notes-2026-12-07.md` and raw captures in `research/captures/`.
+
+- USB VID/PID/serial confirmed: `17cc:1200`, "Maschine Mikro MK2", serial `F7A928E0`.
+- HID report descriptor confirmed: Input `0x01` (32 buttons + 1 byte encoder), Input `0x20` (32x16-bit pad values), Output `0x80` (78x8-bit LEDs), Output `0xe0` (4x16-bit + 256x8-bit display), Feature `0xF8/D0/D8/D9/DA/DB`.
+- Button bit map confirmed by physical press/release capture (matches mikrobe/maschine-rs table). Bits 8-10 unused/unobserved.
+- Encoder confirmed: 0-15 wrapping value in report `0x01` byte 5.
+- Pads confirmed: report `0x20` two 16-value banks, `value=(pad_index<<12)|pressure12`, index layout top-left=row-by-row = 0-3,4-7,8-11,12-15; matches Maschine pad numbering.
+- LED/screen writes accepted by device; visual confirmation pending.
+
 ## High-confidence community findings (multiple sources agree)
 
 ### USB identity
