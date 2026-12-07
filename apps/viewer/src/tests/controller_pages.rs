@@ -620,6 +620,7 @@ fn stems_make_a_new_group_of_audio_loops() {
     let dir = tmp.path().to_path_buf();
     let groups = project_of(&h).groups.len();
     let app = h.state_mut();
+    app.settings.stems_as_samplers = false;
     app.path = Some(dir.join("x.mxprj"));
     let stems = deckard_stems::Kind::ALL
         .iter()

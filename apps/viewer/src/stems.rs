@@ -8,7 +8,11 @@
 //! beside the program (Windows, Linux), in the app's Resources (macOS), or the
 //! repository's when run from it.
 
+use deckard_doc::{Document, TakeSpec, Target, ZoneFrom};
 use deckard_engine::sample::Sample;
+use deckard_model::Note;
+use deckard_model::new_sampler::{BpmSource, NewSampler, PlayMode, ZoneMeta};
+use mxprj::decode::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, mpsc};
@@ -214,6 +218,127 @@ pub(crate) fn script(name: &str) -> Option<PathBuf> {
     ]
     .into_iter()
     .find(|p| p.is_file())
+}
+
+impl crate::App {
+    /// Save separated stems into a new group whose first four sounds hold them (as
+    /// pad-playable Sync Samplers by default, or Audio plug-ins when `stems_as_samplers`
+    /// is disabled), cued in Pattern 1 of the focused scene. One undo step.
+    pub(crate) fn finish_stems(&mut self, name: &str, rate: u32, stems: Vec<deckard_stems::Stem>, beats: Option<f64>) {
+        let Some(doc) = self.doc.clone() else { return };
+        let dir = self.sample_dir("Stems");
+        let mut files = Vec::new();
+        for s in stems {
+            let title = format!("{name} {}", s.kind.name());
+            let path = dir.join(format!("{}.wav", title.replace(['/', ':'], "-")));
+            let frames = s.frames.len();
+            if let Err(e) = deckard_engine::edit::write_wav_channels(&path, &Sample { rate, frames: s.frames }, 2) {
+                self.status = format!("can't save the stems: {e}");
+                return;
+            }
+            files.push((title, path, frames));
+        }
+        let (tempo, bar) = {
+            let d = doc.borrow();
+            (d.project().tempo, d.project().bar_length().max(1))
+        };
+        let frames = files.first().map_or(0, |f| f.2);
+        let beats = beats.unwrap_or_else(|| crate::loops::beats(name, frames, rate, tempo));
+        let as_samplers = self.settings.stems_as_samplers;
+        let scene = self.scene;
+        let mut group = 0;
+        let done = doc.borrow_mut().transaction("Stems", |d| {
+            group = d.add_group()?;
+            d.rename(Target::Group(group), name)?;
+            let pi = match d.project().groups[group].patterns.len() {
+                0 => d.add_pattern(group, usize::MAX, "Pattern 1")?,
+                _ => 0,
+            };
+            let need = ((beats * crate::PPQ as f64 / bar as f64).ceil() as i64).max(1) * bar;
+            d.set_pattern_length(group, pi, need)?;
+            for (k, (title, path, frames)) in files.iter().enumerate() {
+                if as_samplers {
+                    populate_stem_sampler(d, group, k, pi, need, title, path, *frames, rate, beats)?;
+                } else {
+                    d.audio_only(group, k)?;
+                    d.set_takes(group, k, &[TakeSpec { file: path.clone(), frames: *frames, rate, beats }], "Stems")?;
+                    d.set_audio_in(group, k, &[pi], Some(0), "Stems")?;
+                    d.rename(Target::Sound(group, k), title)?;
+                }
+            }
+            if scene < d.project().scenes.len() {
+                d.assign_pattern(scene, group, Some(pi))?;
+            }
+            Ok(())
+        });
+        match done {
+            Ok(()) => {
+                self.focus_group(group);
+                self.sound = 0;
+                self.status = format!("{name}: stems in a new group");
+            }
+            Err(e) => self.status = format!("can't make the stems' group: {e}"),
+        }
+    }
+}
+
+/// Configure sound `(group, k)` as a pad-playable, tempo-synced One-shot Sampler holding
+/// a separated stem, with matching notes in `pi` so pattern playback works too.
+#[allow(clippy::too_many_arguments)]
+fn populate_stem_sampler(
+    d: &mut Document,
+    group: usize,
+    k: usize,
+    pi: usize,
+    need: i64,
+    title: &str,
+    path: &Path,
+    frames: usize,
+    rate: u32,
+    beats: f64,
+) -> Result<(), String> {
+    d.sampler_only(group, k)?;
+    d.set_zones(group, k, &[crate::new_zone(path, frames, ZoneFrom::Template)], "Stems")?;
+    d.set_new_sampler(group, k, Some(&NewSampler::default()))?;
+    let file = d.project().groups[group].sounds[k]
+        .sampler
+        .as_ref()
+        .and_then(|x| x.zones.first())
+        .map(|z| z.sample.path.clone())
+        .unwrap_or_else(|| path.display().to_string());
+    let bpm = (frames > 0 && rate > 0 && beats > 0.0).then(|| beats * 60.0 * f64::from(rate) / frames as f64);
+    let meta = ZoneMeta {
+        file,
+        mode: if bpm.is_some() { PlayMode::Sync } else { PlayMode::Repitch },
+        bpm,
+        bpm_source: BpmSource::Manual,
+        beats: (beats > 0.0).then_some(beats),
+        ..ZoneMeta::default()
+    };
+    d.set_zone_meta(group, k, 0, &meta, "Stems")?;
+    // Monophonic One-shot so hitting a pad plays the stem immediately without double-triggering.
+    d.set("Stems", Target::Sampler(group, k), "polyphony", Value::Float(1.0))?;
+    let len = (beats * crate::PPQ as f64).round() as i64;
+    if len > 0 {
+        let mut notes = Vec::new();
+        let mut at = 0;
+        while at < need {
+            notes.push(Note {
+                sound: k,
+                position: at,
+                length: len.min(need - at),
+                pitch: 60,
+                velocity: 127,
+                probability: 100,
+                expr: None,
+                ratchet: Default::default(),
+            });
+            at += len;
+        }
+        d.edit_notes("Stems", group, pi, &[], &notes)?;
+    }
+    d.rename(Target::Sound(group, k), title)?;
+    Ok(())
 }
 
 #[cfg(test)]

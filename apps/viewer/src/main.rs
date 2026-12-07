@@ -3757,6 +3757,11 @@ impl App {
             ui.checkbox(&mut self.settings.group_sound_auto_color, "Group sound auto color")
                 .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
             ui.end_row();
+            ui.label("Stems");
+            ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(
+                "Load separated stems into pad-playable Sampler sounds (synced to project tempo) instead of Audio plug-ins.",
+            );
+            ui.end_row();
             ui.label("");
             ui.add(
                 egui::Label::new(
@@ -9952,64 +9957,6 @@ impl App {
         };
         if let Err(e) = doc.borrow_mut().set_zone_meta(self.group, self.sound, zi, &meta, label) {
             self.status = format!("can't change the stems: {e}");
-        }
-    }
-
-    /// The stems as Maschine has them: each saved as a sample ("<name> Drums", …), and
-    /// a new group whose first four sounds play them, here in Audio plug-ins (in time
-    /// with the song, at the source's tempo), on in its first pattern, which plays in the
-    /// focused scene. One undo step.
-    fn finish_stems(&mut self, name: &str, rate: u32, stems: Vec<deckard_stems::Stem>, beats: Option<f64>) {
-        let Some(doc) = self.doc.clone() else { return };
-        let dir = self.sample_dir("Stems");
-        let mut files = Vec::new();
-        for s in stems {
-            let title = format!("{name} {}", s.kind.name());
-            let path = dir.join(format!("{}.wav", title.replace(['/', ':'], "-")));
-            let frames = s.frames.len();
-            if let Err(e) = deckard_engine::edit::write_wav_channels(&path, &deckard_engine::sample::Sample { rate, frames: s.frames }, 2) {
-                self.status = format!("can't save the stems: {e}");
-                return;
-            }
-            files.push((title, path, frames));
-        }
-        let (tempo, bar) = {
-            let d = doc.borrow();
-            (d.project().tempo, d.project().bar_length().max(1))
-        };
-        // All four the same length: the source's beats (from its take, its name or its
-        // length).
-        let frames = files.first().map_or(0, |f| f.2);
-        let beats = beats.unwrap_or_else(|| loops::beats(name, frames, rate, tempo));
-        let scene = self.scene;
-        let mut group = 0;
-        let done = doc.borrow_mut().transaction("Stems", |d| {
-            group = d.add_group()?;
-            d.rename(deckard_doc::Target::Group(group), name)?;
-            let pi = match d.project().groups[group].patterns.len() {
-                0 => d.add_pattern(group, usize::MAX, "Pattern 1")?,
-                _ => 0,
-            };
-            let need = ((beats * PPQ as f64 / bar as f64).ceil() as i64).max(1) * bar;
-            d.set_pattern_length(group, pi, need)?;
-            for (k, (title, path, frames)) in files.iter().enumerate() {
-                d.audio_only(group, k)?;
-                d.set_takes(group, k, &[deckard_doc::TakeSpec { file: path.clone(), frames: *frames, rate, beats }], "Stems")?;
-                d.set_audio_in(group, k, &[pi], Some(0), "Stems")?;
-                d.rename(deckard_doc::Target::Sound(group, k), title)?;
-            }
-            if scene < d.project().scenes.len() {
-                d.assign_pattern(scene, group, Some(pi))?;
-            }
-            Ok(())
-        });
-        match done {
-            Ok(()) => {
-                self.focus_group(group);
-                self.sound = 0;
-                self.status = format!("{name}: stems in a new group");
-            }
-            Err(e) => self.status = format!("can't make the stems' group: {e}"),
         }
     }
 
