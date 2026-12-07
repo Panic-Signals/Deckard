@@ -3739,8 +3739,9 @@ impl App {
                 .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
             ui.end_row();
             ui.label("Stems");
-            ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers")
-                .on_hover_text("Load separated stems into pad-playable Sampler sounds (synced to project tempo) instead of Audio plug-ins.");
+            ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(
+                "Load separated stems into pad-playable Sampler sounds (synced to project tempo) instead of Audio plug-ins.",
+            );
             ui.end_row();
             ui.label("");
             ui.add(
