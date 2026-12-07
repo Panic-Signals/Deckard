@@ -43,7 +43,7 @@ impl Pump {
     }
 
     /// Call regularly: after 20 ms without audio (or twice the last buffer's length, if
-    /// that is longer), fill what is missing with silence.
+    /// that is longer), fill what is missing with silence (a second of it at most).
     pub fn tick(&mut self, now: Instant) {
         if now.saturating_duration_since(self.last_push) < self.gap {
             return;
@@ -51,6 +51,12 @@ impl Pump {
         let elapsed = now.saturating_duration_since(self.start);
         let due = (elapsed.as_nanos() * self.format.rate as u128 / 1_000_000_000) as u64;
         let ch = self.format.channels.max(1);
+        // After a long sleep (Windows' clock counts a suspend), a second at most: the
+        // timing goes on from now.
+        let most = u64::from(self.format.rate.max(1));
+        if due.saturating_sub(self.delivered) > most {
+            self.delivered = due - most;
+        }
         let mut short = due.saturating_sub(self.delivered);
         while short > 0 {
             let n = short.min(CHUNK_FRAMES as u64) as usize;

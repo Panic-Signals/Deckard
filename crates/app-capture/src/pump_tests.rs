@@ -76,3 +76,15 @@ fn buffers_longer_than_the_gap_do_not_get_silence_between_them() {
     assert_eq!(got.len(), 10 * 1_024 * 2);
     assert!(got.iter().all(|&s| s == 0.5));
 }
+
+#[test]
+fn a_long_sleep_fills_at_most_a_second_and_moves_on() {
+    // Windows' clock counts a suspend: an hour later, a second of silence, not an hour.
+    let t = Instant::now();
+    let (mut p, got) = pump(t);
+    p.tick(t + Duration::from_secs(3_600));
+    assert_eq!(got.lock().unwrap().len(), 48_000 * 2);
+    // The timing goes on from there: 100 ms later, 100 ms more.
+    p.tick(t + Duration::from_secs(3_600) + Duration::from_millis(100));
+    assert_eq!(got.lock().unwrap().len(), (48_000 + 4_800) * 2);
+}
