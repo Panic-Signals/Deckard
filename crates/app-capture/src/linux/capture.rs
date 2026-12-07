@@ -4,9 +4,10 @@
 //! by node id) and on to the `Pump`, which fills silence while nothing plays.
 //!
 //! A stream passes on nothing until the registry's links show it is fed by its target
-//! and by nothing else. One still not linked to its target a second after it starts
-//! running, or linked from anything else (a session manager falling back to the
-//! microphone), is taken down and told as "Couldn't connect to <app>'s audio".
+//! and by nothing else. One still not linked to its target 3 s after connecting, or
+//! linked from anything else (a session manager falling back to the microphone), is
+//! taken down and told as "Couldn't connect to <app>'s audio"; so is one that fails
+//! before it was ever linked right.
 
 use super::FORMAT;
 use super::ffi::{self, Fns, SpaDict, SpaDictItem, SpaHook, Stream, StreamEvents};
@@ -110,10 +111,11 @@ struct StreamData {
     status: Mutex<Status>,
 }
 
-#[derive(Default)]
 struct Status {
-    /// When it last began to run.
-    streaming_since: Option<Instant>,
+    /// When `pw_stream_connect` was called: the link wait counts from here.
+    connected_at: Instant,
+    /// It has been linked right at least once.
+    linked: bool,
     /// A failure not yet told, and when it came.
     error: Option<(Instant, String)>,
 }
@@ -213,12 +215,13 @@ impl Capture {
                 ring: Arc::new(Ring::new(RING_SAMPLES, FORMAT.channels)),
                 tx: self.tx.clone(),
                 verified: AtomicBool::new(false),
-                status: Mutex::new(Status::default()),
+                status: Mutex::new(Status { connected_at: Instant::now(), linked: false, error: None }),
             }));
             (fns.stream_add_listener)(stream, &raw mut (*data).hook, &STREAM_EVENTS, data.cast());
             let flags =
                 ffi::STREAM_FLAG_AUTOCONNECT | ffi::STREAM_FLAG_MAP_BUFFERS | ffi::STREAM_FLAG_RT_PROCESS | ffi::STREAM_FLAG_DONT_RECONNECT;
             let mut params = [pod.as_ptr().cast::<ffi::Pod>()];
+            (*data).status().connected_at = Instant::now();
             let res = (fns.stream_connect)(stream, ffi::DIRECTION_INPUT, ffi::ID_ANY, flags, params.as_mut_ptr(), 1);
             if res < 0 {
                 close(data);
@@ -260,9 +263,12 @@ impl Capture {
             let data = unsafe { &*entry.data };
             let own = unsafe { (pw.fns.stream_get_node_id)(data.stream) };
             let own = (own != ffi::ID_INVALID).then_some(own);
-            let streaming_for = data.status().streaming_since.map(|t| now.saturating_duration_since(t));
-            match self.links.verdict(node, own, streaming_for) {
-                Verdict::Good => data.verified.store(true, Ordering::Release),
+            let since_connect = now.saturating_duration_since(data.status().connected_at);
+            match self.links.verdict(node, own, since_connect) {
+                Verdict::Good => {
+                    data.status().linked = true;
+                    data.verified.store(true, Ordering::Release);
+                }
                 Verdict::Wait => data.verified.store(false, Ordering::Release),
                 Verdict::Refused => {
                     data.verified.store(false, Ordering::Release);
@@ -325,13 +331,15 @@ impl Handler for Capture {
     fn tick(&mut self, pw: &Pw) {
         let now = Instant::now();
         // A stream's failure is told once it has waited out the grace: one whose
-        // target went meanwhile was closed by `node_gone`, untold.
+        // target went meanwhile was closed by `node_gone`, untold. One that fails
+        // before it was ever linked right couldn't connect.
         for entry in self.streams.values() {
             // SAFETY: a live stream of ours; the loop is locked.
             let mut status = unsafe { (*entry.data).status() };
             if status.error.as_ref().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= ERROR_GRACE)
                 && let Some((_, e)) = status.error.take()
             {
+                let e = if status.linked { e } else { format!("Couldn't connect to {}'s audio", entry.name) };
                 let _ = self.tx.send(Msg::Error(e));
             }
         }
@@ -368,15 +376,11 @@ unsafe extern "C" fn on_state_changed(data: *mut c_void, _old: c_int, state: c_i
     };
     let mut status = data.status();
     if state == ffi::STREAM_STATE_STREAMING {
-        status.streaming_since = Some(Instant::now());
         status.error = None;
         let _ = data.tx.send(Msg::Streaming);
-    } else {
-        status.streaming_since = None;
+    } else if state == ffi::STREAM_STATE_ERROR {
         // Told later, by `tick`, unless the target has gone by then.
-        if state == ffi::STREAM_STATE_ERROR {
-            status.error = Some((Instant::now(), format!("App capture failed (PipeWire: {error})")));
-        }
+        status.error = Some((Instant::now(), format!("App capture failed (PipeWire: {error})")));
     }
 }
 

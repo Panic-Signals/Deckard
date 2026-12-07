@@ -55,6 +55,8 @@ fn only_output_streams_are_worth_a_closer_look() {
 #[test]
 fn a_sink_means_pipewire_handles_audio() {
     assert!(is_audio_sink(&props(&[("media.class", "Audio/Sink")])));
+    // A card on the Pro Audio profile is one duplex node.
+    assert!(is_audio_sink(&props(&[("media.class", "Audio/Duplex")])));
     assert!(!is_audio_sink(&props(&[("media.class", "Stream/Output/Audio")])));
     assert!(!is_audio_sink(&props(&[])));
 }

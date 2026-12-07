@@ -10,8 +10,8 @@ fn props(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 const FIREFOX: u32 = 70;
 const MIC: u32 = 40;
 const OURS: u32 = 90;
-const SOON: Option<Duration> = Some(Duration::from_millis(200));
-const LATE: Option<Duration> = Some(LINK_WAIT);
+const SOON: Duration = Duration::from_millis(200);
+const LATE: Duration = LINK_WAIT;
 
 #[test]
 fn a_link_global_names_its_nodes() {
@@ -31,10 +31,15 @@ fn linked_from_the_target_is_good() {
 }
 
 #[test]
-fn unlinked_waits_then_is_refused() {
+fn the_wait_is_three_seconds_from_connecting() {
+    assert_eq!(LINK_WAIT, Duration::from_secs(3));
+}
+
+#[test]
+fn unlinked_waits_then_is_refused_even_if_it_never_runs() {
     let mut l = Links::default();
     l.add(1, FIREFOX, 55);
-    assert_eq!(l.verdict(FIREFOX, Some(OURS), None), Verdict::Wait);
+    assert_eq!(l.verdict(FIREFOX, Some(OURS), Duration::ZERO), Verdict::Wait);
     assert_eq!(l.verdict(FIREFOX, Some(OURS), SOON), Verdict::Wait);
     assert_eq!(l.verdict(FIREFOX, Some(OURS), LATE), Verdict::Refused);
     assert_eq!(l.verdict(FIREFOX, None, SOON), Verdict::Wait);
@@ -45,7 +50,7 @@ fn unlinked_waits_then_is_refused() {
 fn any_other_source_is_refused_at_once() {
     let mut l = Links::default();
     l.add(1, MIC, OURS);
-    assert_eq!(l.verdict(FIREFOX, Some(OURS), None), Verdict::Refused);
+    assert_eq!(l.verdict(FIREFOX, Some(OURS), Duration::ZERO), Verdict::Refused);
     l.add(2, FIREFOX, OURS);
     assert_eq!(l.verdict(FIREFOX, Some(OURS), SOON), Verdict::Refused);
     l.remove(1);

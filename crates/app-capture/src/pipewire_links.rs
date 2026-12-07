@@ -5,8 +5,9 @@ use crate::pipewire_props::prop;
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// How long a stream may run without its target's link before it counts as refused.
-pub const LINK_WAIT: Duration = Duration::from_secs(1);
+/// How long after connecting a stream may go without its target's link before it
+/// counts as refused (a policy that never links it is told, not waited on for ever).
+pub const LINK_WAIT: Duration = Duration::from_secs(3);
 
 /// A link global's (output node, input node).
 pub fn link_nodes(props: &[(String, String)]) -> Option<(u32, u32)> {
@@ -20,7 +21,8 @@ pub enum Verdict {
     Good,
     /// Not yet linked.
     Wait,
-    /// Linked from something else, or still not from its target after `LINK_WAIT`.
+    /// Linked from something else, or still not from its target `LINK_WAIT` after
+    /// connecting.
     Refused,
 }
 
@@ -39,9 +41,9 @@ impl Links {
     }
 
     /// For a capture stream whose node is `own` (`None` until PipeWire gives it) that
-    /// should hear `target`, running for `streaming_for` (`None` when not streaming).
-    pub fn verdict(&self, target: u32, own: Option<u32>, streaming_for: Option<Duration>) -> Verdict {
-        let late = streaming_for.is_some_and(|d| d >= LINK_WAIT);
+    /// should hear `target`, connected `since_connect` ago.
+    pub fn verdict(&self, target: u32, own: Option<u32>, since_connect: Duration) -> Verdict {
+        let late = since_connect >= LINK_WAIT;
         let Some(own) = own else {
             return if late { Verdict::Refused } else { Verdict::Wait };
         };
