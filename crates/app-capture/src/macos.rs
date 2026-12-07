@@ -13,6 +13,7 @@ use crate::book::AppBook;
 use crate::pump::Pump;
 use crate::{AppId, AppInfo, CaptureStream, DataFn, ErrorFn, Format, Target};
 use ffi::{OsStatus, PropertyAddress, TapFns};
+use objc2::rc::autoreleasepool;
 use objc2_foundation::{NSClassFromString, NSProcessInfo, ns_string};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,20 +64,23 @@ pub fn apps_impl() -> Result<Vec<AppInfo>, String> {
 }
 
 /// The processes `target` means right now; `None` when it has none.
-fn selection(target: &Target) -> Option<Selection> {
-    match target {
+fn selection(target: &Target) -> Result<Option<Selection>, OsStatus> {
+    Ok(match target {
         Target::All => Some(Selection::AllBut(list::own_object().into_iter().collect())),
         Target::App(id) => {
-            let mut objects: Vec<u32> = list::processes().ok()?.into_iter().filter(|p| &p.id == id).map(|p| p.object).collect();
+            let mut objects: Vec<u32> = list::processes()?.into_iter().filter(|p| &p.id == id).map(|p| p.object).collect();
             objects.sort_unstable();
             (!objects.is_empty()).then_some(Selection::Only(objects))
         }
-    }
+    })
 }
 
 pub fn open_impl(target: &Target, data: DataFn, mut error: ErrorFn) -> Result<(CaptureStream, Format), String> {
     let fns = tap_fns()?;
-    let current = selection(target);
+    // Listen first, so a change while the first tap is made still reaches the worker.
+    let (tx, rx) = mpsc::sync_channel::<Msg>(4);
+    let listener = Listener::add(tx.clone())?;
+    let current = selection(target).map_err(failed)?;
     // With nothing to tap yet, an empty tap still gives the format (and asks permission).
     let mut tap = Tap::create(fns, current.as_ref().unwrap_or(&Selection::Only(Vec::new())))?;
     let format = tap.format;
@@ -89,27 +93,24 @@ pub fn open_impl(target: &Target, data: DataFn, mut error: ErrorFn) -> Result<(C
         None => None,
     };
 
-    let (tx, rx) = mpsc::sync_channel::<Msg>(4);
-    let listener = Listener::add(tx.clone())?;
-    let stop = Arc::new(AtomicBool::new(false));
+    // From here the guard owns each part, so a failure below stops what has started.
+    let mut running = Running { listener: Some(listener), tx, stop: Arc::new(AtomicBool::new(false)), timer: None, worker: None };
     let timer = {
-        let (pump, stop) = (pump.clone(), stop.clone());
-        thread::Builder::new()
-            .name("app-capture timer".into())
-            .spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    thread::sleep(TICK);
-                    lock(&pump).tick(Instant::now());
-                }
-            })
-            .map_err(|e| e.to_string())?
+        let (pump, stop) = (pump.clone(), running.stop.clone());
+        thread::Builder::new().name("app-capture timer".into()).spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(TICK);
+                lock(&pump).tick(Instant::now());
+            }
+        })
     };
+    running.timer = Some(timer.map_err(|e| e.to_string())?);
     let worker = {
         let target = target.clone();
-        let mut w = Worker { fns, target, format, pump, tap, current };
-        thread::Builder::new().name("app-capture worker".into()).spawn(move || w.run(rx, &mut error)).map_err(|e| e.to_string())?
+        let mut w = Worker { fns, target, format, pump, tap, built: current, last_error: None };
+        thread::Builder::new().name("app-capture worker".into()).spawn(move || w.run(rx, &mut error))
     };
-    let running = Running { listener: Some(listener), tx, stop, timer: Some(timer), worker: Some(worker) };
+    running.worker = Some(worker.map_err(|e| e.to_string())?);
     Ok((CaptureStream::new(running), format))
 }
 
@@ -125,7 +126,10 @@ struct Worker {
     format: Format,
     pump: Arc<Mutex<Pump>>,
     tap: Option<Tap>,
-    current: Option<Selection>,
+    /// What the running tap hears (`None` when there is no tap).
+    built: Option<Selection>,
+    /// The last error told, so a retry that fails the same way isn't told again.
+    last_error: Option<String>,
 }
 
 impl Worker {
@@ -137,18 +141,35 @@ impl Worker {
                     return;
                 }
             }
-            let want = selection(&self.target);
-            if want == self.current {
-                continue;
+            autoreleasepool(|_| self.update(error));
+        }
+    }
+
+    /// Rebuild if the target's processes changed. A failed listing keeps the running
+    /// tap; a failed build leaves no tap, so the next change tries again.
+    fn update(&mut self, error: &mut ErrorFn) {
+        let Ok(want) = selection(&self.target) else {
+            return;
+        };
+        if want == self.built {
+            return;
+        }
+        self.tap = None;
+        self.built = None;
+        let Some(selection) = want else {
+            return;
+        };
+        match self.build(&selection) {
+            Ok(tap) => {
+                self.tap = Some(tap);
+                self.built = Some(selection);
+                self.last_error = None;
             }
-            self.tap = None;
-            self.current = want;
-            if let Some(selection) = &self.current {
-                match self.build(selection) {
-                    Ok(tap) => self.tap = Some(tap),
-                    Err(e) => error(e),
-                }
+            Err(e) if self.last_error.as_ref() != Some(&e) => {
+                self.last_error = Some(e.clone());
+                error(e);
             }
+            Err(_) => {}
         }
     }
 
@@ -185,11 +206,11 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        // SAFETY: removed before the sender it was given is freed.
-        unsafe {
-            ffi::AudioObjectRemovePropertyListener(ffi::SYSTEM_OBJECT, &PROCESS_LIST, on_change, self.sender.cast());
-            drop(Box::from_raw(self.sender));
-        }
+        // SAFETY: the listener and sender registered in `add`.
+        unsafe { ffi::AudioObjectRemovePropertyListener(ffi::SYSTEM_OBJECT, &PROCESS_LIST, on_change, self.sender.cast()) };
+        // The sender is left allocated: a callback already in flight on the HAL's thread
+        // may still use it after removal. Its send then fails harmlessly (the worker has
+        // gone); a few bytes per capture opened.
     }
 }
 
