@@ -1,0 +1,56 @@
+use crate::Format;
+use crate::pump::Pump;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const FMT: Format = Format { rate: 48_000, channels: 2 };
+
+fn pump(start: Instant) -> (Pump, Arc<Mutex<Vec<f32>>>) {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = got.clone();
+    let p = Pump::new(FMT, Box::new(move |d: &[f32]| sink.lock().unwrap().extend_from_slice(d)), start);
+    (p, got)
+}
+
+fn ms(t: Instant, n: u64) -> Instant {
+    t + Duration::from_millis(n)
+}
+
+#[test]
+fn audio_passes_through() {
+    let t = Instant::now();
+    let (mut p, got) = pump(t);
+    let data: Vec<f32> = (0..512).map(|i| i as f32 / 512.0).collect();
+    p.push(&data, t);
+    assert_eq!(*got.lock().unwrap(), data);
+}
+
+#[test]
+fn silence_fills_a_gap_at_the_stream_rate() {
+    let t = Instant::now();
+    let (mut p, got) = pump(t);
+    p.tick(ms(t, 100));
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 4_800 * 2);
+    assert!(got.iter().all(|&s| s == 0.0));
+}
+
+#[test]
+fn no_silence_while_audio_keeps_coming() {
+    let t = Instant::now();
+    let (mut p, got) = pump(t);
+    p.push(&vec![0.5; 480 * 2], t);
+    p.tick(ms(t, 5));
+    assert_eq!(got.lock().unwrap().len(), 480 * 2);
+}
+
+#[test]
+fn a_gap_after_audio_fills_only_the_missing_time() {
+    let t = Instant::now();
+    let (mut p, got) = pump(t);
+    p.push(&vec![0.5; 4_800 * 2], t);
+    p.tick(ms(t, 300));
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), (4_800 + 9_600) * 2);
+    assert!(got[4_800 * 2..].iter().all(|&s| s == 0.0));
+}

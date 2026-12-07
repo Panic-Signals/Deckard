@@ -2194,6 +2194,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckard-app-capture"
+version = "0.1.0"
+
+[[package]]
 name = "deckard-doc"
 version = "0.1.0"
 dependencies = [
