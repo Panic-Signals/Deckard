@@ -281,7 +281,7 @@ function page.knob(n, amount)
     end
   elseif n == 8 then
     local steps = knobs.gather(n, amount, 0.05)
-    if pads.keyboard() and steps ~= 0 then top_pitch = util.clamp(pitch_top(s) + steps, KEY_ROWS - 1, 127) end
+    if pads.keyboard() and steps ~= 0 then top_pitch = editor.pitch_scroll(s, pitch_top(s), steps, KEY_ROWS) end
   elseif n <= 4 then
     if knob_page == 2 then
       notes.page2_knob(n, knobs.gather(n, amount, n == 3 and 0.15 or 0.05))
@@ -456,9 +456,9 @@ function page.draw(screen, theme)
     local high = pitch_top(s)
     editor.lanes(screen, theme, s, 480 + LIST_W, y, 480 - LIST_W, 272 - y, {
       from = from, to = to, rows = KEY_ROWS, row = KEY_ROW, high = high,
-      row_of = function(n) return n.sound == s.sound and high - n.pitch + 1 or nil end,
+      row_of = editor.pitch_row(s, high, KEY_ROWS),
     })
-    editor.keys(screen, theme, 480, top, LIST_W, KEY_ROW, KEY_ROWS, high, pads.note_name)
+    editor.keys(screen, theme, s, 480, top, LIST_W, KEY_ROW, KEY_ROWS, high, pads.note_name)
   else
     editor.draw(screen, theme, s, 480 + LIST_W, y, 480 - LIST_W, 272 - y, true, from, to, probability)
     -- The focused sound's number, and the stems' scale.
