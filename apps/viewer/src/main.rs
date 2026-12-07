@@ -4350,7 +4350,7 @@ impl App {
     }
 
     /// At launch: open What's New unless "Don't show this again" was checked for this
-    /// release (a newer release opens it again), and remember this release (only a
+    /// release (a newer release opens it again; a bug-fix release doesn't), and remember this release (only a
     /// release build's: another's version isn't a release).
     fn after_update(&mut self, version: &str) {
         let before = self.settings.last_version.clone();
@@ -4359,7 +4359,7 @@ impl App {
             #[cfg(not(test))]
             self.settings.save();
         }
-        if self.settings.whats_new_dismissed != version && self.whats_new.is_none() {
+        if !whats_new::dismissed_for(&self.settings.whats_new_dismissed, version) && self.whats_new.is_none() {
             self.whats_new_at_launch(&before);
         }
     }
