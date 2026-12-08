@@ -3,21 +3,6 @@
  "images": "https://panicsignals.tv/whats-new/",
  "releases": [
   {
-   "version": "0.10.1",
-   "date": "2026-12-07",
-   "pages": [
-    {
-     "title": "Sample from another application",
-     "body": "In Sampling ▸ RECORD, set SOURCE to App and pick All apps, or one application in the APP field, to sample what a browser, Spotify or Apple Music is playing. You don't need a loopback driver.",
-     "beyond": true
-    },
-    {
-     "title": "Fixes",
-     "body": "Stem separation no longer crashes at start-up on integrated or software GPUs, or run from a read-only folder. The plug-in list no longer fills with duplicates after rescans. Editing notes no longer makes a pattern longer, and the browser no longer keeps a CPU core busy."
-    }
-   ]
-  },
-  {
    "version": "0.10.0",
    "date": "2026-12-07",
    "pages": [
@@ -49,6 +34,11 @@
     {
      "title": "Pad pictures on the MK3",
      "body": "In Pad mode each sound's tile shows what it's playing: a sample's waveform with its playhead, or the last moment of an instrument's or effect's sound. Pad pictures in Preferences ▸ Hardware turns it off.",
+     "beyond": true
+    },
+    {
+     "title": "Sample from another application",
+     "body": "In Sampling ▸ RECORD, set SOURCE to App and pick All apps, or one application in the APP field, to sample what a browser, Spotify or Apple Music is playing. You don't need a loopback driver.",
      "beyond": true
     },
     {
@@ -415,7 +405,7 @@
   {
    "title": "Sample another application",
    "body": "Sampling's SOURCE can be another application, or all of them: sample what a browser or a music player is playing, with no loopback driver.",
-   "since": "0.10.1"
+   "since": "0.10.0"
   }
  ]
 }
