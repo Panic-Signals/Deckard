@@ -130,4 +130,8 @@ impl Leds {
         }
         out
     }
+
+    pub fn as_bytes(&self) -> &[u8; 78] {
+        &self.bytes
+    }
 }

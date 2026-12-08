@@ -215,24 +215,6 @@ pub(crate) fn repeat_pressure_velocity(route: Option<&PadMap>, pad: usize, press
     Some(((crate::mk3_io::pad_velocity(pressure, scaling) * 127.0).round() as i64).clamp(1, 127))
 }
 
-/// Immediate sub-frame pad LED flash tracker for the HID poll thread.
-/// Eliminates the GUI VSync wait between a pad strike and its visual flash,
-/// while preserving dark (`0x00`) off-pads and restoring the pre-flash shade on release.
-#[derive(Default)]
-pub(crate) struct PadFlash {
-    base: Leds,
-    rest: [u8; 16],
-    held: [bool; 16],
-    released: [bool; 16],
-}
-
-impl PadFlash {
-    pub(crate) fn on_script_leds(&mut self, _next: Leds) {}
-
-    pub(crate) fn on_pad(&mut self, _pad: usize, _down: bool) {}
-
-    pub(crate) fn leds(&self) -> Leds { Leds::blank() }
-}
 
 pub(crate) fn coalesced(events: Vec<Event>) -> Vec<Event> { events }
 
@@ -262,6 +244,7 @@ fn run(shared: &Arc<Mutex<Shared>>) {
         }
         let mut sounding: Vec<PadNotes> = vec![Vec::new(); 16];
         let mut last_vel: [Option<i64>; 16] = [None; 16];
+        let mut pad_flash = PadFlash::default();
         let mut applied_leds_seq = 0u64;
         let mut applied_screen_seq = 0u64;
 
@@ -328,6 +311,7 @@ fn run(shared: &Arc<Mutex<Shared>>) {
             }
 
             let events = mikro.drain();
+            let mut flash_dirty = false;
             if !events.is_empty() {
                 let mut s = shared.lock().unwrap();
                 let out = s.output.clone().filter(Sender::has_engine);
@@ -336,6 +320,8 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                 for e in &events {
                     match *e {
                         Event::PadOn(pad, pressure) => {
+                            pad_flash.on_pad(pad, true);
+                            flash_dirty = true;
                             let idx = pad.saturating_sub(1).min(15);
                             let (notes, velocity) = hit(route.as_ref(), pad, pressure, scaling);
                             last_vel[idx] = Some(velocity);
@@ -367,6 +353,8 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                             }
                         }
                         Event::PadOff(pad) => {
+                            pad_flash.on_pad(pad, false);
+                            flash_dirty = true;
                             let idx = pad.saturating_sub(1).min(15);
                             last_vel[idx] = None;
                             let notes = std::mem::take(&mut sounding[idx]);
@@ -391,11 +379,20 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                 let s = shared.lock().unwrap();
                 (s.leds.clone(), s.leds_seq, s.screen.clone(), s.screen_seq)
             };
-            if let Some(leds) = leds {
+            let has_leds = if let Some(l) = leds {
                 if leds_seq != applied_leds_seq {
-                    let _ = mikro.send_leds(&leds);
+                    pad_flash.on_script_leds(l);
                     applied_leds_seq = leds_seq;
+                    true
+                } else {
+                    flash_dirty && applied_leds_seq != 0
                 }
+            } else {
+                false
+            };
+            if has_leds {
+                let _ = mikro.send_leds(&pad_flash.leds());
+                pad_flash.released = [false; 16];
             }
             if let Some(scr) = screen {
                 if screen_seq != applied_screen_seq {
@@ -407,6 +404,67 @@ fn run(shared: &Arc<Mutex<Shared>>) {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// Immediate pad LED flash for the HID thread.
+#[derive(Default, Clone)]
+struct PadFlash {
+    base: Leds,
+    rest: [(u8, u8, u8); 16],
+    held: [bool; 16],
+    released: [bool; 16],
+}
+
+impl PadFlash {
+    fn on_script_leds(&mut self, next: Leds) {
+        self.base = next;
+        for pad in 1..=16usize {
+            let i = pad - 1;
+            if !self.held[i] {
+                let idx = pad_hw_index(pad);
+                let b = self.base.as_bytes();
+                let base = 30 + idx * 3;
+                self.rest[i] = (b[base], b[base + 1], b[base + 2]);
+                self.released[i] = false;
+            }
+        }
+    }
+
+    fn on_pad(&mut self, pad: usize, down: bool) {
+        if !(1..=16).contains(&pad) {
+            return;
+        }
+        let i = pad - 1;
+        if down {
+            self.held[i] = true;
+            self.released[i] = false;
+        } else {
+            self.held[i] = false;
+            self.released[i] = true;
+        }
+    }
+
+    fn leds(&self) -> Leds {
+        let mut out = self.base.clone();
+        for pad in 1..=16usize {
+            let i = pad - 1;
+            if self.held[i] {
+                out.set_pad_rgb(pad, 127, 127, 127);
+            } else if self.released[i] {
+                let (r, g, b) = self.rest[i];
+                out.set_pad_rgb(pad, r, g, b);
+            }
+        }
+        out
+    }
+}
+
+fn pad_hw_index(pad_number: usize) -> usize {
+    let n = pad_number.saturating_sub(1).min(15);
+    let row_from_bottom = n / 4;
+    let col = n % 4;
+    let row_from_top = 3 - row_from_bottom;
+    row_from_top * 4 + col
 }
 
 /// Release any sounding notes when the Mikro MK3 disconnects or is turned off.
