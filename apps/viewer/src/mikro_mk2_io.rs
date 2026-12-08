@@ -270,14 +270,47 @@ fn run(shared: &Arc<Mutex<Shared>>) {
             if closing || !enabled {
                 let _ = mikro.send_leds(&Leds::blank());
                 let mut bye = Screen::new();
-                // Simple MK2 outline (top-left quarter)
-                let ox = 2usize; let oy = 2usize; // origin col,row
-                bye.frame_rect(oy, ox, 30, 60, true); // body
-                bye.frame_rect(oy+3, ox+4, 8, 18, true); // screen
-                bye.frame_rect(oy+4, ox+26, 6, 6, true); // encoder
-                for row in 0..4 { for col in 0..4 { bye.frame_rect(oy+13 + row*4, ox+38 + col*5, 3, 4, true); } } // pads
-                for i in 0..3 { bye.frame_rect(oy+14 + i*5, ox+4, 3, 7, true); } // buttons left
-                for i in 0..3 { bye.frame_rect(oy+14 + i*5, ox+14, 3, 7, true); } // buttons mid
+                const STANDBY_ICON: [u64;30] = [
+    0x0000000000000000,
+    0x0000000000000000,
+    0x0000000000000000,
+    0x0000000000000000,
+    0x0039dcef1e79f7c0,
+    0x000000001e79f7c0,
+    0x000000001e79f7c0,
+    0x003ffc0f1e79f7c0,
+    0x003ffce000000000,
+    0x003ffce000000000,
+    0x003ffccf1e79f7c0,
+    0x000000001e79f7c0,
+    0x000000001e79f7c0,
+    0x0039dcef1e79f7c0,
+    0x00398cc61e78e380,
+    0x0000000000000000,
+    0x0039dce71e79f7c0,
+    0x0039dce61e79f7c0,
+    0x0039dce01e79f7c0,
+    0x000000071e79f7c0,
+    0x000000061e79e7c0,
+    0x0000000000000000,
+    0x0039dce61e79e7c0,
+    0x0039dce61e79f7c0,
+    0x000000001e79f7c0,
+    0x00399ce61e79f7c0,
+    0x0039dce71e79f7c0,
+    0x0000000000000000,
+    0x0000000000000000,
+    0x0000000000000000,
+];
+
+                let ox = 2usize; let oy = 2usize; // same padding as original
+                for (ry, row_bits) in STANDBY_ICON.iter().enumerate() {
+                    for x in 0..60usize {
+                        if (row_bits >> (59 - x)) & 1 == 1 {
+                            bye.set(oy + ry, ox + x, true);
+                        }
+                    }
+                }
                 // bold-ish text (double draw)
                 bye.draw_text_centered(10, 66, 60, "DECKARD", true);
                 bye.draw_text_centered(10, 67, 60, "DECKARD", true);
