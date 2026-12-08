@@ -18,20 +18,22 @@ pub(crate) fn wrap(raw: &[u8], ensemble_state: impl FnOnce(&Path) -> Result<Vec<
     let ensemble = resolve(&reference, &content_roots())?;
     let name = ensemble.file_stem().and_then(|s| s.to_str()).ok_or("invalid Reaktor ensemble name")?.to_owned();
     let frame = Frame::parse(&ensemble_state(&ensemble)?)?;
-    let raw = instrument_snapshot_as_ensemble(raw, &frame.context)?;
+    let raw = instrument_snapshot_as_ensemble(raw, frame.context.as_deref())?;
     Ok((name, frame.with(&raw)))
 }
 
 /// Reaktor's state with an ensemble open, around its snapshot: the snapshot goes between
 /// `prefix` and `tail`. `context` is the non-musical single-instrument context of its
-/// snapshot's program, which an instrument-only snapshot is framed with.
+/// snapshot's program, which an instrument-only snapshot is framed with: `None` for an
+/// ensemble whose program is laid out otherwise (Kontour's), which takes whole snapshots
+/// only.
 #[derive(Debug)]
 struct Frame {
     /// The header, up to the host frame's length.
     header: Vec<u8>,
     prefix: Vec<u8>,
     tail: Vec<u8>,
-    context: Vec<u8>,
+    context: Option<Vec<u8>>,
 }
 
 impl Frame {
@@ -64,17 +66,20 @@ impl Frame {
             return Err(bad());
         }
         let program = u32_at(snapshot, m + 120).and_then(|n| snapshot.get(m + 124..m + 124 + n)).ok_or_else(bad)?;
-        let map = u32_at(program, 24).ok_or_else(bad)?;
-        let from = 28 + map;
-        let to = (from..program.len().saturating_sub(4))
-            .find(|&c| u32_at(program, c).is_some_and(|n| c + 4 + n == program.len()))
-            .ok_or_else(bad)?;
+        let context = (|| {
+            let from = u32_at(program, 24)?.checked_add(28)?;
+            let to = (from..program.len().saturating_sub(4)).find(|&c| u32_at(program, c).is_some_and(|n| c + 4 + n == program.len()))?;
+            Some(program[from..to].to_vec())
+        })();
         let mut prefix = payload[..p].to_vec();
         // The bank and program it last recalled: left in, Reaktor recalls that stored
-        // snapshot over the one given.
-        prefix[beer + 8..beer + 16].fill(0);
-        prefix[beer + 48..beer + 60].fill(0);
-        Ok(Frame { header: state[..at].to_vec(), prefix, tail: payload[p + 4 + n..].to_vec(), context: program[from..to].to_vec() })
+        // snapshot over the one given. (Kontour's shorter block has neither.)
+        for field in [beer + 8..beer + 16, beer + 48..beer + 60] {
+            if let Some(f) = prefix.get_mut(field) {
+                f.fill(0);
+            }
+        }
+        Ok(Frame { header: state[..at].to_vec(), prefix, tail: payload[p + 4 + n..].to_vec(), context })
     }
 
     /// Reaktor's state with `snapshot` (a NISound item, mode 0) in place of its own.
@@ -92,8 +97,9 @@ impl Frame {
 
 /// An instrument-only snapshot (mode 5) omits the ensemble's instrument table, and Reaktor's
 /// state takes mode 0: every map and value byte kept, the snapshot framed as a
-/// single-instrument ensemble's program with `context` ([`Frame`]).
-fn instrument_snapshot_as_ensemble(raw: &[u8], context: &[u8]) -> Result<Vec<u8>, String> {
+/// single-instrument ensemble's program with `context` ([`Frame`]; without one, only a
+/// whole snapshot, mode 0, is taken).
+fn instrument_snapshot_as_ensemble(raw: &[u8], context: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let u32_at = |at| raw.get(at..at + 4).map(|v| u32::from_le_bytes(v.try_into().unwrap()) as usize);
     let u64_at = |at| raw.get(at..at + 8).map(|v| u64::from_le_bytes(v.try_into().unwrap()) as usize);
     let Some(m) = raw.windows(8).position(|w| w == b"DSINm\0\0\0") else { return Err("Reaktor snapshot has no musical state".into()) };
@@ -106,6 +112,7 @@ fn instrument_snapshot_as_ensemble(raw: &[u8], context: &[u8]) -> Result<Vec<u8>
     if mode != 5 {
         return Err(format!("unsupported Reaktor snapshot mode: {mode}"));
     }
+    let context = context.ok_or("this ensemble takes whole snapshots only, not an instrument's")?;
     if u32_at(m + 112) != Some(633) || u32_at(m + 124) != Some(633) || u32_at(m + 128) != Some(5) {
         return Err("unsupported Reaktor instrument snapshot version".into());
     }
@@ -338,6 +345,11 @@ mod tests {
     /// A Reaktor state in miniature: the header, the host's settings ending in their `BEER`
     /// block (bank and program set), a mode-0 snapshot item, and a tail.
     fn state(context: &[u8], musical: &[u8]) -> Vec<u8> {
+        state_with(context, musical, 60)
+    }
+
+    /// [`state`] with `settings` bytes after `BEER` (Kontour's block has 40).
+    fn state_with(context: &[u8], musical: &[u8], settings: usize) -> Vec<u8> {
         let mut program = Vec::new();
         for v in [633u32, 0, 0, 1, 1, 1, 24] {
             program.extend_from_slice(&v.to_le_bytes());
@@ -361,7 +373,7 @@ mod tests {
         item[..8].copy_from_slice(&n.to_le_bytes());
         let mut payload = vec![3; 40];
         payload.extend_from_slice(b"BEER");
-        payload.extend_from_slice(&[9; 60]);
+        payload.extend(std::iter::repeat_n(9, settings));
         payload.extend_from_slice(&(item.len() as u32).to_le_bytes());
         payload.extend_from_slice(&item);
         payload.extend_from_slice(b"TAIL");
@@ -388,7 +400,7 @@ mod tests {
         let context = (0..220).map(|i| i as u8).collect::<Vec<_>>();
         let own = state(&context, b"OWN MUSICAL STATE");
         let frame = Frame::parse(&own).unwrap();
-        assert_eq!(frame.context, context, "the context between the map and the snapshot");
+        assert_eq!(frame.context, Some(context), "the context between the map and the snapshot");
         assert_eq!(frame.tail, b"TAIL");
         // The bank and program it last recalled are cleared, the rest of the prefix kept.
         let beer = frame.prefix.windows(4).position(|w| w == b"BEER").unwrap();
@@ -418,6 +430,30 @@ mod tests {
         assert!(Frame::parse(&no_beer).is_err());
     }
 
+    /// An ensemble whose program isn't laid out as a single instrument's (Kontour's starts
+    /// `[633][0][902]…`, its settings block shorter) still takes a whole snapshot (mode 0); only an instrument's (mode
+    /// 5), which needs that layout, is refused.
+    #[test]
+    fn an_ensemble_laid_out_otherwise_takes_whole_snapshots() {
+        let own = state(&[0; 220], b"M");
+        let m = own.windows(8).position(|w| w == b"DSINm\0\0\0").unwrap();
+        // Its settings block shorter, and an instrument map longer than the program: no
+        // context to find.
+        let mut kontour = state_with(&[0; 220], b"M", 40);
+        let k = kontour.windows(8).position(|w| w == b"DSINm\0\0\0").unwrap();
+        kontour[k + 124 + 24..k + 124 + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+        let frame = Frame::parse(&kontour).unwrap();
+        assert_eq!(frame.context, None);
+        assert_eq!(frame.tail, b"TAIL");
+        let beer = frame.prefix.windows(4).position(|w| w == b"BEER").unwrap();
+        assert_eq!(frame.prefix.len(), beer + 4 + 40);
+        assert!(frame.prefix[beer + 8..beer + 16].iter().all(|&b| b == 0), "the bank it has is cleared");
+        assert_eq!(instrument_snapshot_as_ensemble(&own, None).unwrap(), own, "a whole snapshot goes in as it is");
+        let mut instrument = own.clone();
+        instrument[m + 116..m + 120].copy_from_slice(&5u32.to_le_bytes());
+        assert!(instrument_snapshot_as_ensemble(&instrument, None).unwrap_err().contains("whole snapshots only"));
+    }
+
     #[test]
     fn missing_ensemble_is_an_error_instead_of_a_silent_instrument() {
         assert!(resolve("Missing.ens", &[]).unwrap_err().contains("not found"));
@@ -436,7 +472,7 @@ mod tests {
             "Reaktor/SoundSchool Analog/SYNTH-Britz.nrkt",
         ] {
             let raw = std::fs::read(base.join(rel)).unwrap();
-            let converted = instrument_snapshot_as_ensemble(&raw, &[0; 220]).unwrap();
+            let converted = instrument_snapshot_as_ensemble(&raw, Some(&[0; 220])).unwrap();
             let m = raw.windows(8).position(|w| w == b"DSINm\0\0\0").unwrap();
             let mode = u32::from_le_bytes(raw[m + 116..m + 120].try_into().unwrap());
             if mode == 0 {
@@ -447,22 +483,27 @@ mod tests {
                 let snapshot = &raw[m + 124 + 16 + 8 * count..m + 124 + len];
                 assert!(converted.windows(snapshot.len()).any(|w| w == snapshot));
             }
+            let entry = crate::scan::Entry {
+                kind: crate::scan::Kind::Vst3,
+                vendor: "Native Instruments".into(),
+                name: "Reaktor 6".into(),
+                instrument: true,
+                location: String::new(),
+                cid: "4E5453565269723665616B746F722036".into(),
+            };
             if rel.starts_with("Prism/") {
-                let entry = crate::scan::Entry {
-                    kind: crate::scan::Kind::Vst3,
-                    vendor: "Native Instruments".into(),
-                    name: "Reaktor 6".into(),
-                    instrument: true,
-                    location: String::new(),
-                    cid: "4E5453565269723665616B746F722036".into(),
-                };
                 let resolved = crate::nks::native_preset("nrkt", &raw, &[entry]).unwrap().unwrap();
                 assert_eq!(resolved.name, "Prism");
                 assert_eq!(resolved.pages.len(), 19);
                 assert_eq!(resolved.pages[0][0].name, "Cabinet");
+            } else if rel.starts_with("Kontour/") {
+                // Kontour's own state is laid out unlike Monark's and Prism's (a shorter
+                // settings block, a program that isn't one instrument's).
+                let resolved = crate::nks::native_preset("nrkt", &raw, &[entry]).unwrap().unwrap();
+                assert_eq!(resolved.name, "Kontour");
             }
             for len in 0..raw.len() {
-                let _ = instrument_snapshot_as_ensemble(&raw[..len], &[0; 220]);
+                let _ = instrument_snapshot_as_ensemble(&raw[..len], Some(&[0; 220]));
             }
         }
     }
