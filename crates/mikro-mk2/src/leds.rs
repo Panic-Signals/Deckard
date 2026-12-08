@@ -1,7 +1,4 @@
-//! LED output report 0x80 for Maschine Mikro MK2.
-//!
-//! Layout confirmed by descriptor (78 8-bit values, logical max 127) and community
-//! sources; partially confirmed by smoke test (F1@0, PLAY@18, pad RGB @30+index*3).
+//! LED output report 0x80 for Maschine Mikro MK2 (78 8-bit values).
 
 /// Button LED brightness levels (0-127).
 pub const OFF: u8 = 0;

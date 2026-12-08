@@ -59,7 +59,7 @@ function B.button(st, canon, down)
   if canon == "BROWSE" then
     if not down then return true end
     if st.shift() then
-      -- MK2 manual: SHIFT+BROWSE opens plug-in menu
+      -- SHIFT+BROWSE opens plug-in menu
       plugin.open_loader(st)
       st.popup("PLUG-IN")
     else

@@ -3,7 +3,7 @@
 //! Driven over HID output reports (report ID 0xe0), 4 chunks * (header + 256 bytes).
 //! Buffer: 1024 bytes, 8 pages of 8 rows, 128 columns.
 //! Bit set = pixel lit, bit clear = pixel dark. Blank is 0x00.
-//! Format verified on hardware (2026-12-07).
+//! 128x64 1-bit display (8 pages x 128 bytes).
 
 pub const WIDTH: usize = 128;
 pub const HEIGHT: usize = 64;

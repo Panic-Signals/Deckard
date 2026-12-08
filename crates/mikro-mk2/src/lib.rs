@@ -1,10 +1,7 @@
-//! Maschine Mikro MK2 over USB HID (community protocol, verified on hardware 2026-12-07).
+//! Maschine Mikro MK2 over USB HID.
 //!
 //! VID 0x17cc, PID 0x1200. HID-only device: buttons, encoder, pads, LEDs, and
-//! 128x64 monochrome display all go through the same HID interface.
-//!
-//! No Native Instruments code. Protocol confirmed by descriptor/read captures; see
-//! `research/captures/notes-2026-12-07.md`.
+//! 128x64 monochrome display.
 
 pub mod leds;
 pub mod screen;
@@ -16,9 +13,7 @@ pub const VENDOR: u16 = 0x17cc;
 /// Maschine Mikro MK2 USB product id.
 pub const PRODUCT: u16 = 0x1200;
 
-/// Report 0x01 button bit-index -> name pairs.
-/// Bit positions are within the 32-bit little-endian field in bytes 1..5.
-/// Confirmed by physical press capture (2026-12-07).
+/// Report 0x01 button bit-index -> name pairs (32-bit little-endian field in bytes 1..5).
 pub const BUTTONS: &[(usize, &str)] = &[
     (0, "BUTTON_SHIFT"),
     (1, "BUTTON_ERASE"),
@@ -120,7 +115,7 @@ impl Decoder {
 
     fn pads(&mut self, r: &[u8], out: &mut Vec<Event>) {
         // 32 little-endian u16 values: two banks of 16. Bank A is [0..16].
-        // Value encoding confirmed: (pad_index << 12) | pressure_12bit.
+        // Value encoding: (pad_index << 12) | pressure_12bit.
         if !self.seen_pads {
             for i in 0..16 {
                 let off = 1 + i * 2;

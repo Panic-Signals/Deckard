@@ -127,7 +127,7 @@ function N.targets(st, s)
     return out
   end
 
-  -- Default "auto" mode matching hardware manual:
+  -- Default auto mode:
   -- Chords (1 pad held) -> guitar-style chord strings;
   -- Chords (0 or 2+ held) -> strum chord pads;
   -- Keyboard -> strum scale notes; Pad/Step -> strum held or all 16 sounds.
