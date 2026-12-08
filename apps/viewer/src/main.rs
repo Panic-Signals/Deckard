@@ -8886,6 +8886,9 @@ impl App {
             if let Some(m) = &self.mikro {
                 m.set_output(out.sender());
             }
+            if let Some(m) = &self.mikro_mk2 {
+                m.set_output(out.sender());
+            }
             self.midi_wired = true;
         }
         if let Some(doc) = self.doc.clone() {

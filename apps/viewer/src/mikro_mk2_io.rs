@@ -302,15 +302,9 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                 let scaling = s.velocity_scaling;
                 for e in &events {
                     match *e {
-                        Event::Button(name, down) => { eprintln!("[mk2] Button {name} {}", if down {"down"} else {"up"}); }
-                        Event::EncoderTurn(delta) => { eprintln!("[mk2] Encoder {delta}"); }
-                        _ => {}
-                    }
-                    match *e {
                         Event::PadOn(pad, pressure) => {
                             let idx = pad.saturating_sub(1).min(15);
                             let (notes, velocity) = hit(route.as_ref(), pad, pressure, scaling);
-                            eprintln!("[mk2] PadOn pad={pad} pressure={pressure:.3} notes={} vel={velocity} map={:?}", notes.len(), notes);
                             last_vel[idx] = Some(velocity);
                             if let Some(o) = &out {
                                 for &(group, sound, pitch) in &notes {
@@ -343,7 +337,6 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                             let idx = pad.saturating_sub(1).min(15);
                             last_vel[idx] = None;
                             let notes = std::mem::take(&mut sounding[idx]);
-                            eprintln!("[mk2] PadOff pad={pad} notes={} map={:?}", notes.len(), notes);
                             if let Some(o) = &out {
                                 for (group, sound, pitch) in &notes {
                                     s.active.remove(&(*group, *sound, *pitch));
