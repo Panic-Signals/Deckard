@@ -356,7 +356,7 @@ enum Seen<'a> {
     Event { t: u64, e: &'a NoteEvent, plays: bool, frame: u64, pass: u64 },
     /// Where the song is from here (at the start, and after a jump, a loop or a
     /// switch; `playing` false once the sequence has ended).
-    Position { t: u64, frame: u64, playing: bool },
+    Position { t: u64, frame: u64, playing: bool, looped: f64 },
 }
 
 /// Where the rolls of ratcheted notes ([`NoteEvent::roll`]) start: past any event's place
@@ -2344,6 +2344,9 @@ pub struct Engine {
     /// A jump within the timeline: at tick `.0`, continue from tick `.1` (a section
     /// picked while the song plays).
     jump: Option<(i64, i64)>,
+    /// Ticks played since the last [`Engine::seek`], counting on through loops and jumps
+    /// (what hosted plug-ins are told the song position is).
+    song_played: f64,
     samples: Vec<Arc<Sample>>,
     /// [group][sound]: sounds played by the Sampler.
     sounds: Vec<Vec<Option<SamplerRt>>>,
@@ -3646,6 +3649,7 @@ impl Engine {
             queued: None,
             loop_range: (0, 0),
             jump: None,
+            song_played: 0.0,
             samples,
             sounds,
             // Room for sounds that go away while they ring (no allocating on the audio
@@ -4562,6 +4566,7 @@ impl Engine {
 
     /// Continue from tick `to` now.
     pub fn seek(&mut self, to: i64) {
+        self.song_played = to.max(0) as f64;
         self.frame = self.frame_of(to.max(0));
         self.next = self.timeline.events.iter().position(|e| e.tick >= to).unwrap_or(self.timeline.events.len());
         self.jump = None;
@@ -4624,6 +4629,7 @@ impl Engine {
     /// playing anything.
     fn foresee(&self, skip: u64, frames: u64, mut fire: impl FnMut(Seen<'_>)) {
         let (mut frame, mut next, mut sequencing, mut jump, mut pass) = (self.frame, self.next, self.sequencing, self.jump, self.pass);
+        let (spt, mut played) = (self.samples_per_tick(), self.song_played);
         let mut switched = false;
         let total = skip + frames;
         let mut t = 0u64;
@@ -4640,6 +4646,7 @@ impl Engine {
                 && frame >= self.frame_of(at)
             {
                 frame = self.frame_of(to.max(0));
+                played = to.max(0) as f64;
                 next = tl.events.iter().position(|e| e.tick >= to).unwrap_or(tl.events.len());
                 jump = None;
                 moved = true;
@@ -4684,7 +4691,8 @@ impl Engine {
                 }
             }
             if moved && t >= skip {
-                fire(Seen::Position { t, frame, playing: sequencing });
+                let looped = sync::looped_quarters(played, frame as f64 / spt);
+                fire(Seen::Position { t, frame, playing: sequencing, looped });
                 moved = false;
             }
             let mut until = total - t;
@@ -4698,6 +4706,7 @@ impl Engine {
                 }
                 until = until.min(target.saturating_sub(frame).max(1));
                 frame += until;
+                played += until as f64 / spt;
             }
             t += until;
         }
@@ -5271,6 +5280,7 @@ impl Engine {
             let lookahead = self.ahead.as_ref().map_or(0, |a| a.lookahead);
             self.send_notes(lookahead, Some((g, s)));
         }
+        let looped = self.looped_quarters();
         let Some(a) = self.ahead.as_mut() else { return };
         let now = self.time;
         for g in 0..a.links.len() {
@@ -5310,6 +5320,7 @@ impl Engine {
                         // It starts knowing where the song is (its notes were sent above).
                         let position = ahead::Ev::Position {
                             frame: self.frame,
+                            looped,
                             playing: self.sequencing,
                             tempo: self.tempo,
                             numerator: self.numerator,
@@ -5547,8 +5558,8 @@ impl Engine {
                     ahead.sent.push((e.tick, e.group, e.sound, e.pitch, pass, now + t));
                 }
             }
-            Seen::Position { t, frame, playing } => {
-                let ev = ahead::Ev::Position { frame, playing, tempo, numerator: num, denominator: den };
+            Seen::Position { t, frame, playing, looped } => {
+                let ev = ahead::Ev::Position { frame, looped, playing, tempo, numerator: num, denominator: den };
                 for (g, row) in ahead.links.iter().enumerate() {
                     for (s, l) in row.iter().enumerate() {
                         let Some(l) = l else { continue };
@@ -6329,6 +6340,7 @@ impl Engine {
             self.clock_span(until as u64);
             if self.sequencing {
                 self.frame += until as u64;
+                self.song_played += until as f64 / self.samples_per_tick();
             }
             // Waiting for a clock's bar, then the count-in; their end: the song plays
             // from the next frame.
@@ -6567,6 +6579,7 @@ impl Engine {
             quarters: (self.frame as f64 + done as f64) / spt / PPQ as f64,
             numerator: self.numerator,
             denominator: self.denominator,
+            looped: self.looped_quarters(),
         }
     }
 
@@ -7121,6 +7134,7 @@ impl Engine {
             quarters: self.frame as f64 / spt / PPQ as f64,
             numerator: self.numerator,
             denominator: self.denominator,
+            looped: self.looped_quarters(),
         };
         // This pass's sounds, and where their parts are.
         self.job_list.clear();

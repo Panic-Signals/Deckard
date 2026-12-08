@@ -117,6 +117,18 @@ pub struct Transport {
     pub quarters: f64,
     pub numerator: i32,
     pub denominator: i32,
+    /// Quarter notes the song played before `quarters` last went back to a loop's start
+    /// (0 if it hasn't), so [`Transport::song`] counts on through the loops.
+    pub looped: f64,
+}
+
+impl Transport {
+    /// The song's position in quarter notes, counting on through loops: what a hosted
+    /// plug-in is told. A phrase longer than the pattern (a Kontakt guitar's strum
+    /// pattern) plays through instead of starting over at every pass.
+    pub fn song(&self) -> f64 {
+        self.quarters + self.looped
+    }
 }
 
 /// Parameters of one plug-in modulation can drive at once.
@@ -325,7 +337,7 @@ impl Plugin {
         for _ in 0..2 {
             self.process_input(MAX_BLOCK, &Transport::default(), Some((&silence, &silence)));
         }
-        let running = Transport { tempo: 120.0, playing: true, quarters: 0.0, numerator: 4, denominator: 4 };
+        let running = Transport { tempo: 120.0, playing: true, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
         let stopped = Transport { playing: false, ..running };
         for _ in 0..2 {
             self.process_input(256, &running, Some((&silence[..256], &silence[..256])));
@@ -1276,18 +1288,27 @@ impl Vst3 {
             use ProcessContext_::StatesAndFlags_::*;
             // C enum constants: u32 on macOS, i32 on Windows.
             #[allow(clippy::unnecessary_cast)]
-            let flags =
-                (kTempoValid | kTimeSigValid | kProjectTimeMusicValid | kContTimeValid | if transport.playing { kPlaying } else { 0 })
-                    as u32;
+            let flags = (kTempoValid
+                | kTimeSigValid
+                | kProjectTimeMusicValid
+                | kBarPositionValid
+                | kContTimeValid
+                | if transport.playing { kPlaying } else { 0 }) as u32;
             ctx.state = flags;
         }
+        let tempo = if transport.tempo > 0.0 { transport.tempo } else { 120.0 };
+        let (numerator, denominator) = (transport.numerator.max(1), transport.denominator.max(1));
+        let song = transport.song().max(0.0);
+        let bar = f64::from(numerator) * 4.0 / f64::from(denominator);
         ctx.sampleRate = self.sample_rate;
-        ctx.projectTimeSamples = self.clock;
+        // The song's place in samples and in quarters agree, and where its bar started.
+        ctx.projectTimeSamples = (song * 60.0 / tempo * self.sample_rate).round() as i64;
         ctx.continousTimeSamples = self.clock;
-        ctx.projectTimeMusic = transport.quarters;
-        ctx.tempo = if transport.tempo > 0.0 { transport.tempo } else { 120.0 };
-        ctx.timeSigNumerator = transport.numerator.max(1);
-        ctx.timeSigDenominator = transport.denominator.max(1);
+        ctx.projectTimeMusic = song;
+        ctx.barPositionMusic = (song / bar + 1e-9).floor() * bar;
+        ctx.tempo = tempo;
+        ctx.timeSigNumerator = numerator;
+        ctx.timeSigDenominator = denominator;
         let mut data = ProcessData {
             processMode: ProcessModes_::kRealtime as i32,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
