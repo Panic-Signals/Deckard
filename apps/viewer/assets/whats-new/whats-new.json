@@ -3,6 +3,61 @@
  "images": "https://panicsignals.tv/whats-new/",
  "releases": [
   {
+   "version": "0.10.1",
+   "date": "2026-12-07",
+   "pages": [
+    {
+     "title": "Sample from another application",
+     "body": "In Sampling ▸ RECORD, set SOURCE to App and pick All apps, or one application in the APP field, to sample what a browser, Spotify or Apple Music is playing. You don't need a loopback driver.",
+     "beyond": true
+    },
+    {
+     "title": "Fixes",
+     "body": "Stem separation no longer crashes at start-up on integrated or software GPUs, or run from a read-only folder. The plug-in list no longer fills with duplicates after rescans. Editing notes no longer makes a pattern longer, and the browser no longer keeps a CPU core busy."
+    }
+   ]
+  },
+  {
+   "version": "0.10.0",
+   "date": "2026-12-07",
+   "pages": [
+    {
+     "title": "A virtual MK3 and JAM",
+     "body": "Play and control DECKARD from an on-screen MK3 or JAM, in the window or on a tablet on the same network.",
+     "beyond": true
+    },
+    {
+     "title": "The piano roll folds to the scale",
+     "body": "Fold to Scale shows only the scale's notes, and the scale follows a sample's key. The MK3's piano rolls fold with it, shade the notes outside the scale and light the row of a note you play. The PITCH knob and the 4-D encoder move notes a step of the scale."
+    },
+    {
+     "title": "Mod routes move around the knob",
+     "body": "Each route has a signed Depth: the knob stays the centre, the parameter swings either side of it, and a negative Depth inverts."
+    },
+    {
+     "title": "Audition and the Pad view",
+     "body": "The pattern editor auditions what you select and has a Pad view, with each pad's Key, Choke, Link and On Focus settings."
+    },
+    {
+     "title": "Stems load as pad-playable Samplers",
+     "body": "Separated stems land on pads 1–4 as Samplers synced to the project's tempo, so they play even while stopped. Preferences ▸ General ▸ Export stems as Samplers switches back to Audio loops. Separation also starts faster."
+    },
+    {
+     "title": "A cleaner STRETCH, with HEAR",
+     "body": "EDIT ▸ STRETCH uses Signalsmith Stretch for cleaner results, HEAR previews it before APPLY, and TUNE drags faster."
+    },
+    {
+     "title": "Pad pictures on the MK3",
+     "body": "In Pad mode each sound's tile shows what it's playing: a sample's waveform with its playhead, or the last moment of an instrument's or effect's sound. Pad pictures in Preferences ▸ Hardware turns it off.",
+     "beyond": true
+    },
+    {
+     "title": "And more",
+     "body": "Group sound auto color colours a group's sounds from the palette, Ctrl+Space and Alt+Space restart playback, the pane under the piano roll collapses, and the sample editor's loop ends are handles you can grab."
+    }
+   ]
+  },
+  {
    "version": "0.9.0",
    "date": "2026-12-02",
    "pages": [
@@ -351,6 +406,16 @@
    "body": "DECKARD keeps the last stretch of what it played. Select part of it and drag it onto a sound.",
    "image": "scrolling-sampler.png",
    "since": "0.9.0"
+  },
+  {
+   "title": "Virtual controllers",
+   "body": "An on-screen MK3 or JAM plays and controls DECKARD, in the window or on a tablet on the same network.",
+   "since": "0.10.0"
+  },
+  {
+   "title": "Sample another application",
+   "body": "Sampling's SOURCE can be another application, or all of them: sample what a browser or a music player is playing, with no loopback driver.",
+   "since": "0.10.1"
   }
  ]
 }
