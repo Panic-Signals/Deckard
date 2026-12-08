@@ -537,9 +537,10 @@ function st.sampling_is_open(s)
   return st.sampling_open
 end
 
--- 16 evenly spaced velocities: pad 1 = 8 .. pad 16 = 127.
+-- 16 evenly spaced velocities: pad 1 = 20 .. pad 16 = 127.
 function st.sixteen_velocity(pad)
-  return math.floor(pad * 127 / 16 + 0.5)
+  local lo, hi = 20, 127
+  return math.floor(lo + (pad - 1) * (hi - lo) / 15 + 0.5)
 end
 
 -- Pad helper: converts col (1..4) and row (1..4, 1 top) to 1-based pad number (1..16, bottom-left first).
@@ -950,12 +951,26 @@ function M.button(name, down)
         if st.mode ~= "chords" then deckard.keyboard_mode(true) end
         st.mode = "keyboard"
       end
+      st.sixteen_vel = false
+      st.clear_overlays()
+      st.popup("PAD MODE", "KEYBOARD")
     else
-      if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
-      st.mode = "pad"
+      -- Cycle velocity modes (MK2 has no dedicated FIXED VEL button): Pad Vel -> Fixed Vel -> 16 Velocities -> Pad Vel
+      if st.sixteen_vel then
+        st.sixteen_vel = false
+        st.popup("16 VELOCITIES", "OFF")
+      elseif s.fixed_velocity then
+        deckard.fixed_velocity(false)
+        st.sixteen_vel = true
+        if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
+        st.mode = "pad"
+        st.popup("16 VELOCITIES", "ON")
+      else
+        deckard.fixed_velocity(true)
+        st.popup("FIXED VEL", string.format("ON (%d)", s.velocity or 100))
+      end
+      st.clear_overlays()
     end
-    st.sixteen_vel = false
-    st.clear_overlays()
   elseif canon == "KEYBOARD" then
     notes_strip.stop(st)
     if st.mode ~= "keyboard" and st.mode ~= "chords" then deckard.keyboard_mode(true) end
@@ -1604,8 +1619,8 @@ function M.leds()
         if st.held_pads[i] then
           deckard.pad_led(i, WHITE, "on")
         else
-          local shade = (i >= 9 and "on" or "dim")
-          deckard.pad_led(i, spal, shade)
+          local bright = math.floor(10 + (i - 1) * (127 - 10) / 15 + 0.5)
+          deckard.pad_led(i, spal, bright)
         end
       end
     else

@@ -751,12 +751,6 @@ fn install_mikro_lights(lua: &Lua, lights: &Rc<RefCell<deckard_mikro::leds::Leds
 }
 
 fn mk2_pad_rgb(how: &Value, bright: &Value) -> (u8,u8,u8) {
-    // Rough palette mapping for MK2 RGB pads (0-127). TODO: tune to match MK3 feel.
-    let dim = match bright {
-        Value::Boolean(false) => true,
-        Value::String(s) => matches!(s.to_str().ok().as_deref(), Some("dim" | "faint")),
-        _ => false,
-    };
     let off = matches!(how, Value::Nil)
         || matches!(how, Value::String(s) if matches!(s.to_str().ok().as_deref(), Some("off"|"dark")));
     if off { return (0,0,0); }
@@ -797,7 +791,18 @@ fn mk2_pad_rgb(how: &Value, bright: &Value) -> (u8,u8,u8) {
         },
         _ => (30,30,30),
     };
-    if dim { ((r/5).max(2), (g/5).max(2), (b/5).max(2)) } else { (r,g,b) }
+    let scale = match bright {
+        Value::Integer(i) => (*i).clamp(0, 127) as f32 / 127.0,
+        Value::Number(n) => (*n as i64).clamp(0, 127) as f32 / 127.0,
+        Value::Boolean(false) => 0.2,
+        Value::String(s) => match s.to_str().ok().as_deref() {
+            Some("dim" | "faint") => 0.2,
+            Some("off" | "dark") => 0.0,
+            _ => 1.0,
+        },
+        _ => 1.0,
+    };
+    (((r as f32) * scale) as u8, ((g as f32) * scale) as u8, ((b as f32) * scale) as u8)
 }
 
 fn install_mikro_mk2_lights(lua: &Lua, lights: &Rc<RefCell<deckard_mikro_mk2::leds::Leds>>) -> mlua::Result<()> {
