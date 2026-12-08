@@ -1,18 +1,14 @@
 -- A pad's picture in its tile (Pad mode's page): its sample with where it's playing, or
 -- the signal its sound has just made (the newest at the right), and an icon for an
 -- instrument (a keyboard) or an effect ("FX"). `pic` is `deckard.pad_picture(n)`:
--- { kind = "sample" | "instrument" | "effect" | "other", wave = { low, high, … }, head }.
+-- { kind = "sample" | "instrument" | "effect" | "other", wave, head }, `wave` read as
+-- `low, high, …` (`#wave`, `wave[i]`).
 
 local pad_picture = {}
 
 -- How wide the icon is beside the tile's name (0: none).
 function pad_picture.icon_width(pic)
   return (pic.kind == "instrument" or pic.kind == "effect") and 19 or 0
-end
-
--- `ink` at `alpha` (0-255).
-local function faint(ink, alpha)
-  return { ink[1], ink[2], ink[3], alpha }
 end
 
 -- The icon, its top left at (`x`, `y`): 15 × 10.
@@ -34,26 +30,10 @@ end
 
 -- The wave in `w` × `h` at (`x`, `y`), in `ink`. A sample: faint, and bright up to
 -- where it's playing, with a line there. A signal: bright, on a faint middle line.
+-- (`screen:wave` draws it in DECKARD: column by column here, sixteen of them a frame
+-- took a third of the UI's time.)
 function pad_picture.wave(screen, x, y, w, h, pic, ink)
-  local wave = pic.wave
-  local n = #wave // 2
-  if n == 0 or w < 4 then return end
-  local mid, half = y + h / 2, h / 2
-  local sample = pic.kind == "sample"
-  local dim = faint(ink, 105)
-  local head = sample and pic.head and math.max(0, math.min(w - 1, math.floor(pic.head * w)))
-  if not sample then screen:rect(x, math.floor(mid), w, 1, faint(ink, 60)) end
-  for c = 0, w - 1 do
-    local i = math.min(n - 1, c * n // w)
-    local lo, hi = wave[2 * i + 1], wave[2 * i + 2]
-    if hi - lo > 0.01 then
-      local top = math.floor(mid - math.min(1, hi) * half)
-      local bottom = math.ceil(mid - math.max(-1, lo) * half)
-      local lit = not sample or (head and c <= head)
-      screen:rect(x + c, top, 1, math.max(1, bottom - top), lit and ink or dim)
-    end
-  end
-  if head then screen:rect(x + head, y, 1, h, ink) end
+  screen:wave(x, y, w, h, pic.wave, ink, pic.kind == "sample", pic.head)
 end
 
 return pad_picture

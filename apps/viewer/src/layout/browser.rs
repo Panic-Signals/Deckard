@@ -299,6 +299,21 @@ fn splice_line(ui: &mut Ui, text: &str, search: Option<&str>) {
     }
 }
 
+/// Centre a list on its selected row once for each selection (when the row is laid out),
+/// not every frame. A row near either end can't be centred, and asking again every frame
+/// kept egui's scroll animating, and repainting at once, for as long as it was shown
+/// (hundreds of frames a second, 2026-12-07).
+pub(crate) fn scroll_to_selected(ui: &mut Ui, list: Id, selection: impl std::hash::Hash, r: Rect) {
+    let id = list.with("scrolled-to");
+    let mut h = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&selection, &mut h);
+    let key = std::hash::Hasher::finish(&h);
+    if ui.ctx().data(|d| d.get_temp::<u64>(id)) != Some(key) {
+        ui.ctx().data_mut(|d| d.insert_temp(id, key));
+        ui.scroll_to_rect(r, Some(egui::Align::Center));
+    }
+}
+
 fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let b = &app.browser;
     let footer = if b.query.kind == Kind::Group { 58.0 } else { 34.0 };
@@ -314,7 +329,7 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), RESULT_ROW), Sense::click_and_drag());
                 let selected = b.selected == Some(i);
                 if selected {
-                    ui.scroll_to_rect(r, Some(egui::Align::Center));
+                    scroll_to_selected(ui, Id::new("browser-results"), (i, b.results.items.len(), &item.path), r);
                 }
                 let fill = if selected {
                     Color32::from_rgb(0x33, 0x40, 0x5A)
@@ -484,7 +499,7 @@ fn files(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), RESULT_ROW), Sense::click_and_drag());
             let selected = b.file_selected.as_ref() == Some(&e.path);
             if selected {
-                ui.scroll_to_rect(r, Some(egui::Align::Center));
+                scroll_to_selected(ui, Id::new("browser-files"), (i, b.files.len(), &e.path), r);
             }
             let fill = if selected {
                 Color32::from_rgb(0x33, 0x40, 0x5A)
@@ -539,7 +554,7 @@ fn group_load_row(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
 pub(super) fn prehear_row(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let b = &app.browser;
     ui.horizontal(|ui| {
-        let can = b.selected_item().is_some_and(|i| crate::browser::can_prehear(i));
+        let can = b.can_prehear_selected();
         if ui.add_enabled(can, egui::Button::new("▶ Prehear")).clicked()
             && let Some(i) = b.selected
         {
