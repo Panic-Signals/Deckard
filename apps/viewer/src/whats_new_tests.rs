@@ -48,7 +48,9 @@ fn it_opens_until_dismissed_for_the_release() {
     app.after_update("0.9.0");
     let state = app.whats_new.as_ref().expect("a newer release");
     assert_eq!(state.tab, Tab::New);
-    assert!(state.pages.iter().all(|p| p.version.as_deref() == Some("0.9.0")), "only what came after 0.8.0");
+    // (A test build isn't a release: it has every release's pages, the newer ones too.)
+    let after = |p: &crate::whats_new_feed::Shown| p.version.as_deref().and_then(crate::github::parse_version) > Some((0, 8, 0));
+    assert!(!state.pages.is_empty() && state.pages.iter().all(after), "only what came after 0.8.0");
     assert_eq!(app.settings.last_version, "0.9.0");
 }
 
