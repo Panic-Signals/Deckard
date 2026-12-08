@@ -79,6 +79,14 @@ fn stems_as_samplers_toggle_is_on_general_tab() {
     h.get_by_label("Export stems as Samplers").click();
     h.run_steps(3);
     assert!(h.state().settings.stems_as_samplers);
+    assert!(h.query_by_label("Use GPU for stem separation").is_some());
+    assert!(h.state().settings.stems_gpu);
+    h.get_by_label("Use GPU for stem separation").click();
+    h.run_steps(3);
+    assert!(!h.state().settings.stems_gpu);
+    h.get_by_label("Use GPU for stem separation").click();
+    h.run_steps(3);
+    assert!(h.state().settings.stems_gpu);
 }
 
 /// The pads' velocity curve is picked here too, as on the MK3's Settings page: Linear to

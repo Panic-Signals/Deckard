@@ -498,6 +498,8 @@ pub enum DrawOp {
         thumb: bool,
         restyle: bool,
     },
+    /// A pad picture's wave (`screen:wave`).
+    Wave(crate::pad_pictures::WaveOp),
     /// From here on, draw only inside (x0, y0)-(x1, y1) (a widget's box), or anywhere.
     Clip(Option<(i32, i32, i32, i32)>),
     /// The box redrawn as a dot-matrix display: `cell`-pixel dots with a pixel's gap,
@@ -689,6 +691,7 @@ impl Picture {
                     }
                 }
                 DrawOp::Fill { x, y, w, h, c, corner } => self.fill(*x, *y, *w, *h, *c, *corner),
+                DrawOp::Wave(op) => self.wave(op),
                 DrawOp::Frame { x, y, w, h, c, corner } => self.frame(*x, *y, *w, *h, *c, *corner),
                 DrawOp::Triangle { x, y, w, h, dir, c } => self.triangle(*x, *y, *w, *h, dir, *c),
                 DrawOp::Circle { cx, cy, r, width, c, arc } => self.circle(*cx, *cy, *r, *width, *c, *arc),
@@ -801,7 +804,7 @@ impl Picture {
 
     /// A filled rectangle; its four corner pixels at `corner` of its opacity (a little
     /// rounding).
-    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: Paint, corner: f32) {
+    pub(crate) fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: Paint, corner: f32) {
         if w <= 0 || h <= 0 || c.alpha <= 0.0 {
             return;
         }
@@ -1277,6 +1280,14 @@ impl UserData for Picture {
                 let c = paint(lua, &c)?;
                 let (lo, hi) = (lo.unwrap_or_default(), hi.unwrap_or_default());
                 p.ops.push(DrawOp::Trace { rect: (x, y, w, h), points, lo, hi, blur: blur.unwrap_or(0.0), c });
+                Ok(())
+            },
+        );
+        m.add_method_mut(
+            "wave",
+            |lua, p, (x, y, w, h, wave, c, sample, head): (i32, i32, i32, i32, Value, Value, Option<bool>, Option<f32>)| {
+                let (columns, ink) = (crate::pad_pictures::columns(&wave)?, paint(lua, &c)?);
+                p.ops.push(DrawOp::Wave(crate::pad_pictures::WaveOp { x, y, w, h, columns, ink, sample: sample.unwrap_or(false), head }));
                 Ok(())
             },
         );

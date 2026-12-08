@@ -1242,3 +1242,39 @@ fn prehear_is_looked_up_per_selection_not_per_frame() {
     b.selected = Some(1);
     assert!(!b.can_prehear_selected(), "back to it: looked up again");
 }
+
+/// Runs a 50-row list for 200 frames (16 ms apart) with the first row selected, as the
+/// browser's lists do; says whether the last frame still asked for another at once.
+fn still_repainting_after_a_while(scroll: impl Fn(&mut egui::Ui, egui::Rect)) -> bool {
+    let ctx = egui::Context::default();
+    let mut immediate = true;
+    for pass in 0..200 {
+        let input = egui::RawInput {
+            time: Some(f64::from(pass) * 0.016),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::ScrollArea::vertical().id_salt("list").max_height(120.0).show_rows(ui, 20.0, 50, |ui, rows| {
+                for i in rows {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), egui::Sense::hover());
+                    if i == 0 {
+                        scroll(ui, r);
+                    }
+                }
+            });
+        });
+        immediate = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay == std::time::Duration::ZERO;
+        out.textures_delta.clear();
+    }
+    immediate
+}
+
+#[test]
+fn a_selection_at_the_top_of_a_list_lets_the_ui_rest() {
+    // Centring on the first row every frame never settles: egui repaints at once, forever.
+    assert!(still_repainting_after_a_while(|ui, r| ui.scroll_to_rect(r, Some(egui::Align::Center))));
+    // Once per selection, it does.
+    let id = egui::Id::new("list");
+    assert!(!still_repainting_after_a_while(|ui, r| layout::browser::scroll_to_selected(ui, id, 0usize, r)));
+}

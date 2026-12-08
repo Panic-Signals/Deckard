@@ -257,10 +257,11 @@ scale).
 `deckard.pad_picture(n)` is pad `n`'s picture (1–16) in the focused group, while the
 `pad_mode` page shows (`nil` on other pages, and for a pad with nothing to show):
 `{ kind, wave, head }`. `kind` is `"sample"`, `"instrument"`, `"effect"` (an effect first in
-the sound's chain) or `"other"`. `wave` is 96 columns as `min, max, min, max …` (-1–1): a
-sample's frames played, its loudest at full height, or about the last second of the sound's
-signal with the newest column last. `head` is where a sample is playing, 0–1, or `nil`.
-`lib/pad_picture.lua` draws one in a pad's tile (a tile's `picture`).
+the sound's chain) or `"other"`. `wave` is 96 columns read as `min, max, min, max …` (-1–1)
+with `#wave` and `wave[i]` (a handle, not a table: it isn't copied each frame): a sample's
+frames played, its loudest at full height, or about the last second of the sound's signal
+with the newest column last. `head` is where a sample is playing, 0–1, or `nil`.
+`lib/pad_picture.lua` draws one in a pad's tile (a tile's `picture`) with `screen:wave`.
 
 `deckard.chord(note, chord, auto)` is the chord a pad sending `note` plays in Chords mode,
 as Maschine voices it (`docs/scales.md`, "Chord voicings"), in the scale chosen:
@@ -389,6 +390,7 @@ screen is x 0–479 and the right screen x 480–959.
 | `screen:triangle(x, y, w, h, direction, color)` | A filled triangle pointing `"left"`, `"right"`, `"up"` or `"down"`. |
 | `screen:circle(cx, cy, r, color, width, from, to)` | A filled circle, or a ring `width` wide; with `from` and `to` (degrees, 0 to the right, clockwise) only that arc of it. |
 | `screen:line(x0, y0, x1, y1, width, color)` | A line. |
+| `screen:wave(x, y, w, h, wave, color, sample, head)` | A wave in the box, a column a pixel: a pad picture's `wave`, or `{ min, max, min, max … }`. With `sample`, faint and bright up to `head` (0–1) with a line there; otherwise bright on a faint middle line. |
 | `screen:label(x, y, w, h, text, style, align, valign)` | Text in a box: `align` `"left"`, `"center"` (the default) or `"right"`, `valign` `"top"`, `"center"` or `"bottom"`. Returns its width. |
 | `screen:text(x, baseline, text, style, max_width)` | Text, and returns its width. Text past `max_width` is cut. |
 | `screen:text_width(text, style)` | Returns how wide the text would be, without drawing it. |

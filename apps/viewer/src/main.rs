@@ -209,6 +209,9 @@ mod modulation_tests;
 mod module_ui;
 mod ni_agent;
 mod ni_services;
+mod note_growth;
+#[cfg(test)]
+mod note_growth_tests;
 mod onscreen_jam;
 mod onscreen_jam_paint;
 #[cfg(test)]
@@ -263,6 +266,9 @@ mod recorder_app;
 mod recorder_app_tests;
 mod remote;
 mod render_jobs;
+mod repaint_log;
+#[cfg(test)]
+mod repaint_log_tests;
 mod sampler_ui;
 mod sampling_hw;
 mod scale_lock;
@@ -369,13 +375,12 @@ fn main() {
     deckard_plugins::mark_main_thread();
     no_automatic_tabbing();
     deckard_plugins::set_fault_logger(panic_log::record_plugin_fault);
-    // A panic would leave through the loaded plug-ins' exit-time destructors (which
-    // crash in Massive, Guitar Rig, Kontakt); report it and end the process instead.
+    // Keep `catch_unwind` (stems GPU fallback, --scan-vst3, surface widgets) functional by
+    // exiting via `deckard_plugins::exit` only when an uncaught panic leaves `run_native`.
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         panic_log::record(info);
         report(info);
-        deckard_plugins::exit(101)
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The plug-in scanner's helper process (see settings::Catalog::rescan).
@@ -477,6 +482,7 @@ fn main() {
         wgpu_options,
         ..Default::default()
     };
+    let _exit_on_main_unwind = panic_log::ExitOnPanic;
     let result = eframe::run_native(
         "DECKARD",
         options,
@@ -512,6 +518,7 @@ fn main() {
             }
             if app.screenshot.is_none()
                 && actions.is_empty()
+                && app.settings.stems_gpu
                 && let Some(dir) = menu::settings_dir()
             {
                 stems::prewarm_after_boot(dir);
@@ -598,6 +605,7 @@ fn main() {
             Ok(Box::new(app))
         }),
     );
+    std::mem::forget(_exit_on_main_unwind);
     if let Err(e) = &result {
         eprintln!("{e}");
     }
@@ -3761,9 +3769,14 @@ impl App {
                 .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
             ui.end_row();
             ui.label("Stems");
-            ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(
-                "Load separated stems into pad-playable Sampler sounds (synced to project tempo) instead of Audio plug-ins.",
-            );
+            ui.vertical(|ui| {
+                ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(
+                    "Load separated stems into pad-playable Sampler sounds (synced to project tempo) instead of Audio plug-ins.",
+                );
+                ui.checkbox(&mut self.settings.stems_gpu, "Use GPU for stem separation").on_hover_text(
+                    "Use the GPU when supported (macOS Metal or discrete Vulkan GPU). Disable to run stem separation on the CPU.",
+                );
+            });
             ui.end_row();
             ui.label("");
             ui.add(
@@ -5489,13 +5502,10 @@ impl App {
                                 } else if assign_to_ideas_scene {
                                     d.assign_pattern(scene, g, Some(made))?;
                                 }
-                                if ideas_scene && !add.is_empty() {
-                                    let furthest = add.iter().map(|n| n.position.saturating_add(n.length.max(1))).max().unwrap_or(0);
-                                    let current = d.project().groups[g].patterns[made].length;
-                                    let bar = d.project().bar_length().max(1);
-                                    let bars = furthest.saturating_add(bar - 1).div_euclid(bar);
-                                    let grown = current.max(length).max(bars.saturating_mul(bar));
-                                    if grown > current {
+                                // (Only new notes grow it, never an edit of its notes.)
+                                if ideas_scene && remove.is_empty() {
+                                    let pat = &d.project().groups[g].patterns[made];
+                                    if let Some(grown) = note_growth::grown_length(pat.start, pat.length, &add, d.project().bar_length()) {
                                         d.set_pattern_length(g, made, grown)?;
                                         grow_ideas_notes = Some((grown, add.clone()));
                                     }
@@ -9691,7 +9701,7 @@ impl App {
         let file = sref.path.rsplit(['/', '\\']).next().unwrap_or("Sample");
         let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem).to_string();
         self.status = format!("separating {name} into stems…");
-        let mut job = stems::Job::start(sample, name, (self.group, self.sound, self.zone), dir);
+        let mut job = stems::Job::start(sample, name, (self.group, self.sound, self.zone), dir, self.settings.stems_gpu);
         job.beats = beats;
         job.into_lanes = into_lanes;
         self.stems = Some(job);
@@ -15278,6 +15288,7 @@ impl eframe::App for App {
     /// While the window is covered or minimized eframe runs no `ui`, only this: keep the
     /// controller (scripts, LEDs, screens) and MIDI going, as `frame` does when shown.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        repaint_log::pass(ctx);
         if self.finish_quit(ctx) {
             return;
         }
@@ -15294,6 +15305,7 @@ impl eframe::App for App {
     /// `--input FILE`: feed scripted pointer input to the running app, for reproducing
     /// what a user does with plug-ins loaded (which tests can't, off the main thread).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        repaint_log::input(raw);
         if std::mem::take(&mut self.drag_release)
             && let Some(pos) = ctx.input(|i| i.pointer.latest_pos())
         {
@@ -15583,6 +15595,9 @@ impl App {
         }
 
         layout::header(self, ui);
+        if let Some(spin) = repaint_log::alarm() {
+            ui.colored_label(egui::Color32::LIGHT_RED, spin);
+        }
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::F4)) {
             self.browse(browser::BrowseAct::Toggle);
         }
