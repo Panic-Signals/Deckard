@@ -7223,7 +7223,9 @@ impl App {
                 })
                 .collect(),
             // (Only while the plug-in browser shows, or Mikro plug-in mode can open its module loader: the list is long.)
-            modules: if self.surface.page() == "module" || (self.mikro_device.is_some() && !self.channel) {
+            modules: if self.surface.page() == "module"
+                || ((self.mikro_device.is_some() || self.mikro_mk2_device.is_some()) && !self.channel)
+            {
                 self.module_views()
             } else {
                 Vec::new()
@@ -7275,7 +7277,7 @@ impl App {
         // the results can be long.)
         if self.surface.page() == "browse"
             || self.quick_browse.is_some()
-            || ((self.jam_device.is_some() || self.mikro_device.is_some()) && self.browser.open)
+            || ((self.jam_device.is_some() || self.mikro_device.is_some() || self.mikro_mk2_device.is_some()) && self.browser.open)
         {
             let b = self.browser.view();
             for name in &b.products {

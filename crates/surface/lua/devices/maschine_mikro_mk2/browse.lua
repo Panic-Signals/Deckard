@@ -59,9 +59,14 @@ function B.button(st, canon, down)
   if canon == "BROWSE" then
     if not down then return true end
     if st.shift() then
-      -- SHIFT+BROWSE opens plug-in menu
-      plugin.open_loader(st)
-      st.popup("PLUG-IN")
+      if st.browse then
+        st.browse_prehear = not st.browse_prehear
+        st.popup("PREHEAR", st.browse_prehear and "ON" or "OFF")
+      else
+        -- SHIFT+BROWSE opens plug-in menu
+        plugin.open_loader(st)
+        st.popup("PLUG-IN")
+      end
     else
       st.browse = not st.browse
       deckard.library(st.browse)
