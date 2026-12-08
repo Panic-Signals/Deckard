@@ -554,7 +554,7 @@ fn group_load_row(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
 pub(super) fn prehear_row(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let b = &app.browser;
     ui.horizontal(|ui| {
-        let can = b.selected_item().is_some_and(|i| crate::browser::can_prehear(i));
+        let can = b.can_prehear_selected();
         if ui.add_enabled(can, egui::Button::new("▶ Prehear")).clicked()
             && let Some(i) = b.selected
         {

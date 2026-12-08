@@ -1219,6 +1219,30 @@ fn files_tab_right_click_offers_open_file_location() {
     h.run_steps(2);
     assert!(h.query_by_label("Open File Location").is_some(), "FILES entry menu offers Open File Location");
 }
+
+/// The panel's ▶ Prehear asks every frame: the answer is looked up again when the
+/// selection changes, and a preview saved for the same item shows within a second.
+#[test]
+fn prehear_is_looked_up_per_selection_not_per_frame() {
+    let (_tmp, dir) = temp();
+    let item = |file: &str| deckard_library::Item { kind: Kind::Instrument, path: dir.join(file), name: file.into(), ..Default::default() };
+    let mut b = crate::browser::Browser::default();
+    b.results.items = vec![item("Lead.nksf"), item("Pad.nksf")];
+    std::fs::create_dir_all(dir.join(".previews")).unwrap();
+    std::fs::write(dir.join(".previews").join("Pad.nksf.ogg"), b"ogg").unwrap();
+    b.selected = Some(0);
+    assert!(!b.can_prehear_selected());
+    b.selected = Some(1);
+    assert!(b.can_prehear_selected(), "a new selection is looked up");
+    // Its preview gone, the kept answer stands for now.
+    std::fs::remove_file(dir.join(".previews").join("Pad.nksf.ogg")).unwrap();
+    assert!(b.can_prehear_selected());
+    b.selected = Some(0);
+    assert!(!b.can_prehear_selected());
+    b.selected = Some(1);
+    assert!(!b.can_prehear_selected(), "back to it: looked up again");
+}
+
 /// Runs a 50-row list for 200 frames (16 ms apart) with the first row selected, as the
 /// browser's lists do; says whether the last frame still asked for another at once.
 fn still_repainting_after_a_while(scroll: impl Fn(&mut egui::Ui, egui::Rect)) -> bool {
