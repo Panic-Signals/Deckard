@@ -105,6 +105,7 @@ impl EditSnapshot {
             references: None,
             owner_cache: Default::default(),
             param_cache: Default::default(),
+            plugin_param_cache: Default::default(),
             types: mxprj::types::Types::new(),
             undo: Vec::new(),
             joined: None,
