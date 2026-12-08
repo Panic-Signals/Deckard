@@ -585,11 +585,11 @@ function S.leds(st, s)
     local seq = S.tab_sequence(sm)
     local pos = 1
     for i, t in ipairs(seq) do if t == sm.tab then pos = i; break end end
-    deckard.led("LEFT", pos > 1 and (st.held("LEFT") and "on" or "dim") or "off")
-    deckard.led("RIGHT", pos < #seq and (st.held("RIGHT") and "on" or "dim") or "off")
+    deckard.led("LEFT", pos > 1 and "on" or "dim")
+    deckard.led("RIGHT", pos < #seq and "on" or "dim")
   else
-    deckard.led("LEFT", idx > 1 and (st.held("LEFT") and "on" or "dim") or "off")
-    deckard.led("RIGHT", idx < count and (st.held("RIGHT") and "on" or "dim") or "off")
+    deckard.led("LEFT", idx > 1 and "on" or "dim")
+    deckard.led("RIGHT", idx < count and "on" or "dim")
   end
 
   -- Touch Strip LEDs: show Play Range / Slice Range window or active parameter bar

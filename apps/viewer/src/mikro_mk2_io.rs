@@ -370,13 +370,14 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                             let idx = pad.saturating_sub(1).min(15);
                             last_vel[idx] = None;
                             let notes = std::mem::take(&mut sounding[idx]);
-                            if let Some(o) = &out {
-                                for (group, sound, pitch) in &notes {
+                            for (group, sound, pitch) in &notes {
+                                let still_held = sounding.iter().any(|slot| slot.iter().any(|n| n == &(*group, *sound, *pitch)));
+                                if !still_held {
                                     s.active.remove(&(*group, *sound, *pitch));
-                                    o.live(Live::NoteRelease { group: *group, sound: *sound, pitch: *pitch });
+                                    if let Some(o) = &out {
+                                        o.live(Live::NoteRelease { group: *group, sound: *sound, pitch: *pitch });
+                                    }
                                 }
-                            } else {
-                                for note in &notes { s.active.remove(note); }
                             }
                         }
                         _ => {}

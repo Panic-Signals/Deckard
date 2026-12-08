@@ -173,8 +173,8 @@ function L.leds(st, s)
   if st.overlay ~= "lock" then return false end
   local l = (s and s.lock) or {}
   local _, idx, count = L.current_param(st, l)
-  deckard.led("LEFT", idx > 1 and (st.held("LEFT") and "on" or "dim") or "off")
-  deckard.led("RIGHT", idx < count and (st.held("RIGHT") and "on" or "dim") or "off")
+  deckard.led("LEFT", idx > 1 and "on" or "dim")
+  deckard.led("RIGHT", idx < count and "on" or "dim")
 
   local bank = l.bank or 1
   local pal = st.held_erase and RED or WHITE

@@ -354,8 +354,8 @@ function N.leds(st)
   if st.overlay ~= "notes" then return false end
   local ns = ensure_state(st)
   local p = ns.param or 1
-  deckard.led("LEFT", p > 1 and (st.held("LEFT") and "on" or "dim") or "off")
-  deckard.led("RIGHT", p < #N.PARAMS and (st.held("RIGHT") and "on" or "dim") or "off")
+  deckard.led("LEFT", p > 1 and "on" or "dim")
+  deckard.led("RIGHT", p < #N.PARAMS and "on" or "dim")
   return true
 end
 

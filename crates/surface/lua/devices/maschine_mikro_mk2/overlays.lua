@@ -718,8 +718,8 @@ function O.leds(st, s)
 
   -- SCENE pad LEDs
   if st.overlay == "scene" then
-    deckard.led("LEFT", st.scene_bank > 1 and "dim" or "off")
-    deckard.led("RIGHT", "dim")
+    deckard.led("LEFT", st.scene_bank > 1 and "on" or "dim")
+    deckard.led("RIGHT", "on")
     local scenes = s.scenes or {}
     for i = 1, 16 do
       local at = (st.scene_bank - 1) * 16 + i
@@ -739,8 +739,8 @@ function O.leds(st, s)
 
   -- PATTERN pad LEDs
   if st.overlay == "pattern" then
-    deckard.led("LEFT", st.pattern_bank > 1 and "dim" or "off")
-    deckard.led("RIGHT", "dim")
+    deckard.led("LEFT", st.pattern_bank > 1 and "on" or "dim")
+    deckard.led("RIGHT", "on")
     local list, places = patterns_of(s), pattern_places(s)
     for i = 1, 16 do
       local at = (st.pattern_bank - 1) * 16 + i
@@ -759,8 +759,8 @@ function O.leds(st, s)
 
   -- EVENTS pad LEDs
   if st.overlay == "events" then
-    deckard.led("LEFT", st.events_param > 1 and "dim" or "off")
-    deckard.led("RIGHT", st.events_param < #O.EVENTS_PARAMS and "dim" or "off")
+    deckard.led("LEFT", st.events_param > 1 and "on" or "dim")
+    deckard.led("RIGHT", st.events_param < #O.EVENTS_PARAMS and "on" or "dim")
     local notes = O.shown_notes(s)
     local grp = s.groups and s.groups[s.group]
     local is_keys = (st.mode == "keyboard" or st.mode == "chords")
@@ -791,19 +791,19 @@ function O.leds(st, s)
     local knobs = s.control and s.control.knobs
     local cur = O.variation_knob(st, s)
     if st.shift() then
-      deckard.led("LEFT", "dim")
-      deckard.led("RIGHT", "dim")
+      deckard.led("LEFT", "on")
+      deckard.led("RIGHT", "on")
     else
-      deckard.led("LEFT", (cur and O.next_active_knob(knobs, cur, -1) ~= cur) and "dim" or "off")
-      deckard.led("RIGHT", (cur and O.next_active_knob(knobs, cur, 1) ~= cur) and "dim" or "off")
+      deckard.led("LEFT", (cur and O.next_active_knob(knobs, cur, -1) ~= cur) and "on" or "dim")
+      deckard.led("RIGHT", (cur and O.next_active_knob(knobs, cur, 1) ~= cur) and "on" or "dim")
     end
     return
   end
 
   -- NAVIGATE pad LEDs (color-coded by function)
   if st.overlay == "navigate" then
-    deckard.led("LEFT", "dim")
-    deckard.led("RIGHT", "dim")
+    deckard.led("LEFT", "on")
+    deckard.led("RIGHT", "on")
     local plugins = s.control and s.control.plugins
     -- Row 1: Page Left/Right (White dim), Octave Down/Up (Red dim)
     deckard.pad_led(1, WHITE, "dim")
@@ -830,8 +830,8 @@ function O.leds(st, s)
 
   -- GRID overlay pad LEDs
   if st.overlay == "grid" then
-    deckard.led("LEFT", (st.grid_param or 1) > 1 and "dim" or "off")
-    deckard.led("RIGHT", (st.grid_param or 1) < #O.GRID_PARAMS and "dim" or "off")
+    deckard.led("LEFT", (st.grid_param or 1) > 1 and "on" or "dim")
+    deckard.led("RIGHT", (st.grid_param or 1) < #O.GRID_PARAMS and "on" or "dim")
     local g = s.grid or {}
     local step_pad = (g.step or 4) + 1
     for i = 1, 15 do
@@ -846,8 +846,8 @@ function O.leds(st, s)
     local cur = current_perform_mode(s)
     local grp = s.groups and s.groups[s.group]
     local pal = (grp and grp.palette) or WHITE
-    deckard.led("LEFT", cur > 1 and "dim" or "off")
-    deckard.led("RIGHT", cur < #O.PERFORM_MODES and "dim" or "off")
+    deckard.led("LEFT", cur > 1 and "on" or "dim")
+    deckard.led("RIGHT", cur < #O.PERFORM_MODES and "on" or "dim")
     for i = 1, 8 do
       deckard.pad_led(i, pal, i == cur and "on" or "dim")
     end

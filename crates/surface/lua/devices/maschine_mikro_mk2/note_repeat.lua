@@ -266,8 +266,8 @@ function N.leds(st, s)
   local _, idx, count = N.current(st)
   local active_left = idx > 1
   local active_right = idx < count
-  deckard.led("LEFT", active_left and (st.held("LEFT") and "on" or "dim") or "off")
-  deckard.led("RIGHT", active_right and (st.held("RIGHT") and "on" or "dim") or "off")
+  deckard.led("LEFT", active_left and "on" or "dim")
+  deckard.led("RIGHT", active_right and "on" or "dim")
 
   -- Light the 4 Rate preset zones across the 25-LED touch strip (with 1-LED gaps).
   local r = (s and s.note_repeat) or {}

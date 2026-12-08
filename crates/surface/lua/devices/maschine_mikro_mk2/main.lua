@@ -74,6 +74,8 @@ local st = {
   rec_count_in = false,
   main_mode = "VOLUME",
   main_active = false,
+  held_pad_mode = false,
+  pad_mode_used = false,
 
   -- Active pad overlay: nil | "scene" | "pattern" | "events" | "variation" | "navigate" | "plugin" | "note_repeat" | "notes" | "lock"
   overlay = nil,
@@ -859,6 +861,64 @@ function M.button(name, down)
     return
   end
 
+  -- PAD MODE hold: F1 = Fixed Velocity, F2 = 16 Velocities
+  if canon == "PAD_MODE" then
+    if down then
+      if st.shift() then
+        notes_strip.stop(st)
+        if st.mode == "keyboard" then deckard.keyboard_mode(false); st.mode = "pad"
+        else
+          if st.mode ~= "chords" then deckard.keyboard_mode(true) end
+          st.mode = "keyboard"
+        end
+        st.sixteen_vel = false
+        st.clear_overlays()
+        st.popup("PAD MODE", "KEYBOARD")
+        st.held_pad_mode = false
+        st.pad_mode_used = false
+      else
+        st.held_pad_mode = true
+        st.pad_mode_used = false
+      end
+    else
+      if st.held_pad_mode then
+        local used = st.pad_mode_used
+        st.held_pad_mode = false
+        st.pad_mode_used = false
+        if not used then
+          notes_strip.stop(st)
+          if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
+          st.mode = "pad"
+          st.sixteen_vel = false
+          st.clear_overlays()
+          st.popup("PAD MODE", "PAD")
+        end
+      end
+    end
+    return
+  end
+  if st.held_pad_mode and down and (canon == "F1" or canon == "F2") then
+    local s = deckard.state()
+    if canon == "F1" then
+      st.pad_mode_used = true
+      st.sixteen_vel = false
+      local next_fv = not s.fixed_velocity
+      deckard.fixed_velocity(next_fv)
+      st.popup("FIXED VEL", next_fv and string.format("ON (%d)", s.velocity or 100) or "OFF")
+    else
+      st.pad_mode_used = true
+      local next = not st.sixteen_vel
+      if next then deckard.fixed_velocity(false) end
+      st.sixteen_vel = next
+      if next then
+        if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
+        st.mode = "pad"
+      end
+      st.popup("16 VELOCITIES", next and "ON" or "OFF")
+    end
+    return
+  end
+
   -- Delegate to note_repeat, notes_strip, lock, overlays, browse, then sampling
   if note_repeat.button(st, canon, down) then return end
   if notes_strip.button(st, canon, down) then return end
@@ -941,37 +1001,7 @@ function M.button(name, down)
   end
 
   -- Mode switching (exits pinned overlays and 16 Velocities)
-  if canon == "PAD_MODE" then
-    notes_strip.stop(st)
-    if st.shift() then
-      if st.mode == "keyboard" then
-        deckard.keyboard_mode(false)
-        st.mode = "pad"
-      else
-        if st.mode ~= "chords" then deckard.keyboard_mode(true) end
-        st.mode = "keyboard"
-      end
-      st.sixteen_vel = false
-      st.clear_overlays()
-      st.popup("PAD MODE", "KEYBOARD")
-    else
-      -- Cycle velocity modes (MK2 has no dedicated FIXED VEL button): Pad Vel -> Fixed Vel -> 16 Velocities -> Pad Vel
-      if st.sixteen_vel then
-        st.sixteen_vel = false
-        st.popup("16 VELOCITIES", "OFF")
-      elseif s.fixed_velocity then
-        deckard.fixed_velocity(false)
-        st.sixteen_vel = true
-        if st.mode == "keyboard" or st.mode == "chords" then deckard.keyboard_mode(false) end
-        st.mode = "pad"
-        st.popup("16 VELOCITIES", "ON")
-      else
-        deckard.fixed_velocity(true)
-        st.popup("FIXED VEL", string.format("ON (%d)", s.velocity or 100))
-      end
-      st.clear_overlays()
-    end
-  elseif canon == "KEYBOARD" then
+  if canon == "KEYBOARD" then
     notes_strip.stop(st)
     if st.mode ~= "keyboard" and st.mode ~= "chords" then deckard.keyboard_mode(true) end
     st.mode = "keyboard"
@@ -1504,11 +1534,18 @@ function M.leds()
   local nr = s.note_repeat
   local nr_lit = (nr and (nr.active or nr.locked)) or st.overlay == "note_repeat"
   deckard.led("NOTE_REPEAT", nr_lit and "on" or "dim")
-  deckard.led("GROUP", st.held_group and "on" or "dim")
+  local ggrp = s.groups and s.groups[s.group]
+  deckard.led("GROUP", (ggrp and ggrp.palette) or WHITE, st.held_group and "on" or "dim")
   deckard.led("SELECT", st.held_select and "on" or "dim")
   deckard.led("SOLO", st.held_solo and "on" or "dim")
   deckard.led("MUTE", st.held_mute and "on" or "dim")
   deckard.led("ERASE", st.held_erase and "on" or "dim")
+
+  local main = st.main_active
+  local padm = st.held_pad_mode
+  deckard.led("F1", ((main and st.main_mode == "VOLUME") or padm) and "on" or "dim")
+  deckard.led("F2", ((main and st.main_mode == "SWING") or padm) and "on" or "dim")
+  deckard.led("F3", (main and st.main_mode == "TEMPO") and "on" or "dim")
 
   -- Mode buttons
   deckard.led("PAD_MODE", st.mode == "pad" and "on" or "dim")
@@ -1556,33 +1593,33 @@ function M.leds()
   if st.held_group then
     local max_bank = math.max(1, math.floor(#(s.groups or {}) / 8) + 1)
     local bank = st.group_bank or 1
-    deckard.led("LEFT", bank > 1 and (st.held("LEFT") and "on" or "dim") or "off")
-    deckard.led("RIGHT", bank < max_bank and (st.held("RIGHT") and "on" or "dim") or "off")
+    deckard.led("LEFT", bank > 1 and "on" or "dim")
+    deckard.led("RIGHT", bank < max_bank and "on" or "dim")
   elseif st.mode == "keyboard" then
     if st.shift() then
-      deckard.led("LEFT", st.held("LEFT") and "on" or (st.octave > -3 and "dim" or "off"))
-      deckard.led("RIGHT", st.held("RIGHT") and "on" or (st.octave < 3 and "dim" or "off"))
+      deckard.led("LEFT", st.held("LEFT") and "on" or (st.octave > -3 and "on" or "dim"))
+      deckard.led("RIGHT", st.held("RIGHT") and "on" or (st.octave < 3 and "on" or "dim"))
     else
       local p = st.kbd_param or 1
-      deckard.led("LEFT", st.held("LEFT") and "on" or (p > 1 and "dim" or "off"))
-      deckard.led("RIGHT", st.held("RIGHT") and "on" or (p < 2 and "dim" or "off"))
+      deckard.led("LEFT", st.held("LEFT") and "on" or (p > 1 and "on" or "dim"))
+      deckard.led("RIGHT", st.held("RIGHT") and "on" or (p < 2 and "on" or "dim"))
     end
   elseif st.mode == "chords" then
     if st.shift() then
-      deckard.led("LEFT", st.held("LEFT") and "on" or (st.octave > -3 and "dim" or "off"))
-      deckard.led("RIGHT", st.held("RIGHT") and "on" or (st.octave < 3 and "dim" or "off"))
+      deckard.led("LEFT", st.held("LEFT") and "on" or (st.octave > -3 and "on" or "dim"))
+      deckard.led("RIGHT", st.held("RIGHT") and "on" or (st.octave < 3 and "on" or "dim"))
     else
       local p = st.chord_param or 1
-      deckard.led("LEFT", st.held("LEFT") and "on" or (p > 1 and "dim" or "off"))
-      deckard.led("RIGHT", st.held("RIGHT") and "on" or (p < 4 and "dim" or "off"))
+      deckard.led("LEFT", st.held("LEFT") and "on" or (p > 1 and "on" or "dim"))
+      deckard.led("RIGHT", st.held("RIGHT") and "on" or (p < 4 and "on" or "dim"))
     end
   elseif st.mode == "step" then
     local info = st.step_info(s)
-    deckard.led("LEFT", info.seg > 0 and (st.held("LEFT") and "on" or "dim") or "off")
-    deckard.led("RIGHT", info.seg < info.segments - 1 and (st.held("RIGHT") and "on" or "dim") or "off")
+    deckard.led("LEFT", info.seg > 0 and "on" or "dim")
+    deckard.led("RIGHT", info.seg < info.segments - 1 and "on" or "dim")
   else
-    deckard.led("LEFT", "off")
-    deckard.led("RIGHT", "off")
+    deckard.led("LEFT", "on")
+    deckard.led("RIGHT", "on")
   end
 
   -- Browse & Overlay button LEDs

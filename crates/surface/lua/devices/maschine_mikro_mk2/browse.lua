@@ -161,8 +161,8 @@ function B.leds(st, s)
     if st.overlay == nil then
       local prev = next_field(b, st.browse_field, -1) ~= st.browse_field
       local nxt = next_field(b, st.browse_field, 1) ~= st.browse_field
-      deckard.led("LEFT", prev and "dim" or "off")
-      deckard.led("RIGHT", nxt and "dim" or "off")
+      deckard.led("LEFT", prev and "on" or "dim")
+      deckard.led("RIGHT", nxt and "on" or "dim")
     end
   else
     deckard.led("STAR", "off")

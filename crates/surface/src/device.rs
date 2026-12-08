@@ -826,23 +826,41 @@ fn install_mikro_mk2_lights(lua: &Lua, lights: &Rc<RefCell<deckard_mikro_mk2::le
             "FIX_VEL" | "FIXED_VEL" | "FIXED_VELOCITY" => "PAD_MODE",
             other => other,
         };
-        let level = match how {
-            Value::String(s) => match s.to_str()?.as_ref() {
-                "off" | "dark" => OFF,
-                "dim" => DIM,
-                "on" | "pale" | "bright" => ON,
-                other => return Err(mlua::Error::runtime(format!("light {name}: \"{other}\"?"))),
-            },
-            Value::Integer(i) => i.clamp(0,127) as u8,
-            Value::Number(n) => (n as i64).clamp(0,127) as u8,
-            Value::Boolean(b) => if b { ON } else { OFF },
-            Value::Nil => OFF,
-            _ => OFF,
-        };
-        // GROUP is RGB on MK2; set all channels for simple on/off.
+        // GROUP is RGB on MK2: allow (name, color, level) for group-colored LED.
         if norm_name == "GROUP" {
-            leds.set_group_rgb(level, level, level);
+            let (color_val, level_val) = match (&how, &_bright) {
+                (c, b) if !matches!(b, Value::Nil) => (c.clone(), b.clone()),
+                _ => (Value::Integer(16), how.clone()),
+            };
+            let level = match &level_val {
+                Value::String(s) => match s.to_str()?.as_ref() {
+                    "off" | "dark" => OFF,
+                    "dim" => DIM,
+                    "on" | "pale" | "bright" => ON,
+                    _ => DIM,
+                },
+                Value::Integer(i) => (*i).clamp(0,127) as u8,
+                Value::Number(n) => (*n as i64).clamp(0,127) as u8,
+                Value::Boolean(b) => if *b { ON } else { OFF },
+                Value::Nil => DIM,
+                _ => DIM,
+            };
+            let (r,g,b) = mk2_pad_rgb(&color_val, &Value::Integer(level as i64));
+            leds.set_group_rgb(r, g, b);
         } else {
+            let level = match how {
+                Value::String(s) => match s.to_str()?.as_ref() {
+                    "off" | "dark" => OFF,
+                    "dim" => DIM,
+                    "on" | "pale" | "bright" => ON,
+                    other => return Err(mlua::Error::runtime(format!("light {name}: \"{other}\"?"))),
+                },
+                Value::Integer(i) => i.clamp(0,127) as u8,
+                Value::Number(n) => (n as i64).clamp(0,127) as u8,
+                Value::Boolean(b) => if b { ON } else { OFF },
+                Value::Nil => OFF,
+                _ => OFF,
+            };
             leds.set_button(&norm_name, level);
         }
         Ok(())

@@ -477,8 +477,8 @@ function P.leds(st, s)
 
   local c = s.control or {}
   if st.held_plugin then
-    deckard.led("LEFT", (c.level or 3) > 1 and "dim" or "off")
-    deckard.led("RIGHT", (c.level or 3) < 3 and "dim" or "off")
+    deckard.led("LEFT", (c.level or 3) > 1 and "on" or "dim")
+    deckard.led("RIGHT", (c.level or 3) < 3 and "on" or "dim")
     return
   end
 
@@ -488,24 +488,24 @@ function P.leds(st, s)
     end
     local prev = next_loader_field(st, c, st.plugin_field, -1) ~= st.plugin_field
     local nxt = next_loader_field(st, c, st.plugin_field, 1) ~= st.plugin_field
-    deckard.led("LEFT", prev and "dim" or "off")
-    deckard.led("RIGHT", nxt and "dim" or "off")
+    deckard.led("LEFT", prev and "on" or "dim")
+    deckard.led("RIGHT", nxt and "on" or "dim")
     return
   end
 
   local page = c.page or 1
   local pages = #(c.pages or {})
   if st.shift() then
-    deckard.led("LEFT", page > 1 and "dim" or "off")
-    deckard.led("RIGHT", page < pages and "dim" or "off")
+    deckard.led("LEFT", page > 1 and "on" or "dim")
+    deckard.led("RIGHT", page < pages and "on" or "dim")
     return
   end
 
   local cur = P.active_knob(st, s)
   local prev = (cur and overlays.next_active_knob(c.knobs, cur, -1) ~= cur) or page > 1
   local nxt = (cur and overlays.next_active_knob(c.knobs, cur, 1) ~= cur) or page < pages
-  deckard.led("LEFT", prev and "dim" or "off")
-  deckard.led("RIGHT", nxt and "dim" or "off")
+  deckard.led("LEFT", prev and "on" or "dim")
+  deckard.led("RIGHT", nxt and "on" or "dim")
 end
 
 return P
