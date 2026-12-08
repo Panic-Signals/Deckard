@@ -62,6 +62,9 @@ mod prepared;
 pub use prepared::{EditSnapshot, PreparedEdit};
 pub mod remote;
 mod session;
+mod slot_tags;
+#[cfg(test)]
+mod slot_tags_tests;
 
 /// The document as the app's parts share it (all on the UI thread).
 pub type Shared = Rc<RefCell<Document>>;

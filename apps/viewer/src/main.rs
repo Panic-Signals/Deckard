@@ -7145,6 +7145,7 @@ impl App {
             _ => text.to_string(),
         };
         let mod_at: Vec<Option<f64>> = (0..8).map(|i| edits.get(i).copied().flatten().and_then(|e| self.mod_position(e))).collect();
+        let libraries = self.slot_libraries();
         let control = ControlView {
             level: c.level,
             modules_visible: c.modules_visible,
@@ -7157,12 +7158,13 @@ impl App {
             chain: c
                 .slots
                 .iter()
-                .map(|s| deckard_surface::SlotView {
+                .enumerate()
+                .map(|(i, s)| deckard_surface::SlotView {
                     name: s.name.clone(),
                     instrument: s.instrument,
                     active: s.active,
                     plugin: s.plugin,
-                    picture: plugin_pictures::slot_key(&self.surface, &s.name),
+                    picture: plugin_pictures::slot_key(&self.surface, &s.name, libraries.get(i).map_or("", String::as_str)),
                 })
                 .collect(),
             pages: c.pages.clone(),
@@ -12899,16 +12901,14 @@ impl App {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             if matches!(ext.as_str(), "nksf" | "nksfx") {
                 let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                return self
-                    .load_nks_preset(&item.name, (g, s), &bytes)
-                    .map(|()| self.remember_slot_preset(item, (g, s), self.slot, &bytes));
+                return self.load_nks_preset(item, (g, s), &bytes).map(|()| self.remember_slot_preset(item, (g, s), self.slot, &bytes));
             }
             if !matches!(ext.as_str(), "mxinst" | "mxfx") {
                 if let Some(res) =
                     deckard_plugins::nks::native_preset_file(path, item.uuid.as_deref(), item.kind == Kind::Effect, &self.catalog.entries)
                 {
                     let plugin = res.map_err(|e| format!("{}: {e}", item.name))?;
-                    return self.load_resolved_preset(&item.name, (g, s), plugin);
+                    return self.load_resolved_preset(&item.name, (g, s), plugin, Some(item));
                 }
                 return Err(format!("{}: .{ext} presets can't be loaded yet", item.name));
             }
@@ -13018,13 +13018,22 @@ impl App {
 
     /// Load an NKS preset as its plug-in, with its state: an instrument in place of the
     /// sound's, an effect last in its chain.
-    fn load_nks_preset(&mut self, name: &str, (g, s): (usize, usize), bytes: &[u8]) -> Result<(), String> {
+    fn load_nks_preset(&mut self, item: &deckard_library::Item, (g, s): (usize, usize), bytes: &[u8]) -> Result<(), String> {
+        let name = &item.name;
         let plugin =
             deckard_plugins::nks::parse(bytes).and_then(|p| p.resolve(&self.catalog.entries)).map_err(|e| format!("{name}: {e}"))?;
-        self.load_resolved_preset(name, (g, s), plugin)
+        self.load_resolved_preset(name, (g, s), plugin, Some(item))
     }
 
-    fn load_resolved_preset(&mut self, name: &str, (g, s): (usize, usize), plugin: deckard_plugins::nks::Resolved) -> Result<(), String> {
+    /// Load `plugin` as preset `name`; `item`, the library's entry it came from, tags the
+    /// slot (its library's pictures show on the controller).
+    fn load_resolved_preset(
+        &mut self,
+        name: &str,
+        (g, s): (usize, usize),
+        plugin: deckard_plugins::nks::Resolved,
+        item: Option<&deckard_library::Item>,
+    ) -> Result<(), String> {
         let Some(doc) = self.doc.clone() else { return Err("no project".into()) };
         let pages: Vec<deckard_doc::PluginPageSpec> = plugin
             .pages
@@ -13051,6 +13060,9 @@ impl App {
                 d.remove_slot(g, s, 0)?;
             }
             d.add_slot(g, s, slot, &module)?;
+            if let Some(it) = item {
+                d.set_slot_tags(deckard_doc::Chain::Sound(g, s), slot, &it.name, &it.vendor, &it.bank)?;
+            }
             if !pages.is_empty() {
                 d.save_plugin_pages(deckard_doc::Chain::Sound(g, s), slot, &pages)?;
             }
