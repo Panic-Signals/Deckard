@@ -7576,6 +7576,12 @@ impl App {
                                     hits.iter().map(|(_, v)| *v).collect()
                                 },
                                 held: self.held_pitches_of(g, s),
+                                held_notes: {
+                                    let mut hs = self.held_pitches.get(&(g, s)).cloned().unwrap_or_default();
+                                    hs.sort_unstable();
+                                    hs.dedup();
+                                    hs
+                                },
                                 mix: deckard_surface::MixView {
                                     aux: snd.aux,
                                     swing: snd.swing.amount,
@@ -15202,11 +15208,24 @@ impl App {
         self.hits.clone_from(&played);
         self.loop_lit.clear();
         self.held_pitches.clear();
+        if let Some((mode, _, t)) = &self.played_timeline {
+            if let Some(head) = self.playhead() {
+                if t.length > 0 && head.mode == *mode {
+                    let pos = head.position.rem_euclid(t.length as f64) as i64;
+                    for (g, s, p) in blink::Blinks::active(t, pos) {
+                        self.held_pitches.entry((g, s)).or_default().push(p);
+                        self.lit.insert((g, s));
+                    }
+                }
+            }
+        }
         if let Some(Ok(out)) = &self.output {
             self.lit.extend(out.played_sounds());
             self.hits.extend(out.played_notes());
             self.hit_vels.extend(out.played_note_velocities());
-            self.held_pitches = out.held_pitches();
+            // Don't merge live out.held_pitches() into view held_pitches:
+            // physical pad holds are shown via local controller state, and live
+            // held tracking can stick. Timeline-derived sustained notes are safe.
             for (g, mask) in out.loop_playing().into_iter().enumerate() {
                 let mut m = mask;
                 while m != 0 {

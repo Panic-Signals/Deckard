@@ -861,7 +861,7 @@ function M.button(name, down)
     return
   end
 
-  -- PAD MODE hold: F1 = Fixed Velocity, F2 = 16 Velocities
+  -- PAD MODE hold: F1 = Fixed Velocity, F2 = 16 Velocities, F3 = Chords
   if canon == "PAD_MODE" then
     if down then
       if st.shift() then
@@ -897,7 +897,7 @@ function M.button(name, down)
     end
     return
   end
-  if st.held_pad_mode and down and (canon == "F1" or canon == "F2") then
+  if st.held_pad_mode and down and (canon == "F1" or canon == "F2" or canon == "F3") then
     local s = deckard.state()
     if canon == "F1" then
       st.pad_mode_used = true
@@ -905,7 +905,7 @@ function M.button(name, down)
       local next_fv = not s.fixed_velocity
       deckard.fixed_velocity(next_fv)
       st.popup("FIXED VEL", next_fv and string.format("ON (%d)", s.velocity or 100) or "OFF")
-    else
+    elseif canon == "F2" then
       st.pad_mode_used = true
       local next = not st.sixteen_vel
       if next then deckard.fixed_velocity(false) end
@@ -915,6 +915,20 @@ function M.button(name, down)
         st.mode = "pad"
       end
       st.popup("16 VELOCITIES", next and "ON" or "OFF")
+    else
+      st.pad_mode_used = true
+      st.sixteen_vel = false
+      notes_strip.stop(st)
+      if st.mode == "chords" then
+        deckard.keyboard_mode(false)
+        st.mode = "pad"
+        st.popup("CHORDS", "OFF")
+      else
+        if st.mode ~= "keyboard" then deckard.keyboard_mode(true) end
+        st.mode = "chords"
+        st.popup("CHORDS", "ON")
+      end
+      st.clear_overlays()
     end
     return
   end
@@ -1545,7 +1559,7 @@ function M.leds()
   local padm = st.held_pad_mode
   deckard.led("F1", ((main and st.main_mode == "VOLUME") or padm) and "on" or "dim")
   deckard.led("F2", ((main and st.main_mode == "SWING") or padm) and "on" or "dim")
-  deckard.led("F3", (main and st.main_mode == "TEMPO") and "on" or "dim")
+  deckard.led("F3", ((main and st.main_mode == "TEMPO") or padm) and "on" or "dim")
 
   -- Mode buttons
   deckard.led("PAD_MODE", st.mode == "pad" and "on" or "dim")
@@ -1709,20 +1723,34 @@ function M.leds()
     local snd = grp and grp.sounds and grp.sounds[s.sound]
     local pal = (grp and grp.palette) or WHITE
     local root_pc = ((s.scale and s.scale.root) or 60) % 12
-    local playing = {}
+    local active_pitches = {}
     if snd and snd.hits then
-      for _, p in ipairs(snd.hits) do playing[p] = true end
+      for _, p in ipairs(snd.hits) do active_pitches[p] = true end
+    end
+    if snd and snd.held_notes then
+      for _, p in ipairs(snd.held_notes) do active_pitches[p] = true end
+    end
+    for i = 1, 16 do
+      if st.held_pads[i] then
+        local pitches = st.mode_pad_pitches(s, i)
+        for _, p in ipairs(pitches) do active_pitches[p] = true end
+      end
     end
     for i = 1, 16 do
       local pitches, _, note = st.mode_pad_pitches(s, i)
       if #pitches == 0 then
         deckard.pad_led(i, "off")
-      elseif st.held_pads[i] then
-        deckard.pad_led(i, pal, "flash")
       else
-        local hit = false
-        for _, p in ipairs(pitches) do if playing[p] then hit = true break end end
-        if hit then
+        local held = st.held_pads[i]
+        local active = false
+        if st.mode == "keyboard" then
+          for _, p in ipairs(pitches) do
+            if active_pitches[p] then active = true break end
+          end
+        else
+          active = (note and active_pitches[note]) or false
+        end
+        if held or active then
           deckard.pad_led(i, pal, "on")
         elseif note and note % 12 == root_pc then
           deckard.pad_led(i, WHITE, "on")

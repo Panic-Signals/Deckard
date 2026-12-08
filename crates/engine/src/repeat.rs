@@ -76,6 +76,11 @@ impl Repeater {
         !self.held.is_empty()
     }
 
+    /// Recompute the next trigger time from the current rate.
+    pub(crate) fn reschedule(&mut self) {
+        self.next_at = None;
+    }
+
     /// The live drum repeat owns this lane while overdubbing. Its previous pass
     /// must not retrigger underneath it before the UI records the replacement.
     pub(crate) fn replaces(&self, group: usize, sound: usize, pitch: i64) -> bool {

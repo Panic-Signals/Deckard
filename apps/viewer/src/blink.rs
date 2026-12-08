@@ -61,4 +61,24 @@ impl Blinks {
         self.on.retain(|(_, _, at)| now.duration_since(*at) < FLASH);
         self.on.iter().map(|(p, v, _)| (*p, *v)).collect()
     }
+
+    /// Notes currently sounding in the sequencer timeline at `pos`.
+    pub fn active(t: &Timeline, pos: i64) -> HashSet<Played> {
+        let len = t.length.max(1);
+        let pos = pos.rem_euclid(len);
+        let mut out = HashSet::new();
+        for e in t.events.iter().filter(|e| e.midi.is_none()) {
+            let start = e.tick.rem_euclid(len);
+            let end = start + e.length.max(1);
+            let on = if end <= len {
+                pos >= start && pos < end
+            } else {
+                pos >= start || pos < end - len
+            };
+            if on {
+                out.insert((e.group, e.sound, e.pitch));
+            }
+        }
+        out
+    }
 }

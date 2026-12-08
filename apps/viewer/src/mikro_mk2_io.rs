@@ -271,42 +271,42 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                 let _ = mikro.send_leds(&Leds::blank());
                 let mut bye = Screen::new();
                 const STANDBY_ICON: [u64;30] = [
-    0x0000000000000000,
-    0x0000000000000000,
-    0x0000000000000000,
-    0x0000000000000000,
-    0x0039dcef1e79f7c0,
-    0x000000001e79f7c0,
-    0x000000001e79f7c0,
-    0x003ffc0f1e79f7c0,
-    0x003ffce000000000,
-    0x003ffce000000000,
-    0x003ffccf1e79f7c0,
-    0x000000001e79f7c0,
-    0x000000001e79f7c0,
-    0x0039dcef1e79f7c0,
-    0x00398cc61e78e380,
-    0x0000000000000000,
-    0x0039dce71e79f7c0,
-    0x0039dce61e79f7c0,
-    0x0039dce01e79f7c0,
-    0x000000071e79f7c0,
-    0x000000061e79e7c0,
-    0x0000000000000000,
-    0x0039dce61e79e7c0,
-    0x0039dce61e79f7c0,
-    0x000000001e79f7c0,
-    0x00399ce61e79f7c0,
-    0x0039dce71e79f7c0,
-    0x0000000000000000,
-    0x0000000000000000,
-    0x0000000000000000,
+    0xfffffffffffffff0,
+    0xfffffffffffffff0,
+    0x8000000000000010,
+    0x8000000000000010,
+    0xfffffffffffffff0,
+    0x8000000000000010,
+    0x80000001f3e7cf90,
+    0x8fff1871f3e7cf90,
+    0x88013c71f3e7cf90,
+    0x88016601f3e7cf90,
+    0x8801660000000010,
+    0x88013c71f3e7cf90,
+    0x88011871f3e7cf90,
+    0x8fff0001f3e7cf90,
+    0x80000001f3e7cf90,
+    0x8f7bde7000000010,
+    0x8f7bde71f3e7cf90,
+    0x80000001f3e7cf90,
+    0x80000001f3e7cf90,
+    0x8f7bde71f3e7cf90,
+    0x8f7bde7000000010,
+    0x80000001f3e7cf90,
+    0x8f7bde71f3e7cf90,
+    0x8f7bde71f3e7cf90,
+    0x80000001f3e7cf90,
+    0xfffffffffffffff0,
+    0x8000000000000010,
+    0x8000000000000010,
+    0xfffffffffffffff0,
+    0xfffffffffffffff0,
 ];
 
-                let ox = 2usize; let oy = 2usize; // same padding as original
+                let ox = 3usize; let oy = 4usize;
                 for (ry, row_bits) in STANDBY_ICON.iter().enumerate() {
                     for x in 0..60usize {
-                        if (row_bits >> (59 - x)) & 1 == 1 {
+                        if (row_bits >> (63 - x)) & 1 == 1 {
                             bye.set(oy + ry, ox + x, true);
                         }
                     }

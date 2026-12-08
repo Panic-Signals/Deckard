@@ -467,6 +467,8 @@ pub struct SoundView {
     pub held: Vec<i64>,
     /// Velocities for recent note starts (parallel to `hits`).
     pub hit_vels: Vec<u8>,
+    /// Pitches currently held (sustained).
+    pub held_notes: Vec<i64>,
     /// The Mixer: its level (dB, −∞ silent), pan (−1..1), meters (left, right;
     /// amplitude), headroom (its loudest since reset; amplitude) and plug-ins.
     pub mix: MixView,
