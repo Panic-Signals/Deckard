@@ -7042,7 +7042,9 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let mikro_pitches = if drag.is_some() {
         Vec::new()
     } else {
-        app.mikro.as_ref().map_or_else(Vec::new, |mikro| mikro.active_pitches(app.group, app.sound))
+        let mut v = app.mikro.as_ref().map_or_else(Vec::new, |mikro| mikro.active_pitches(app.group, app.sound));
+        if let Some(m) = &app.mikro_mk2 { v.extend(m.active_pitches(app.group, app.sound)); }
+        v
     };
     // Lane tinting starts at timeline zero and ends at the active loop/clip
     // boundary. This keeps the full lead-in visible while still stopping at
@@ -7076,6 +7078,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             // the working octave to that live map when it is available.
             let qwerty = app.keys.last_used.map(|at| (at, app.keys.base));
             let mikro = app.mikro.as_ref().and_then(|m| m.last_used().zip(m.keyboard_key(app.sound)));
+            let mikro_mk2 = app.mikro_mk2.as_ref().and_then(|m| m.last_used().zip(m.keyboard_key(app.sound)));
             let mk3 = app.mk3.as_ref().and_then(|m| m.last_used().zip(m.keyboard_key(app.sound)));
             let controller = app
                 .controller
@@ -7083,7 +7086,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 .and_then(|c| c.as_ref().ok())
                 .and_then(|c| c.last_input().zip(c.host.keyboard_pads()))
                 .and_then(|(at, (sound, keys))| (sound == app.sound).then_some((at, keys.into_iter().find(|&key| key < 128)?)));
-            let keyboard_key = [qwerty, mikro, mk3, controller].into_iter().flatten().max_by_key(|(at, _)| *at).map(|(_, key)| key);
+            let keyboard_key = [qwerty, mikro, mikro_mk2, mk3, controller].into_iter().flatten().max_by_key(|(at, _)| *at).map(|(_, key)| key);
             let working_key = keyboard_key.unwrap_or_else(|| group.sounds.get(app.sound).map_or(root, |s| s.channel.base_key));
             let working_octave = pitch.div_euclid(12) == working_key.div_euclid(12);
             let root_note = working_octave && pitch.rem_euclid(12) == root.rem_euclid(12);
