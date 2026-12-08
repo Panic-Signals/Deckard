@@ -1688,6 +1688,7 @@ fn group_part(lua: &Lua, g: &crate::GroupView, part: &str) -> mlua::Result<Value
                 st.set("playing", s.playing)?;
                 st.set("hits", lua.create_sequence_from(s.hits.iter().copied())?)?;
                 st.set("held", lua.create_sequence_from(s.held.iter().copied())?)?;
+                st.set("hit_vels", lua.create_sequence_from(s.hit_vels.iter().copied().map(|v| v as i64))?)?;
                 st.set("choke_group", s.choke_group)?;
                 st.set("choke_mode", s.choke_mode)?;
                 st.set("link_group", s.link_group)?;
@@ -1944,6 +1945,7 @@ fn sound_static_eq(old: &crate::SoundView, new: &crate::SoundView) -> bool {
         playing: _,
         hits: _,
         held: _,
+        hit_vels: _,
     } = old;
     *name == new.name
         && *rgb == new.rgb
@@ -2336,6 +2338,7 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>, st
                     }
                     if os.hits != ns.hits {
                         st.raw_set("hits", lua.create_sequence_from(ns.hits.iter().copied())?)?;
+                        st.raw_set("hit_vels", lua.create_sequence_from(ns.hit_vels.iter().copied().map(|v| v as i64))?)?;
                     }
                     if os.held != ns.held {
                         st.raw_set("held", lua.create_sequence_from(ns.held.iter().copied())?)?;

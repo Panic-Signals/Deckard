@@ -166,6 +166,7 @@ struct Played {
     held: std::collections::HashMap<(usize, usize), Vec<i64>>,
     last: std::collections::HashMap<(usize, usize), Instant>,
     started: std::collections::HashMap<(usize, usize, i64), Instant>,
+    started_vel: std::collections::HashMap<(usize, usize, i64), u8>,
 }
 
 impl Sender {
@@ -201,9 +202,10 @@ impl Sender {
     pub fn note_played(&self, event: &Live) {
         let Ok(mut p) = self.played.lock() else { return };
         match *event {
-            Live::NoteOn { group, sound, pitch, length, .. } => {
+            Live::NoteOn { group, sound, pitch, velocity, length, .. } => {
                 p.last.insert((group, sound), Instant::now());
                 p.started.insert((group, sound, pitch), Instant::now());
+                p.started_vel.insert((group, sound, pitch), velocity.clamp(0, 127) as u8);
                 if length == i64::MAX {
                     p.held.entry((group, sound)).or_default().push(pitch);
                 }
@@ -212,6 +214,7 @@ impl Sender {
                 p.last.insert((group, sound), Instant::now());
                 if velocity > 0 {
                     p.started.insert((group, sound, pitch), Instant::now());
+                    p.started_vel.insert((group, sound, pitch), velocity.clamp(0, 127) as u8);
                     p.held.entry((group, sound)).or_default().push(pitch);
                 }
             }
@@ -247,7 +250,19 @@ impl Sender {
         let Ok(mut p) = self.played.lock() else { return Default::default() };
         let now = Instant::now();
         p.started.retain(|_, t| now.duration_since(*t) < FLASH);
+        let alive: std::collections::HashSet<_> = p.started.keys().copied().collect();
+        p.started_vel.retain(|k, _| alive.contains(k));
         p.started.keys().copied().collect()
+    }
+
+    /// The (group, sound, pitch, velocity)s of recent live note starts.
+    pub fn played_note_velocities(&self) -> std::collections::HashMap<(usize, usize, i64), u8> {
+        let Ok(mut p) = self.played.lock() else { return Default::default() };
+        let now = Instant::now();
+        p.started.retain(|_, t| now.duration_since(*t) < FLASH);
+        let alive: std::collections::HashSet<_> = p.started.keys().copied().collect();
+        p.started_vel.retain(|k, _| alive.contains(k));
+        p.started_vel.clone()
     }
 
     /// Live note pitches currently held per `(group, sound)`.
@@ -1194,6 +1209,11 @@ impl Output {
     /// See [`Sender::played_notes`].
     pub fn played_notes(&self) -> std::collections::HashSet<(usize, usize, i64)> {
         self.sender.played_notes()
+    }
+
+    /// See [`Sender::played_note_velocities`].
+    pub fn played_note_velocities(&self) -> std::collections::HashMap<(usize, usize, i64), u8> {
+        self.sender.played_note_velocities()
     }
 
     /// See [`Sender::held_pitches`].

@@ -1652,11 +1652,30 @@ function M.leds()
     local muting = st.held_mute or st.held_solo
     if st.sixteen_vel and not (st.held_mute or st.held_solo or st.held_select) then
       local spal = (grp and grp.palette) or WHITE
+      local snd = sounds[s.sound]
+      local any_held = false
+      for i = 1, 16 do if st.held_pads[i] then any_held = true break end end
+      local hit_pad = {}
+      if snd and snd.hit_vels then
+        for _, v in ipairs(snd.hit_vels) do
+          local best, best_d = 1, 999
+          for j = 1, 16 do
+            local pv = st.sixteen_velocity(j)
+            local d = math.abs(v - pv)
+            if d < best_d then best_d = d; best = j end
+          end
+          hit_pad[best] = true
+        end
+      elseif snd and snd.playing then
+        for i = 1, 16 do hit_pad[i] = true end
+      end
       for i = 1, 16 do
+        local bright = math.floor(10 + (i - 1) * (127 - 10) / 15 + 0.5)
         if st.held_pads[i] then
           deckard.pad_led(i, WHITE, "on")
+        elseif (not any_held) and hit_pad[i] then
+          deckard.pad_led(i, WHITE, "on")
         else
-          local bright = math.floor(10 + (i - 1) * (127 - 10) / 15 + 0.5)
           deckard.pad_led(i, spal, bright)
         end
       end
@@ -1671,35 +1690,45 @@ function M.leds()
           if held then
             deckard.pad_led(i, WHITE, "on")
           elseif sound.playing then
-            deckard.pad_led(i, gpal, "flash")
+            deckard.pad_led(i, WHITE, "on")
           else
             deckard.pad_led(i, gpal, (not sound.muted) and "on" or "dim")
           end
         else
           local chosen = sound.selected or i == s.sound
-          if held then
+          if held or sound.playing then
             deckard.pad_led(i, WHITE, "on")
           else
-            local shade = sound.playing and "flash" or (chosen and "on" or "dim")
-            deckard.pad_led(i, gpal, shade)
+            deckard.pad_led(i, gpal, chosen and "on" or "dim")
           end
         end
       end
     end
   elseif st.mode == "keyboard" or st.mode == "chords" then
     local grp = s.groups[s.group]
+    local snd = grp and grp.sounds and grp.sounds[s.sound]
     local pal = (grp and grp.palette) or WHITE
     local root_pc = ((s.scale and s.scale.root) or 60) % 12
+    local playing = {}
+    if snd and snd.hits then
+      for _, p in ipairs(snd.hits) do playing[p] = true end
+    end
     for i = 1, 16 do
       local pitches, _, note = st.mode_pad_pitches(s, i)
       if #pitches == 0 then
         deckard.pad_led(i, "off")
       elseif st.held_pads[i] then
         deckard.pad_led(i, pal, "flash")
-      elseif note and note % 12 == root_pc then
-        deckard.pad_led(i, WHITE, "on")
       else
-        deckard.pad_led(i, pal, "dim")
+        local hit = false
+        for _, p in ipairs(pitches) do if playing[p] then hit = true break end end
+        if hit then
+          deckard.pad_led(i, pal, "on")
+        elseif note and note % 12 == root_pc then
+          deckard.pad_led(i, WHITE, "on")
+        else
+          deckard.pad_led(i, pal, "dim")
+        end
       end
     end
   elseif st.mode == "step" then

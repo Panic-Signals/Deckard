@@ -6,7 +6,7 @@
 use deckard_engine::output::FLASH;
 use deckard_engine::{Mode, Timeline};
 use deckard_model::PPQ;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// (group, sound, pitch).
@@ -19,7 +19,7 @@ const JUMP: i64 = PPQ;
 pub struct Blinks {
     /// The mode and position of the last look.
     last: Option<(Mode, i64)>,
-    on: Vec<(Played, Instant)>,
+    on: Vec<(Played, u8, Instant)>,
 }
 
 impl Blinks {
@@ -38,8 +38,8 @@ impl Blinks {
         };
         for e in t.events.iter().filter(|e| e.midi.is_none() && started(e.tick)) {
             let k = (e.group, e.sound, e.pitch);
-            self.on.retain(|(p, _)| *p != k);
-            self.on.push((k, now));
+            self.on.retain(|(p, _, _)| *p != k);
+            self.on.push((k, (e.velocity as i64).clamp(0,127) as u8, now));
         }
         self.last = Some((mode, pos));
         self.lit(now)
@@ -52,7 +52,13 @@ impl Blinks {
     }
 
     fn lit(&mut self, now: Instant) -> HashSet<Played> {
-        self.on.retain(|(_, at)| now.duration_since(*at) < FLASH);
-        self.on.iter().map(|(p, _)| *p).collect()
+        self.on.retain(|(_, _, at)| now.duration_since(*at) < FLASH);
+        self.on.iter().map(|(p, _, _)| *p).collect()
+    }
+
+    /// Velocities for the currently blinking notes.
+    pub fn velocities(&mut self, now: Instant) -> HashMap<Played, u8> {
+        self.on.retain(|(_, _, at)| now.duration_since(*at) < FLASH);
+        self.on.iter().map(|(p, v, _)| (*p, *v)).collect()
     }
 }

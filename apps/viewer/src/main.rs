@@ -1646,6 +1646,8 @@ pub struct App {
     /// The notes that have just started, sequenced or played, (group, sound, pitch): the
     /// controller's pads flash white for them.
     pub hits: std::collections::HashSet<(usize, usize, i64)>,
+    /// Velocity of recent note starts, keyed by (group, sound, pitch).
+    pub hit_vels: std::collections::HashMap<(usize, usize, i64), u8>,
     /// The (group, sound)s actively playing a loop in the engine now.
     pub loop_lit: std::collections::HashSet<(usize, usize)>,
     /// Live note pitches currently held per `(group, sound)`.
@@ -7554,10 +7556,24 @@ impl App {
                                     || noted.is_some_and(|n| n.contains(&s)),
                                 playing: self.lit.contains(&(g, s)),
                                 hits: {
-                                    let mut hits: Vec<i64> =
-                                        self.hits.iter().filter(|&&(hg, hs, _)| (hg, hs) == (g, s)).map(|&(_, _, p)| p).collect();
-                                    hits.sort_unstable();
-                                    hits
+                                    let mut hits: Vec<(i64, u8)> = self
+                                        .hits
+                                        .iter()
+                                        .filter(|&&(hg, hs, _)| (hg, hs) == (g, s))
+                                        .map(|&(_, _, p)| (p, self.hit_vels.get(&(g, s, p)).copied().unwrap_or(100)))
+                                        .collect();
+                                    hits.sort_unstable_by_key(|(p, _)| *p);
+                                    hits.iter().map(|(p, _)| *p).collect()
+                                },
+                                hit_vels: {
+                                    let mut hits: Vec<(i64, u8)> = self
+                                        .hits
+                                        .iter()
+                                        .filter(|&&(hg, hs, _)| (hg, hs) == (g, s))
+                                        .map(|&(_, _, p)| (p, self.hit_vels.get(&(g, s, p)).copied().unwrap_or(100)))
+                                        .collect();
+                                    hits.sort_unstable_by_key(|(p, _)| *p);
+                                    hits.iter().map(|(_, v)| *v).collect()
                                 },
                                 held: self.held_pitches_of(g, s),
                                 mix: deckard_surface::MixView {
@@ -15180,6 +15196,8 @@ impl App {
     /// the Ideas view's group progress bars fill.
     fn sync_notes_played(&mut self) {
         let played = self.notes_played();
+        let now = std::time::Instant::now();
+        self.hit_vels = self.blinks.velocities(now);
         self.lit = played.iter().map(|&(g, s, _)| (g, s)).collect();
         self.hits.clone_from(&played);
         self.loop_lit.clear();
@@ -15187,6 +15205,7 @@ impl App {
         if let Some(Ok(out)) = &self.output {
             self.lit.extend(out.played_sounds());
             self.hits.extend(out.played_notes());
+            self.hit_vels.extend(out.played_note_velocities());
             self.held_pitches = out.held_pitches();
             for (g, mask) in out.loop_playing().into_iter().enumerate() {
                 let mut m = mask;
