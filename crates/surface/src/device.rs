@@ -325,7 +325,7 @@ impl Device {
             return Vec::new();
         }
         self.checked = Some(now);
-        if self.reload() && self.open {
+        if self.sources.changed_lately() && self.load() && self.open {
             let v = self.view.clone();
             return self.open(&v, now);
         }

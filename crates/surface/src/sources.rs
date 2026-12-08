@@ -88,7 +88,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
 ];
 
 /// A user file as last seen: its path, when it was last written and its size.
-type Stamp = (PathBuf, Option<SystemTime>, u64);
+pub(crate) type Stamp = (PathBuf, Option<SystemTime>, u64);
 
 #[derive(Clone, Default)]
 pub struct Sources {
@@ -192,35 +192,62 @@ impl Sources {
         changed
     }
 
+    /// As [`changed`](Self::changed), from the folder listing the script watcher took off
+    /// the UI thread (at most half a second old): this lists no folder itself. (In this
+    /// crate's tests, as `changed`, so an edit is seen at once.)
+    pub fn changed_lately(&mut self) -> bool {
+        if cfg!(test) {
+            return self.changed();
+        }
+        let Some(dir) = &self.user else { return false };
+        let Some(listing) = crate::sources_watch::latest(dir) else { return false };
+        let now = self.mine(dir, listing.to_vec());
+        let changed = now != self.seen;
+        self.seen = now;
+        changed
+    }
+
     /// Every `.lua` file in the user's folder (four folders deep), sorted, as when it was
     /// last written and its size. That's what an edit changes, and it comes with the
     /// folder listing: polled twice a second per controller on the UI thread, reading
     /// every script's text took tens of milliseconds a time.
     fn user_files(&self) -> Vec<Stamp> {
-        fn walk(dir: &Path, depth: usize, out: &mut Vec<Stamp>) {
-            let Ok(entries) = std::fs::read_dir(dir) else { return };
-            for e in entries.flatten() {
-                let p = e.path();
-                let Ok(meta) = e.metadata() else { continue };
-                if meta.is_dir() && depth > 0 {
-                    walk(&p, depth - 1, out);
-                } else if meta.is_file() && p.extension().is_some_and(|x| x == "lua") {
-                    out.push((p, meta.modified().ok(), meta.len()));
-                }
-            }
+        match &self.user {
+            Some(dir) => self.mine(dir, list_lua(dir)),
+            None => Vec::new(),
         }
-        let mut out = Vec::new();
-        if let Some(dir) = &self.user {
-            walk(dir, 4, &mut out);
-            // (A MIDI device reloads for its own files and the shared ones only.)
-            if self.midi {
-                let (own, lib) = (dir.join("devices").join(&self.device), dir.join("lib"));
-                out.retain(|(p, ..)| p.starts_with(&own) || p.starts_with(&lib));
-            }
-        }
-        out.sort();
-        out
     }
+
+    /// The files of `all` (the user's folder `dir`) these scripts load: a MIDI device
+    /// reloads for its own files and the shared ones only.
+    fn mine(&self, dir: &Path, mut all: Vec<Stamp>) -> Vec<Stamp> {
+        if self.midi {
+            let (own, lib) = (dir.join("devices").join(&self.device), dir.join("lib"));
+            all.retain(|(p, ..)| p.starts_with(&own) || p.starts_with(&lib));
+        }
+        all
+    }
+}
+
+/// Every `.lua` file in `dir` (four folders deep), sorted, with when it was last written
+/// and its size.
+pub(crate) fn list_lua(dir: &Path) -> Vec<Stamp> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<Stamp>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() && depth > 0 {
+                walk(&p, depth - 1, out);
+            } else if meta.is_file() && p.extension().is_some_and(|x| x == "lua") {
+                out.push((p, meta.modified().ok(), meta.len()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, 4, &mut out);
+    out.sort();
+    out
 }
 
 /// Run the script at `path`, returning what it returns.

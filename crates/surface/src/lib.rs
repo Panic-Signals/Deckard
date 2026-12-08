@@ -25,6 +25,7 @@ mod names;
 pub mod pad_pictures;
 mod screen;
 mod sources;
+mod sources_watch;
 pub mod theme_file;
 pub mod widget;
 
@@ -1609,7 +1610,7 @@ impl Surface {
             return false;
         }
         self.checked = Some(now);
-        self.reload()
+        self.sources.changed_lately() && self.load()
     }
 
     /// Load the scripts again if the user's files changed.
@@ -2266,5 +2267,7 @@ mod tests;
 #[cfg(test)]
 mod tests_support;
 
+#[cfg(test)]
+mod sources_watch_tests;
 #[cfg(test)]
 mod state_tests;
