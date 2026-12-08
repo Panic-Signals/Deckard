@@ -17,11 +17,19 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 const GIF: &[u8] = include_bytes!("../assets/about.gif");
+/// The window's size with little on the card; it grows taller with what the card holds
+/// (more rows of contributors, the licences opened).
 const SIZE: Vec2 = Vec2::new(720.0, 410.0);
 const INSET: f32 = 28.0;
 const CARD_RADIUS: f32 = 16.0;
-/// The avatars' size.
-const AVATAR: f32 = 40.0;
+/// The content's margin inside the card.
+const PAD: Vec2 = Vec2::new(26.0, 20.0);
+/// The avatars' sizes, largest first: the next is used when they'd take more rows
+/// than [`AVATAR_ROWS`] allows at this one.
+const AVATAR_SIZES: [f32; 3] = [40.0, 32.0, 26.0];
+/// The rows the avatars may take at each size; past the last, they scroll.
+const AVATAR_ROWS: [usize; 3] = [2, 3, 3];
+const AVATAR_GAP: f32 = 8.0;
 /// Blur radius in GIF pixels (the GIF is 220 wide, shown at 720: 6 px here is 20 on
 /// screen).
 const BLUR: usize = 6;
@@ -102,6 +110,39 @@ pub fn blur(img: &ColorImage, radius: usize) -> ColorImage {
     ColorImage { size: [w, h], source_size: img.source_size, pixels: out }
 }
 
+/// How `n` avatars sit in `width`: their size, how many to a row, and the rows they
+/// take. As many to a row as fit; past two rows they shrink, to keep to three.
+pub fn avatar_grid(n: usize, width: f32) -> (f32, usize, usize) {
+    let fit = |size: f32| (((width + AVATAR_GAP) / (size + AVATAR_GAP)).floor() as usize).max(1);
+    let mut last = (AVATAR_SIZES[0], fit(AVATAR_SIZES[0]), 0);
+    for (size, most) in AVATAR_SIZES.into_iter().zip(AVATAR_ROWS) {
+        let per_row = fit(size);
+        let rows = n.div_ceil(per_row);
+        last = (size, per_row, rows);
+        if rows <= most {
+            break;
+        }
+    }
+    last
+}
+
+/// The part of a picture of `image` size (width, height) that covers `area` without
+/// stretching it: all of one side, the middle of the other.
+pub fn cover_uv(image: [usize; 2], area: Vec2) -> Rect {
+    let (img, win) = (image[0] as f32 / image[1].max(1) as f32, area.x / area.y.max(1.0));
+    let (w, h) = if win < img { (win / img, 1.0) } else { (1.0, img / win) };
+    Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(w, h))
+}
+
+/// Of `uv` (the picture over `outer`), the part under `inner`.
+fn sub_uv(uv: Rect, outer: Rect, inner: Rect) -> Rect {
+    let at = |p: Pos2| {
+        let t = (p - outer.min) / outer.size();
+        uv.min + t * uv.size()
+    };
+    Rect::from_min_max(at(inner.min), at(inner.max))
+}
+
 /// The window's state while it is open.
 pub struct State {
     frames: Vec<Frame>,
@@ -113,6 +154,8 @@ pub struct State {
     avatars: HashMap<String, TextureHandle>,
     avatars_rx: Receiver<(String, Vec<u8>)>,
     licences: bool,
+    /// The window's height, from what the card held last frame.
+    height: f32,
 }
 
 impl State {
@@ -143,6 +186,7 @@ impl State {
             avatars: HashMap::new(),
             avatars_rx,
             licences: false,
+            height: SIZE.y,
         }
     }
 
@@ -159,6 +203,7 @@ impl State {
             avatars: HashMap::new(),
             avatars_rx,
             licences: false,
+            height: SIZE.y,
         }
     }
 
@@ -217,25 +262,24 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
     let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let state = &mut state;
     let update = &mut app.update;
+    let size = Vec2::new(SIZE.x, state.height);
     egui::Window::new("about")
         .title_bar(false)
         .resizable(false)
         .collapsible(false)
-        .fixed_size(SIZE)
+        .fixed_size(size)
         .frame(egui::Frame::NONE)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(SIZE, egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             let card = rect.shrink(INSET);
             let painter = ui.painter();
-            // The background, and the glass: the blurred frame where the card is.
-            let full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            if let Some((sharp, blurred)) = state.textures.get(frame) {
+            // The background, cropped to cover the window as it grows, and the glass:
+            // the blurred frame where the card is.
+            if let (Some((sharp, blurred)), Some(f)) = (state.textures.get(frame), state.frames.get(frame)) {
+                let full = cover_uv(f.sharp.size, size);
                 painter.add(egui::epaint::RectShape::new(rect, 10.0, Color32::WHITE, Stroke::NONE, StrokeKind::Inside).with_texture(sharp.id(), full));
-                let uv = Rect::from_min_max(
-                    Pos2::new(INSET / SIZE.x, INSET / SIZE.y),
-                    Pos2::new(1.0 - INSET / SIZE.x, 1.0 - INSET / SIZE.y),
-                );
+                let uv = sub_uv(full, rect, card);
                 painter.add(
                     egui::epaint::RectShape::new(card, CARD_RADIUS, Color32::WHITE, Stroke::NONE, StrokeKind::Inside).with_texture(blurred.id(), uv),
                 );
@@ -260,8 +304,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
                 open = false;
             }
             // The content.
-            let inner = card.shrink2(Vec2::new(26.0, 20.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            let inner = card.shrink2(PAD);
+            let used = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                 // Larger type than the rest of the app: this is a page, not a panel.
                 let styles = &mut ui.style_mut().text_styles;
                 styles.insert(egui::TextStyle::Body, FontId::proportional(17.0));
@@ -326,6 +370,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
                     state.licences = !state.licences;
                 }
             });
+            // Grow (or shrink back) to what the card held, from the next frame.
+            let height = (used.response.rect.height() + 2.0 * (INSET + PAD.y)).max(SIZE.y).round();
+            if (height - state.height).abs() >= 1.0 {
+                state.height = height;
+                ui.ctx().request_repaint();
+            }
         });
     if open {
         app.about = Some(std::mem::replace(state, State::closed()));
@@ -333,55 +383,68 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
     open
 }
 
+/// "Contributors", and their pictures in rows across the card: smaller past two rows,
+/// and scrolling past three rows of the smallest.
 fn contributors_row(state: &State, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.label("Contributors:");
-        match &state.contributors {
-            None => {
-                ui.label(egui::RichText::new("…").weak());
-            }
-            Some(Err(_)) => {
-                ui.label(egui::RichText::new("offline").weak());
-            }
-            Some(Ok(list)) if list.is_empty() => {
-                ui.label(egui::RichText::new("none yet").weak());
-            }
-            Some(Ok(list)) => {
-                for c in list.iter().take(16) {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(AVATAR), egui::Sense::click());
-                    let hover = format!("{} · {} commit{}", c.login, c.contributions, if c.contributions == 1 { "" } else { "s" });
-                    let resp = resp.on_hover_text(hover);
-                    match state.avatars.get(&c.login) {
-                        Some(tex) => {
-                            let full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                            ui.painter().add(
-                                egui::epaint::RectShape::new(
-                                    r,
-                                    CornerRadius::same(AVATAR as u8 / 2),
-                                    Color32::WHITE,
-                                    Stroke::NONE,
-                                    StrokeKind::Inside,
-                                )
-                                .with_texture(tex.id(), full),
-                            );
-                        }
-                        None => {
-                            ui.painter().circle_filled(r.center(), AVATAR / 2.0, Color32::from_white_alpha(50));
-                            let initial = c.login.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, initial, FontId::proportional(18.0), Color32::WHITE);
-                        }
-                    }
-                    if resp.hovered() {
-                        ui.painter().circle_stroke(r.center(), AVATAR / 2.0, Stroke::new(1.5, Color32::WHITE));
-                    }
-                    if resp.clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(c.url.clone()));
-                    }
-                }
-            }
+    let list = match &state.contributors {
+        Some(Ok(list)) if !list.is_empty() => list,
+        other => {
+            ui.horizontal(|ui| {
+                ui.label("Contributors:");
+                let note = match other {
+                    None => "…",
+                    Some(Err(_)) => "offline",
+                    Some(Ok(_)) => "none yet",
+                };
+                ui.label(egui::RichText::new(note).weak());
+            });
+            return;
+        }
+    };
+    ui.label("Contributors");
+    let width = ui.available_width();
+    let (size, per_row, rows) = avatar_grid(list.len(), width);
+    let height = |rows: usize| rows as f32 * size + rows.saturating_sub(1) as f32 * AVATAR_GAP;
+    let most = AVATAR_ROWS[AVATAR_ROWS.len() - 1];
+    egui::ScrollArea::vertical().id_salt("about-contributors").max_height(height(rows.min(most))).show(ui, |ui| {
+        let (grid, _) = ui.allocate_exact_size(Vec2::new(width, height(rows)), egui::Sense::hover());
+        for (i, c) in list.iter().enumerate() {
+            let at = grid.min + Vec2::new((i % per_row) as f32, (i / per_row) as f32) * (size + AVATAR_GAP);
+            avatar(state, ui, c, Rect::from_min_size(at, Vec2::splat(size)));
         }
     });
 }
+
+/// One contributor's picture (their initial until it arrives), linking to their page.
+fn avatar(state: &State, ui: &mut egui::Ui, c: &Contributor, r: Rect) {
+    let size = r.width();
+    let resp = ui.interact(r, ui.id().with(("avatar", &c.login)), egui::Sense::click());
+    let resp = resp.on_hover_text(format!("{} · {} commit{}", c.login, c.contributions, if c.contributions == 1 { "" } else { "s" }));
+    match state.avatars.get(&c.login) {
+        Some(tex) => {
+            let full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            ui.painter().add(
+                egui::epaint::RectShape::new(r, CornerRadius::same((size / 2.0) as u8), Color32::WHITE, Stroke::NONE, StrokeKind::Inside)
+                    .with_texture(tex.id(), full),
+            );
+        }
+        None => {
+            ui.painter().circle_filled(r.center(), size / 2.0, Color32::from_white_alpha(50));
+            let initial = c.login.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, initial, FontId::proportional(size * 0.45), Color32::WHITE);
+        }
+    }
+    if resp.hovered() {
+        ui.painter().circle_stroke(r.center(), size / 2.0, Stroke::new(1.5, Color32::WHITE));
+    }
+    if resp.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(c.url.clone()));
+    }
+}
+
+#[cfg(test)]
+#[path = "about_tests.rs"]
+mod about_tests;
 
 #[cfg(test)]
 mod tests {
