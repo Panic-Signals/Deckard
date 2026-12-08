@@ -274,3 +274,67 @@ fn frame_cost() {
     }
     println!("{:>14}: {:>8.1} µs a view", "state() alone", state_only(FRAMES).as_secs_f64() * 1e6);
 }
+
+/// A frame that changes the app's values (not only what moves) makes a new table, as
+/// before, but takes over the parts already made that it didn't change, and the groups
+/// whose own values are the same: only what shows a change is made again.
+#[test]
+fn a_change_makes_again_only_what_shows_it() {
+    let s = Surface::new();
+    let mut v = view();
+    let _: bool =
+        eval(&s, &v, "kept = deckard.state() return kept.sampling ~= nil and kept.control ~= nil and kept.groups[2].sounds ~= nil");
+    v.tempo = 133.0;
+    let (fresh, tempo, old_tempo, parts): (bool, f64, f64, bool) = eval(
+        &s,
+        &v,
+        "local s = deckard.state()
+         return s ~= kept, s.tempo, kept.tempo,
+                s.groups == kept.groups and s.sampling == kept.sampling and s.control == kept.control",
+    );
+    assert!(fresh, "a new table: one kept reads the view it was made for");
+    assert_eq!((tempo, old_tempo), (133.0, 120.0));
+    assert!(parts, "the parts that didn't change are taken over");
+
+    v.groups[0].name = "Changed".into();
+    let (name, kept_name, second, sampling): (String, String, bool, bool) = eval(
+        &s,
+        &v,
+        "local s = deckard.state()
+         return s.groups[1].name, kept.groups[1].name, s.groups[2] == kept.groups[2] and s.groups ~= kept.groups,
+                s.sampling == kept.sampling",
+    );
+    assert_eq!((name.as_str(), kept_name.as_str()), ("Changed", "Drums"));
+    assert!(second, "the other group's table is taken over");
+    assert!(sampling);
+
+    v.control.page = 1;
+    let (control, sampling): (bool, bool) =
+        eval(&s, &v, "local s = deckard.state() local r = s.control ~= kept.control kept = s return r, s.sampling == kept.sampling");
+    assert!(control, "a changed part is made again");
+    assert!(sampling);
+}
+
+/// The values written again when they change include one that goes: a question answered.
+#[test]
+fn a_question_answered_goes_from_the_state() {
+    let s = Surface::new();
+    let mut v = view();
+    v.ask = Some(AskView { question: "Save?".into(), revert: false });
+    let asked: bool = eval(&s, &v, "return deckard.state().ask.question == 'Save?'");
+    assert!(asked);
+    v.ask = None;
+    let gone: bool = eval(&s, &v, "return deckard.state().ask == nil");
+    assert!(gone);
+}
+
+/// A note's loop tail is cut at the pattern's end: a new length makes the notes again.
+#[test]
+fn notes_follow_the_patterns_length() {
+    let s = Surface::new();
+    let mut v = view();
+    let _: bool = eval(&s, &v, "kept = deckard.state() return kept.notes ~= nil");
+    v.pattern_length += 960;
+    let fresh: bool = eval(&s, &v, "return deckard.state().notes ~= kept.notes");
+    assert!(fresh);
+}
