@@ -72,7 +72,8 @@ local st = {
   browse_field = 6,          -- 1=Kind, 2=Product, 3=Type, 4=SubType, 5=Char, 6=Results
   browse_prehear = true,
   rec_count_in = false,
-  main_mode = 1, -- 1=VOLUME 2=SWING 3=TEMPO
+  main_mode = "VOLUME",
+  main_active = false,
 
   -- Active pad overlay: nil | "scene" | "pattern" | "events" | "variation" | "navigate" | "plugin" | "note_repeat" | "notes" | "lock"
   overlay = nil,
@@ -903,11 +904,14 @@ function M.button(name, down)
     return
   end
   if canon == "MAIN" then
-    local modes = {"VOLUME", "SWING", "TEMPO"}
-    local cur = st.main_mode or 1
-    cur = (cur % #modes) + 1
-    st.main_mode = cur
-    st.popup("MAIN", modes[cur])
+    if st.main_active then
+      st.main_active = false
+      st.popup("MAIN", "OFF")
+    else
+      st.main_active = true
+      st.main_mode = st.main_mode or "VOLUME"
+      st.popup("MAIN", st.main_mode)
+    end
     return
   end
   if canon == "F1" then
@@ -915,19 +919,23 @@ function M.button(name, down)
       st.popup("MIDI")
       return
     end
-    st.mixer_view = not st.mixer_view
-    deckard.mixer_view(st.mixer_view)
-    st.popup("MIXER", st.mixer_view and "ON" or "OFF")
-    return
+    if st.main_active or st.shift() == false then
+      st.main_active = true
+      st.main_mode = "VOLUME"
+      st.popup("VOLUME")
+      return
+    end
   end
   if canon == "F2" then
-    deckard.song_view(not s.song_view)
-    st.popup(s.song_view and "IDEAS" or "SONG")
+    st.main_active = true
+    st.main_mode = "SWING"
+    st.popup("SWING")
     return
   end
   if canon == "F3" then
-    deckard.follow(not s.follow)
-    st.popup("FOLLOW", (not s.follow) and "ON" or "OFF")
+    st.main_active = true
+    st.main_mode = "TEMPO"
+    st.popup("TEMPO")
     return
   end
 
@@ -1367,6 +1375,42 @@ function M.encoder(steps)
   -- Keyboard / Chords parameter editing (active parameter cycled by Encoder Press or SHIFT + LEFT/RIGHT)
   if adjust_keys_param(s, steps, shift) then
     return
+  end
+
+  -- MAIN mode (MK2): F1=Volume, F2=Swing, F3=Tempo
+  if st.main_active then
+    if st.main_mode == "VOLUME" then
+      local function step_channel_db(level_db)
+        local cur_db = math.max(level_db or 0.0, -60.0)
+        local raw = st.clamp(cur_db + steps * 1.0, -60.0, 10.0)
+        local to_db = math.floor(raw * 100 + 0.5) / 100
+        if to_db <= -60.0 then to_db = -120.0 end
+        return to_db
+      end
+      local g = s.group or 1
+      local grp = s.groups and s.groups[g]
+      local snd = grp and grp.sounds and grp.sounds[s.sound or 1]
+      if snd then
+        local to_db = step_channel_db(snd.level)
+        deckard.set_level(g, s.sound, to_db)
+        st.popup(string.format("SND %02d", s.sound or 1), format_db(to_db))
+      elseif grp then
+        local to_db = step_channel_db(grp.level)
+        deckard.set_level(g, nil, to_db)
+        st.popup(grp_label(g), format_db(to_db))
+      end
+      return
+    elseif st.main_mode == "SWING" then
+      local sw = st.clamp((s.swing or 0) + steps * 5, 0.0, 100.0)
+      deckard.swing(sw)
+      st.popup(string.format("SWING: %d%%", math.floor(sw + 0.5)))
+      return
+    elseif st.main_mode == "TEMPO" then
+      local bpm = st.clamp((s.tempo or 120) + steps * 1.0, 20.0, 400.0)
+      deckard.tempo(bpm)
+      st.popup(string.format("TEMPO: %.1f BPM", bpm))
+      return
+    end
   end
 
   -- 4. Idle fallback: navigate sounds / groups
