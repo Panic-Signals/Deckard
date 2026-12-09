@@ -6236,11 +6236,7 @@ fn module_menu(
     pick: &dyn Fn(AddWhat) -> Act,
     acts: &mut Vec<Act>,
 ) {
-    let max_height = (ui.ctx().content_rect().height() - 32.0).max(160.0);
-    egui::ScrollArea::vertical()
-        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .max_height(max_height)
-        .show(ui, |ui| module_menu_contents(ui, app, chain, instruments, perform, pick, acts));
+    menu_scroll(ui, app.settings.small_screen_workarounds, |ui| module_menu_contents(ui, app, chain, instruments, perform, pick, acts));
 }
 
 fn module_menu_contents(
@@ -6256,7 +6252,7 @@ fn module_menu_contents(
     // A group's and the master's chains take effects only.
     let sound = matches!(chain, deckard_doc::Chain::Sound(..));
     ui.menu_button("Internal", |ui| {
-        menu_scroll(ui, |ui| {
+        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
             if sound {
                 internal_instruments(ui, instruments, pick, acts);
                 ui.separator();
@@ -6306,13 +6302,13 @@ fn module_menu_contents(
         }
         entries.sort_by_key(|e| (e.vendor.to_lowercase(), e.name.to_lowercase()));
         ui.menu_button(title, |ui| {
-            menu_scroll(ui, |ui| {
+            menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
                 let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
                 let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
                 vendors.dedup();
                 for v in vendors {
                     ui.menu_button(&v, |ui| {
-                        menu_scroll(ui, |ui| {
+                        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
                             for e in entries.iter().filter(|e| vendor(e) == v) {
                                 let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
                                 if e.instrument && !sound {
@@ -6350,7 +6346,10 @@ fn module_menu_contents(
 
 /// Keep a menu submenu inside the current screen without showing a scrollbar. Wheel and
 /// touch scrolling remain available when the submenu has more entries than fit.
-fn menu_scroll<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+fn menu_scroll<R>(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if !enabled {
+        return add(ui);
+    }
     let max_height = (ui.ctx().content_rect().height() - 32.0).max(160.0);
     egui::ScrollArea::vertical()
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)

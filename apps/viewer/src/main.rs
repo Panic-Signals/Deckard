@@ -3782,6 +3782,10 @@ impl App {
             ui.checkbox(&mut self.settings.group_sound_auto_color, "Group sound auto color")
                 .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
             ui.end_row();
+            ui.label("Small screens");
+            ui.checkbox(&mut self.settings.small_screen_workarounds, "Small Screen Workarounds")
+                .on_hover_text("Enable menu scrolling and other layout fixes for small screen sizes.");
+            ui.end_row();
             ui.label("Stems");
             ui.vertical(|ui| {
                 ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(

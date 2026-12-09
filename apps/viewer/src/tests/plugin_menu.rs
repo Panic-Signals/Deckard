@@ -14,6 +14,7 @@ fn one_vendor(app: &mut App, n: usize) {
         })
         .collect();
     app.settings.use_vst3 = true;
+    app.settings.small_screen_workarounds = true;
 }
 
 /// A long vendor submenu stays inside the window, starts clipped, and can be scrolled
