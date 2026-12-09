@@ -20,6 +20,7 @@ mod rows_and_keys;
 mod sampling_editor;
 mod scale_fold;
 mod scrolling_sampler;
+mod small_screen;
 mod song_coverage;
 mod stems;
 mod window_and_transport;
