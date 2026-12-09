@@ -642,15 +642,6 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
         strip(ui, app, &clip, r, area, st, sounds, acts);
         rects.push((st.ch, r));
     }
-    // Scrollbar track under the strips.
-    let bar = Rect::from_min_max(Pos2::new(area.left() + 5.0, area.bottom() + 1.0), Pos2::new(area.right() - 5.0, rect.bottom() - 1.0));
-    painter.rect_filled(bar, 2.0, Color32::BLACK);
-    let content = strips.len() as f32 * PITCH;
-    if content > area.width() {
-        let w = bar.width() * area.width() / content;
-        let x = bar.left() + (bar.width() - w) * off / (content - area.width());
-        painter.rect_filled(Rect::from_min_size(Pos2::new(x, bar.top() + 3.0), Vec2::new(w, bar.height() - 6.0)), 3.0, s03());
-    }
     // The master column, with its shadow over the strips.
     for k in 0..8 {
         painter.vline(right.left() - 8.0 + k as f32 + 0.5, area.y_range(), Stroke::new(1.0, Color32::from_black_alpha((k * 12) as u8)));
