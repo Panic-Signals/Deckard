@@ -731,3 +731,30 @@ mod session_menu_tests {
         assert_eq!(labels(&app, "View").iter().find(|(l, _)| l == "Session Recorder"), Some(&("Session Recorder".to_string(), true)));
     }
 }
+
+#[cfg(test)]
+mod small_screen_menu_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn open_recent_uses_the_small_screen_scroll_container() {
+        let items = vec![Item::Submenu {
+            label: "Open Recent".into(),
+            items: (0..40).map(|i| cmd(format!("Project {i}"), Command::ClearRecent)).collect(),
+        }];
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 360.0)).build_ui_state(
+            move |ui, chosen: &mut Vec<Command>| {
+                ui.menu_button("File", |ui| show(ui, &items, chosen, true));
+            },
+            Vec::new(),
+        );
+        h.run_steps(2);
+        h.get_by_label("File").click();
+        h.run_steps(2);
+        h.get_by_label("Open Recent ⏵").hover();
+        h.run_steps(2);
+        assert!(h.query_by_label("Project 39").is_some());
+    }
+}
