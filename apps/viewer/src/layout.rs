@@ -2377,7 +2377,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| {
                     ui.set_min_width(150.0);
                     for (title, items) in &menus {
-                        ui.menu_button(*title, |ui| crate::menu::show(ui, items, &mut chosen));
+                        ui.menu_button(*title, |ui| crate::menu::show(ui, items, &mut chosen, app.settings.small_screen_workarounds));
                     }
                 });
                 if !chosen.is_empty() {
