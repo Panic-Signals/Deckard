@@ -6352,7 +6352,7 @@ fn module_menu_contents(
 
 /// Keep a menu submenu inside the current screen without showing a scrollbar. Wheel and
 /// touch scrolling remain available when the submenu has more entries than fit.
-fn menu_scroll<R>(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn menu_scroll<R>(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     if !enabled {
         return add(ui);
     }
