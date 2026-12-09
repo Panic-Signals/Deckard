@@ -190,6 +190,11 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_licences_for_test(&mut self) {
+        self.licences = true;
+    }
+
     /// An empty state (what's left behind when the open one is put back).
     fn closed() -> State {
         let (_, contributors_rx) = channel();

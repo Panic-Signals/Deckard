@@ -23,6 +23,8 @@ fn small_screen_renders_short_dialogs_and_panels() {
     h.state_mut().bounce.confirm = Some((0, 0));
     h.state_mut().repeat_panel = true;
     h.state_mut().lock_panel = true;
+    h.state_mut().midi_change = true;
+    h.state_mut().lanes_dialog = true;
     h.state_mut().midi_monitor = true;
     h.run_steps(3);
 
@@ -31,6 +33,8 @@ fn small_screen_renders_short_dialogs_and_panels() {
     h.state_mut().bounce.confirm = None;
     h.state_mut().repeat_panel = false;
     h.state_mut().lock_panel = false;
+    h.state_mut().midi_change = false;
+    h.state_mut().lanes_dialog = false;
     h.state_mut().midi_monitor = false;
 
     // Render every main panel with the workaround enabled.
@@ -72,7 +76,9 @@ fn small_screen_renders_short_dialogs_and_panels() {
 
     // About's license block is another short-screen scroll area.
     h.key_press(egui::Key::Escape);
-    h.state_mut().about = Some(crate::about::State::open());
+    let mut about = crate::about::State::open();
+    about.open_licences_for_test();
+    h.state_mut().about = Some(about);
     h.run_steps(3);
 }
 
@@ -83,11 +89,16 @@ fn small_screen_header_menu_scrolls() {
     let mut h = blank_harness(false);
     h.state_mut().settings.small_screen_workarounds = true;
     h.set_size(egui::vec2(900.0, 360.0));
+    h.state_mut().recent = (0..40).map(|i| std::path::PathBuf::from(format!("/tmp/project-{i}.mxprj"))).collect();
     h.run_steps(2);
     for label in ["File", "Edit", "View", "Controller", "Help"] {
         if let Some(item) = h.query_by_label(label) {
             item.click();
             h.run_steps(2);
         }
+    }
+    if let Some(item) = h.query_by_label("Open Recent ⏵") {
+        item.hover();
+        h.run_steps(2);
     }
 }
