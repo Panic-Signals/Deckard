@@ -6956,7 +6956,16 @@ impl Engine {
 
     /// RMS levels (left, right; linear) of each sound since the last call.
     pub fn take_rms_meters(&mut self) -> Vec<Vec<(f32, f32)>> {
-        std::mem::take(&mut self.rms_meters)
+        let shape: Vec<usize> = self.sounds.iter().map(Vec::len).collect();
+        let mut out: Vec<Vec<(f32, f32)>> = shape.iter().map(|n| vec![(0.0, 0.0); *n]).collect();
+        for (g, row) in std::mem::take(&mut self.rms_meters).into_iter().enumerate() {
+            for (s, v) in row.into_iter().enumerate() {
+                if let Some(slot) = out.get_mut(g).and_then(|r| r.get_mut(s)) {
+                    *slot = v;
+                }
+            }
+        }
+        out
     }
 
     /// Extra pairs heard since the last look, merged into `t.heard` (each once, in mixer
