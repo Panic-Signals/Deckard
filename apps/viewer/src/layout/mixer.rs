@@ -629,7 +629,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
         }
     };
 
-    let area = Rect::from_min_max(Pos2::new(side.right() + 2.0, rect.top()), Pos2::new(right.left() - 8.0, rect.bottom() - 19.0));
+    let area = Rect::from_min_max(Pos2::new(side.right() + 2.0, rect.top()), Pos2::new(right.left() - 8.0, rect.bottom() - 1.0));
     let off = hscroll(ui, "mixer-strips", area, strips.len() as f32 * PITCH);
     let clip = painter.with_clip_rect(area);
     let mut rects = Vec::new();
@@ -646,7 +646,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
     for k in 0..8 {
         painter.vline(right.left() - 8.0 + k as f32 + 0.5, area.y_range(), Stroke::new(1.0, Color32::from_black_alpha((k * 12) as u8)));
     }
-    let inner = Rect::from_min_max(Pos2::new(right.left() + 5.0, right.top()), Pos2::new(right.right() - 5.0, rect.bottom() - 19.0));
+    let inner = Rect::from_min_max(Pos2::new(right.left() + 5.0, right.top()), Pos2::new(right.right() - 5.0, rect.bottom() - 1.0));
     strip(ui, app, &painter, inner, inner, &fixed, sounds, acts);
     rects.push((fixed.ch, inner));
     ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-mixer-strips"), rects));

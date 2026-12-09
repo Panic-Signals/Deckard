@@ -6236,6 +6236,22 @@ fn module_menu(
     pick: &dyn Fn(AddWhat) -> Act,
     acts: &mut Vec<Act>,
 ) {
+    let max_height = (ui.ctx().content_rect().height() - 32.0).max(160.0);
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(max_height)
+        .show(ui, |ui| module_menu_contents(ui, app, chain, instruments, perform, pick, acts));
+}
+
+fn module_menu_contents(
+    ui: &mut Ui,
+    app: &App,
+    chain: deckard_doc::Chain,
+    instruments: bool,
+    perform: bool,
+    pick: &dyn Fn(AddWhat) -> Act,
+    acts: &mut Vec<Act>,
+) {
     ui.set_min_width(170.0);
     // A group's and the master's chains take effects only.
     let sound = matches!(chain, deckard_doc::Chain::Sound(..));
