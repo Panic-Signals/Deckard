@@ -946,8 +946,8 @@ function M.button(name, down)
   if not down then return end
 
   if canon == "CONTROL" then
-    if st.shift() then
-      -- MK2: SHIFT+CONTROL = PIN
+    if st.shift() or (st.overlay and not st.overlay_pinned) then
+      -- PIN: keep current overlay/mode active.
       if st.overlay then
         st.overlay_pinned = not st.overlay_pinned
         st.popup("PIN", st.overlay_pinned and "ON" or "OFF")
@@ -1430,6 +1430,42 @@ function M.encoder(steps)
 
   -- Sampling view active: edit focused parameter / slice / zone / layer / tab
   if sampling.encoder(st, steps) then return end
+
+  -- Mixer view: encoder adjusts channel/group/master volume by default.
+  if st.mixer_view and st.overlay == nil and not st.browse then
+    local t = st.quick_target(s, "volume")
+    if shift then
+      t = { kind = "master" }
+    elseif t and t.kind == "master" then
+      t = { kind = "sound", group = s.group or 1, sound = s.sound or 1 }
+    end
+    if t then
+      local function step_channel_db(level_db)
+        local cur_db = math.max(level_db or 0.0, -60.0)
+        local raw = st.clamp(cur_db + steps * 1.0, -60.0, 10.0)
+        local to_db = math.floor(raw * 100 + 0.5) / 100
+        if to_db <= -60.0 then to_db = -120.0 end
+        return to_db
+      end
+      if t.kind == "group" then
+        local grp = s.groups and s.groups[t.group]
+        local to_db = step_channel_db(grp and grp.level)
+        deckard.set_level(t.group, nil, to_db)
+        st.popup(grp_label(t.group), format_db(to_db))
+      elseif t.kind == "sound" then
+        local grp = s.groups and s.groups[t.group]
+        local snd = grp and grp.sounds and grp.sounds[t.sound]
+        local to_db = step_channel_db(snd and snd.level)
+        deckard.set_level(t.group, t.sound, to_db)
+        st.popup(string.format("SND %02d", t.sound), format_db(to_db))
+      else
+        local vol = st.clamp(s.volume + steps * 0.05, 0.0, 1.0)
+        deckard.volume(vol)
+        st.popup("MASTER", format_db(deckard.level_to_db(vol)))
+      end
+    end
+    return
+  end
 
   -- Keyboard / Chords parameter editing (active parameter cycled by Encoder Press or SHIFT + LEFT/RIGHT)
   if adjust_keys_param(s, steps, shift) then

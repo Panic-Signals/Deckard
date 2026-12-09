@@ -353,6 +353,22 @@ function O.button(st, canon, down)
     return true
   end
 
+  -- Mixer channel navigation (MK2: SHIFT+VIEW/MIX)
+  if (canon == "LEFT" or canon == "RIGHT") and st.mixer_view and st.overlay == nil and not st.browse and not st.held_group then
+    if not down then return true end
+    local dir = canon == "RIGHT" and 1 or -1
+    local s = deckard.state()
+    local cur = s.sound or 1
+    local grp = s.groups and s.groups[s.group or 1]
+    local max = (grp and #grp.sounds) or 16
+    local to = st.clamp(cur + dir, 1, max)
+    if to ~= cur then
+      deckard.focus_sound(to)
+      st.popup("CHANNEL", string.format("%d / %d", to, max))
+    end
+    return true
+  end
+
   -- Overlay-scoped LEFT / RIGHT navigation
   if (canon == "LEFT" or canon == "RIGHT")
       and (st.overlay == "scene" or st.overlay == "pattern" or st.overlay == "events"
