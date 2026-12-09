@@ -12,6 +12,7 @@ deckard-model = { path = "../model" }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 fontdue = "0.9.4"
 epaint_default_fonts = "0.36.2"
+notify = "9"
 
 [dev-dependencies]
 tempfile = "3.27.0"

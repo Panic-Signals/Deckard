@@ -100,18 +100,21 @@ pub struct Sources {
     midi: bool,
     /// The user's files as last loaded (path, modified time, size), to see edits.
     seen: Vec<Stamp>,
+    /// The script watcher's listing `seen` was last compared with: until it lists the
+    /// folder again, nothing changed.
+    listing: Option<std::sync::Arc<Vec<Stamp>>>,
 }
 
 impl Sources {
     pub fn new(user: Option<PathBuf>) -> Sources {
-        let mut s = Sources { user, device: DEVICE.to_string(), midi: false, seen: Vec::new() };
+        let mut s = Sources { user, device: DEVICE.to_string(), midi: false, seen: Vec::new(), listing: None };
         s.seen = s.user_files();
         s
     }
 
     /// MIDI device `id`'s scripts: `devices/<id>/<path>`, then `lib/<path>`.
     pub fn for_device(user: Option<PathBuf>, id: &str) -> Sources {
-        let mut s = Sources { user, device: id.to_string(), midi: true, seen: Vec::new() };
+        let mut s = Sources { user, device: id.to_string(), midi: true, seen: Vec::new(), listing: None };
         s.seen = s.user_files();
         s
     }
@@ -193,7 +196,7 @@ impl Sources {
     }
 
     /// As [`changed`](Self::changed), from the folder listing the script watcher took off
-    /// the UI thread (at most half a second old): this lists no folder itself. (In this
+    /// the UI thread when the folder last changed: this lists no folder itself. (In this
     /// crate's tests, as `changed`, so an edit is seen at once.)
     pub fn changed_lately(&mut self) -> bool {
         if cfg!(test) {
@@ -201,7 +204,11 @@ impl Sources {
         }
         let Some(dir) = &self.user else { return false };
         let Some(listing) = crate::sources_watch::latest(dir) else { return false };
+        if self.listing.as_ref().is_some_and(|l| std::sync::Arc::ptr_eq(l, &listing)) {
+            return false;
+        }
         let now = self.mine(dir, listing.to_vec());
+        self.listing = Some(listing);
         let changed = now != self.seen;
         self.seen = now;
         changed
