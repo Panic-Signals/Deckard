@@ -6256,43 +6256,45 @@ fn module_menu_contents(
     // A group's and the master's chains take effects only.
     let sound = matches!(chain, deckard_doc::Chain::Sound(..));
     ui.menu_button("Internal", |ui| {
-        if sound {
-            internal_instruments(ui, instruments, pick, acts);
-            ui.separator();
-        }
-        for (class, _) in deckard_model::INTERNAL_EFFECTS {
-            if ui.button(deckard_model::module_label(class)).clicked() {
-                acts.push(pick(AddWhat::Effect(class)));
-                ui.close();
-            }
-            if deckard_model::EFFECT_GROUP_ENDS.contains(class) {
+        menu_scroll(ui, |ui| {
+            if sound {
+                internal_instruments(ui, instruments, pick, acts);
                 ui.separator();
             }
-        }
-        // DECKARD's own effects.
-        for c in native(false) {
-            if ui.button(c.name).clicked() {
-                acts.push(pick(AddWhat::Plugin(native_entry(c))));
-                ui.close();
+            for (class, _) in deckard_model::INTERNAL_EFFECTS {
+                if ui.button(deckard_model::module_label(class)).clicked() {
+                    acts.push(pick(AddWhat::Effect(class)));
+                    ui.close();
+                }
+                if deckard_model::EFFECT_GROUP_ENDS.contains(class) {
+                    ui.separator();
+                }
             }
-        }
-        // A group's Perform FX: one, first in its chain (Maschine's last category).
-        if let (true, deckard_doc::Chain::Group(g)) = (perform, chain) {
-            ui.separator();
-            let has = app.perform_slot(g).is_some();
-            ui.add_enabled_ui(!has, |ui| {
-                ui.menu_button("Perform FX", |ui| {
-                    for (mode, name) in crate::module_ui::PERFORM_MODES.iter().enumerate() {
-                        if ui.button(*name).clicked() {
-                            acts.push(Act::AddPerformFx(g, mode));
-                            ui.close();
+            // DECKARD's own effects.
+            for c in native(false) {
+                if ui.button(c.name).clicked() {
+                    acts.push(pick(AddWhat::Plugin(native_entry(c))));
+                    ui.close();
+                }
+            }
+            // A group's Perform FX: one, first in its chain (Maschine's last category).
+            if let (true, deckard_doc::Chain::Group(g)) = (perform, chain) {
+                ui.separator();
+                let has = app.perform_slot(g).is_some();
+                ui.add_enabled_ui(!has, |ui| {
+                    ui.menu_button("Perform FX", |ui| {
+                        for (mode, name) in crate::module_ui::PERFORM_MODES.iter().enumerate() {
+                            if ui.button(*name).clicked() {
+                                acts.push(Act::AddPerformFx(g, mode));
+                                ui.close();
+                            }
                         }
-                    }
-                })
-                .response
-                .on_disabled_hover_text("A group has one Perform FX");
-            });
-        }
+                    })
+                    .response
+                    .on_disabled_hover_text("A group has one Perform FX");
+                });
+            }
+        });
     });
     // Plug-ins by format, then vendor, as in Maschine.
     use deckard_plugins::scan::Kind;
@@ -6309,25 +6311,27 @@ fn module_menu_contents(
             vendors.dedup();
             for v in vendors {
                 ui.menu_button(&v, |ui| {
-                    for e in entries.iter().filter(|e| vendor(e) == v) {
-                        let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
-                        if e.instrument && !sound {
-                            continue;
+                    menu_scroll(ui, |ui| {
+                        for e in entries.iter().filter(|e| vendor(e) == v) {
+                            let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
+                            if e.instrument && !sound {
+                                continue;
+                            }
+                            let allowed = instruments || !e.instrument;
+                            let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
+                            let b = if !e.hostable() {
+                                b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
+                            } else if !allowed {
+                                b.on_disabled_hover_text(AFTER_FX)
+                            } else {
+                                b
+                            };
+                            if b.clicked() {
+                                acts.push(pick(AddWhat::Plugin((*e).clone())));
+                                ui.close();
+                            }
                         }
-                        let allowed = instruments || !e.instrument;
-                        let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
-                        let b = if !e.hostable() {
-                            b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
-                        } else if !allowed {
-                            b.on_disabled_hover_text(AFTER_FX)
-                        } else {
-                            b
-                        };
-                        if b.clicked() {
-                            acts.push(pick(AddWhat::Plugin((*e).clone())));
-                            ui.close();
-                        }
-                    }
+                    });
                 });
             }
         });
@@ -6340,6 +6344,17 @@ fn module_menu_contents(
         acts.push(Act::Preferences);
         ui.close();
     }
+}
+
+/// Keep a menu submenu inside the current screen without showing a scrollbar. Wheel and
+/// touch scrolling remain available when the submenu has more entries than fit.
+fn menu_scroll<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let max_height = (ui.ctx().content_rect().height() - 32.0).max(160.0);
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(max_height)
+        .show(ui, add)
+        .inner
 }
 
 // ---------------------------------------------------------------------------------------
