@@ -1465,15 +1465,17 @@ mod tests {
         {
             let doc = app.doc.as_ref().unwrap();
             let mut d = doc.borrow_mut();
-            d.project_mut().groups[0].channel.dest = deckard_model::AudioDest::Group(1);
-            d.project_mut().groups[0].sounds[0].channel.dest = deckard_model::AudioDest::Group(2);
+            d.add_group().unwrap();
+            d.add_group().unwrap();
+            d.set_group_route(0, None, deckard_model::AudioDest::Group(1)).unwrap();
+            d.set_sound_route(0, 0, deckard_doc::SoundRoute::Output(deckard_model::AudioDest::Group(2))).unwrap();
         }
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1500.0, 930.0))
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(|ui, app: &mut crate::App| app.frame(ui), app);
         h.run_steps(3);
-        assert!(h.ctx().data(|d| d.get_temp::<Vec<(Channel, Rect)>>(egui::Id::new("deckard-mixer-strips")).is_some()));
+        assert!(h.ctx.data(|d| d.get_temp::<Vec<(Channel, Rect)>>(egui::Id::new("deckard-mixer-strips")).is_some()));
     }
 
     /// Pick "+" ▸ Internal ▸ Compressor in the open menu.
