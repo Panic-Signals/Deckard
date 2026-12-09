@@ -28,6 +28,7 @@ mod note_brush;
 mod pad_view;
 pub(crate) mod scale_fold;
 mod slot_menu;
+mod small_screen;
 #[cfg(test)]
 pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
@@ -42,6 +43,7 @@ pub(crate) use mixer::silent_master_note;
 #[cfg(test)]
 pub(crate) use mixer::strip_cv_flag;
 pub use mixer::{Channel, MixerSection, MixerSections};
+pub(crate) use small_screen::{hscroll, menu_scroll};
 
 /// The window's surfaces, darkest use first, and what is written on them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2375,7 +2377,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 let mut chosen = Vec::new();
                 egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| {
                     ui.set_min_width(150.0);
-                    for (title, items) in &menus {
+                    for (title, items) in &crate::menu::menus(app) {
                         ui.menu_button(*title, |ui| crate::menu::show(ui, items, &mut chosen, app.settings.small_screen_workarounds));
                     }
                 });
@@ -3370,18 +3372,6 @@ fn zoom_bar(
         }
     }
     out.filter(|w| *w != win)
-}
-
-/// Horizontal scroll offset, moved by horizontal wheel/trackpad motion.
-pub(crate) fn hscroll(ui: &Ui, id: &str, region: Rect, content: f32) -> f32 {
-    let id = ui.id().with(id);
-    let mut off: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-    if ui.rect_contains_pointer(region) {
-        off -= ui.input(|i| i.smooth_scroll_delta.x);
-    }
-    off = off.clamp(0.0, (content - region.width()).max(0.0));
-    ui.data_mut(|d| d.insert_temp(id, off));
-    off
 }
 
 // ---------------------------------------------------------------------------------------
@@ -6347,20 +6337,6 @@ fn module_menu_contents(
         acts.push(Act::Preferences);
         ui.close();
     }
-}
-
-/// Keep a menu submenu inside the current screen without showing a scrollbar. Wheel and
-/// touch scrolling remain available when the submenu has more entries than fit.
-pub(crate) fn menu_scroll<R>(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
-    if !enabled {
-        return add(ui);
-    }
-    let max_height = (ui.ctx().content_rect().height() - 32.0).max(160.0);
-    egui::ScrollArea::vertical()
-        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .max_height(max_height)
-        .show(ui, add)
-        .inner
 }
 
 // ---------------------------------------------------------------------------------------
