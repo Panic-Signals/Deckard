@@ -322,7 +322,7 @@ pub fn show(ui: &mut Ui, items: &[Item], out: &mut Vec<Command>, small_screen_wo
             }
             Item::Submenu { label, items } => {
                 ui.menu_button(label, |ui| {
-                    if small_screen_workarounds && matches!(label.as_str(), "Undo History" | "Redo History") {
+                    if small_screen_workarounds && matches!(label.as_str(), "Undo History" | "Redo History" | "Open Recent") {
                         egui::ScrollArea::vertical()
                             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
                             .max_height((ui.ctx().content_rect().height() - 32.0).max(160.0))
