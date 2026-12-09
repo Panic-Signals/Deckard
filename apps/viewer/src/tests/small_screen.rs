@@ -91,14 +91,51 @@ fn small_screen_header_menu_scrolls() {
     h.set_size(egui::vec2(900.0, 360.0));
     h.state_mut().recent = (0..40).map(|i| std::path::PathBuf::from(format!("/tmp/project-{i}.mxprj"))).collect();
     h.run_steps(2);
-    for label in ["File", "Edit", "View", "Controller", "Help"] {
-        if let Some(item) = h.query_by_label(label) {
-            item.click();
-            h.run_steps(2);
-        }
-    }
+    click(&mut h, egui::pos2(40.0, 16.0));
+    h.run_steps(2);
     if let Some(item) = h.query_by_label("Open Recent ⏵") {
         item.hover();
         h.run_steps(2);
     }
+}
+
+#[test]
+fn small_screen_song_menus_scroll() {
+    let mut h = blank_harness(true);
+    h.state_mut().settings.small_screen_workarounds = true;
+    h.state_mut().create_empty_clip(deckard_model::PPQ);
+    h.run_steps(3);
+    let sections: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sections"))).expect("Song sections drawn");
+    right_click(&mut h, sections.left_center());
+    h.run_steps(2);
+    for label in ["Select ⏵", "Insert ⏵", "Insert as Clips ⏵"] {
+        if let Some(item) = h.query_by_label(label) {
+            item.hover();
+            h.run_steps(2);
+        }
+    }
+}
+
+#[test]
+fn small_screen_export_lists_extra_output() {
+    use deckard_model::extra_out::{Channels, ExtraOut, Owner};
+    let mut h = blank_harness(false);
+    h.state_mut().settings.small_screen_workarounds = true;
+    let doc = h.state().doc.clone().unwrap();
+    let mut outputs = doc.borrow().project().extra_outs.clone();
+    outputs.push(ExtraOut {
+        owner: Owner::Group(0, 0),
+        bus: 1,
+        plugin: "test-plugin".into(),
+        name: "Aux Output".into(),
+        level: 1.0,
+        pan: 0.0,
+        muted: false,
+        dest: deckard_model::AudioDest::Ext(1),
+        channels: Channels::Stereo,
+    });
+    doc.borrow_mut().set_extra_outs(outputs).unwrap();
+    h.state_mut().export.open = true;
+    h.set_size(egui::vec2(900.0, 360.0));
+    h.run_steps(3);
 }
