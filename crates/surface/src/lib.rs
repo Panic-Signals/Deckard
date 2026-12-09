@@ -24,6 +24,7 @@ mod leds;
 mod names;
 pub mod pad_pictures;
 mod screen;
+mod screen_pace;
 mod sources;
 mod sources_watch;
 pub mod theme_file;
@@ -1368,6 +1369,8 @@ pub struct Surface {
     /// reloads and saved in preferences.
     pinned: BTreeSet<String>,
     shown_pin: Option<(String, String)>,
+    /// How often [`outputs`](Surface::outputs) draws the screens.
+    pace: screen_pace::ScreenPace,
 }
 
 impl Default for Surface {
@@ -1400,6 +1403,7 @@ impl Surface {
             pictures: Default::default(),
             pinned: BTreeSet::new(),
             shown_pin: None,
+            pace: Default::default(),
         };
         s.load();
         s
@@ -1574,6 +1578,18 @@ impl Surface {
         }
     }
 
+    /// Draw the screens in [`outputs`](Surface::outputs) at most once every `gap`, but at
+    /// once after the controller's input (zero, the default: on every call).
+    pub fn set_screen_gap(&mut self, gap: Duration) {
+        self.pace.gap = gap;
+    }
+
+    /// How long until a screen picture [`outputs`](Surface::outputs) put off is due, if
+    /// it put one off: the app wakes then.
+    pub fn screen_owed(&self) -> Option<Duration> {
+        self.pace.owed(Instant::now())
+    }
+
     /// Whether a button or pad is held (the pages may be timing it: `tick` wants
     /// calling often).
     pub fn holding(&self) -> bool {
@@ -1623,7 +1639,8 @@ impl Surface {
         let run = self.run.as_ref()?;
         {
             let mut sh = run.shared.borrow_mut();
-            if *sh.view != *v {
+            // (The view given by `share_view` is the one held: nothing to compare.)
+            if !std::ptr::eq(&*sh.view, v) && *sh.view != *v {
                 sh.set_view(Rc::new(v.clone()));
             }
             if let Some(now) = now {
@@ -1721,6 +1738,7 @@ impl Surface {
 
     /// One MK3 event, at `now`: what the app should do.
     pub fn event(&mut self, ev: &Event, v: &View, now: Instant) -> Vec<Action> {
+        self.pace.input = true;
         let r = self.with(v, Some(now), |run| match *ev {
             Event::Button(hw, down) => {
                 let name = names::button(hw);
@@ -1824,12 +1842,30 @@ impl Surface {
     /// three times).
     pub fn outputs(&mut self, v: &View) -> (PadSetup, Leds, Option<(u64, screen::Picture)>) {
         let all = PadSetup { play: true, keys: None, chords: None };
-        let Some((pads, leds, p)) =
-            self.with(v, None, |run| (self.pads_in(run, all), self.leds_in(run), self.draw_picture_in(run, v))).map(|(res, _)| res)
+        let draw = self.pace.due(Instant::now(), self.pictures_changed.get());
+        let Some((pads, leds, p)) = self
+            .with(v, None, |run| (self.pads_in(run, all), self.leds_in(run), draw.then(|| self.draw_picture_in(run, v))))
+            .map(|(res, _)| res)
         else {
             return (all, leds::blank(), None);
         };
-        (pads, leds, self.changed_picture(p))
+        (pads, leds, p.and_then(|p| self.changed_picture(p)))
+    }
+
+    /// What the scripts see, from now on `v`: the app's one copy of this frame's view,
+    /// which the calls given `&*v` then take as it is, not compared and copied again.
+    pub fn share_view(&mut self, v: &Rc<View>) {
+        let Some(run) = &self.run else { return };
+        let mut sh = run.shared.borrow_mut();
+        if Rc::ptr_eq(&sh.view, v) {
+            return;
+        }
+        if *sh.view == **v {
+            // (The same values: what the scripts made from them stays.)
+            sh.view = v.clone();
+        } else {
+            sh.set_view(v.clone());
+        }
     }
 
     fn changed_picture(&mut self, p: screen::Picture) -> Option<(u64, screen::Picture)> {
@@ -2262,6 +2298,8 @@ mod pad_pictures_tests;
 mod pitch_rows_tests;
 #[cfg(test)]
 mod sampling_tests;
+#[cfg(test)]
+mod screen_pace_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

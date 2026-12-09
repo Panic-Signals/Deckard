@@ -352,9 +352,28 @@ impl Device {
         out
     }
 
+    /// What the scripts see, from now on `v`: the app's one copy of this frame's view,
+    /// which the calls given `&*v` then take as it is, not compared and copied again.
+    pub fn share_view(&mut self, v: &Rc<View>) {
+        if Rc::ptr_eq(&self.view, v) {
+            return;
+        }
+        let same = *self.view == **v;
+        self.view = v.clone();
+        if let Some(run) = &self.run {
+            let mut sh = run.shared.borrow_mut();
+            if same {
+                // (The same values: what the scripts made from them stays.)
+                sh.view = v.clone();
+            } else {
+                sh.set_view(v.clone());
+            }
+        }
+    }
+
     /// What the scripts see: `v`, at `now`. (Copied once, and only when it changed.)
     fn see(&mut self, v: &View, now: Instant) {
-        if *self.view != *v {
+        if !std::ptr::eq(&*self.view, v) && *self.view != *v {
             self.view = Rc::new(v.clone());
         }
         let Some(run) = &self.run else { return };
