@@ -6,6 +6,9 @@
 pub mod leds;
 pub mod screen;
 
+#[cfg(test)]
+mod mikro_mk2_tests;
+
 pub use screen::Screen;
 
 /// Native Instruments USB vendor id.
@@ -131,7 +134,9 @@ impl Decoder {
             let slot = i; // bank A position is pad index 0-15 (top-left row by row)
             let p = raw & 0x0fff;
             let prev = self.pressure[slot];
-            if p == prev { continue; }
+            if p == prev {
+                continue;
+            }
             let pad = pad_number(slot as u8);
             let p_norm = p as f64 / 4095.0;
             const ON: u16 = 256;
@@ -172,11 +177,7 @@ impl MikroMk2 {
             if dev.vendor_id() == VENDOR && dev.product_id() == PRODUCT {
                 let Ok(dev) = dev.open_device(&api) else { continue };
                 let _ = dev.set_blocking_mode(false);
-                return Some(Self {
-                    dev,
-                    decoder: Decoder::new(),
-                    shown: None,
-                });
+                return Some(Self { dev, decoder: Decoder::new(), shown: None });
             }
         }
         None

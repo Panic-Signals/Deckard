@@ -39,7 +39,7 @@ impl Blinks {
         for e in t.events.iter().filter(|e| e.midi.is_none() && started(e.tick)) {
             let k = (e.group, e.sound, e.pitch);
             self.on.retain(|(p, _, _)| *p != k);
-            self.on.push((k, (e.velocity as i64).clamp(0,127) as u8, now));
+            self.on.push((k, (e.velocity as i64).clamp(0, 127) as u8, now));
         }
         self.last = Some((mode, pos));
         self.lit(now)
@@ -70,11 +70,7 @@ impl Blinks {
         for e in t.events.iter().filter(|e| e.midi.is_none()) {
             let start = e.tick.rem_euclid(len);
             let end = start + e.length.max(1);
-            let on = if end <= len {
-                pos >= start && pos < end
-            } else {
-                pos >= start || pos < end - len
-            };
+            let on = if end <= len { pos >= start && pos < end } else { pos >= start || pos < end - len };
             if on {
                 out.insert((e.group, e.sound, e.pitch));
             }

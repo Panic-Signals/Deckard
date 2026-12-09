@@ -62,7 +62,6 @@ fn resized(meta: &mut deckard_model::new_sampler::ZoneMeta, old_len: usize, new_
         }
     }
 }
-
 /// The stem lane the bass is on ([`deckard_model::new_sampler::LANE_NAMES`]).
 const BASS_LANE: usize = 2;
 
@@ -356,7 +355,6 @@ fn play_in_scene(d: &mut deckard_doc::Document, scene: usize, g: usize, pi: usiz
     let scene = if scene < d.project().scenes.len() { scene } else { d.add_scene()? };
     d.assign_pattern(scene, g, Some(pi))
 }
-
 /// macOS merges an app's windows into tabs by default. A controller panel is a second surface to
 /// play, not another document: with tabbing off it is always its own window beside the arrangement,
 /// which is the only shape that makes sense for a controller — and the only one in which the MK3
@@ -614,7 +612,6 @@ fn main() {
     // Skip loaded plug-ins' exit-time destructors (Massive's crash in them).
     deckard_plugins::exit(result.is_err() as i32)
 }
-
 /// Where a chain was left: its focused slot, the page each of its slots showed, and the
 /// page each property set (Input, Output, Groove, Macro) showed. (A sound's Groove
 /// page is kept with the sound, `Document::groove_page`.)
@@ -624,7 +621,6 @@ pub struct ChainPages {
     slot_pages: std::collections::HashMap<usize, usize>,
     prop_pages: [usize; 4],
 }
-
 /// A plug-in's parameter pages as the SOUND tab (or its strip panel) shows them, and the
 /// values of the page shown (value, text).
 pub struct PluginView {
@@ -655,7 +651,6 @@ pub struct PluginView {
     /// Values DECKARD sent (parameter, value, when) the plug-in may not report yet.
     pub sent: Vec<(u32, f64, std::time::Instant)>,
 }
-
 /// One populated slot of a [`ViewPage`]: (parameter info, display label, section heading).
 pub type ViewKnob = (deckard_plugins::ParamInfo, String, String);
 

@@ -460,8 +460,8 @@ mod tests {
     #[test]
     fn screen_initialization() {
         let s = Screen::new();
-        assert_eq!(s.buf.len(), 512);
-        assert_eq!(s.buf[0], 0xff, "starts blank (dark)");
+        assert_eq!(s.bytes.len(), 1024);
+        assert_eq!(s.bytes[0], 0x00, "starts blank (dark)");
         assert!(s.is_dirty());
     }
 

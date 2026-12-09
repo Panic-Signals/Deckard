@@ -7043,7 +7043,9 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         Vec::new()
     } else {
         let mut v = app.mikro.as_ref().map_or_else(Vec::new, |mikro| mikro.active_pitches(app.group, app.sound));
-        if let Some(m) = &app.mikro_mk2 { v.extend(m.active_pitches(app.group, app.sound)); }
+        if let Some(m) = &app.mikro_mk2 {
+            v.extend(m.active_pitches(app.group, app.sound));
+        }
         v
     };
     // Lane tinting starts at timeline zero and ends at the active loop/clip
@@ -7086,7 +7088,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 .and_then(|c| c.as_ref().ok())
                 .and_then(|c| c.last_input().zip(c.host.keyboard_pads()))
                 .and_then(|(at, (sound, keys))| (sound == app.sound).then_some((at, keys.into_iter().find(|&key| key < 128)?)));
-            let keyboard_key = [qwerty, mikro, mikro_mk2, mk3, controller].into_iter().flatten().max_by_key(|(at, _)| *at).map(|(_, key)| key);
+            let keyboard_key =
+                [qwerty, mikro, mikro_mk2, mk3, controller].into_iter().flatten().max_by_key(|(at, _)| *at).map(|(_, key)| key);
             let working_key = keyboard_key.unwrap_or_else(|| group.sounds.get(app.sound).map_or(root, |s| s.channel.base_key));
             let working_octave = pitch.div_euclid(12) == working_key.div_euclid(12);
             let root_note = working_octave && pitch.rem_euclid(12) == root.rem_euclid(12);

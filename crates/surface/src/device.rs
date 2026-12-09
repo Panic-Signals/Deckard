@@ -750,46 +750,47 @@ fn install_mikro_lights(lua: &Lua, lights: &Rc<RefCell<deckard_mikro::leds::Leds
     Ok(())
 }
 
-fn mk2_pad_rgb(how: &Value, bright: &Value) -> (u8,u8,u8) {
-    let off = matches!(how, Value::Nil)
-        || matches!(how, Value::String(s) if matches!(s.to_str().ok().as_deref(), Some("off"|"dark")));
-    if off { return (0,0,0); }
-    let (r,g,b) = match how {
+fn mk2_pad_rgb(how: &Value, bright: &Value) -> (u8, u8, u8) {
+    let off = matches!(how, Value::Nil) || matches!(how, Value::String(s) if matches!(s.to_str().ok().as_deref(), Some("off"|"dark")));
+    if off {
+        return (0, 0, 0);
+    }
+    let (r, g, b) = match how {
         Value::Integer(i) => match *i {
-            0 => (80,0,0),      // red
-            1 => (80,20,0),     // orange
-            2 => (80,40,0),     // light orange
-            3 => (80,60,0),     // warm yellow
-            4 => (80,80,0),     // yellow
-            5 => (40,80,0),     // lime
-            6 => (0,80,0),      // green
-            7 => (0,80,30),     // mint
-            8 => (0,80,70),     // cyan
-            9 => (0,50,80),     // turquoise
-            10 => (0,0,80),     // blue
-            11 => (30,0,80),    // plum
-            12 => (50,0,80),    // violet
-            13 => (80,0,80),    // purple
-            14 => (80,0,50),    // magenta
-            15 => (80,0,20),    // fuchsia
-            16 => (80,80,80),   // white
-            _ => (50,50,50),
+            0 => (80, 0, 0),    // red
+            1 => (80, 20, 0),   // orange
+            2 => (80, 40, 0),   // light orange
+            3 => (80, 60, 0),   // warm yellow
+            4 => (80, 80, 0),   // yellow
+            5 => (40, 80, 0),   // lime
+            6 => (0, 80, 0),    // green
+            7 => (0, 80, 30),   // mint
+            8 => (0, 80, 70),   // cyan
+            9 => (0, 50, 80),   // turquoise
+            10 => (0, 0, 80),   // blue
+            11 => (30, 0, 80),  // plum
+            12 => (50, 0, 80),  // violet
+            13 => (80, 0, 80),  // purple
+            14 => (80, 0, 50),  // magenta
+            15 => (80, 0, 20),  // fuchsia
+            16 => (80, 80, 80), // white
+            _ => (50, 50, 50),
         },
         Value::Number(n) => return mk2_pad_rgb(&Value::Integer(*n as i64), bright),
         Value::String(s) => match s.to_str().ok().as_deref().unwrap_or("") {
-            "off"|"dark" => (0,0,0),
-            "dim" => (20,20,20),
-            "on"|"pale"|"white" => (80,80,80),
-            "red" => (80,0,0),
-            "green" => (0,80,0),
-            "blue" => (0,0,80),
-            "orange" => (80,30,0),
-            "yellow" => (80,80,0),
-            "cyan" => (0,70,80),
-            "magenta" | "purple" => (70,0,80),
-            _ => (40,40,40),
+            "off" | "dark" => (0, 0, 0),
+            "dim" => (20, 20, 20),
+            "on" | "pale" | "white" => (80, 80, 80),
+            "red" => (80, 0, 0),
+            "green" => (0, 80, 0),
+            "blue" => (0, 0, 80),
+            "orange" => (80, 30, 0),
+            "yellow" => (80, 80, 0),
+            "cyan" => (0, 70, 80),
+            "magenta" | "purple" => (70, 0, 80),
+            _ => (40, 40, 40),
         },
-        _ => (30,30,30),
+        _ => (30, 30, 30),
     };
     let scale = match bright {
         Value::Integer(i) => (*i).clamp(0, 127) as f32 / 127.0,
@@ -809,93 +810,132 @@ fn install_mikro_mk2_lights(lua: &Lua, lights: &Rc<RefCell<deckard_mikro_mk2::le
     use deckard_mikro_mk2::leds::{DIM, OFF, ON};
     let d: Table = lua.globals().get("deckard")?;
     let l = lights.clone();
-    d.set("led", lua.create_function(move |_, (name, how, _bright): (String, Value, Value)| {
-        let mut leds = l.borrow_mut();
-        let norm_name = if let Some(stripped) = name.strip_prefix("BUTTON_") {
-            stripped.to_string()
-        } else if let Some(stripped) = name.strip_prefix("LED_") {
-            stripped.to_string()
-        } else { name.clone() };
-        let norm_name = match norm_name.as_str() {
-            "PLAY" | "TRANSPORT_PLAY" => "PLAY",
-            "RECORD" | "REC" | "TRANSPORT_RECORD" => "REC",
-            "STOP" | "TRANSPORT_STOP" => "PLAY", // MK2 has no STOP LED name; best effort
-            "RESTART" | "LOOP" | "TRANSPORT_LOOP" => "RESTART",
-            "ERASE" | "TRANSPORT_ERASE" => "ERASE",
-            "AUTO" | "AUTO_WRITE" => "SELECT", // no dedicated LED; harmless fallback? TODO
-            "FIX_VEL" | "FIXED_VEL" | "FIXED_VELOCITY" => "PAD_MODE",
-            other => other,
-        };
-        // GROUP is RGB on MK2: allow (name, color, level) for group-colored LED.
-        if norm_name == "GROUP" {
-            let (color_val, level_val) = match (&how, &_bright) {
-                (c, b) if !matches!(b, Value::Nil) => (c.clone(), b.clone()),
-                _ => (Value::Integer(16), how.clone()),
+    d.set(
+        "led",
+        lua.create_function(move |_, (name, how, _bright): (String, Value, Value)| {
+            let mut leds = l.borrow_mut();
+            let norm_name = if let Some(stripped) = name.strip_prefix("BUTTON_") {
+                stripped.to_string()
+            } else if let Some(stripped) = name.strip_prefix("LED_") {
+                stripped.to_string()
+            } else {
+                name.clone()
             };
-            let level = match &level_val {
-                Value::String(s) => match s.to_str()?.as_ref() {
-                    "off" | "dark" => OFF,
-                    "dim" => DIM,
-                    "on" | "pale" | "bright" => ON,
+            let norm_name = match norm_name.as_str() {
+                "PLAY" | "TRANSPORT_PLAY" => "PLAY",
+                "RECORD" | "REC" | "TRANSPORT_RECORD" => "REC",
+                "STOP" | "TRANSPORT_STOP" => "PLAY", // MK2 has no STOP LED name; best effort
+                "RESTART" | "LOOP" | "TRANSPORT_LOOP" => "RESTART",
+                "ERASE" | "TRANSPORT_ERASE" => "ERASE",
+                "AUTO" | "AUTO_WRITE" => "SELECT", // no dedicated LED; harmless fallback? TODO
+                "FIX_VEL" | "FIXED_VEL" | "FIXED_VELOCITY" => "PAD_MODE",
+                other => other,
+            };
+            // GROUP is RGB on MK2: allow (name, color, level) for group-colored LED.
+            if norm_name == "GROUP" {
+                let (color_val, level_val) = match (&how, &_bright) {
+                    (c, b) if !matches!(b, Value::Nil) => (c.clone(), b.clone()),
+                    _ => (Value::Integer(16), how.clone()),
+                };
+                let level = match &level_val {
+                    Value::String(s) => match s.to_str()?.as_ref() {
+                        "off" | "dark" => OFF,
+                        "dim" => DIM,
+                        "on" | "pale" | "bright" => ON,
+                        _ => DIM,
+                    },
+                    Value::Integer(i) => (*i).clamp(0, 127) as u8,
+                    Value::Number(n) => (*n as i64).clamp(0, 127) as u8,
+                    Value::Boolean(b) => {
+                        if *b {
+                            ON
+                        } else {
+                            OFF
+                        }
+                    }
+                    Value::Nil => DIM,
                     _ => DIM,
-                },
-                Value::Integer(i) => (*i).clamp(0,127) as u8,
-                Value::Number(n) => (*n as i64).clamp(0,127) as u8,
-                Value::Boolean(b) => if *b { ON } else { OFF },
-                Value::Nil => DIM,
-                _ => DIM,
-            };
-            let (r,g,b) = mk2_pad_rgb(&color_val, &Value::Integer(level as i64));
-            leds.set_group_rgb(r, g, b);
-        } else {
-            let level = match how {
-                Value::String(s) => match s.to_str()?.as_ref() {
-                    "off" | "dark" => OFF,
-                    "dim" => DIM,
-                    "on" | "pale" | "bright" => ON,
-                    other => return Err(mlua::Error::runtime(format!("light {name}: \"{other}\"?"))),
-                },
-                Value::Integer(i) => i.clamp(0,127) as u8,
-                Value::Number(n) => (n as i64).clamp(0,127) as u8,
-                Value::Boolean(b) => if b { ON } else { OFF },
-                Value::Nil => OFF,
-                _ => OFF,
-            };
-            leds.set_button(&norm_name, level);
-        }
-        Ok(())
-    })?)?;
+                };
+                let (r, g, b) = mk2_pad_rgb(&color_val, &Value::Integer(level as i64));
+                leds.set_group_rgb(r, g, b);
+            } else {
+                let level = match how {
+                    Value::String(s) => match s.to_str()?.as_ref() {
+                        "off" | "dark" => OFF,
+                        "dim" => DIM,
+                        "on" | "pale" | "bright" => ON,
+                        other => return Err(mlua::Error::runtime(format!("light {name}: \"{other}\"?"))),
+                    },
+                    Value::Integer(i) => i.clamp(0, 127) as u8,
+                    Value::Number(n) => (n as i64).clamp(0, 127) as u8,
+                    Value::Boolean(b) => {
+                        if b {
+                            ON
+                        } else {
+                            OFF
+                        }
+                    }
+                    Value::Nil => OFF,
+                    _ => OFF,
+                };
+                leds.set_button(&norm_name, level);
+            }
+            Ok(())
+        })?,
+    )?;
 
     let l = lights.clone();
-    d.set("pad_led", lua.create_function(move |_, args: mlua::MultiValue| {
-        let mut leds = l.borrow_mut();
-        let args: Vec<Value> = args.into_iter().collect();
-        let (pad_num, how, bright) = match args.as_slice() {
-            [col, row, how, bright, ..] => {
-                let c = match col { Value::Integer(i)=>*i as usize, Value::Number(n)=>*n as usize, _=>1 };
-                let r = match row { Value::Integer(i)=>*i as usize, Value::Number(n)=>*n as usize, _=>1 };
-                ((4usize.saturating_sub(r)) * 4 + c, how.clone(), bright.clone())
-            }
-            [pad, how, bright, ..] => {
-                let p = match pad { Value::Integer(i)=>*i as usize, Value::Number(n)=>*n as usize, _=>1 };
-                (p, how.clone(), bright.clone())
-            }
-            [pad, how] => {
-                let p = match pad { Value::Integer(i)=>*i as usize, Value::Number(n)=>*n as usize, _=>1 };
-                (p, how.clone(), Value::Nil)
-            }
-            _ => return Err(mlua::Error::runtime("pad_led requires pad/coords and colour")),
-        };
-        let (r,g,b) = mk2_pad_rgb(&how, &bright);
-        leds.set_pad_rgb(pad_num, r, g, b);
-        Ok(())
-    })?)?;
+    d.set(
+        "pad_led",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            let mut leds = l.borrow_mut();
+            let args: Vec<Value> = args.into_iter().collect();
+            let (pad_num, how, bright) = match args.as_slice() {
+                [col, row, how, bright, ..] => {
+                    let c = match col {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    let r = match row {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    ((4usize.saturating_sub(r)) * 4 + c, how.clone(), bright.clone())
+                }
+                [pad, how, bright, ..] => {
+                    let p = match pad {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    (p, how.clone(), bright.clone())
+                }
+                [pad, how] => {
+                    let p = match pad {
+                        Value::Integer(i) => *i as usize,
+                        Value::Number(n) => *n as usize,
+                        _ => 1,
+                    };
+                    (p, how.clone(), Value::Nil)
+                }
+                _ => return Err(mlua::Error::runtime("pad_led requires pad/coords and colour")),
+            };
+            let (r, g, b) = mk2_pad_rgb(&how, &bright);
+            leds.set_pad_rgb(pad_num, r, g, b);
+            Ok(())
+        })?,
+    )?;
 
     let _l = lights.clone();
-    d.set("strip_led", lua.create_function(move |_, _args: mlua::MultiValue| {
-        // MK2 has no touch strip.
-        Ok(())
-    })?)?;
+    d.set(
+        "strip_led",
+        lua.create_function(move |_, _args: mlua::MultiValue| {
+            // MK2 has no touch strip.
+            Ok(())
+        })?,
+    )?;
     Ok(())
 }
 

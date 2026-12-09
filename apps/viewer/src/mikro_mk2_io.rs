@@ -157,8 +157,8 @@ impl MikroMk2Io {
 
     /// A Mikro handle with no USB thread, for tests that only check shutdown cleanup.
     #[cfg(test)]
-    pub(crate) fn detached() -> MikroIo {
-        MikroIo { shared: Arc::default() }
+    pub(crate) fn detached() -> MikroMk2Io {
+        MikroMk2Io { shared: Arc::default() }
     }
 
     /// The screen frame `shut_down` queued, if it has.
@@ -215,14 +215,17 @@ pub(crate) fn repeat_pressure_velocity(route: Option<&PadMap>, pad: usize, press
     Some(((crate::mk3_io::pad_velocity(pressure, scaling) * 127.0).round() as i64).clamp(1, 127))
 }
 
-
-pub(crate) fn coalesced(events: Vec<Event>) -> Vec<Event> { events }
+pub(crate) fn coalesced(events: Vec<Event>) -> Vec<Event> {
+    events
+}
 
 fn run(shared: &Arc<Mutex<Shared>>) {
     loop {
         {
             let s = shared.lock().unwrap();
-            if s.closing { return; }
+            if s.closing {
+                return;
+            }
             if !s.enabled {
                 drop(s);
                 std::thread::sleep(Duration::from_millis(200));
@@ -249,44 +252,48 @@ fn run(shared: &Arc<Mutex<Shared>>) {
         let mut applied_screen_seq = 0u64;
 
         loop {
-            let (closing, enabled) = { let s = shared.lock().unwrap(); (s.closing, s.enabled) };
+            let (closing, enabled) = {
+                let s = shared.lock().unwrap();
+                (s.closing, s.enabled)
+            };
             if closing || !enabled {
                 let _ = mikro.send_leds(&Leds::blank());
                 let mut bye = Screen::new();
-                const STANDBY_ICON: [u64;30] = [
-    0xfffffffffffffff0,
-    0xfffffffffffffff0,
-    0x8000000000000010,
-    0x8000000000000010,
-    0xfffffffffffffff0,
-    0x8000000000000010,
-    0x80000001f3e7cf90,
-    0x8fff1871f3e7cf90,
-    0x88013c71f3e7cf90,
-    0x88016601f3e7cf90,
-    0x8801660000000010,
-    0x88013c71f3e7cf90,
-    0x88011871f3e7cf90,
-    0x8fff0001f3e7cf90,
-    0x80000001f3e7cf90,
-    0x8f7bde7000000010,
-    0x8f7bde71f3e7cf90,
-    0x80000001f3e7cf90,
-    0x80000001f3e7cf90,
-    0x8f7bde71f3e7cf90,
-    0x8f7bde7000000010,
-    0x80000001f3e7cf90,
-    0x8f7bde71f3e7cf90,
-    0x8f7bde71f3e7cf90,
-    0x80000001f3e7cf90,
-    0xfffffffffffffff0,
-    0x8000000000000010,
-    0x8000000000000010,
-    0xfffffffffffffff0,
-    0xfffffffffffffff0,
-];
+                const STANDBY_ICON: [u64; 30] = [
+                    0xfffffffffffffff0,
+                    0xfffffffffffffff0,
+                    0x8000000000000010,
+                    0x8000000000000010,
+                    0xfffffffffffffff0,
+                    0x8000000000000010,
+                    0x80000001f3e7cf90,
+                    0x8fff1871f3e7cf90,
+                    0x88013c71f3e7cf90,
+                    0x88016601f3e7cf90,
+                    0x8801660000000010,
+                    0x88013c71f3e7cf90,
+                    0x88011871f3e7cf90,
+                    0x8fff0001f3e7cf90,
+                    0x80000001f3e7cf90,
+                    0x8f7bde7000000010,
+                    0x8f7bde71f3e7cf90,
+                    0x80000001f3e7cf90,
+                    0x80000001f3e7cf90,
+                    0x8f7bde71f3e7cf90,
+                    0x8f7bde7000000010,
+                    0x80000001f3e7cf90,
+                    0x8f7bde71f3e7cf90,
+                    0x8f7bde71f3e7cf90,
+                    0x80000001f3e7cf90,
+                    0xfffffffffffffff0,
+                    0x8000000000000010,
+                    0x8000000000000010,
+                    0xfffffffffffffff0,
+                    0xfffffffffffffff0,
+                ];
 
-                let ox = 3usize; let oy = 4usize;
+                let ox = 3usize;
+                let oy = 4usize;
                 for (ry, row_bits) in STANDBY_ICON.iter().enumerate() {
                     for x in 0..60usize {
                         if (row_bits >> (63 - x)) & 1 == 1 {
@@ -303,10 +310,16 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                 bye.draw_text_centered(46, 0, 128, "PRODUCTION STUDIO", true);
                 let _ = mikro.send_screen(&bye);
                 let mut s = shared.lock().unwrap();
-                s.leds = None; s.screen = None; s.route = None; s.events.clear();
-                s.closed = closing; s.connected = false;
+                s.leds = None;
+                s.screen = None;
+                s.route = None;
+                s.events.clear();
+                s.closed = closing;
+                s.connected = false;
                 release(&mut s, &mut sounding);
-                if closing { return; }
+                if closing {
+                    return;
+                }
                 break;
             }
 
@@ -331,7 +344,9 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                                 }
                                 sounding[idx] = notes;
                             } else {
-                                for &(g, sfx, p) in &notes { s.pending.push((g, sfx, p, velocity)); }
+                                for &(g, sfx, p) in &notes {
+                                    s.pending.push((g, sfx, p, velocity));
+                                }
                                 sounding[idx] = notes;
                             }
                             s.active.extend(sounding[idx].iter().map(|(g, sfx, n)| (*g, *sfx, *n)));
@@ -372,7 +387,9 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                     }
                 }
                 s.events.extend(events);
-                if let Some(ctx) = &s.repaint { ctx.request_repaint(); }
+                if let Some(ctx) = &s.repaint {
+                    ctx.request_repaint();
+                }
             }
 
             let (leds, leds_seq, screen, screen_seq) = {
