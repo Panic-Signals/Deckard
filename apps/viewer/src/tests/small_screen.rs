@@ -42,6 +42,38 @@ fn small_screen_renders_short_dialogs_and_panels() {
     h.state_mut().mixer = false;
     h.state_mut().lfos = true;
     h.run_steps(2);
+
+    // Exercise the nested plug-in picker with the workaround enabled.  The
+    // catalog is synthetic so this remains independent of installed plug-ins.
+    h.state_mut().catalog.entries = (0..24)
+        .map(|i| deckard_plugins::scan::Entry {
+            kind: deckard_plugins::scan::Kind::Vst3,
+            vendor: "Small-screen vendor".into(),
+            name: format!("Instrument {i:02}"),
+            instrument: true,
+            location: String::new(),
+            cid: format!("{i:032X}"),
+        })
+        .collect();
+    h.state_mut().mixer = false;
+    h.state_mut().lfos = false;
+    h.state_mut().settings.use_vst3 = true;
+    h.run_steps(3);
+    h.get_by_label("Add plug-in").click();
+    h.run_steps(2);
+    if let Some(vst) = h.query_by_label("VST3 ⏵") {
+        vst.hover();
+        h.run_steps(2);
+        if let Some(vendor) = h.query_by_label("Small-screen vendor ⏵") {
+            vendor.hover();
+            h.run_steps(2);
+        }
+    }
+
+    // About's license block is another short-screen scroll area.
+    h.key_press(egui::Key::Escape);
+    h.state_mut().about = Some(crate::about::State::open());
+    h.run_steps(3);
 }
 
 /// The top-level menu and its long history/recent submenus take the small-screen
