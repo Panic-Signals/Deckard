@@ -264,7 +264,7 @@ fn strip_out_field(c: &channel::Ctx, i: usize) -> IoField {
 }
 
 /// A routing selector: a click lists the choices.
-fn io_button(ui: &Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, acts: &mut Vec<Act>) {
+fn io_button(ui: &mut Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, small_screen_workarounds: bool, acts: &mut Vec<Act>) {
     let resp = ui.interact(b, id, Sense::click()).on_hover_text(f.names.get(f.cur).cloned().unwrap_or_default());
     painter.rect_filled(b, 2.0, if resp.hovered() { s03() } else { s02() });
     let text = painter.layout_no_wrap(f.text.clone(), font(10.0), white(200));
@@ -285,9 +285,20 @@ fn io_button(ui: &Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, act
         font(10.0),
         white(if f.cur == 0 { 142 } else { 220 }),
     );
-    if let Some(k) = choice_list(&resp, f.names.iter().map(String::as_str), f.cur)
-        && k != f.cur
-    {
+    let mut picked = None;
+    egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| {
+        ui.set_min_width(resp.rect.width().max(110.0));
+        crate::layout::menu_scroll(ui, small_screen_workarounds, |ui| {
+            for (k, o) in f.names.iter().map(String::as_str).enumerate() {
+                let text = egui::RichText::new(o).size(12.0);
+                let text = if k == f.cur { text.color(ink()) } else { text };
+                if ui.selectable_label(k == f.cur, text).clicked() {
+                    picked = Some(k);
+                }
+            }
+        });
+    });
+    if let Some(k) = picked.filter(|&k| k != f.cur) {
         acts.push(pick_act(f.picks[k].clone()));
     }
 }
@@ -629,7 +640,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
         }
     };
 
-    let area = Rect::from_min_max(Pos2::new(side.right() + 2.0, rect.top()), Pos2::new(right.left() - 8.0, rect.bottom() - 19.0));
+    let area = Rect::from_min_max(Pos2::new(side.right() + 2.0, rect.top()), Pos2::new(right.left() - 8.0, rect.bottom() - 1.0));
     let off = hscroll(ui, "mixer-strips", area, strips.len() as f32 * PITCH);
     let clip = painter.with_clip_rect(area);
     let mut rects = Vec::new();
@@ -642,20 +653,11 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
         strip(ui, app, &clip, r, area, st, sounds, acts);
         rects.push((st.ch, r));
     }
-    // Scrollbar track under the strips.
-    let bar = Rect::from_min_max(Pos2::new(area.left() + 5.0, area.bottom() + 1.0), Pos2::new(area.right() - 5.0, rect.bottom() - 1.0));
-    painter.rect_filled(bar, 2.0, Color32::BLACK);
-    let content = strips.len() as f32 * PITCH;
-    if content > area.width() {
-        let w = bar.width() * area.width() / content;
-        let x = bar.left() + (bar.width() - w) * off / (content - area.width());
-        painter.rect_filled(Rect::from_min_size(Pos2::new(x, bar.top() + 3.0), Vec2::new(w, bar.height() - 6.0)), 3.0, s03());
-    }
     // The master column, with its shadow over the strips.
     for k in 0..8 {
         painter.vline(right.left() - 8.0 + k as f32 + 0.5, area.y_range(), Stroke::new(1.0, Color32::from_black_alpha((k * 12) as u8)));
     }
-    let inner = Rect::from_min_max(Pos2::new(right.left() + 5.0, right.top()), Pos2::new(right.right() - 5.0, rect.bottom() - 19.0));
+    let inner = Rect::from_min_max(Pos2::new(right.left() + 5.0, right.top()), Pos2::new(right.right() - 5.0, rect.bottom() - 1.0));
     strip(ui, app, &painter, inner, inner, &fixed, sounds, acts);
     rects.push((fixed.ch, inner));
     ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-mixer-strips"), rects));
@@ -884,7 +886,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     // takes (it has none), so the rows below stay level with theirs.
     if let Some(f) = &st.mode {
         let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, y + 2.0), Vec2::new(r.width() - 6.0, MODE_H));
-        io_button(ui, painter, b.intersect(clip), id.with("mode"), f, acts);
+        io_button(ui, painter, b.intersect(clip), id.with("mode"), f, app.settings.small_screen_workarounds, acts);
     }
     // Inputs (IO): audio in (sounds) and MIDI in. Routing isn't editable yet: the
     // projects store the defaults.
@@ -893,7 +895,15 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
         for &k in rows {
             let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, y + 2.0), Vec2::new(r.width() - 6.0, 17.0));
             if let Some(f) = &st.io[k] {
-                io_button(ui, painter, b.intersect(clip), ui.id().with(("mixer-io", st.ch, k)), f, acts);
+                io_button(
+                    ui,
+                    painter,
+                    b.intersect(clip),
+                    ui.id().with(("mixer-io", st.ch, k)),
+                    f,
+                    app.settings.small_screen_workarounds,
+                    acts,
+                );
             }
             y += 21.0;
         }
@@ -925,7 +935,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     if app.mixer_sections.io && matches!(st.ch, Channel::Sound(..)) {
         let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, bottom - 20.0), Vec2::new(r.width() - 6.0, 17.0));
         if let Some(f) = &st.io[5] {
-            io_button(ui, painter, b.intersect(clip), ui.id().with(("mixer-io", st.ch, 5)), f, acts);
+            io_button(ui, painter, b.intersect(clip), ui.id().with(("mixer-io", st.ch, 5)), f, app.settings.small_screen_workarounds, acts);
         }
         bottom -= 22.0;
     }
@@ -944,7 +954,15 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
             let row = Rect::from_min_size(Pos2::new(r.left() + 1.0, aux_top + 3.0 + k as f32 * 30.0), Vec2::new(r.width() - 2.0, 17.0));
             let dest = Rect::from_min_max(row.min, Pos2::new(row.right() - 20.0, row.bottom()));
             match &st.io[3 + k] {
-                Some(f) => io_button(ui, painter, dest.intersect(clip), ui.id().with(("mixer-io", st.ch, 3 + k)), f, acts),
+                Some(f) => io_button(
+                    ui,
+                    painter,
+                    dest.intersect(clip),
+                    ui.id().with(("mixer-io", st.ch, 3 + k)),
+                    f,
+                    app.settings.small_screen_workarounds,
+                    acts,
+                ),
                 None => {
                     painter.rect_filled(row, 2.0, s02());
                 }
@@ -1211,7 +1229,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     // Output.
     let out = Rect::from_min_size(Pos2::new(lm.left() + 3.0, lm.top() + 166.0), Vec2::new(65.0, 17.0));
     if let Some(f) = &st.io[2] {
-        io_button(ui, painter, out.intersect(clip), ui.id().with(("mixer-io", st.ch, 2)), f, acts);
+        io_button(ui, painter, out.intersect(clip), ui.id().with(("mixer-io", st.ch, 2)), f, app.settings.small_screen_workarounds, acts);
     }
     if extra.is_some() {
         dashed_edge(painter, r.shrink(0.5), EXTRA_EDGE);

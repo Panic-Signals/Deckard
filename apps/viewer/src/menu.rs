@@ -321,14 +321,23 @@ fn recent_label(p: &std::path::Path) -> String {
 }
 
 /// Draw `items` into a menu.
-pub fn show(ui: &mut Ui, items: &[Item], out: &mut Vec<Command>) {
+pub fn show(ui: &mut Ui, items: &[Item], out: &mut Vec<Command>, small_screen_workarounds: bool) {
     for it in items {
         match it {
             Item::Separator => {
                 ui.separator();
             }
             Item::Submenu { label, items } => {
-                ui.menu_button(label, |ui| show(ui, items, out));
+                ui.menu_button(label, |ui| {
+                    if small_screen_workarounds && matches!(label.as_str(), "Undo History" | "Redo History" | "Open Recent") {
+                        egui::ScrollArea::vertical()
+                            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                            .max_height((ui.ctx().content_rect().height() - 32.0).max(160.0))
+                            .show(ui, |ui| show(ui, items, out, small_screen_workarounds));
+                    } else {
+                        show(ui, items, out, small_screen_workarounds);
+                    }
+                });
             }
             Item::Command { label, cmd, shortcut, enabled, checked } => {
                 // Checked entries are highlighted, like the app's other menus.

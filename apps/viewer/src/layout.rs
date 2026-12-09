@@ -2255,7 +2255,11 @@ pub fn dialog_max_width(ctx: &egui::Context) -> f32 {
 /// ([`dialog_max_height`], less the modal's own frame).
 pub fn fit_dialog<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let max = dialog_max_height(ui.ctx()) - 32.0;
-    egui::ScrollArea::vertical().max_height(max).show(ui, add).inner
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(max)
+        .show(ui, add)
+        .inner
 }
 
 /// Draws the browser header icon (three equidistant shelf lines on the left and a magnifying glass on the right).
@@ -2371,9 +2375,8 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 let mut chosen = Vec::new();
                 egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| {
                     ui.set_min_width(150.0);
-                    // (Made only while the menu is open.)
-                    for (title, items) in &crate::menu::menus(app) {
-                        ui.menu_button(*title, |ui| crate::menu::show(ui, items, &mut chosen));
+                    for (title, items) in &menus {
+                        ui.menu_button(*title, |ui| crate::menu::show(ui, items, &mut chosen, app.settings.small_screen_workarounds));
                     }
                 });
                 if !chosen.is_empty() {
@@ -3370,7 +3373,7 @@ fn zoom_bar(
 }
 
 /// Horizontal scroll offset, moved by horizontal wheel/trackpad motion.
-fn hscroll(ui: &Ui, id: &str, region: Rect, content: f32) -> f32 {
+pub(crate) fn hscroll(ui: &Ui, id: &str, region: Rect, content: f32) -> f32 {
     let id = ui.id().with(id);
     let mut off: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
     if ui.rect_contains_pointer(region) {
@@ -5639,7 +5642,11 @@ pub(super) fn macro_target_menu(
         .map(|(path, _)| channel::MacroTarget { path: path.clone(), knob: (Cow::Borrowed(""), String::new(), 0.0, None), t: ch, field: "" })
         .collect();
     let refs: Vec<&channel::MacroTarget> = targets.iter().chain(&extra).collect();
-    let Some(k) = target_picker(ui, &refs, 0) else { return };
+    let mut picked = None;
+    menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+        picked = target_picker(ui, &refs, 0, app.settings.small_screen_workarounds);
+    });
+    let Some(k) = picked else { return };
     acts.push(Act::Macro(match k.checked_sub(targets.len()) {
         None => MacroAct::Assign { ch, page, slot, t: targets[k].t, field: targets[k].field },
         Some(j) => {
@@ -5651,7 +5658,7 @@ pub(super) fn macro_target_menu(
 
 /// Menus of the parameters a macro can control, by where they are; returns the pick
 /// (an index into the targets the list was made from).
-fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize) -> Option<usize> {
+fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize, small_screen_workarounds: bool) -> Option<usize> {
     let mut picked = None;
     let mut heads: Vec<&str> = Vec::new();
     for t in targets {
@@ -5670,9 +5677,11 @@ fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize) -
             }
         } else {
             ui.menu_button(h, |ui| {
-                if let Some(k) = target_picker(ui, &under, depth + 1) {
-                    picked = Some(under[k] as *const channel::MacroTarget);
-                }
+                menu_scroll(ui, small_screen_workarounds, |ui| {
+                    if let Some(k) = target_picker(ui, &under, depth + 1, small_screen_workarounds) {
+                        picked = Some(under[k] as *const channel::MacroTarget);
+                    }
+                });
             });
         }
     }
@@ -5967,20 +5976,24 @@ fn page_tabs(
             Stroke::NONE,
         ));
         egui::Popup::menu(&resp).style(crate::layout::menu_style).id(ui.id().with("page-tabs-overflow-menu")).show(|ui| {
-            egui::ScrollArea::vertical().id_salt("page-tabs-overflow-list").max_height(320.0).show(ui, |ui| {
-                for (i, name) in names.iter().enumerate() {
-                    if name == "+" {
-                        ui.separator();
-                        if ui.button("Add Page").clicked() {
+            egui::ScrollArea::vertical()
+                .id_salt("page-tabs-overflow-list")
+                .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        if name == "+" {
+                            ui.separator();
+                            if ui.button("Add Page").clicked() {
+                                acts.push(act(i));
+                                ui.close();
+                            }
+                        } else if ui.selectable_label(i == page, name).clicked() {
                             acts.push(act(i));
                             ui.close();
                         }
-                    } else if ui.selectable_label(i == page, name).clicked() {
-                        acts.push(act(i));
-                        ui.close();
                     }
-                }
-            });
+                });
         });
         x = r.right() + GAP;
     }
@@ -6228,47 +6241,61 @@ fn module_menu(
     pick: &dyn Fn(AddWhat) -> Act,
     acts: &mut Vec<Act>,
 ) {
+    menu_scroll(ui, app.settings.small_screen_workarounds, |ui| module_menu_contents(ui, app, chain, instruments, perform, pick, acts));
+}
+
+fn module_menu_contents(
+    ui: &mut Ui,
+    app: &App,
+    chain: deckard_doc::Chain,
+    instruments: bool,
+    perform: bool,
+    pick: &dyn Fn(AddWhat) -> Act,
+    acts: &mut Vec<Act>,
+) {
     ui.set_min_width(170.0);
     // A group's and the master's chains take effects only.
     let sound = matches!(chain, deckard_doc::Chain::Sound(..));
     ui.menu_button("Internal", |ui| {
-        if sound {
-            internal_instruments(ui, instruments, pick, acts);
-            ui.separator();
-        }
-        for (class, _) in deckard_model::INTERNAL_EFFECTS {
-            if ui.button(deckard_model::module_label(class)).clicked() {
-                acts.push(pick(AddWhat::Effect(class)));
-                ui.close();
-            }
-            if deckard_model::EFFECT_GROUP_ENDS.contains(class) {
+        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+            if sound {
+                internal_instruments(ui, instruments, pick, acts);
                 ui.separator();
             }
-        }
-        // DECKARD's own effects.
-        for c in native(false) {
-            if ui.button(c.name).clicked() {
-                acts.push(pick(AddWhat::Plugin(native_entry(c))));
-                ui.close();
+            for (class, _) in deckard_model::INTERNAL_EFFECTS {
+                if ui.button(deckard_model::module_label(class)).clicked() {
+                    acts.push(pick(AddWhat::Effect(class)));
+                    ui.close();
+                }
+                if deckard_model::EFFECT_GROUP_ENDS.contains(class) {
+                    ui.separator();
+                }
             }
-        }
-        // A group's Perform FX: one, first in its chain (Maschine's last category).
-        if let (true, deckard_doc::Chain::Group(g)) = (perform, chain) {
-            ui.separator();
-            let has = app.perform_slot(g).is_some();
-            ui.add_enabled_ui(!has, |ui| {
-                ui.menu_button("Perform FX", |ui| {
-                    for (mode, name) in crate::module_ui::PERFORM_MODES.iter().enumerate() {
-                        if ui.button(*name).clicked() {
-                            acts.push(Act::AddPerformFx(g, mode));
-                            ui.close();
+            // DECKARD's own effects.
+            for c in native(false) {
+                if ui.button(c.name).clicked() {
+                    acts.push(pick(AddWhat::Plugin(native_entry(c))));
+                    ui.close();
+                }
+            }
+            // A group's Perform FX: one, first in its chain (Maschine's last category).
+            if let (true, deckard_doc::Chain::Group(g)) = (perform, chain) {
+                ui.separator();
+                let has = app.perform_slot(g).is_some();
+                ui.add_enabled_ui(!has, |ui| {
+                    ui.menu_button("Perform FX", |ui| {
+                        for (mode, name) in crate::module_ui::PERFORM_MODES.iter().enumerate() {
+                            if ui.button(*name).clicked() {
+                                acts.push(Act::AddPerformFx(g, mode));
+                                ui.close();
+                            }
                         }
-                    }
-                })
-                .response
-                .on_disabled_hover_text("A group has one Perform FX");
-            });
-        }
+                    })
+                    .response
+                    .on_disabled_hover_text("A group has one Perform FX");
+                });
+            }
+        });
     });
     // Plug-ins by format, then vendor, as in Maschine.
     use deckard_plugins::scan::Kind;
@@ -6280,32 +6307,36 @@ fn module_menu(
         }
         entries.sort_by_key(|e| (e.vendor.to_lowercase(), e.name.to_lowercase()));
         ui.menu_button(title, |ui| {
-            let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
-            let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
-            vendors.dedup();
-            for v in vendors {
-                ui.menu_button(&v, |ui| {
-                    for e in entries.iter().filter(|e| vendor(e) == v) {
-                        let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
-                        if e.instrument && !sound {
-                            continue;
-                        }
-                        let allowed = instruments || !e.instrument;
-                        let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
-                        let b = if !e.hostable() {
-                            b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
-                        } else if !allowed {
-                            b.on_disabled_hover_text(AFTER_FX)
-                        } else {
-                            b
-                        };
-                        if b.clicked() {
-                            acts.push(pick(AddWhat::Plugin((*e).clone())));
-                            ui.close();
-                        }
-                    }
-                });
-            }
+            menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+                let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
+                let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
+                vendors.dedup();
+                for v in vendors {
+                    ui.menu_button(&v, |ui| {
+                        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+                            for e in entries.iter().filter(|e| vendor(e) == v) {
+                                let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
+                                if e.instrument && !sound {
+                                    continue;
+                                }
+                                let allowed = instruments || !e.instrument;
+                                let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
+                                let b = if !e.hostable() {
+                                    b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
+                                } else if !allowed {
+                                    b.on_disabled_hover_text(AFTER_FX)
+                                } else {
+                                    b
+                                };
+                                if b.clicked() {
+                                    acts.push(pick(AddWhat::Plugin((*e).clone())));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
+            });
         });
     }
     if app.catalog.entries.is_empty() {
@@ -6316,6 +6347,20 @@ fn module_menu(
         acts.push(Act::Preferences);
         ui.close();
     }
+}
+
+/// Keep a menu submenu inside the current screen without showing a scrollbar. Wheel and
+/// touch scrolling remain available when the submenu has more entries than fit.
+pub(crate) fn menu_scroll<R>(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if !enabled {
+        return add(ui);
+    }
+    let max_height = (ui.ctx().content_rect().height() - 32.0).max(160.0);
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(max_height)
+        .show(ui, add)
+        .inner
 }
 
 // ---------------------------------------------------------------------------------------
@@ -8259,6 +8304,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             .max_height(dialog_max_height(ui.ctx()))
             .max_width(dialog_max_width(ui.ctx()))
             .vscroll(true)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui.ctx(), |ui| {
                 dialog_style(ui);
                 ui.label(egui::RichText::new(format!("Lanes for {sound}")).weak());
@@ -8312,17 +8358,20 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 }
                 ui.separator();
                 ui.label("Add a lane");
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for l in [Lane::PitchBend, Lane::ChannelPressure]
-                        .into_iter()
-                        .chain((0..=127).map(Lane::Controller))
-                        .filter(|l| !lanes.contains(l))
-                    {
-                        if ui.button(l.name()).clicked() {
-                            acts.push(Act::AddLane(l));
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for l in [Lane::PitchBend, Lane::ChannelPressure]
+                            .into_iter()
+                            .chain((0..=127).map(Lane::Controller))
+                            .filter(|l| !lanes.contains(l))
+                        {
+                            if ui.button(l.name()).clicked() {
+                                acts.push(Act::AddLane(l));
+                            }
                         }
-                    }
-                });
+                    });
             });
         if !open {
             acts.push(Act::LanesDialog(false));

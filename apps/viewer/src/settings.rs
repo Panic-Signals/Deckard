@@ -97,6 +97,8 @@ pub struct Settings {
     /// Preferences ▸ General: use the GPU for stem separation when a supported adapter is
     /// available (default on). Disable to force CPU inference and skip GPU pre-warming.
     pub stems_gpu: bool,
+    /// Use hidden scrolling and other layout workarounds for small screens (default off).
+    pub small_screen_workarounds: bool,
     /// The release that ran last: after an update, What's New shows what came since it.
     pub last_version: String,
     /// The release What's New was dismissed for ("don't show this again"): a newer
@@ -477,6 +479,7 @@ impl Default for Settings {
             group_sound_auto_color: false,
             stems_as_samplers: true,
             stems_gpu: true,
+            small_screen_workarounds: false,
             last_version: String::new(),
             whats_new_dismissed: String::new(),
             app_icon: crate::icon::Style::default(),
@@ -659,6 +662,7 @@ impl Settings {
                 "group_sound_auto_color" => s.group_sound_auto_color = v == "true",
                 "stems_as_samplers" => s.stems_as_samplers = v != "false",
                 "stems_gpu" => s.stems_gpu = v != "false",
+                "small_screen_workarounds" => s.small_screen_workarounds = v != "false",
                 "last_version" => s.last_version = v.to_string(),
                 "whats_new_dismissed" => s.whats_new_dismissed = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
@@ -1157,7 +1161,7 @@ impl Settings {
         );
         let (bars, beats, sixteenths) = self.pattern_length;
         out += &format!(
-            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\ngroup_sound_auto_color = {}\nstems_as_samplers = {}\nstems_gpu = {}\n",
+            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\ngroup_sound_auto_color = {}\nstems_as_samplers = {}\nstems_gpu = {}\nsmall_screen_workarounds = {}\n",
             self.reload_last,
             self.auto_backup,
             self.duplicate_patterns,
@@ -1165,7 +1169,8 @@ impl Settings {
             self.pattern_grow,
             self.group_sound_auto_color,
             self.stems_as_samplers,
-            self.stems_gpu
+            self.stems_gpu,
+            self.small_screen_workarounds
         );
         if let Some(p) = &self.default_project {
             out += &format!("default_project = {}\n", p.display());
@@ -1639,6 +1644,14 @@ mod routing_tests {
             let back = Settings::parse(&s.to_text());
             assert_eq!((back.load_group_routing, back.load_group_patterns), (routing, patterns));
         }
+    }
+
+    #[test]
+    fn small_screen_workarounds_round_trip() {
+        let mut s = Settings::default();
+        assert!(!Settings::parse(&s.to_text()).small_screen_workarounds);
+        s.small_screen_workarounds = true;
+        assert!(Settings::parse(&s.to_text()).small_screen_workarounds);
     }
 
     #[test]

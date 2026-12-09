@@ -359,7 +359,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
                     .id_salt("about-licences")
                     .open(Some(state.licences))
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                            .max_height(90.0)
+                            .show(ui, |ui| {
                             ui.label(egui::RichText::new("An independent, open music workstation that opens and plays Maschine projects. Not affiliated with Native Instruments. MASCHINE is a trademark of Native Instruments.").small());
                             ui.label(egui::RichText::new("Plaits is Mutable Instruments' code by Émilie Gillet (MIT License).").small());
                             ui.label(egui::RichText::new(deckard_link::LICENSE).small());
@@ -406,13 +409,17 @@ fn contributors_row(state: &State, ui: &mut egui::Ui) {
     let (size, per_row, rows) = avatar_grid(list.len(), width);
     let height = |rows: usize| rows as f32 * size + rows.saturating_sub(1) as f32 * AVATAR_GAP;
     let most = AVATAR_ROWS[AVATAR_ROWS.len() - 1];
-    egui::ScrollArea::vertical().id_salt("about-contributors").max_height(height(rows.min(most))).show(ui, |ui| {
-        let (grid, _) = ui.allocate_exact_size(Vec2::new(width, height(rows)), egui::Sense::hover());
-        for (i, c) in list.iter().enumerate() {
-            let at = grid.min + Vec2::new((i % per_row) as f32, (i / per_row) as f32) * (size + AVATAR_GAP);
-            avatar(state, ui, c, Rect::from_min_size(at, Vec2::splat(size)));
-        }
-    });
+    egui::ScrollArea::vertical()
+        .id_salt("about-contributors")
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(height(rows.min(most)))
+        .show(ui, |ui| {
+            let (grid, _) = ui.allocate_exact_size(Vec2::new(width, height(rows)), egui::Sense::hover());
+            for (i, c) in list.iter().enumerate() {
+                let at = grid.min + Vec2::new((i % per_row) as f32, (i / per_row) as f32) * (size + AVATAR_GAP);
+                avatar(state, ui, c, Rect::from_min_size(at, Vec2::splat(size)));
+            }
+        });
 }
 
 /// One contributor's picture (their initial until it arrives), linking to their page.
