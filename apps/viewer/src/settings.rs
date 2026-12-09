@@ -70,6 +70,8 @@ pub struct Settings {
     pub scrolling_remove_silence: bool,
     /// Whether fades are applied at selection edges.
     pub scrolling_fade_enabled: bool,
+    /// Preferences > Audio: show the RMS overlay in Mixer meters.
+    pub show_rms_meters: bool,
     /// Fade duration applied at selection edges, in milliseconds.
     pub scrolling_fade_ms: u32,
     /// The instrument used when a scrolling-sampler selection is dropped.
@@ -503,6 +505,7 @@ impl Default for Settings {
             scrolling_color: 0xb9bfc3,
             scrolling_remove_silence: false,
             scrolling_fade_enabled: true,
+            show_rms_meters: true,
             scrolling_fade_ms: 5,
             scrolling_drop_audio: true,
             midi_off: BTreeSet::new(),
@@ -642,6 +645,7 @@ impl Settings {
                 }
                 "scrolling_remove_silence" => s.scrolling_remove_silence = v == "true",
                 "scrolling_fade_enabled" => s.scrolling_fade_enabled = v != "false",
+                "show_rms_meters" => s.show_rms_meters = v != "false",
                 "scrolling_fade_ms" => s.scrolling_fade_ms = v.parse().unwrap_or(5).clamp(1, 10),
                 "scrolling_drop_audio" => s.scrolling_drop_audio = v != "false",
                 "dir" => dirs.push(PathBuf::from(v)),
@@ -1011,7 +1015,7 @@ impl Settings {
     /// The settings as saved: lines of `key = value`.
     pub fn to_text(&self) -> String {
         let mut out = format!(
-            "use_vst3 = {}\nuse_vst2 = {}\nuse_au = {}\nscan_on_start = {}\nshow_waveform = {}\nscrolling_sampler = {}\nscrolling_seconds = {}\nscrolling_palette = {}\nscrolling_color = {:06x}\nscrolling_remove_silence = {}\nscrolling_fade_enabled = {}\nscrolling_fade_ms = {}\nscrolling_drop_audio = {}\n",
+            "use_vst3 = {}\nuse_vst2 = {}\nuse_au = {}\nscan_on_start = {}\nshow_waveform = {}\nscrolling_sampler = {}\nscrolling_seconds = {}\nscrolling_palette = {}\nscrolling_color = {:06x}\nscrolling_remove_silence = {}\nscrolling_fade_enabled = {}\nshow_rms_meters = {}\nscrolling_fade_ms = {}\nscrolling_drop_audio = {}\n",
             self.use_vst3,
             self.use_vst2,
             self.use_au,
@@ -1023,6 +1027,7 @@ impl Settings {
             self.scrolling_color,
             self.scrolling_remove_silence,
             self.scrolling_fade_enabled,
+            self.show_rms_meters,
             self.scrolling_fade_ms,
             self.scrolling_drop_audio
         );

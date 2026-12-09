@@ -1661,6 +1661,7 @@ fn mix_strip(
     buses: &mut [Option<Bus>],
     bufs: &mut [Vec<Option<Box<SoundBufs>>>],
     meters: &mut [(f32, f32)],
+    rms_meters: &mut [(f32, f32)],
 ) {
     let route = match x.ext {
         Some(n) if connected & (1 << n) == 0 => x.fallback,
@@ -1677,6 +1678,7 @@ fn mix_strip(
         return;
     };
     let mut peak = (0f32, 0f32);
+    let mut sum = (0f32, 0f32);
     let channels = x.channels;
     for (o, i) in dst.as_chunks_mut::<2>().0.iter_mut().zip(x.buf.as_chunks::<2>().0) {
         let gain = x.ramp.next();
@@ -1695,9 +1697,15 @@ fn mix_strip(
         o[0] += a;
         o[1] += z;
         peak = (peak.0.max(a.abs()), peak.1.max(z.abs()));
+        sum.0 += a * a;
+        sum.1 += z * z;
     }
     if let Some(m) = meters.get_mut(x.index) {
         *m = (m.0.max(peak.0), m.1.max(peak.1));
+        if let Some(r) = rms_meters.get_mut(x.index) {
+            let n = frames as f32;
+            *r = (r.0.max((sum.0 / n).sqrt()), r.1.max((sum.1 / n).sqrt()));
+        }
     }
 }
 
@@ -2194,7 +2202,10 @@ const RECORDED_ROOM: usize = 4096;
 pub struct Telemetry {
     /// Peak (left, right) of each sound since the UI last took them, `[group][sound]`.
     pub meters: Vec<Vec<(f32, f32)>>,
+    /// RMS (left, right) of each sound since the UI last took them.
+    pub rms: Vec<Vec<(f32, f32)>>,
     pub master_peak: (f32, f32),
+    pub master_rms: (f32, f32),
     /// Peak (left, right) of the cue bus since the UI last took it.
     pub cue_peak: (f32, f32),
     /// Ticks.
@@ -2244,6 +2255,8 @@ pub struct Telemetry {
     /// Peak (left, right) of each extra output's strip since the UI last took them, as
     /// `project.extra_outs` lists them (after the strip's level and pan).
     pub extra_meters: Vec<(f32, f32)>,
+    /// RMS (left, right) of each extra output since the UI last took them.
+    pub extra_rms: Vec<(f32, f32)>,
     /// Per-group bitmask (`1 << sound`, up to 64 sounds) of unmuted sounds currently
     /// playing a loop (`SamplerRt::loop_playing`).
     pub loop_playing: Vec<u64>,
@@ -2421,6 +2434,8 @@ pub struct Engine {
     bus_faders: Vec<Vec<usize>>,
     /// Peak output level (left, right) since the last `take_master_peak`.
     master_peak: (f32, f32),
+    master_rms: (f32, f32),
+    master_rms_frames: usize,
     /// The last note id given out.
     clock: u64,
     /// For note probability (a fixed seed, so renders repeat).
@@ -2435,6 +2450,9 @@ pub struct Engine {
     /// Peak output level (left, right) of each sound, [group][sound], since the last
     /// `take_meters`.
     meters: Vec<Vec<(f32, f32)>>,
+    /// RMS output level (left, right) of each sound, [group][sound], since the last
+    /// publish.
+    rms_meters: Vec<Vec<(f32, f32)>>,
     /// The watched group's sounds' signals, for the pads' pictures.
     pad_scope: pad_scope::PadScope,
     /// An internal recording's tap, and what it collected that the recorder hasn't
@@ -2551,6 +2569,7 @@ pub struct Engine {
     /// last [`Engine::publish`].
     strips: Vec<(Owner, usize, Channels, StripRoute)>,
     meters_extra: Vec<(f32, f32)>,
+    meters_extra_rms: Vec<(f32, f32)>,
     /// The external outputs (bits, Out 1 = bit 0) the interface has connected: a strip
     /// onto one that isn't plays through its parent. All, unless told otherwise.
     connected: u16,
@@ -3698,12 +3717,15 @@ impl Engine {
             sound_faders,
             bus_faders,
             master_peak: (0.0, 0.0),
+            master_rms: (0.0, 0.0),
+            master_rms_frames: 0,
             clock: 0,
             rng: 0x9E37_79B9_7F4A_7C15,
             pass: 0,
             #[cfg(test)]
             fired: Vec::new(),
             meters: Vec::new(),
+            rms_meters: Vec::new(),
             pad_scope: pad_scope::PadScope::new(),
             tap: None,
             tap_pending: Vec::new(),
@@ -3769,6 +3791,7 @@ impl Engine {
             heard_len: 0,
             strips,
             meters_extra: vec![(0.0, 0.0); project.extra_outs.len()],
+            meters_extra_rms: vec![(0.0, 0.0); project.extra_outs.len()],
             connected: u16::MAX,
             in_routes,
             inp_at: 0,
@@ -3924,6 +3947,7 @@ impl Engine {
         // Strips: where each goes now (parts kept take theirs), and meters of the new list.
         std::mem::swap(&mut self.strips, &mut fresh.strips);
         std::mem::swap(&mut self.meters_extra, &mut fresh.meters_extra);
+        std::mem::swap(&mut self.meters_extra_rms, &mut fresh.meters_extra_rms);
         self.refresh_strips();
         std::mem::swap(&mut self.in_routes, &mut fresh.in_routes);
         std::mem::swap(&mut self.zhoras, &mut fresh.zhoras);
@@ -3953,6 +3977,8 @@ impl Engine {
         // Meters of the new shape, made here rather than on the audio thread.
         fresh.meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
         std::mem::swap(&mut self.meters, &mut fresh.meters);
+        fresh.rms_meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
+        std::mem::swap(&mut self.rms_meters, &mut fresh.rms_meters);
         self.retime_offs(self.tempo, fresh.tempo);
         self.tempo = fresh.tempo;
         self.song_tempo = fresh.song_tempo;
@@ -6375,6 +6401,9 @@ impl Engine {
             frame[1] = if r.is_finite() { r.clamp(-4.0, 4.0) } else { 0.0 };
             self.master_peak.0 = self.master_peak.0.max(frame[0].abs());
             self.master_peak.1 = self.master_peak.1.max(frame[1].abs());
+            self.master_rms.0 += frame[0] * frame[0];
+            self.master_rms.1 += frame[1] * frame[1];
+            self.master_rms_frames += 1;
         }
         if self.tap.as_ref().is_some_and(|t| t.source == TapSource::Master) {
             self.flush_tap(out);
@@ -6618,6 +6647,7 @@ impl Engine {
                     &mut self.buses,
                     &mut self.bufs,
                     &mut self.meters_extra,
+                    &mut self.meters_extra_rms,
                 );
             }
             let fader = self.bus_faders.get(g).map_or((1.0, 1.0), |path| path_gain(&self.faders, path));
@@ -6677,6 +6707,7 @@ impl Engine {
                     &mut self.buses,
                     &mut self.bufs,
                     &mut self.meters_extra,
+                    &mut self.meters_extra_rms,
                 );
             }
             self.master_fx = Some(chain);
@@ -6698,6 +6729,9 @@ impl Engine {
     ) {
         if self.meters.len() != self.sounds.len() {
             self.meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
+        }
+        if self.rms_meters.len() != self.sounds.len() {
+            self.rms_meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
         }
         let Some(mut b) = self.bufs.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::take) else { return };
         let smp = self.sounds.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut);
@@ -6920,6 +6954,20 @@ impl Engine {
         out
     }
 
+    /// RMS levels (left, right; linear) of each sound since the last call.
+    pub fn take_rms_meters(&mut self) -> Vec<Vec<(f32, f32)>> {
+        let shape: Vec<usize> = self.sounds.iter().map(Vec::len).collect();
+        let mut out: Vec<Vec<(f32, f32)>> = shape.iter().map(|n| vec![(0.0, 0.0); *n]).collect();
+        for (g, row) in std::mem::take(&mut self.rms_meters).into_iter().enumerate() {
+            for (s, v) in row.into_iter().enumerate() {
+                if let Some(slot) = out.get_mut(g).and_then(|r| r.get_mut(s)) {
+                    *slot = v;
+                }
+            }
+        }
+        out
+    }
+
     /// Extra pairs heard since the last look, merged into `t.heard` (each once, in mixer
     /// order). Room is made only when the UI took `t.heard`'s buffer away.
     fn publish_heard(&mut self, t: &mut Telemetry) {
@@ -6953,13 +7001,24 @@ impl Engine {
     pub fn publish(&mut self, t: &mut Telemetry) {
         // Allocation here happens only when the project's shape or its list of strips
         // changed (rare), or the first time for `t`s not made with [`Telemetry::with_room`].
-        if t.meters.len() != self.meters.len() || t.meters.iter().zip(&self.meters).any(|(a, b)| a.len() != b.len()) {
+        if t.meters.len() != self.meters.len()
+            || t.meters.iter().zip(&self.meters).any(|(a, b)| a.len() != b.len())
+            || t.rms.len() != self.rms_meters.len()
+            || t.rms.iter().zip(&self.rms_meters).any(|(a, b)| a.len() != b.len())
+        {
             t.meters = self.meters.iter().map(|r| vec![(0.0, 0.0); r.len()]).collect();
+            t.rms = self.rms_meters.iter().map(|r| vec![(0.0, 0.0); r.len()]).collect();
         }
         for (trow, row) in t.meters.iter_mut().zip(self.meters.iter_mut()) {
             for (tm, m) in trow.iter_mut().zip(row.iter_mut()) {
                 *tm = (tm.0.max(m.0), tm.1.max(m.1));
                 *m = (0.0, 0.0);
+            }
+        }
+        for (trow, row) in t.rms.iter_mut().zip(self.rms_meters.iter_mut()) {
+            for (tr, r) in trow.iter_mut().zip(row.iter_mut()) {
+                *tr = (tr.0.max(r.0), tr.1.max(r.1));
+                *r = (0.0, 0.0);
             }
         }
         if t.extra_meters.len() != self.meters_extra.len() {
@@ -6971,8 +7030,22 @@ impl Engine {
             *tm = (tm.0.max(m.0), tm.1.max(m.1));
             *m = (0.0, 0.0);
         }
+        if t.extra_rms.len() != self.meters_extra_rms.len() {
+            t.extra_rms.clear();
+            t.extra_rms.resize(self.meters_extra_rms.len(), (0.0, 0.0));
+        }
+        for (tm, m) in t.extra_rms.iter_mut().zip(self.meters_extra_rms.iter_mut()) {
+            *tm = (tm.0.max(m.0), tm.1.max(m.1));
+            *m = (0.0, 0.0);
+        }
         let mp = std::mem::take(&mut self.master_peak);
         t.master_peak = (t.master_peak.0.max(mp.0), t.master_peak.1.max(mp.1));
+        let mr = std::mem::take(&mut self.master_rms);
+        let n = std::mem::take(&mut self.master_rms_frames);
+        if n > 0 {
+            let mr = ((mr.0 / n as f32).sqrt(), (mr.1 / n as f32).sqrt());
+            t.master_rms = (t.master_rms.0.max(mr.0), t.master_rms.1.max(mr.1));
+        }
         let cp = std::mem::take(&mut self.cue.peak);
         t.cue_peak = (t.cue_peak.0.max(cp.0), t.cue_peak.1.max(cp.1));
         t.position = self.position();
@@ -7125,6 +7198,9 @@ impl Engine {
         let frames = out.len() / 2;
         if self.meters.len() != self.sounds.len() {
             self.meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
+        }
+        if self.rms_meters.len() != self.sounds.len() {
+            self.rms_meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
         }
         let spt = self.samples_per_tick();
         let frame = self.frame;
@@ -7301,6 +7377,7 @@ impl Engine {
             let src = if kind == 0 { &b.smp[..frames * 2] } else { &b.inst[..frames * 2] };
             let ramp = &mut b.ramps[kind as usize];
             let mut peak = (0f32, 0f32);
+            let mut sum = (0f32, 0f32);
             for f in 0..frames {
                 let gain = ramp.next();
                 let (mut a, mut z) = (src[f * 2] * gain.0, src[f * 2 + 1] * gain.1);
@@ -7318,6 +7395,8 @@ impl Engine {
                     t[1] += z;
                 }
                 peak = (peak.0.max(a.abs()), peak.1.max(z.abs()));
+                sum.0 += a * a;
+                sum.1 += z * z;
             }
             if kind == 1 && peak.0.max(peak.1) > 1e-4 {
                 loud = true;
@@ -7325,6 +7404,11 @@ impl Engine {
             if let Some(m) = self.meters.get_mut(g).and_then(|r| r.get_mut(s)) {
                 m.0 = m.0.max(peak.0);
                 m.1 = m.1.max(peak.1);
+            }
+            if let Some(m) = self.rms_meters.get_mut(g).and_then(|r| r.get_mut(s)) {
+                let n = frames as f32;
+                m.0 = m.0.max((sum.0 / n).sqrt());
+                m.1 = m.1.max((sum.1 / n).sqrt());
             }
         }
         self.bufs[g][s] = Some(b);
@@ -7337,12 +7421,12 @@ impl Engine {
         }
         let connected = self.connected;
         let inp_at = self.inp_at;
-        let (buses, bufs, meters) = (&mut self.buses, &mut self.bufs, &mut self.meters_extra);
+        let (buses, bufs, meters, rms_meters) = (&mut self.buses, &mut self.bufs, &mut self.meters_extra, &mut self.meters_extra_rms);
         let inst = self.instruments.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut).map(|i| &mut i.extras);
         let chain = self.fx.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut).map(|c| &mut c.units);
         let units = chain.into_iter().flatten().map(|u| &mut u.extras);
         for x in inst.into_iter().chain(units).flatten() {
-            mix_strip(x, frames, glide, connected, out, ext, at, inp_at, buses, bufs, meters);
+            mix_strip(x, frames, glide, connected, out, ext, at, inp_at, buses, bufs, meters, rms_meters);
         }
     }
 }

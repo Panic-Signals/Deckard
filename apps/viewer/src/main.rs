@@ -1304,6 +1304,7 @@ pub struct App {
     renaming: Option<deckard_doc::Target>,
     /// Level meters (left, right; linear), [group][sound], falling back after peaks.
     meters: Vec<Vec<(f32, f32)>>,
+    rms_meters: Vec<Vec<(f32, f32)>>,
     meters_at: Option<std::time::Instant>,
     /// Every route's travel as last seen (their knobs keep drawing while these move).
     route_seen: Vec<Option<f32>>,
@@ -1719,9 +1720,11 @@ pub struct App {
     peaks: std::collections::HashMap<layout::Channel, [(f32, std::time::Instant); 2]>,
     /// The master's meter (left, right), falling back like the others.
     master_meter: (f32, f32),
+    master_rms: (f32, f32),
     /// Each plug-in extra output's strip's meter (as `project.extra_outs` lists them),
     /// falling back like the others.
     extra_meters: Vec<(f32, f32)>,
+    extra_rms: Vec<(f32, f32)>,
     /// Which strip each of `extra_meters` is (owner, bus, plug-in): when the list changes,
     /// the meters, peaks and headroom held by index start again.
     extra_meter_keys: Vec<(deckard_model::extra_out::Owner, usize, String, deckard_model::extra_out::Channels)>,
@@ -3056,7 +3059,15 @@ impl App {
                     out.scrolling().sync(scrolling, self.settings.scrolling_seconds as f32);
                 }
             }
-                if self.settings.scrolling_sampler {
+            ui.label("Mixer meters");
+            let mut show_rms = self.settings.show_rms_meters;
+            ui.checkbox(&mut show_rms, "Show RMS meters");
+            ui.end_row();
+            if show_rms != self.settings.show_rms_meters {
+                self.settings.show_rms_meters = show_rms;
+                self.settings.save();
+            }
+            if self.settings.scrolling_sampler {
                 ui.label("Buffer");
                 let mut seconds = self.settings.scrolling_seconds;
                 crate::layout::combo("scrolling-buffer").selected_text(format!("{seconds} seconds")).show_ui(ui, |ui| {
@@ -9081,9 +9092,9 @@ impl App {
         self.meters_at = Some(now);
         self.add_heard_strips();
         let fall = 0.5f32.powf(dt / 0.15);
-        let (fresh, master) = match &self.output {
-            Some(Ok(out)) => out.take_meters(),
-            _ => (Vec::new(), (0.0, 0.0)),
+        let (fresh, fresh_rms, master, master_rms) = match &self.output {
+            Some(Ok(out)) => out.take_meters_with_rms(),
+            _ => (Vec::new(), Vec::new(), (0.0, 0.0), (0.0, 0.0)),
         };
         let cue = match &self.output {
             Some(Ok(out)) => out.take_cue_peak(),
@@ -9117,10 +9128,12 @@ impl App {
         }
         self.master_meter = (self.master_meter.0 * fall, self.master_meter.1 * fall);
         self.master_meter = (self.master_meter.0.max(master.0), self.master_meter.1.max(master.1));
+        self.master_rms = (self.master_rms.0 * fall, self.master_rms.1 * fall);
+        self.master_rms = (self.master_rms.0.max(master_rms.0), self.master_rms.1.max(master_rms.1));
         // The extra outputs' strips, one meter per strip.
-        let extra = match &self.output {
-            Some(Ok(out)) => out.take_extra_meters(),
-            _ => Vec::new(),
+        let (extra, extra_rms) = match &self.output {
+            Some(Ok(out)) => out.take_extra_meters_with_rms(),
+            _ => (Vec::new(), Vec::new()),
         };
         self.sync_extra_meters();
         for (i, m) in self.extra_meters.iter_mut().enumerate() {
@@ -9131,6 +9144,13 @@ impl App {
                 let h = self.headroom.entry(layout::Channel::Extra(i)).or_insert(0.0);
                 *h = h.max(p);
             }
+        }
+        if self.extra_rms.len() != self.extra_meters.len() {
+            self.extra_rms.resize(self.extra_meters.len(), (0.0, 0.0));
+        }
+        for (i, m) in self.extra_rms.iter_mut().enumerate() {
+            let v = extra_rms.get(i).copied().unwrap_or((0.0, 0.0));
+            *m = ((m.0 * fall).max(v.0), (m.1 * fall).max(v.1));
         }
         // The CPU meter: the audio thread's load since the last look, smoothed.
         if let Some(Ok(out)) = &self.output {
@@ -9147,6 +9167,11 @@ impl App {
                 *m = (m.0 * fall, m.1 * fall);
             }
         }
+        for row in &mut self.rms_meters {
+            for m in row.iter_mut() {
+                *m = (m.0 * fall, m.1 * fall);
+            }
+        }
         for (g, row) in fresh.into_iter().enumerate() {
             if self.meters.len() <= g {
                 self.meters.resize(g + 1, Vec::new());
@@ -9159,18 +9184,53 @@ impl App {
                 *m = (m.0.max(v.0), m.1.max(v.1));
             }
         }
+        for (g, row) in fresh_rms.into_iter().enumerate() {
+            if self.rms_meters.len() <= g {
+                self.rms_meters.resize(g + 1, Vec::new());
+            }
+            if self.rms_meters[g].len() < row.len() {
+                self.rms_meters[g].resize(row.len(), (0.0, 0.0));
+            }
+            for (s, v) in row.into_iter().enumerate() {
+                let m = &mut self.rms_meters[g][s];
+                *m = (m.0.max(v.0), m.1.max(v.1));
+            }
+        }
         for m in self.meters.iter().flatten() {
             active |= m.0 > 0.001 || m.1 > 0.001;
         }
         // Held peaks: sounds, groups (their sounds' loudest) and the master.
         let mut levels: Vec<(layout::Channel, (f32, f32))> = Vec::new();
+        let mut group_levels: Vec<(f32, f32)> =
+            self.meters.iter().map(|row| row.iter().fold((0.0f32, 0.0f32), |m, v| (m.0.max(v.0), m.1.max(v.1)))).collect();
+        if let Some(doc) = &self.doc {
+            let project = doc.borrow();
+            for (source, group) in project.project().groups.iter().enumerate() {
+                if let deckard_model::AudioDest::Group(target) = group.channel.dest {
+                    if let (Some(from), Some(to)) = (group_levels.get(source).copied(), group_levels.get_mut(target)) {
+                        to.0 = to.0.max(from.0);
+                        to.1 = to.1.max(from.1);
+                    }
+                }
+                for (sound, snd) in group.sounds.iter().enumerate() {
+                    if let deckard_model::AudioDest::Group(target) = snd.channel.dest {
+                        if let (Some(from), Some(to)) =
+                            (self.meters.get(source).and_then(|r| r.get(sound)).copied(), group_levels.get_mut(target))
+                        {
+                            to.0 = to.0.max(from.0);
+                            to.1 = to.1.max(from.1);
+                        }
+                    }
+                }
+            }
+        }
         for (g, row) in self.meters.iter().enumerate() {
             let mut gm = (0f32, 0f32);
             for (s, m) in row.iter().enumerate() {
                 levels.push((layout::Channel::Sound(g, s), *m));
                 gm = (gm.0.max(m.0), gm.1.max(m.1));
             }
-            levels.push((layout::Channel::Group(g), gm));
+            levels.push((layout::Channel::Group(g), group_levels.get(g).copied().unwrap_or(gm)));
         }
         levels.push((layout::Channel::Master, self.master_meter));
         levels.extend(self.extra_meters.iter().enumerate().map(|(i, m)| (layout::Channel::Extra(i), *m)));

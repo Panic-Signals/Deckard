@@ -46,8 +46,22 @@ fn enabled_audio_preferences() -> Harness<'static, crate::App> {
 fn audio_preferences_show_scrolling_sampler_controls() {
     let harness = audio_preferences();
     assert!(harness.query_by_label("Scrolling sampler").is_some());
+    assert!(harness.query_by_label("Mixer meters").is_some());
+    assert!(harness.query_by_label("Show RMS meters").is_some());
     assert!(harness.query_by_label("Capture recent master output").is_some());
     assert!(harness.query_by_label("Dropped selection instrument").is_some());
+}
+
+#[test]
+fn audio_preferences_toggle_rms_meters() {
+    let mut harness = audio_preferences();
+    assert!(harness.state().settings.show_rms_meters);
+    harness.get_by_label("Show RMS meters").click();
+    harness.run_steps(2);
+    assert!(!harness.state().settings.show_rms_meters);
+    harness.get_by_label("Show RMS meters").click();
+    harness.run_steps(2);
+    assert!(harness.state().settings.show_rms_meters);
 }
 
 #[test]
