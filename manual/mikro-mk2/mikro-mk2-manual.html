@@ -187,19 +187,92 @@ sudo udevadm control --reload &amp;&amp; sudo udevadm trigger</code></pre>
     <tr><td><code>GROUP</code> + Encoder</td><td>Adjust selected group volume (when group target is held/active).</td></tr>
   </table>
   <p>Tip: use <code>SELECT</code> + pad to pick a sound/channel, or <code>GROUP</code> + pad to pick a group.</p>
+  <p>Note: if Mixer is enabled while the VIEW/NAVIGATE overlay is active, press <code>VIEW</code> once to exit the overlay and return focus to Mixer controls.</p>
+
+  <h2>VIEW / NAVIGATE mode</h2>
+  <p>Press <code>VIEW</code> (NAVIGATE) to enter VIEW/NAVIGATE mode. The VIEW LED is dim on standby, bright when NAVIGATE is active, and flashes when Mixer view is active.</p>
+  <table>
+    <tr><th>Pad</th><th>Function</th></tr>
+    <tr><td>1 / 2</td><td>Switch between instrument pages (previous / next).</td></tr>
+    <tr><td>3 / 4</td><td>Octave down / up.</td></tr>
+    <tr><td>5 / 6</td><td>Switch between scenes (previous / next).</td></tr>
+    <tr><td>7 / 8</td><td>Switch between patterns (previous / next).</td></tr>
+    <tr><td>9 / 10</td><td>Switch between groups (previous / next).</td></tr>
+    <tr><td>11 / 12</td><td>Switch between sounds (previous / next).</td></tr>
+    <tr><td>13</td><td>Toggle Song / Ideas mode.</td></tr>
+    <tr><td>14</td><td>Toggle Mixer / current Song or Ideas view (whichever was last used).</td></tr>
+    <tr><td>15</td><td>Follow playback toggle.</td></tr>
+    <tr><td>16</td><td>Toggle Channel Properties / Plug-ins.</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: VIEW/NAVIGATE pad map</strong>
+    Suggested file: <code>images/view-navigate.png</code><br>
+    Show the 16-pad NAVIGATE overlay labels/functions.
+  </div>
   <div class="placeholder">
     <strong>IMAGE PLACEHOLDER: Mixer view</strong>
     Suggested file: <code>images/mixer.png</code><br>
     Show MIX view, channel selection, and volume adjustment.
   </div>
 
+  <h2>Sampling</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>SAMPLING</code></td><td>Open/close Sampling view (tap).</td></tr>
+    <tr><td><code>SAMPLING</code> (hold) + Encoder</td><td>Navigate Sampling tabs/pages (context-dependent).</td></tr>
+    <tr><td><code>SHIFT + SAMPLING</code></td><td>Save project.</td></tr>
+  </table>
+
+  <h2>Browse</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>BROWSE</code></td><td>Toggle Browser mode.</td></tr>
+    <tr><td><code>SHIFT + BROWSE</code></td><td>Toggle prehear (when browsing).</td></tr>
+    <tr><td>Encoder</td><td>Scroll/navigate browser fields/results.</td></tr>
+    <tr><td>Encoder press</td><td>Select/confirm browser field or load result (context-dependent).</td></tr>
+    <tr><td><code>LEFT</code> / <code>RIGHT</code></td><td>Move browser field/result selection (context-dependent).</td></tr>
+    <tr><td><code>STAR</code></td><td>Toggle favorite (when browsing).</td></tr>
+  </table>
+
+  <h2>Pad modifiers and shortcuts</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>SELECT</code> + pad</td><td>Select/focus sound silently.</td></tr>
+    <tr><td><code>MUTE</code> + pad</td><td>Mute sound.</td></tr>
+    <tr><td><code>SOLO</code> + pad</td><td>Solo sound.</td></tr>
+    <tr><td><code>MUTE</code> / <code>SOLO</code> (tap)</td><td>Latch/unlatch MUTE or SOLO (acts like holding the button).</td></tr>
+    <tr><td><code>ERASE</code> + pad</td><td>Erase sound (or erase pitch in keyboard/chords mode).</td></tr>
+    <tr><td><code>SHIFT</code> + <code>ERASE</code> + pad</td><td>Reset sound.</td></tr>
+    <tr><td><code>GROUP</code> + pad</td><td>Select group (or mute/solo/delete group when those modifiers are held). Also used for group targeting.</td></tr>
+  </table>
+
+  <h3>SHIFT + pad shortcuts</h3>
+  <table>
+    <tr><th>Pad</th><th>Action</th></tr>
+    <tr><td>1</td><td>Undo</td></tr>
+    <tr><td>2</td><td>Redo</td></tr>
+    <tr><td>3</td><td>Undo step</td></tr>
+    <tr><td>4</td><td>Redo step</td></tr>
+    <tr><td>5</td><td>Quantize</td></tr>
+    <tr><td>6</td><td>Quantize 50%</td></tr>
+    <tr><td>7</td><td>Nudge -</td></tr>
+    <tr><td>8</td><td>Nudge +</td></tr>
+    <tr><td>9</td><td>Clear notes</td></tr>
+    <tr><td>10</td><td>Clear modulation</td></tr>
+    <tr><td>11</td><td>Copy</td></tr>
+    <tr><td>12</td><td>Paste</td></tr>
+    <tr><td>13</td><td>Semitone -1</td></tr>
+    <tr><td>14</td><td>Semitone +1</td></tr>
+    <tr><td>15</td><td>Octave -1</td></tr>
+    <tr><td>16</td><td>Octave +1</td></tr>
+  </table>
+
   <h2>Other controls / shortcuts</h2>
   <table>
     <tr><th>Control</th><th>Action</th></tr>
     <tr><td><code>SHIFT + GROUP</code></td><td>Step mode.</td></tr>
-    <tr><td><code>SHIFT + SAMPLING</code></td><td>Save project.</td></tr>
-    <tr><td><code>SAMPLING</code></td><td>Open/close Sampling (tap). Hold + encoder can navigate sampling tabs (context-dependent).</td></tr>
-    <tr><td><code>AUTO</code></td><td>Toggle auto-write.</td></tr>
+    <tr><td><code>AUTO</code></td><td>Toggle auto-write (hold can write temporarily).</td></tr>
+    <tr><td><code>CONTROL</code></td><td>Toggle Plug-ins / parameter control view. When an overlay is active/unpinned, CONTROL can also pin it.</td></tr>
     <tr><td><code>SHIFT + CONTROL</code></td><td>Pin — keeps the current mode/page/overlay active so you can release the mode button and continue working in it (unpin by pressing again / exiting as applicable).</td></tr>
     <tr><td><code>MAIN</code></td><td>Toggle/select Main mode.</td></tr>
     <tr><td><code>VOLUME</code> / <code>SWING</code> / <code>TEMPO</code></td><td>Hold to adjust or tap to latch selected parameter; encoder adjusts value.</td></tr>
@@ -212,7 +285,7 @@ sudo udevadm control --reload &amp;&amp; sudo udevadm trigger</code></pre>
     <tr><td><code>DUPLICATE</code></td><td>Duplicate (hold/pin behavior).</td></tr>
     <tr><td><code>SHIFT + DUPLICATE</code></td><td>Double pattern.</td></tr>
     <tr><td><code>SCENE</code> / <code>PATTERN</code> / <code>EVENTS</code> / <code>GRID</code></td><td>Hold/pin overlays (context-dependent).</td></tr>
-    <tr><td><code>TRANSPORT LEFT/RIGHT</code></td><td>Move transport/play position (SHIFT = smaller step).</td></tr>
+    <tr><td><code>TRANSPORT LEFT/RIGHT</code></td><td>Seek playhead backward/forward. Hold <code>SHIFT</code> for smaller steps.</td></tr>
   </table>
 
   <h2>Screen and LED Feedback</h2>

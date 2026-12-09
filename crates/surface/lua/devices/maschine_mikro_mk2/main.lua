@@ -136,6 +136,10 @@ local st = {
   held_select = false,
   held_solo = false,
   held_mute = false,
+  solo_latched = false,
+  solo_used = false,
+  mute_latched = false,
+  mute_used = false,
   held_erase = false,
   held_fixed_vel = false,
   fixed_vel_used = false,
@@ -770,7 +774,19 @@ function M.button(name, down)
     return
   end
   if canon == "SOLO" then
-    st.held_solo = down
+    if down then
+      st.held_solo = true
+      st.solo_used = false
+    else
+      if not st.solo_used then
+        st.solo_latched = not st.solo_latched
+        st.held_solo = st.solo_latched
+        st.popup("SOLO", st.solo_latched and "LATCHED" or "OFF")
+      else
+        st.held_solo = st.solo_latched
+      end
+      st.solo_used = false
+    end
     return
   end
   if canon == "MUTE" then
@@ -779,11 +795,21 @@ function M.button(name, down)
         deckard.choke_all()
         st.popup("CHOKE ALL")
         st.held_mute = false
+        st.mute_latched = false
+        st.mute_used = false
       else
         st.held_mute = true
+        st.mute_used = false
       end
     else
-      st.held_mute = false
+      if not st.mute_used then
+        st.mute_latched = not st.mute_latched
+        st.held_mute = st.mute_latched
+        st.popup("MUTE", st.mute_latched and "LATCHED" or "OFF")
+      else
+        st.held_mute = st.mute_latched
+      end
+      st.mute_used = false
     end
     return
   end
@@ -1185,8 +1211,10 @@ function M.pad(col, row, down)
         st.popup("DELETE GROUP", string.format("GRP %d", g))
       end
     elseif st.held_mute then
+      st.mute_used = true
       if g <= count then deckard.mute_group(g) end
     elseif st.held_solo then
+      st.solo_used = true
       if g <= count then deckard.solo_group(g) end
     elseif g <= count then
       deckard.focus_group(g)
@@ -1198,10 +1226,12 @@ function M.pad(col, row, down)
 
   -- MUTE / SOLO modifiers
   if st.held_mute then
+    st.mute_used = true
     deckard.mute_sound(pad)
     return
   end
   if st.held_solo then
+    st.solo_used = true
     deckard.solo_sound(pad)
     return
   end
@@ -1602,6 +1632,14 @@ function M.leds()
   deckard.led("KEYBOARD", st.mode == "keyboard" and "on" or "dim")
   deckard.led("CHORDS", st.mode == "chords" and "on" or "dim")
   deckard.led("STEP", st.mode == "step" and "on" or "dim")
+
+  local nav_led = "dim"
+  if st.mixer_view then
+    nav_led = (math.floor(deckard.now() * 4) % 2 == 0) and "on" or "dim"
+  elseif st.overlay == "navigate" then
+    nav_led = "on"
+  end
+  deckard.led("NAVIGATE", nav_led)
 
   -- Strip mode buttons
   deckard.led("PITCH", st.strip_mode == "pitch" and "on" or "dim")
