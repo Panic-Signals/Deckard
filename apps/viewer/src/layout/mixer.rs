@@ -64,6 +64,7 @@ struct Strip {
     focused: bool,
     selected: bool,
     meter: (f32, f32),
+    rms: (f32, f32),
     /// Held peaks (left, right).
     peak: (f32, f32),
     slots: Vec<deckard_model::SlotInfo>,
@@ -423,7 +424,46 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
     // Under the tabs: the strips and the fixed column.
     let rect = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + TABS_H), rect.max);
     let held = |ch: Channel| app.peaks.get(&ch).map_or((0.0, 0.0), |p| (p[0].0, p[1].0));
-    let gmeter = |g: usize| app.meters.get(g).map_or((0.0, 0.0), |row| row.iter().fold((0f32, 0f32), |m, v| (m.0.max(v.0), m.1.max(v.1))));
+    let mut group_meters: Vec<(f32, f32)> =
+        app.meters.iter().map(|row| row.iter().fold((0.0f32, 0.0f32), |m, v| (m.0.max(v.0), m.1.max(v.1)))).collect();
+    let mut group_rms: Vec<(f32, f32)> =
+        app.rms_meters.iter().map(|row| row.iter().fold((0.0f32, 0.0f32), |m, v| (m.0.max(v.0), m.1.max(v.1)))).collect();
+    for (source, group) in p.groups.iter().enumerate() {
+        let target = match group.channel.dest {
+            deckard_model::AudioDest::Group(target) => Some(target),
+            _ => None,
+        };
+        if let Some(target) = target {
+            if let (Some(from), Some(to)) = (group_meters.get(source).copied(), group_meters.get_mut(target)) {
+                to.0 = to.0.max(from.0);
+                to.1 = to.1.max(from.1);
+            }
+            if let (Some(from), Some(to)) = (group_rms.get(source).copied(), group_rms.get_mut(target)) {
+                to.0 = to.0.max(from.0);
+                to.1 = to.1.max(from.1);
+            }
+        }
+        for (sound, snd) in group.sounds.iter().enumerate() {
+            if let deckard_model::AudioDest::Group(target) = snd.channel.dest {
+                if let (Some(from), Some(to)) = (app.meters.get(source).and_then(|r| r.get(sound)).copied(), group_meters.get_mut(target)) {
+                    to.0 = to.0.max(from.0);
+                    to.1 = to.1.max(from.1);
+                }
+                if let (Some(from), Some(to)) = (app.rms_meters.get(source).and_then(|r| r.get(sound)).copied(), group_rms.get_mut(target))
+                {
+                    to.0 = to.0.max(from.0);
+                    to.1 = to.1.max(from.1);
+                }
+            }
+        }
+    }
+    let rms = |ch: Channel| match ch {
+        Channel::Sound(g, s) => app.rms_meters.get(g).and_then(|r| r.get(s)).copied().unwrap_or((0.0, 0.0)),
+        Channel::Group(g) => group_rms.get(g).copied().unwrap_or((0.0, 0.0)),
+        Channel::Master => app.master_rms,
+        Channel::Extra(i) => app.extra_rms.get(i).copied().unwrap_or((0.0, 0.0)),
+    };
+    let gmeter = |g: usize| group_meters.get(g).copied().unwrap_or((0.0, 0.0));
     // A plug-in's extra outputs: each strip after its channel's (the master's before the
     // master), shown where that channel is.
     use deckard_model::extra_out::Owner;
@@ -459,6 +499,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
             focused: false,
             selected: false,
             meter: app.extra_meters.get(i).copied().unwrap_or((0.0, 0.0)),
+            rms: rms(Channel::Extra(i)),
             peak: held(Channel::Extra(i)),
             slots: Vec::new(),
             io: [None, None, Some(strip_out_field(&ctx, i)), None, None, None],
@@ -486,6 +527,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
                     focused: app.sound == s,
                     selected: app.is_sound_selected(app.group, s),
                     meter: app.meters.get(app.group).and_then(|r| r.get(s)).copied().unwrap_or((0.0, 0.0)),
+                    rms: rms(Channel::Sound(app.group, s)),
                     peak: held(Channel::Sound(app.group, s)),
                     slots: snd.slots.clone(),
                     io: io_fields(&ctx, Level::Sound(app.group, s)),
@@ -512,6 +554,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
                 focused: app.group == g,
                 selected: app.group == g,
                 meter: gmeter(g),
+                rms: rms(Channel::Group(g)),
                 peak: held(Channel::Group(g)),
                 slots: gr.slots.clone(),
                 io: io_fields(&ctx, Level::Group(g)),
@@ -551,6 +594,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
             focused: true,
             selected: true,
             meter: gmeter(app.group),
+            rms: rms(Channel::Group(app.group)),
             peak: held(Channel::Group(app.group)),
             slots: gr.slots.clone(),
             io: io_fields(&ctx, Level::Group(app.group)),
@@ -574,6 +618,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
             focused: false,
             selected: false,
             meter: app.master_meter,
+            rms: app.master_rms,
             peak: held(Channel::Master),
             slots: p.master_slots.clone(),
             io: io_fields(&ctx, Level::Master),
@@ -1048,6 +1093,13 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
         let top = sm.top() + db_y(to_db(v)).min(95.0);
         if v > 1e-5 {
             painter.rect_filled(Rect::from_min_max(Pos2::new(m.left(), top), m.max), 0.0, meter_col);
+        }
+        let rms = if k == 0 { st.rms.0 } else { st.rms.1 };
+        if app.settings.show_rms_meters && rms > 1e-5 {
+            let rms_top = sm.top() + db_y(to_db(rms)).min(95.0);
+            // Keep the overlay centered while leaving a 1 px peak strip on each side.
+            let inset = m.shrink2(Vec2::new(1.0, 0.0));
+            painter.rect_filled(Rect::from_min_max(Pos2::new(inset.left(), rms_top), inset.max), 0.0, Color32::from_black_alpha(102));
         }
         // The held peak: a line where the level last reached.
         let peak = if k == 0 { st.peak.0 } else { st.peak.1 };

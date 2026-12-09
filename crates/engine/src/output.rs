@@ -1299,6 +1299,16 @@ impl Output {
         })
     }
 
+    pub fn take_extra_meters_with_rms(&self) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+        self.telemetry(|t| {
+            let meters = t.extra_meters.clone();
+            let rms = t.extra_rms.clone();
+            t.extra_meters.fill((0.0, 0.0));
+            t.extra_rms.fill((0.0, 0.0));
+            (meters, rms)
+        })
+    }
+
     /// The peaks of each sound (`[group][sound]`) and of the master since the last
     /// call (reset).
     pub fn take_meters(&self) -> (Meters, (f32, f32)) {
@@ -1308,6 +1318,20 @@ impl Output {
                 row.fill((0.0, 0.0));
             }
             (meters, std::mem::take(&mut t.master_peak))
+        })
+    }
+
+    pub fn take_meters_with_rms(&self) -> (Meters, Vec<Vec<(f32, f32)>>, (f32, f32), (f32, f32)) {
+        self.telemetry(|t| {
+            let meters = t.meters.clone();
+            let rms = t.rms.clone();
+            for row in &mut t.meters {
+                row.fill((0.0, 0.0));
+            }
+            for row in &mut t.rms {
+                row.fill((0.0, 0.0));
+            }
+            (meters, rms, std::mem::take(&mut t.master_peak), std::mem::take(&mut t.master_rms))
         })
     }
 
