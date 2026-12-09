@@ -3374,7 +3374,7 @@ fn zoom_bar(
 }
 
 /// Horizontal scroll offset, moved by horizontal wheel/trackpad motion.
-fn hscroll(ui: &Ui, id: &str, region: Rect, content: f32) -> f32 {
+pub(crate) fn hscroll(ui: &Ui, id: &str, region: Rect, content: f32) -> f32 {
     let id = ui.id().with(id);
     let mut off: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
     if ui.rect_contains_pointer(region) {
@@ -5643,7 +5643,11 @@ pub(super) fn macro_target_menu(
         .map(|(path, _)| channel::MacroTarget { path: path.clone(), knob: (Cow::Borrowed(""), String::new(), 0.0, None), t: ch, field: "" })
         .collect();
     let refs: Vec<&channel::MacroTarget> = targets.iter().chain(&extra).collect();
-    let Some(k) = target_picker(ui, &refs, 0) else { return };
+    let mut picked = None;
+    menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+        picked = target_picker(ui, &refs, 0, app.settings.small_screen_workarounds);
+    });
+    let Some(k) = picked else { return };
     acts.push(Act::Macro(match k.checked_sub(targets.len()) {
         None => MacroAct::Assign { ch, page, slot, t: targets[k].t, field: targets[k].field },
         Some(j) => {
@@ -5655,7 +5659,7 @@ pub(super) fn macro_target_menu(
 
 /// Menus of the parameters a macro can control, by where they are; returns the pick
 /// (an index into the targets the list was made from).
-fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize) -> Option<usize> {
+fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize, small_screen_workarounds: bool) -> Option<usize> {
     let mut picked = None;
     let mut heads: Vec<&str> = Vec::new();
     for t in targets {
@@ -5674,9 +5678,11 @@ fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize) -
             }
         } else {
             ui.menu_button(h, |ui| {
-                if let Some(k) = target_picker(ui, &under, depth + 1) {
-                    picked = Some(under[k] as *const channel::MacroTarget);
-                }
+                menu_scroll(ui, small_screen_workarounds, |ui| {
+                    if let Some(k) = target_picker(ui, &under, depth + 1, small_screen_workarounds) {
+                        picked = Some(under[k] as *const channel::MacroTarget);
+                    }
+                });
             });
         }
     }
