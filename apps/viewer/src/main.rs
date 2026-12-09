@@ -304,6 +304,7 @@ mod surface_lfo;
 mod surface_lfo_tests;
 #[cfg(test)]
 mod surface_mixer_tests;
+mod surface_pace;
 #[cfg(test)]
 mod surface_repeat_tests;
 mod surface_sampling;
@@ -1496,7 +1497,7 @@ pub struct App {
     jam_error: Option<String>,
     /// Same-frame `View` built by `mk3_events` and handed off to `jam_events` when
     /// nothing changed in between, avoiding building `surface_view()` multiple times/frame.
-    frame_surface_view: Option<(SurfaceViewStamp, deckard_surface::View)>,
+    frame_surface_view: Option<(SurfaceViewStamp, std::rc::Rc<deckard_surface::View>)>,
     /// The Maschine Mikro MK3 over USB, and its script while it's connected.
     mikro: Option<mikro_io::MikroIo>,
     mikro_device: Option<deckard_surface::device::Device>,
@@ -2956,6 +2957,9 @@ impl App {
         s.set_lcd(&self.settings.lcd_mode);
         s.set_theme(&self.settings.controller_theme);
         plugin_pictures::give(&mut s);
+        if !cfg!(test) {
+            s.set_screen_gap(surface_pace::SCREEN_GAP);
+        }
         s
     }
 
@@ -6787,7 +6791,7 @@ impl App {
         events.extend(input.virtual_);
         let pending = self.mk3_sinks.take_pending();
         let out = self.mk3_events(events, requests);
-        if let Some(after) = self.mk3_wake() {
+        if let Some(after) = self.wake_for_screens(self.mk3_wake()) {
             ctx.request_repaint_after(if covered { undrawn(ctx, after) } else { after });
         }
         self.mk3_sinks.show(&out);
@@ -7002,7 +7006,7 @@ impl App {
             self.stop_prehear_after_browse();
             self.browser.poll();
             self.refresh_surface_settings();
-            let mut view = self.surface_view();
+            let mut view = self.shared_surface_view();
             let mut actions = Vec::new();
             for e in &events {
                 actions.extend(self.surface.event(e, &view, now));
@@ -7016,7 +7020,7 @@ impl App {
                 // (A slot or sound the buttons just focused shows its plug-in's knobs.)
                 self.update_slot_view();
                 self.refresh_surface_settings();
-                view = self.surface_view();
+                view = self.shared_surface_view();
             }
             self.stop_prehear_after_browse();
             self.sync_surface_pins();
@@ -7026,7 +7030,7 @@ impl App {
                 self.browse(browser::BrowseAct::Toggle);
                 self.browser.poll();
                 self.refresh_surface_settings();
-                view = self.surface_view();
+                view = self.shared_surface_view();
             }
             let fixed =
                 self.doc.as_ref().and_then(|d| d.borrow().num(deckard_doc::Target::Song, "fixed_velocity")).map_or(100, |v| v as i64);

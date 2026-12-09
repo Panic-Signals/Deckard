@@ -648,9 +648,10 @@ impl App {
         let stamp = self.surface_view_stamp();
         let mut view = match self.frame_surface_view.take() {
             Some((s, v)) if s == stamp => v,
-            _ => self.surface_view(),
+            _ => std::rc::Rc::new(self.surface_view()),
         };
         let Some(mut d) = self.jam_device.take() else { return (Leds::default(), PadMap::default()) };
+        d.share_view(&view);
         let mut asked = d.poll(now);
         for e in coalesced(events) {
             asked.extend(match e {
@@ -686,7 +687,8 @@ impl App {
         // still leave the page stale — a press the script handled without asking
         // anything of the app moves its own cursor — hence the stamp check.)
         if applied > 0 || self.surface_view_stamp() != stamp {
-            view = self.surface_view();
+            view = std::rc::Rc::new(self.surface_view());
+            d.share_view(&view);
         }
         if applied > 0 {
             self.jam_republish(d.tick(&view, now));

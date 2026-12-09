@@ -166,12 +166,19 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
     let doc = app.doc.as_ref().map(|d| d.borrow());
     let has = doc.is_some();
     let dirty = doc.as_ref().is_some_and(|d| d.is_dirty());
-    let mut undo: Vec<String> = doc.as_ref().map_or(Vec::new(), |d| d.undo_labels().into_iter().map(String::from).collect());
+    // (The steps the history menus list, and how many there are: built every frame, a
+    // long session's whole history was thousands of strings a frame.)
+    let listed =
+        |labels: Vec<&str>| -> (Vec<String>, usize) { (labels.iter().take(HISTORY).map(|l| l.to_string()).collect(), labels.len()) };
+    let (mut undo, mut undo_count) = doc.as_ref().map_or((Vec::new(), 0), |d| listed(d.undo_labels()));
     // Past the start of the history: the project an Open replaced (App::back_to_replaced).
     if !dirty && app.replaced.is_some() {
-        undo.push("Open Project".into());
+        if undo.len() < HISTORY {
+            undo.push("Open Project".into());
+        }
+        undo_count += 1;
     }
-    let redo: Vec<String> = doc.as_ref().map_or(Vec::new(), |d| d.redo_labels().into_iter().map(String::from).collect());
+    let (redo, redo_count) = doc.as_ref().map_or((Vec::new(), 0), |d| listed(d.redo_labels()));
     let notes = doc
         .as_ref()
         .and_then(|d| d.project().groups.get(app.group)?.patterns.get(app.pattern).map(|p| !p.notes.is_empty()))
@@ -204,10 +211,10 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         cmd("Quit", Command::Quit).key(Key::Q, false),
     ];
 
-    let history = |labels: &[String], make: fn(usize) -> Command| -> Vec<Item> {
+    let history = |labels: &[String], count: usize, make: fn(usize) -> Command| -> Vec<Item> {
         let mut items: Vec<Item> = labels.iter().take(HISTORY).enumerate().map(|(i, l)| cmd(l.clone(), make(i + 1))).collect();
-        if labels.len() > HISTORY {
-            items.push(cmd(format!("… {} more", labels.len() - HISTORY), make(labels.len())).enabled(false));
+        if count > HISTORY {
+            items.push(cmd(format!("… {} more", count - HISTORY), make(count)).enabled(false));
         }
         if items.is_empty() {
             items.push(cmd("Empty", make(0)).enabled(false));
@@ -227,8 +234,8 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         .key(Key::Y, false),
         cmd("Undo Step", Command::UndoStep).key(Key::Z, true).enabled(!undo.is_empty()),
         cmd("Redo Step", Command::RedoStep).key(Key::Y, true).enabled(!redo.is_empty()),
-        Item::Submenu { label: "Undo History".into(), items: history(&undo, Command::Undo) },
-        Item::Submenu { label: "Redo History".into(), items: history(&redo, Command::Redo) },
+        Item::Submenu { label: "Undo History".into(), items: history(&undo, undo_count, Command::Undo) },
+        Item::Submenu { label: "Redo History".into(), items: history(&redo, redo_count, Command::Redo) },
         Item::Separator,
         cmd("Select All Notes", Command::SelectAll).enabled(notes),
         cmd("Deselect", Command::Deselect).enabled(!app.selected.is_empty()),

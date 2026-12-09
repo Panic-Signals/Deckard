@@ -1278,3 +1278,50 @@ fn a_selection_at_the_top_of_a_list_lets_the_ui_rest() {
     let id = egui::Id::new("list");
     assert!(!still_repainting_after_a_while(|ui, r| layout::browser::scroll_to_selected(ui, id, 0usize, r)));
 }
+
+/// Steps the selection of a 50-row list down a row every 100 ms, as a controller's encoder
+/// moves it, four times, with frames 2 ms apart (as the window draws when asked at once,
+/// vsync off); how many of the 200 frames asked for another at once.
+fn immediate_frames_while_stepping(list: impl Fn() -> egui::ScrollArea, scroll: impl Fn(&mut egui::Ui, usize, egui::Rect)) -> usize {
+    let ctx = egui::Context::default();
+    let mut immediate = 0;
+    for pass in 0..200usize {
+        let selected = 3 + pass / 50;
+        let input = egui::RawInput {
+            time: Some(pass as f64 * 0.002),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            list().id_salt("list").max_height(120.0).show_rows(ui, 20.0, 50, |ui, rows| {
+                for i in rows {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), egui::Sense::hover());
+                    if i == selected {
+                        scroll(ui, selected, r);
+                    }
+                }
+            });
+        });
+        immediate += usize::from(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay == std::time::Duration::ZERO);
+        out.textures_delta.clear();
+    }
+    immediate
+}
+
+#[test]
+fn stepping_through_a_list_doesnt_keep_the_ui_drawing() {
+    // A glide to each new selection, in a list whose scroll bar fades in and out: the
+    // window draws as fast as it can nearly all the time while stepping.
+    let last = std::cell::Cell::new(usize::MAX);
+    let glide = immediate_frames_while_stepping(egui::ScrollArea::vertical, |ui, selected, r| {
+        if last.replace(selected) != selected {
+            ui.scroll_to_rect(r, Some(egui::Align::Center));
+        }
+    });
+    assert!(glide >= 150, "gliding: {glide} of 200 frames");
+    let id = egui::Id::new("list");
+    let jump = immediate_frames_while_stepping(layout::browser::selection_list, |ui, selected, r| {
+        layout::browser::scroll_to_selected(ui, id, selected, r)
+    });
+    assert!(jump <= 16, "the browser's way: {jump} of 200 frames, a few a step");
+}

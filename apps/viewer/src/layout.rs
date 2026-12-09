@@ -2368,11 +2368,11 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     ui.painter().circle_filled(dot.center(), 3.5, Color32::from_rgb(0x2e, 0x9e, 0x4f));
                     note_rect(ui, "update-dot", dot);
                 }
-                let menus = crate::menu::menus(app);
                 let mut chosen = Vec::new();
                 egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| {
                     ui.set_min_width(150.0);
-                    for (title, items) in &menus {
+                    // (Made only while the menu is open.)
+                    for (title, items) in &crate::menu::menus(app) {
                         ui.menu_button(*title, |ui| crate::menu::show(ui, items, &mut chosen));
                     }
                 });

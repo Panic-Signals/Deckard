@@ -7,6 +7,10 @@ use crate::{Chain, Document, Op, Target};
 use mxprj::decode::{Obj, Path, Value};
 use std::collections::HashSet;
 
+/// [`Document`]'s `plugin_param_cache`: by chain and slot, the revision and the slot's
+/// parameter objects then.
+pub(crate) type ObjsCache = std::cell::RefCell<std::collections::HashMap<(Chain, usize), (u64, Vec<(u32, u64)>)>>;
+
 const PAGE: &str = "NI::MASCOMMON::DATA::PluginPage";
 const PARAM: &str = "NI::MASCOMMON::DATA::PluginParameter";
 /// A page's unused parameter's index (as Maschine writes it).
@@ -181,7 +185,12 @@ impl Document {
     /// The object id of parameter `id` of the plug-in in slot `slot` of chain `c`, if
     /// it is on the plug-in's saved pages.
     pub fn plugin_param_oid(&self, c: Chain, slot: usize, id: u32) -> Option<u64> {
-        self.plugin_param_objs(c, slot).into_iter().find(|x| x.0 == id).map(|x| x.1)
+        let mut cache = self.plugin_param_cache.borrow_mut();
+        let revision = self.revision();
+        if cache.get(&(c, slot)).is_none_or(|(r, _)| *r != revision) {
+            cache.insert((c, slot), (revision, self.plugin_param_objs(c, slot)));
+        }
+        cache[&(c, slot)].1.iter().find(|x| x.0 == id).map(|x| x.1)
     }
 
     /// Which plug-in parameter object `param` is: its chain, slot and parameter id.

@@ -35,12 +35,13 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                 return Ok(t);
             }
             if let Some(prev) = lua.app_data_ref::<StatePrev>().map(|p| p.0.clone())
-                && can_patch_state_in_place(&prev, &cur)
+                && let Some(stale) = stale_state(&prev, &cur)
                 && let Ok(Some(t)) = lua.named_registry_value::<Option<Table>>("deckard.state_cache")
-                && patch_state_in_place(lua, &t, &prev, &cur).is_ok()
+                && let Ok(t) = patch_state_in_place(lua, &t, &prev, &cur, &stale)
             {
                 lua.set_app_data(StatePrev(cur));
                 lua.set_named_registry_value("deckard.state_id", id)?;
+                lua.set_named_registry_value("deckard.state_cache", t.clone())?;
                 return Ok(t);
             }
             let t = state(lua, &cur)?;
@@ -1344,29 +1345,39 @@ const GROUP_PARTS: &[&str] = &["patterns", "sounds"];
 /// now, its lists and tables ([`STATE_PARTS`]) when first read.
 fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
-    t.set("project", v.project.as_str())?;
-    if let Some(a) = &v.ask {
-        let at = lua.create_table()?;
-        at.set("question", a.question.as_str())?;
-        at.set("revert", a.revert)?;
-        t.set("ask", at)?;
+    state_top(lua, &t, v)?;
+    attach_lazy(lua, &t, v.clone(), None, "deckard.state_mt")?;
+    Ok(t)
+}
+
+/// `deckard.state()`'s values (not its parts) from `v`, written over what `t` had.
+fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
+    t.raw_set("project", v.project.as_str())?;
+    match &v.ask {
+        Some(a) => {
+            let at = lua.create_table()?;
+            at.set("question", a.question.as_str())?;
+            at.set("revert", a.revert)?;
+            t.raw_set("ask", at)?;
+        }
+        None => t.raw_set("ask", Value::Nil)?,
     }
-    t.set("scene_name", v.scene_name.as_str())?;
-    t.set("scene_palette", v.scene_color)?;
-    t.set("lfo_focus", v.lfo_focus)?;
-    t.set("scene", v.scene + 1)?;
-    t.set("playing_scene", v.playing_scene.map(|s| s + 1))?;
-    t.set("queued_scene", v.queued_scene.map(|s| s + 1))?;
-    t.set("song_view", v.song_view)?;
-    t.set("section", v.section.map(|s| s + 1))?;
-    t.set("pattern", v.pattern + 1)?;
-    t.set("pattern_start", v.pattern_start)?;
-    t.set("pattern_length", v.pattern_length)?;
-    t.set("pattern_auto", v.pattern_auto)?;
-    t.set("pattern_position", v.pattern_position)?;
-    t.set("tempo", v.tempo)?;
-    t.set("swing", v.swing)?;
-    t.set(
+    t.raw_set("scene_name", v.scene_name.as_str())?;
+    t.raw_set("scene_palette", v.scene_color)?;
+    t.raw_set("lfo_focus", v.lfo_focus)?;
+    t.raw_set("scene", v.scene + 1)?;
+    t.raw_set("playing_scene", v.playing_scene.map(|s| s + 1))?;
+    t.raw_set("queued_scene", v.queued_scene.map(|s| s + 1))?;
+    t.raw_set("song_view", v.song_view)?;
+    t.raw_set("section", v.section.map(|s| s + 1))?;
+    t.raw_set("pattern", v.pattern + 1)?;
+    t.raw_set("pattern_start", v.pattern_start)?;
+    t.raw_set("pattern_length", v.pattern_length)?;
+    t.raw_set("pattern_auto", v.pattern_auto)?;
+    t.raw_set("pattern_position", v.pattern_position)?;
+    t.raw_set("tempo", v.tempo)?;
+    t.raw_set("swing", v.swing)?;
+    t.raw_set(
         "variation",
         match &v.variation {
             None => mlua::Value::Nil,
@@ -1394,41 +1405,41 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
         },
     )?;
 
-    t.set("volume", v.master_volume)?;
-    t.set("volume_db", v.master_db)?;
-    t.set("master_meter", lua.create_sequence_from([db(v.master_meter.0), db(v.master_meter.1)])?)?;
-    t.set("cue_meter", lua.create_sequence_from([db(v.cue_meter.0), db(v.cue_meter.1)])?)?;
-    t.set("cue_level", v.cue_level)?;
+    t.raw_set("volume", v.master_volume)?;
+    t.raw_set("volume_db", v.master_db)?;
+    t.raw_set("master_meter", lua.create_sequence_from([db(v.master_meter.0), db(v.master_meter.1)])?)?;
+    t.raw_set("cue_meter", lua.create_sequence_from([db(v.cue_meter.0), db(v.cue_meter.1)])?)?;
+    t.raw_set("cue_level", v.cue_level)?;
     let inputs = lua.create_table()?;
     for m in v.input_meters {
         inputs.push(lua.create_sequence_from([db(m.0), db(m.1)])?)?;
     }
-    t.set("input_meters", inputs)?;
-    t.set("input_levels", lua.create_sequence_from(v.input_levels)?)?;
-    t.set("playing", v.playing)?;
+    t.raw_set("input_meters", inputs)?;
+    t.raw_set("input_levels", lua.create_sequence_from(v.input_levels)?)?;
+    t.raw_set("playing", v.playing)?;
     // The desktop library panel is open: the strip is hidden, so a script declines an
     // ENCODER press there rather than setting an edit nobody can see.
-    t.set("browser_open", v.browser_open)?;
+    t.raw_set("browser_open", v.browser_open)?;
     // The controller's page, which a page change closes a static OSO with.
-    t.set("surface_page", v.page.as_str())?;
-    t.set("recording", v.recording)?;
-    t.set("looping", v.looping)?;
-    t.set("metronome", v.metronome)?;
-    t.set("auto_write", v.auto_write)?;
-    t.set("strip_position", v.strip_position)?;
-    t.set("touch_auto_write", v.touch_auto_write)?;
-    t.set("keep_focus", v.keep_focus)?;
-    t.set("focus_pinned", v.focus_pinned)?;
-    t.set("relative_strips", v.relative_strips)?;
-    t.set("fixed_velocity", v.fixed_velocity)?;
-    t.set("velocity", v.velocity)?;
+    t.raw_set("surface_page", v.page.as_str())?;
+    t.raw_set("recording", v.recording)?;
+    t.raw_set("looping", v.looping)?;
+    t.raw_set("metronome", v.metronome)?;
+    t.raw_set("auto_write", v.auto_write)?;
+    t.raw_set("strip_position", v.strip_position)?;
+    t.raw_set("touch_auto_write", v.touch_auto_write)?;
+    t.raw_set("keep_focus", v.keep_focus)?;
+    t.raw_set("focus_pinned", v.focus_pinned)?;
+    t.raw_set("relative_strips", v.relative_strips)?;
+    t.raw_set("fixed_velocity", v.fixed_velocity)?;
+    t.raw_set("velocity", v.velocity)?;
     let scale = lua.create_table()?;
     scale.set("bank", v.scale_bank + 1)?;
     scale.set("kind", v.scale_kind + 1)?;
     scale.set("root", v.scale_root)?;
     scale.set("fold", v.scale_fold)?;
-    t.set("scale", scale)?;
-    t.set("follow", v.follow)?;
+    t.raw_set("scale", scale)?;
+    t.raw_set("follow", v.follow)?;
     let grid = lua.create_table()?;
     grid.set("perform", v.grid.perform)?;
     grid.set("arrange", v.grid.arrange)?;
@@ -1438,15 +1449,14 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
     grid.set("step_snap", v.grid.step_snap)?;
     grid.set("step_ticks", v.grid.step_ticks)?;
     grid.set("nudge", v.grid.nudge)?;
-    t.set("grid", grid)?;
-    t.set("position", v.position)?;
-    t.set("progress", v.progress)?;
-    t.set("numerator", v.numerator)?;
-    t.set("denominator", v.denominator)?;
-    t.set("group", v.group + 1)?;
-    t.set("sound", v.sound + 1)?;
-    attach_lazy(lua, &t, v.clone(), None, "deckard.state_mt")?;
-    Ok(t)
+    t.raw_set("grid", grid)?;
+    t.raw_set("position", v.position)?;
+    t.raw_set("progress", v.progress)?;
+    t.raw_set("numerator", v.numerator)?;
+    t.raw_set("denominator", v.denominator)?;
+    t.raw_set("group", v.group + 1)?;
+    t.raw_set("sound", v.sound + 1)?;
+    Ok(())
 }
 
 /// `deckard.state()`'s part `part` (one of [`STATE_PARTS`]).
@@ -1993,16 +2003,23 @@ fn group_static_eq(old: &crate::GroupView, new: &crate::GroupView) -> bool {
         && sounds.iter().zip(&new.sounds).all(|(x, y)| sound_static_eq(x, y))
 }
 
-/// Whether `deckard.state()`'s table may be patched field by field instead of made again.
+/// What of `deckard.state()`'s table `new` makes stale, `old` having made it: its values
+/// (`top`), parts by bit ([`STATE_PARTS`]; `groups` is never set here: a group is made again
+/// on its own, see `patch_state_in_place`), or the whole table (`None`: the groups were
+/// added or removed).
 ///
-/// The invariant: a `View` field either appears here (so a change to it rebuilds the
-/// table) or is written by `patch_state_in_place` below. A field in neither is a value
-/// the scripts keep reading at its old setting — the Variation page's mode was one, and
-/// its page never left Humanize. **A new `View` field goes here** unless it is patched.
-fn can_patch_state_in_place(old: &View, new: &View) -> bool {
+/// The invariant: a `View` field either marks what it's shown in here (so a change to it
+/// remakes that) or is written by `patch_state_in_place` below. A field in neither is a
+/// value the scripts keep reading at its old setting — the Variation page's mode was one,
+/// and its page never left Humanize. **A new `View` field goes here** unless it is patched.
+fn stale_state(old: &View, new: &View) -> Option<Stale> {
+    const fn bit(part: &str) -> u32 {
+        part_bit(STATE_PARTS, part)
+    }
     // Every field is named, with no `..`: a field added to the struct doesn't build until it's
-    // put with the compared ones (a change rebuilds the table) or the patched ones (`_`, which
-    // patch_state_in_place updates), so the cached table can't silently keep a stale value.
+    // put with the compared ones (a change remakes what shows it) or the patched ones (`_`,
+    // which patch_state_in_place updates), so the cached table can't silently keep a stale
+    // value.
     let View {
         project,
         tempo,
@@ -2035,6 +2052,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         ask,
         settings,
         lock,
+        lfos,
         lfo_focus,
         mod_slots,
         note_repeat,
@@ -2056,6 +2074,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         notes,
         group,
         sound,
+        control,
         browser,
         browser_open,
         page,
@@ -2066,71 +2085,89 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         master_meter: _,
         cue_meter: _,
         input_meters: _,
-        lfos: _,
         position: _,
         progress: _,
         pattern_position: _,
-        control: _,
     } = old;
-    *project == new.project
-        && *tempo == new.tempo
-        && *swing == new.swing
-        && *variation == new.variation
-        && *master_volume == new.master_volume
-        && *master_db == new.master_db
-        && *playing == new.playing
-        && *recording == new.recording
-        && *looping == new.looping
-        && *metronome == new.metronome
-        && *auto_write == new.auto_write
-        && *strip_position == new.strip_position
-        && *touch_auto_write == new.touch_auto_write
-        && *keep_focus == new.keep_focus
-        && *focus_pinned == new.focus_pinned
-        && *relative_strips == new.relative_strips
-        && *fixed_velocity == new.fixed_velocity
-        && *velocity == new.velocity
-        && *cue_level == new.cue_level
-        && *input_levels == new.input_levels
-        && *scale_root == new.scale_root
-        && *scale_bank == new.scale_bank
-        && *scale_kind == new.scale_kind
-        && *scale_fold == new.scale_fold
-        && *user_chords == new.user_chords
-        && *follow == new.follow
-        && *grid == new.grid
-        && *recent == new.recent
-        && *ask == new.ask
-        && *settings == new.settings
-        && *lock == new.lock
-        && *lfo_focus == new.lfo_focus
-        && *mod_slots == new.mod_slots
-        && *note_repeat == new.note_repeat
-        && *numerator == new.numerator
-        && *denominator == new.denominator
-        && *scene_name == new.scene_name
-        && *scene_color == new.scene_color
-        && *scenes == new.scenes
-        && *scene == new.scene
-        && *playing_scene == new.playing_scene
-        && *queued_scene == new.queued_scene
-        && *song_view == new.song_view
-        && *sections == new.sections
-        && *section == new.section
-        && *pattern == new.pattern
-        && *pattern_start == new.pattern_start
-        && *pattern_length == new.pattern_length
-        && *pattern_auto == new.pattern_auto
-        && *notes == new.notes
-        && *group == new.group
-        && *sound == new.sound
-        && *browser == new.browser
-        && *browser_open == new.browser_open
-        && *page == new.page
-        && *sampling == new.sampling
-        && *loading == new.loading
-        && groups.len() == new.groups.len()
-        && groups.iter().zip(&new.groups).all(|(x, y)| group_static_eq(x, y))
+    if groups.len() != new.groups.len() {
+        return None;
+    }
+    // (`user_chords` and `loading` aren't in the table; a change to them costs no more
+    // than its values written again.)
+    let top = *project != new.project
+        || *tempo != new.tempo
+        || *swing != new.swing
+        || *variation != new.variation
+        || *master_volume != new.master_volume
+        || *master_db != new.master_db
+        || *playing != new.playing
+        || *recording != new.recording
+        || *looping != new.looping
+        || *metronome != new.metronome
+        || *auto_write != new.auto_write
+        || *strip_position != new.strip_position
+        || *touch_auto_write != new.touch_auto_write
+        || *keep_focus != new.keep_focus
+        || *focus_pinned != new.focus_pinned
+        || *relative_strips != new.relative_strips
+        || *fixed_velocity != new.fixed_velocity
+        || *velocity != new.velocity
+        || *cue_level != new.cue_level
+        || *input_levels != new.input_levels
+        || *scale_root != new.scale_root
+        || *scale_bank != new.scale_bank
+        || *scale_kind != new.scale_kind
+        || *scale_fold != new.scale_fold
+        || *user_chords != new.user_chords
+        || *follow != new.follow
+        || *grid != new.grid
+        || *ask != new.ask
+        || *lfo_focus != new.lfo_focus
+        || *numerator != new.numerator
+        || *denominator != new.denominator
+        || *scene_name != new.scene_name
+        || *scene_color != new.scene_color
+        || *scene != new.scene
+        || *playing_scene != new.playing_scene
+        || *queued_scene != new.queued_scene
+        || *song_view != new.song_view
+        || *section != new.section
+        || *pattern != new.pattern
+        || *pattern_start != new.pattern_start
+        || *pattern_length != new.pattern_length
+        || *pattern_auto != new.pattern_auto
+        || *group != new.group
+        || *sound != new.sound
+        || *browser_open != new.browser_open
+        || *page != new.page
+        || *loading != new.loading;
+    let mut parts = 0;
+    for (changed, part) in [
+        (*scenes != new.scenes, bit("scenes")),
+        (*lfos != new.lfos, bit("lfos")),
+        (*mod_slots != new.mod_slots, bit("mod_slots")),
+        (*sections != new.sections, bit("sections")),
+        // (A note's loop tail is cut at the pattern's end.)
+        (*notes != new.notes || *pattern_start != new.pattern_start || *pattern_length != new.pattern_length, bit("notes")),
+        (*browser != new.browser, bit("browser")),
+        (*recent != new.recent, bit("recent")),
+        (*settings != new.settings, bit("settings")),
+        (*lock != new.lock, bit("lock")),
+        (*sampling != new.sampling, bit("sampling")),
+        (*note_repeat != new.note_repeat, bit("note_repeat")),
+        (*control != new.control, bit("control")),
+    ] {
+        if changed {
+            parts |= part;
+        }
+    }
+    Some(Stale { top, parts })
+}
+
+/// What [`stale_state`] found.
+struct Stale {
+    top: bool,
+    parts: u32,
 }
 
 fn patch_meter_pair(t: &Table, key: &str, m: (f32, f32)) -> mlua::Result<()> {
@@ -2173,21 +2210,58 @@ const fn part_bit(parts: &[&str], target: &str) -> u32 {
     panic!("missing part name")
 }
 
-fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) -> mlua::Result<()> {
-    const LFOS_BIT: u32 = part_bit(STATE_PARTS, "lfos");
+/// `deckard.state()`'s table for `new`, from `t` made for `old`. With only moving values
+/// changed (play position, meters, notes just started), `t` itself with them written in.
+/// Otherwise a new table (one kept from before still reads the view it was made for)
+/// that takes over every part already made whose values `stale` doesn't name, and every
+/// group whose own values are the same: a change makes again only what shows it, not the
+/// whole table (trace 2026-12-08: remade every frame for each controller, ~36 ms/s).
+fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>, stale: &Stale) -> mlua::Result<Table> {
     const GROUPS_BIT: u32 = part_bit(STATE_PARTS, "groups");
-    const CONTROL_BIT: u32 = part_bit(STATE_PARTS, "control");
     const SOUNDS_BIT: u32 = part_bit(GROUP_PARTS, "sounds");
 
     let lazy_map: Table = lua.named_registry_value("deckard.lazy")?;
-    let Some(ud) = lazy_map.raw_get::<Option<mlua::AnyUserData>>(t.clone())? else {
-        return Err(mlua::Error::runtime("missing lazy entry"));
+    let entry = |t: &Table| match lazy_map.raw_get::<Option<mlua::AnyUserData>>(t.clone())? {
+        Some(ud) => Ok(ud),
+        None => Err(mlua::Error::runtime("missing lazy entry")),
     };
-    let mut made = {
-        let mut e = ud.borrow_mut::<LazyEntry>()?;
-        e.view = new.clone();
-        e.made.get()
+    let remade: Vec<bool> = old.groups.iter().zip(&new.groups).map(|(o, n)| !group_static_eq(o, n)).collect();
+    let was_made = entry(t)?.borrow::<LazyEntry>()?.made.get();
+    let t = if stale.top || stale.parts & was_made != 0 || (was_made & GROUPS_BIT != 0 && remade.contains(&true)) {
+        let fresh = lua.create_table()?;
+        state_top(lua, &fresh, new)?;
+        attach_lazy(lua, &fresh, new.clone(), None, "deckard.state_mt")?;
+        let mut kept = 0;
+        for (i, part) in STATE_PARTS.iter().enumerate() {
+            let bit = 1 << i;
+            if was_made & bit == 0 || stale.parts & bit != 0 {
+                continue;
+            }
+            // (Only a part as made: one a script set or cleared is made again.)
+            let Value::Table(value) = t.raw_get::<Value>(*part)? else { continue };
+            if bit == GROUPS_BIT && remade.contains(&true) {
+                let groups = lua.create_table()?;
+                for (g, again) in remade.iter().enumerate() {
+                    if *again {
+                        groups.raw_set(g + 1, group(lua, new, g)?)?;
+                    } else {
+                        groups.raw_set(g + 1, value.raw_get::<Value>(g + 1)?)?;
+                    }
+                }
+                fresh.raw_set(*part, groups)?;
+            } else {
+                fresh.raw_set(*part, value)?;
+            }
+            kept |= bit;
+        }
+        entry(&fresh)?.borrow::<LazyEntry>()?.made.set(kept);
+        fresh
+    } else {
+        entry(t)?.borrow_mut::<LazyEntry>()?.view = new.clone();
+        t.clone()
     };
+    let t = &t;
+    let made = entry(t)?.borrow::<LazyEntry>()?.made.get();
     if old.position != new.position {
         t.raw_set("position", new.position)?;
     }
@@ -2213,20 +2287,14 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) ->
             }
         }
     }
-    if old.lfos != new.lfos && (made & LFOS_BIT) != 0 {
-        made &= !LFOS_BIT;
-        t.raw_set("lfos", Value::Nil)?;
-    }
-    if old.control != new.control && (made & CONTROL_BIT) != 0 {
-        made &= !CONTROL_BIT;
-        t.raw_set("control", Value::Nil)?;
-    }
-    ud.borrow::<LazyEntry>()?.made.set(made);
 
     if (made & GROUPS_BIT) != 0 {
         let groups: Table = t.raw_get("groups")?;
         for (i, (og, ng)) in old.groups.iter().zip(&new.groups).enumerate() {
-            let gt: Table = groups.raw_get(i + 1)?;
+            if remade[i] {
+                continue;
+            }
+            let Value::Table(gt) = groups.raw_get::<Value>(i + 1)? else { continue };
             let g_made = if let Some(gud) = lazy_map.raw_get::<Option<mlua::AnyUserData>>(gt.clone())? {
                 let mut ge = gud.borrow_mut::<LazyEntry>()?;
                 ge.view = new.clone();
@@ -2277,7 +2345,7 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) ->
             }
         }
     }
-    Ok(())
+    Ok(t.clone())
 }
 
 fn install_lazy(lua: &Lua) -> mlua::Result<()> {

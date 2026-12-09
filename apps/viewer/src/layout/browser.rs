@@ -299,10 +299,20 @@ fn splice_line(ui: &mut Ui, text: &str, search: Option<&str>) {
     }
 }
 
+/// A list a controller steps through ([`scroll_to_selected`]): its scroll bar always shows.
+/// A floating one faded in and out at each step, and the window drew as fast as it could
+/// while it did (about half the frames of a 2 ms-a-frame step, `browser_tests`).
+pub(crate) fn selection_list() -> egui::ScrollArea {
+    egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+}
+
 /// Centre a list on its selected row once for each selection (when the row is laid out),
 /// not every frame. A row near either end can't be centred, and asking again every frame
 /// kept egui's scroll animating, and repainting at once, for as long as it was shown
-/// (hundreds of frames a second, 2026-12-07).
+/// (hundreds of frames a second, 2026-12-07). It jumps there rather than glides: stepping
+/// through a list from a controller started a new glide each step, and the window drew
+/// as fast as it could for as long as that went on (150-300 frames a second for seconds,
+/// the spin watchdog, 2026-12-07).
 pub(crate) fn scroll_to_selected(ui: &mut Ui, list: Id, selection: impl std::hash::Hash, r: Rect) {
     let id = list.with("scrolled-to");
     let mut h = std::hash::DefaultHasher::new();
@@ -310,7 +320,7 @@ pub(crate) fn scroll_to_selected(ui: &mut Ui, list: Id, selection: impl std::has
     let key = std::hash::Hasher::finish(&h);
     if ui.ctx().data(|d| d.get_temp::<u64>(id)) != Some(key) {
         ui.ctx().data_mut(|d| d.insert_temp(id, key));
-        ui.scroll_to_rect(r, Some(egui::Align::Center));
+        ui.scroll_to_rect_animation(r, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
     }
 }
 
@@ -319,7 +329,7 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let footer = if b.query.kind == Kind::Group { 58.0 } else { 34.0 };
     let height = (ui.available_height() - footer).max(60.0);
     let row_step = RESULT_ROW + ui.spacing().item_spacing.y;
-    let out = egui::ScrollArea::vertical().id_salt("browser-results").max_height(height).auto_shrink([false, false]).show_rows(
+    let out = selection_list().id_salt("browser-results").max_height(height).auto_shrink([false, false]).show_rows(
         ui,
         RESULT_ROW,
         b.results.items.len(),
@@ -493,7 +503,7 @@ fn files(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
         }
     }
     let height = (ui.available_height() - 34.0).max(60.0);
-    egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).show_rows(ui, RESULT_ROW, b.files.len(), |ui, rows| {
+    selection_list().max_height(height).auto_shrink([false, false]).show_rows(ui, RESULT_ROW, b.files.len(), |ui, rows| {
         for i in rows {
             let e = &b.files[i];
             let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), RESULT_ROW), Sense::click_and_drag());
