@@ -1452,6 +1452,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mixer_draws_rms_and_routed_group_meters() {
+        let mut app = crate::App::default();
+        app.new_project();
+        app.mixer = true;
+        app.mixer_sounds = false;
+        app.settings.show_rms_meters = true;
+        app.meters = vec![vec![(0.8, 0.7)], vec![(0.0, 0.0)], vec![(0.0, 0.0)]];
+        app.rms_meters = vec![vec![(0.4, 0.3)], vec![(0.0, 0.0)], vec![(0.0, 0.0)]];
+        app.master_rms = (0.2, 0.2);
+        {
+            let doc = app.doc.as_ref().unwrap();
+            let mut d = doc.borrow_mut();
+            d.project_mut().groups[0].channel.dest = deckard_model::AudioDest::Group(1);
+            d.project_mut().groups[0].sounds[0].channel.dest = deckard_model::AudioDest::Group(2);
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1500.0, 930.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, app: &mut crate::App| app.frame(ui), app);
+        h.run_steps(3);
+        assert!(h.ctx().data(|d| d.get_temp::<Vec<(Channel, Rect)>>(egui::Id::new("deckard-mixer-strips")).is_some()));
+    }
+
     /// Pick "+" ▸ Internal ▸ Compressor in the open menu.
     fn pick_compressor(h: &mut egui_kittest::Harness<'static, crate::App>) {
         use egui_kittest::kittest::Queryable;

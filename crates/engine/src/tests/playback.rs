@@ -10,12 +10,14 @@ fn telemetry_merges_peaks_without_reallocating() {
     e.process(&mut buf);
     e.publish(&mut t);
     assert!(t.meters[0][0].0 > 0.5, "the click is metered: {:?}", t.meters);
+    assert!(t.rms[0][0].0 > 0.0, "the click's RMS is published: {:?}", t.rms);
     assert!(t.sequencing && t.mode == Some(Mode::Arrangement));
     let ptr = e.meters[0].as_ptr();
     e.process(&mut buf);
     e.publish(&mut t);
     assert_eq!(e.meters[0].as_ptr(), ptr, "the engine's meters were reset in place");
     assert!(t.meters[0][0].0 > 0.5, "the peak stays until the UI takes it");
+    assert!(t.rms[0][0].0 > 0.0, "the RMS stays until the UI takes it");
     assert!(t.position > 0.0);
 }
 
@@ -834,6 +836,32 @@ fn meters_report_what_each_sound_played() {
     assert_eq!(m[0][0], (1.0, 1.0), "the click's peak");
     e.process(&mut out[..2]);
     assert_eq!(e.take_meters()[0][0], (0.0, 0.0), "silence since");
+}
+
+#[test]
+fn rms_is_lower_than_peak_for_a_transient() {
+    let mut e = click_engine(1000);
+    let mut out = vec![0f32; 2 * 100];
+    e.process(&mut out);
+    let peaks = e.take_meters()[0][0];
+    let rms = e.take_rms_meters()[0][0];
+    assert_eq!(peaks, (1.0, 1.0));
+    assert!((rms.0 - 0.1).abs() < 1e-6, "one full-scale frame in 100 has RMS {rms:?}");
+    assert!((rms.1 - 0.1).abs() < 1e-6, "one full-scale frame in 100 has RMS {rms:?}");
+    assert_eq!(e.take_rms_meters()[0][0], (0.0, 0.0), "RMS resets after the UI takes it");
+}
+
+#[test]
+fn rms_reaches_peak_for_a_sustained_signal() {
+    let mut e = click_engine(1000);
+    set_sample(&mut e, vec![[1.0, 1.0]; 100], &[], true);
+    let mut out = vec![0f32; 2 * 100];
+    e.process(&mut out);
+    let peaks = e.take_meters()[0][0];
+    let rms = e.take_rms_meters()[0][0];
+    assert_eq!(peaks, (1.0, 1.0));
+    assert!((rms.0 - peaks.0).abs() < 1e-6, "sustained full-scale signal has RMS {rms:?}, peak {peaks:?}");
+    assert!((rms.1 - peaks.1).abs() < 1e-6, "sustained full-scale signal has RMS {rms:?}, peak {peaks:?}");
 }
 
 #[test]
