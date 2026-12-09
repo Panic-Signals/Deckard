@@ -6306,34 +6306,36 @@ fn module_menu_contents(
         }
         entries.sort_by_key(|e| (e.vendor.to_lowercase(), e.name.to_lowercase()));
         ui.menu_button(title, |ui| {
-            let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
-            let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
-            vendors.dedup();
-            for v in vendors {
-                ui.menu_button(&v, |ui| {
-                    menu_scroll(ui, |ui| {
-                        for e in entries.iter().filter(|e| vendor(e) == v) {
-                            let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
-                            if e.instrument && !sound {
-                                continue;
+            menu_scroll(ui, |ui| {
+                let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
+                let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
+                vendors.dedup();
+                for v in vendors {
+                    ui.menu_button(&v, |ui| {
+                        menu_scroll(ui, |ui| {
+                            for e in entries.iter().filter(|e| vendor(e) == v) {
+                                let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
+                                if e.instrument && !sound {
+                                    continue;
+                                }
+                                let allowed = instruments || !e.instrument;
+                                let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
+                                let b = if !e.hostable() {
+                                    b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
+                                } else if !allowed {
+                                    b.on_disabled_hover_text(AFTER_FX)
+                                } else {
+                                    b
+                                };
+                                if b.clicked() {
+                                    acts.push(pick(AddWhat::Plugin((*e).clone())));
+                                    ui.close();
+                                }
                             }
-                            let allowed = instruments || !e.instrument;
-                            let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
-                            let b = if !e.hostable() {
-                                b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
-                            } else if !allowed {
-                                b.on_disabled_hover_text(AFTER_FX)
-                            } else {
-                                b
-                            };
-                            if b.clicked() {
-                                acts.push(pick(AddWhat::Plugin((*e).clone())));
-                                ui.close();
-                            }
-                        }
+                        });
                     });
-                });
-            }
+                }
+            });
         });
     }
     if app.catalog.entries.is_empty() {
