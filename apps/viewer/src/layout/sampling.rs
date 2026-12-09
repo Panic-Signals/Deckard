@@ -12,6 +12,10 @@ pub const TABS: [&str; 5] = ["RECORD", "EDIT", "SLICE", "ZONE", "LAYERS"];
 /// other), before ZONE.
 pub const TAB_ORDER: [usize; 5] = [0, 1, 2, 4, 3];
 
+/// The Sampling editor's natural width. Browser-open layouts commonly leave less than
+/// this for the Group editor, so the complete pane needs a horizontal viewport too.
+const NATURAL_PANEL_W: f32 = 1400.0;
+
 mod follow;
 pub mod layers;
 
@@ -612,8 +616,50 @@ pub fn edited(p: &Project, (g, s, zi): (usize, usize, usize)) -> Option<(usize, 
 
 /// The Sampling view in `rect` (the pattern editor's place).
 pub fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut Vec<Act>) {
+    let viewport = rect;
+    // Small-screen layouts, especially with Browser open, can leave less width for the
+    // Group pane than Sampling's controls need. Keep the preference as the explicit opt-in:
+    // without it the existing layout remains unchanged.
+    let viewport_scroll = app.settings.small_screen_workarounds;
+    let content_w = if viewport_scroll { rect.width().max(NATURAL_PANEL_W) } else { rect.width() };
+    // Nested views own unmodified wheel gestures. Shift is the modifier for moving the
+    // complete Sampling pane with a regular wheel; native horizontal trackpad swipes can
+    // move the pane directly when they are not over one of those nested views.
+    let waveform_hovered =
+        ui.data(|d| d.get_temp::<Rect>(egui::Id::new("deckard-sample-wave"))).is_some_and(|wave| ui.rect_contains_pointer(wave));
+    let shift = ui.input(|i| i.modifiers.shift);
+    let content_x = if viewport_scroll {
+        let id = ui.id().with("sampling-panel-x");
+        let mut x: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+        if ui.rect_contains_pointer(viewport) {
+            let delta = ui.input(|i| {
+                let native_horizontal = i.smooth_scroll_delta.x.abs() > 0.0;
+                if native_horizontal && (!waveform_hovered || shift) {
+                    i.smooth_scroll_delta.x
+                } else if shift && content_w > viewport.width() {
+                    // A vertical mouse wheel is the only scroll input on many small
+                    // screens. Give it useful horizontal travel; native trackpad
+                    // horizontal deltas remain at their natural speed above.
+                    i.smooth_scroll_delta.y * 4.0
+                } else {
+                    0.0
+                }
+            });
+            x -= delta;
+        }
+        x = x.clamp(0.0, (content_w - viewport.width()).max(0.0));
+        ui.data_mut(|d| d.insert_temp(id, x));
+        x
+    } else {
+        0.0
+    };
+    let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+    content_ui.set_clip_rect(viewport.intersect(ui.clip_rect()));
+    let ui = &mut content_ui;
+    let rect = Rect::from_min_size(Pos2::new(viewport.left() - content_x, viewport.top()), Vec2::new(content_w, viewport.height()));
     let st = &app.sampling;
-    let painter = ui.painter_at(rect);
+    let painter = ui.painter_at(viewport);
+    painter.rect_filled(viewport, 0.0, Color32::BLACK);
     painter.rect_filled(rect, 0.0, Color32::BLACK);
     let gcol = if app.settings.group_sound_auto_color {
         crate::layout::sound_colors::auto_color(app.sound)
@@ -1612,7 +1658,10 @@ fn wave(
         });
     }
     // Zoom with the wheel (around the pointer), scroll with a horizontal swipe.
-    if resp.hovered() {
+    // Keep the existing waveform Shift behavior when the small-screen workaround is off.
+    // When it is on, Shift belongs to the outer Sampling-pane viewport instead.
+    let shift = ui.input(|i| i.modifiers.shift);
+    if resp.hovered() && (!app.settings.small_screen_workarounds || !shift) {
         let (zoom, pan) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
         let mut z = zoom;
         if pan.y.abs() > pan.x.abs() {
