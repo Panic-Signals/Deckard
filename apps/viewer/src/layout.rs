@@ -2255,7 +2255,11 @@ pub fn dialog_max_width(ctx: &egui::Context) -> f32 {
 /// ([`dialog_max_height`], less the modal's own frame).
 pub fn fit_dialog<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let max = dialog_max_height(ui.ctx()) - 32.0;
-    egui::ScrollArea::vertical().max_height(max).show(ui, add).inner
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(max)
+        .show(ui, add)
+        .inner
 }
 
 /// Draws the browser header icon (three equidistant shelf lines on the left and a magnifying glass on the right).
@@ -5967,20 +5971,24 @@ fn page_tabs(
             Stroke::NONE,
         ));
         egui::Popup::menu(&resp).style(crate::layout::menu_style).id(ui.id().with("page-tabs-overflow-menu")).show(|ui| {
-            egui::ScrollArea::vertical().id_salt("page-tabs-overflow-list").max_height(320.0).show(ui, |ui| {
-                for (i, name) in names.iter().enumerate() {
-                    if name == "+" {
-                        ui.separator();
-                        if ui.button("Add Page").clicked() {
+            egui::ScrollArea::vertical()
+                .id_salt("page-tabs-overflow-list")
+                .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        if name == "+" {
+                            ui.separator();
+                            if ui.button("Add Page").clicked() {
+                                acts.push(act(i));
+                                ui.close();
+                            }
+                        } else if ui.selectable_label(i == page, name).clicked() {
                             acts.push(act(i));
                             ui.close();
                         }
-                    } else if ui.selectable_label(i == page, name).clicked() {
-                        acts.push(act(i));
-                        ui.close();
                     }
-                }
-            });
+                });
         });
         x = r.right() + GAP;
     }
@@ -8259,6 +8267,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             .max_height(dialog_max_height(ui.ctx()))
             .max_width(dialog_max_width(ui.ctx()))
             .vscroll(true)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui.ctx(), |ui| {
                 dialog_style(ui);
                 ui.label(egui::RichText::new(format!("Lanes for {sound}")).weak());
@@ -8312,17 +8321,20 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 }
                 ui.separator();
                 ui.label("Add a lane");
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for l in [Lane::PitchBend, Lane::ChannelPressure]
-                        .into_iter()
-                        .chain((0..=127).map(Lane::Controller))
-                        .filter(|l| !lanes.contains(l))
-                    {
-                        if ui.button(l.name()).clicked() {
-                            acts.push(Act::AddLane(l));
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for l in [Lane::PitchBend, Lane::ChannelPressure]
+                            .into_iter()
+                            .chain((0..=127).map(Lane::Controller))
+                            .filter(|l| !lanes.contains(l))
+                        {
+                            if ui.button(l.name()).clicked() {
+                                acts.push(Act::AddLane(l));
+                            }
                         }
-                    }
-                });
+                    });
             });
         if !open {
             acts.push(Act::LanesDialog(false));

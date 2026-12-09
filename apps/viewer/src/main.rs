@@ -3530,46 +3530,49 @@ impl App {
         let (own, port, channels) = if outs { ("Out", "Output", out_channels) } else { ("In", "Input", in_channels) };
         let device = if outs { out_device } else { in_device };
         let names = self.channel_names_of(&device.unwrap_or_default(), !outs, channels);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("routing").striped(true).num_columns(if outs { 4 } else { 3 }).show(ui, |ui| {
-                ui.strong("DECKARD");
-                ui.strong("Alias");
-                ui.strong("Interface");
-                if outs {
-                    ui.strong("CV only");
-                }
-                ui.end_row();
-                let may: Vec<bool> = (0..settings::CHANNELS).map(|i| self.settings.may_mark_cv_only(&project, i)).collect();
-                let s = &mut self.settings;
-                let (routes, aliases) =
-                    if outs { (&mut s.output_routing, &mut s.output_aliases) } else { (&mut s.input_routing, &mut s.input_aliases) };
-                for i in 0..routes.len() {
-                    ui.label(settings::channel_name(own, i));
-                    ui.add(egui::TextEdit::singleline(&mut aliases[i]).hint_text(settings::channel_name(own, i)).desired_width(160.0));
-                    let cur = routes[i];
-                    let text =
-                        |c: Option<usize>| c.map_or("Not connected".to_string(), |c| channel_names::interface_label(c, port, &names));
-                    let mut pick = cur;
-                    crate::layout::combo(("route", outs, i)).selected_text(text(cur)).width(200.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut pick, None, text(None));
-                        for c in 0..channels.max(cur.map_or(0, |c| c + 1)) {
-                            ui.selectable_value(&mut pick, Some(c), text(Some(c)));
-                        }
-                    });
-                    routes[i] = pick;
+        egui::ScrollArea::vertical()
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("routing").striped(true).num_columns(if outs { 4 } else { 3 }).show(ui, |ui| {
+                    ui.strong("DECKARD");
+                    ui.strong("Alias");
+                    ui.strong("Interface");
                     if outs {
-                        let marked = s.output_cv_only[i];
-                        ui.add_enabled_ui(may[i] || marked, |ui| {
-                            ui.checkbox(&mut s.output_cv_only[i], "")
-                                .on_hover_text("This channel carries control voltage, not audio, so audio isn't offered it.");
-                        })
-                        .response
-                        .on_disabled_hover_text("The project's master or cue output plays on this channel.");
+                        ui.strong("CV only");
                     }
                     ui.end_row();
-                }
+                    let may: Vec<bool> = (0..settings::CHANNELS).map(|i| self.settings.may_mark_cv_only(&project, i)).collect();
+                    let s = &mut self.settings;
+                    let (routes, aliases) =
+                        if outs { (&mut s.output_routing, &mut s.output_aliases) } else { (&mut s.input_routing, &mut s.input_aliases) };
+                    for i in 0..routes.len() {
+                        ui.label(settings::channel_name(own, i));
+                        ui.add(egui::TextEdit::singleline(&mut aliases[i]).hint_text(settings::channel_name(own, i)).desired_width(160.0));
+                        let cur = routes[i];
+                        let text =
+                            |c: Option<usize>| c.map_or("Not connected".to_string(), |c| channel_names::interface_label(c, port, &names));
+                        let mut pick = cur;
+                        crate::layout::combo(("route", outs, i)).selected_text(text(cur)).width(200.0).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pick, None, text(None));
+                            for c in 0..channels.max(cur.map_or(0, |c| c + 1)) {
+                                ui.selectable_value(&mut pick, Some(c), text(Some(c)));
+                            }
+                        });
+                        routes[i] = pick;
+                        if outs {
+                            let marked = s.output_cv_only[i];
+                            ui.add_enabled_ui(may[i] || marked, |ui| {
+                                ui.checkbox(&mut s.output_cv_only[i], "")
+                                    .on_hover_text("This channel carries control voltage, not audio, so audio isn't offered it.");
+                            })
+                            .response
+                            .on_disabled_hover_text("The project's master or cue output plays on this channel.");
+                        }
+                        ui.end_row();
+                    }
+                });
             });
-        });
         if (&self.settings.output_routing, &self.settings.output_cv_only) != (&before.0, &before.1)
             && let Some(Ok(out)) = &self.output
         {
@@ -3885,7 +3888,11 @@ impl App {
             // taller than a short screen).
             const LIST_MIN: f32 = 160.0;
             let view_h = ui.available_height();
-            egui::ScrollArea::vertical().id_salt(("prefs-tab", tab)).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("prefs-tab", tab))
+                .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
             let top = ui.cursor().top();
             if tab == 2 {
                 self.audio_preferences(ui);
@@ -4159,7 +4166,11 @@ impl App {
                     (a.vendor.to_lowercase(), a.name.to_lowercase()).cmp(&(b.vendor.to_lowercase(), b.name.to_lowercase()))
                 });
                 let list_h = (view_h - (ui.cursor().top() - top)).max(LIST_MIN);
-                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .max_height(list_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                     egui::Grid::new("plugins").striped(true).num_columns(4).show(ui, |ui| {
                         ui.strong("On");
                         ui.strong("Plug-in");
@@ -4498,80 +4509,84 @@ impl App {
             .show(ctx, |ui| {
                 crate::layout::dialog_style(ui);
                 let available_height = ui.available_height();
-                egui::ScrollArea::vertical().auto_shrink([true, false]).max_height(available_height).show(ui, |ui| {
-                    if let Some(Ok(out)) = &self.output {
-                        use std::sync::atomic::Ordering::Relaxed;
-                        let stats = &out.stats;
-                        let value = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed);
-                        ui.heading("Audio device");
-                        egui::Grid::new("audio-monitor-device").num_columns(2).show(ui, |ui| {
-                            ui.label("Driver");
-                            ui.label(out.driver.name());
-                            ui.end_row();
-                            ui.label("Device");
-                            ui.label(&out.device);
-                            ui.end_row();
-                            ui.label("Sample rate");
-                            ui.label(format!("{} Hz", out.rate));
-                            ui.end_row();
-                            ui.label("Buffer");
-                            ui.label(format!(
-                                "{} samples ({:.1} ms)",
-                                out.block_frames(),
-                                out.block_frames() as f64 / out.rate as f64 * 1000.0
-                            ));
-                            ui.end_row();
-                            ui.label("Reported latency");
-                            ui.label(format!("{:.1} ms", out.latency().as_secs_f64() * 1000.0));
-                            ui.end_row();
-                        });
-                        ui.separator();
-                        ui.heading("Audio thread");
-                        egui::Grid::new("audio-monitor-stats").num_columns(2).show(ui, |ui| {
-                            ui.label("Current load");
-                            ui.label(format!("{:.1} %", self.cpu_load * 100.0));
-                            ui.end_row();
-                            ui.label("Peak load");
-                            ui.label(format!("{:.1} %", value(&stats.peak_load) as f64 / 10.0));
-                            ui.end_row();
-                            ui.label("Callbacks");
-                            ui.label(value(&stats.callbacks).to_string());
-                            ui.end_row();
-                            ui.label("Late callbacks");
-                            ui.label(value(&stats.late).to_string());
-                            ui.end_row();
-                            ui.label("Missed blocks");
-                            ui.label(value(&stats.missed).to_string());
-                            ui.end_row();
-                            ui.label("Device errors / xruns");
-                            ui.label(value(&stats.device_errors).to_string());
-                            ui.end_row();
-                            ui.label("Queue-full events");
-                            ui.label(value(&stats.queue_full).to_string());
-                            ui.end_row();
-                        });
-                        ui.separator();
-                        ui.heading("Render-ahead");
-                        let (ahead, underruns) = out.telemetry(|t| (t.sounds_ahead, t.ahead_underruns));
-                        ui.label(format!("{ahead} sounds currently ahead; {underruns} not-ready events"));
-                        if let Some((threads, helped)) = out.render_threads() {
-                            ui.label(format!("{threads} render threads; {helped} worker-rendered jobs"));
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .auto_shrink([true, false])
+                    .max_height(available_height)
+                    .show(ui, |ui| {
+                        if let Some(Ok(out)) = &self.output {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            let stats = &out.stats;
+                            let value = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed);
+                            ui.heading("Audio device");
+                            egui::Grid::new("audio-monitor-device").num_columns(2).show(ui, |ui| {
+                                ui.label("Driver");
+                                ui.label(out.driver.name());
+                                ui.end_row();
+                                ui.label("Device");
+                                ui.label(&out.device);
+                                ui.end_row();
+                                ui.label("Sample rate");
+                                ui.label(format!("{} Hz", out.rate));
+                                ui.end_row();
+                                ui.label("Buffer");
+                                ui.label(format!(
+                                    "{} samples ({:.1} ms)",
+                                    out.block_frames(),
+                                    out.block_frames() as f64 / out.rate as f64 * 1000.0
+                                ));
+                                ui.end_row();
+                                ui.label("Reported latency");
+                                ui.label(format!("{:.1} ms", out.latency().as_secs_f64() * 1000.0));
+                                ui.end_row();
+                            });
+                            ui.separator();
+                            ui.heading("Audio thread");
+                            egui::Grid::new("audio-monitor-stats").num_columns(2).show(ui, |ui| {
+                                ui.label("Current load");
+                                ui.label(format!("{:.1} %", self.cpu_load * 100.0));
+                                ui.end_row();
+                                ui.label("Peak load");
+                                ui.label(format!("{:.1} %", value(&stats.peak_load) as f64 / 10.0));
+                                ui.end_row();
+                                ui.label("Callbacks");
+                                ui.label(value(&stats.callbacks).to_string());
+                                ui.end_row();
+                                ui.label("Late callbacks");
+                                ui.label(value(&stats.late).to_string());
+                                ui.end_row();
+                                ui.label("Missed blocks");
+                                ui.label(value(&stats.missed).to_string());
+                                ui.end_row();
+                                ui.label("Device errors / xruns");
+                                ui.label(value(&stats.device_errors).to_string());
+                                ui.end_row();
+                                ui.label("Queue-full events");
+                                ui.label(value(&stats.queue_full).to_string());
+                                ui.end_row();
+                            });
+                            ui.separator();
+                            ui.heading("Render-ahead");
+                            let (ahead, underruns) = out.telemetry(|t| (t.sounds_ahead, t.ahead_underruns));
+                            ui.label(format!("{ahead} sounds currently ahead; {underruns} not-ready events"));
+                            if let Some((threads, helped)) = out.render_threads() {
+                                ui.label(format!("{threads} render threads; {helped} worker-rendered jobs"));
+                            } else {
+                                ui.label("Render-ahead workers: off");
+                            }
                         } else {
-                            ui.label("Render-ahead workers: off");
+                            ui.label("Audio output is not open.");
+                            ui.label("Start playback or open a browser preview to initialize it.");
                         }
-                    } else {
-                        ui.label("Audio output is not open.");
-                        ui.label("Start playback or open a browser preview to initialize it.");
-                    }
-                    ui.separator();
-                    ui.heading("System");
-                    for (label, value) in self.system_diagnostics() {
-                        ui.horizontal(|ui| {
-                            ui.label(label);
-                            ui.label(value);
-                        });
-                    }
-                });
+                        ui.separator();
+                        ui.heading("System");
+                        for (label, value) in self.system_diagnostics() {
+                            ui.horizontal(|ui| {
+                                ui.label(label);
+                                ui.label(value);
+                            });
+                        }
+                    });
             });
         self.audio_monitor = open;
         if self.audio_monitor {
@@ -11140,6 +11155,7 @@ impl App {
             .max_height(crate::layout::dialog_max_height(ctx))
             .max_width(crate::layout::dialog_max_width(ctx))
             .vscroll(true)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ctx, |ui| {
                 crate::layout::dialog_style(ui);
                 ui.horizontal(|ui| {

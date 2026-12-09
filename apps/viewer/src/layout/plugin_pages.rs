@@ -302,11 +302,11 @@ pub(super) fn param_picker_menu(ui: &mut Ui, app: &App, slot: PluginKnobSlot, wi
         return;
     }
     let row_h = ui.spacing().interact_size.y;
-    egui::ScrollArea::vertical().id_salt(("plugin-param-list", plug, slot.2, slot.3)).max_height(240.0).show_rows(
-        ui,
-        row_h,
-        matched.len(),
-        |ui, range| {
+    egui::ScrollArea::vertical()
+        .id_salt(("plugin-param-list", plug, slot.2, slot.3))
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(240.0)
+        .show_rows(ui, row_h, matched.len(), |ui, range| {
             for info in &matched[range] {
                 if ui.button(&info.title).clicked() {
                     acts.push(Act::PluginPageEdit(PluginPageAct::Assign(slot, Some(info.id))));
@@ -314,8 +314,7 @@ pub(super) fn param_picker_menu(ui: &mut Ui, app: &App, slot: PluginKnobSlot, wi
                     ui.close();
                 }
             }
-        },
-    );
+        });
 }
 
 /// The Assignment area's `PAGES` tab for a hosted plug-in: a field under each of the
