@@ -79,15 +79,16 @@ fn choosing_a_source_routes_it_to_the_instrument_slot() {
     }
     let sc = doc.borrow().project().groups[0].sounds[0].channel.sidechain.clone();
     assert!(!sc.is_empty(), "turning SOURCE chooses a source");
+    assert_eq!(sc[0].0, 0, "for the instrument slot: {sc:?}");
     // Pick sound 2 outright, as the page's list does.
     let p = doc.borrow().project().clone();
     let (_, sets, _) = crate::layout::channel::sidechain_choices(&p, Chain::Sound(0, 0), 0).unwrap();
     let pick = sets
         .into_iter()
         .find(|s| matches!(s, crate::layout::channel::RouteSet::SideChain(_, _, Some(deckard_model::ScSource::Sound(_, 1)))));
-    let crate::layout::channel::RouteSet::SideChain(c, slot, src) = pick.expect("sound 2 is offered") else { unreachable!() };
-    doc.borrow_mut().set_chain_sidechain(c, slot, src).unwrap();
-    assert_eq!(doc.borrow().project().groups[0].sounds[0].channel.sidechain, [(0, deckard_model::ScSource::Sound(g, 1))]);
+    app.set_route(pick.expect("sound 2 is offered"));
+    let sc = doc.borrow().project().groups[0].sounds[0].channel.sidechain.clone();
+    assert_eq!(sc, [(0, deckard_model::ScSource::Sound(g, 1))], "{}", app.status);
 }
 
 #[test]
