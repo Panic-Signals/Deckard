@@ -222,19 +222,33 @@ fn stays_below_nyquist() {
     }
 }
 
+/// A sine or triangle starts at the top of its wave, so a hit opens at full level: the pop.
 #[test]
-fn retrigger_does_not_click() {
-    let p = patch();
+fn a_hit_opens_with_a_pop() {
+    for wave in [Wave::Sine, Wave::Triangle] {
+        let x = run(SR, Patch { wave, ..patch() }, 60, 8);
+        assert!(x[0] > 0.99, "{wave:?} starts at {}", x[0]);
+    }
+}
+
+/// A hit that interrupts another pops like the first, while the old hit fades out under it instead of
+/// stopping dead.
+#[test]
+fn an_interrupting_hit_pops_and_the_old_one_fades() {
+    let p = Patch { hz: 100.0, ..patch() };
     let join = (0.05 * SR) as usize;
-    let max_step = |x: &[f32]| x[join - 1..join + (0.003 * SR) as usize].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
-    let steady = max_step(&run(SR, p, 60, 2 * join));
     let mut v = Voice::new(SR);
     v.trigger(60, 1.0);
-    let mut x: Vec<f32> = (0..join).map(|_| v.tick(&p, 0.0)).collect();
+    let x: Vec<f32> = (0..join).map(|_| v.tick(&p, 0.0)).collect();
     v.trigger(60, 1.0);
-    x.extend((0..join).map(|_| v.tick(&p, 0.0)));
-    let joined = max_step(&x);
-    assert!(joined <= 1.5 * steady, "{joined} vs {steady}");
+    let y: Vec<f32> = (0..480).map(|_| v.tick(&p, 0.0)).collect();
+    let alone = run(SR, p, 60, 480);
+    // The first sample is the new hit's peak plus the old hit, still at full strength.
+    let old = x[join - 1];
+    assert!(old.abs() > 0.5, "pick a join where the old hit is loud: {old}");
+    assert!((y[0] - (alone[0] + old)).abs() < 0.05, "{} vs {} + {old}", y[0], alone[0]);
+    // After the 2 ms fade only the new hit is left.
+    assert!(y[200..].iter().zip(&alone[200..]).all(|(a, b)| (a - b).abs() < 1e-3));
 }
 
 /// Successive crossing intervals (in samples) whose length hardly changes: the pitch holding still.

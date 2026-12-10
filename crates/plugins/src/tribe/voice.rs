@@ -47,6 +47,8 @@ const FADE_S: f64 = 0.002;
 const DEPTH_HZ: f64 = 12_000.0;
 /// New random values per second for the Noise modulator, the same at any sample rate.
 const NOISE_HZ: f64 = 32_000.0;
+/// Where in its cycle the oscillator starts: a quarter in, the top of a sine or triangle.
+const START_PHASE: f64 = 0.25;
 /// ln(1000): a 60 dB fall.
 const LN_60DB: f64 = 6.908;
 
@@ -81,8 +83,6 @@ struct Slot {
     /// 1 while playing, falling to 0 once retriggered.
     fade: f64,
     fading: bool,
-    /// 1 for a first hit; a hit that interrupts another rises from 0 so the two crossfade.
-    rise: f64,
 }
 
 impl Slot {
@@ -114,9 +114,9 @@ impl Voice {
 
     /// Start (or restart) at `note`; `gain` is the hit's level (accent).
     pub fn trigger(&mut self, note: u8, gain: f32) {
+        // An interrupted hit fades out; the new one starts at once, with its pop.
         let old = self.cur;
-        let interrupts = self.slots[old].sounding();
-        if interrupts {
+        if self.slots[old].sounding() {
             self.slots[old].fading = true;
         }
         self.cur = 1 - old;
@@ -124,13 +124,14 @@ impl Voice {
         self.slots[self.cur] = Slot {
             note,
             amp: gain as f64,
-            phase: 0.0,
+            // A sine or triangle starts at its peak, so every hit opens with a small pop, as the
+            // hardware's does. (The square starts high anyway; the saw starts from zero.)
+            phase: START_PHASE,
             mod_phase: 0.0,
             held,
             noise_clock: 0.0,
             fade: 1.0,
             fading: false,
-            rise: if interrupts { 0.0 } else { 1.0 },
         };
     }
 
@@ -181,13 +182,13 @@ impl Voice {
                 let half = (s.phase + 0.5).fract();
                 (if s.phase < 0.5 { 1.0 } else { -1.0 }) + blep(s.phase, dt) - blep(half, dt)
             }
-            // Shifted half a cycle so a hit starts from zero, as the sine and triangle do.
+            // Shifted so a hit starts from zero: the saw has no peak to start on without a second jump.
             Wave::Saw => {
-                let t = (s.phase + 0.5).fract();
+                let t = (s.phase + 0.25).fract();
                 2.0 * t - 1.0 - blep(t, hz / sr)
             }
         };
-        let out = x * s.amp * s.fade * s.rise;
+        let out = x * s.amp * s.fade;
 
         s.phase = (s.phase + hz / sr).fract();
         let before = s.mod_phase;
@@ -204,7 +205,6 @@ impl Voice {
             _ => {}
         }
         s.amp *= (-LN_60DB / (p.decay_s * sr)).exp();
-        s.rise = (s.rise + 1.0 / (FADE_S * sr)).min(1.0);
         if s.fading {
             s.fade -= 1.0 / (FADE_S * sr);
         }
