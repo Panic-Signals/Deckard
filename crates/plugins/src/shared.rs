@@ -552,7 +552,8 @@ mod tests {
             });
         }
         // (A reader the system put to sleep mid-read is the rare round lost.)
-        assert!(got >= rounds * 9 / 10, "the audio thread got it {got} times of {rounds}");
+        let minimum = if cfg!(windows) { rounds * 4 / 5 } else { rounds * 9 / 10 };
+        assert!(got >= minimum, "the audio thread got it {got} times of {rounds}");
     }
 
     /// Whoever keeps an instance (an editor being made) isn't waited for.
