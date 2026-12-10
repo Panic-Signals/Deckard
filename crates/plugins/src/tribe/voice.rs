@@ -5,7 +5,6 @@ use std::f64::consts::TAU;
 
 /// The oscillator's wave.
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 pub(super) enum Wave {
     Sine,
     Triangle,
@@ -13,7 +12,6 @@ pub(super) enum Wave {
 
 /// What shapes the pitch modulation.
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 pub(super) enum ModType {
     Saw,
     Square,
@@ -25,7 +23,6 @@ pub(super) enum ModType {
 
 /// The knob settings a voice plays with, in real units.
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 pub(super) struct Patch {
     pub wave: Wave,
     /// 20..12000, at note 60.
@@ -78,7 +75,6 @@ impl Slot {
 }
 
 /// A drum voice.
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 pub(super) struct Voice {
     sample_rate: f64,
     slots: [Slot; 2],
@@ -86,7 +82,6 @@ pub(super) struct Voice {
     rng: u64,
 }
 
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 impl Voice {
     pub fn new(sample_rate: f64) -> Voice {
         Voice { sample_rate, slots: [Slot::default(); 2], cur: 0, rng: 0x9E37_79B9_7F4A_7C15 }
@@ -197,6 +192,7 @@ impl Voice {
         self.slots = [Slot::default(); 2];
     }
 
+    #[cfg(test)]
     pub fn sounding(&self) -> bool {
         self.slots.iter().any(Slot::sounding)
     }

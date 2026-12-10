@@ -132,3 +132,19 @@ fn reset_clears_the_tail() {
         assert_eq!(d.tick(0.0, 0.0, 0.8, 0.01), (0.0, 0.0));
     }
 }
+
+#[test]
+fn sync_survives_any_tempo() {
+    for tempo in [f64::INFINITY, f64::NAN, f64::NEG_INFINITY, 1e300, 1e-300, 5e-324, f64::MIN_POSITIVE] {
+        for i in 0..16 {
+            let s = synced_seconds(i, tempo);
+            assert!(s.is_finite() && s > 0.0 && s <= MAX_SECONDS, "{tempo} BPM, step {i}: {s}");
+        }
+    }
+}
+
+#[test]
+fn sync_index_is_clamped() {
+    assert_eq!(synced_seconds(16, 120.0), synced_seconds(15, 120.0));
+    assert_eq!(synced_seconds(usize::MAX, 120.0), synced_seconds(15, 120.0));
+}

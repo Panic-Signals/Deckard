@@ -12,11 +12,11 @@ const SLEW_SECONDS: f64 = 0.05;
 const FEEDBACK: f32 = 0.9;
 
 /// `SYNC_STEPS[index]` steps at `tempo` BPM in seconds, halved until it is at most `MAX_SECONDS`.
-/// A tempo of 0 or less counts as 120.
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
+/// A tempo of 0 or less (or not a number) counts as 120; others are held to 1..=1000. `index` past the
+/// table's end is its last step.
 pub(super) fn synced_seconds(index: usize, tempo: f64) -> f64 {
-    let tempo = if tempo > 0.0 { tempo } else { 120.0 };
-    let mut seconds = SYNC_STEPS[index] * 60.0 / tempo / 4.0;
+    let tempo = if tempo > 0.0 { tempo.clamp(1.0, 1000.0) } else { 120.0 };
+    let mut seconds = SYNC_STEPS[index.min(SYNC_STEPS.len() - 1)] * 60.0 / tempo / 4.0;
     while seconds > MAX_SECONDS {
         seconds *= 0.5;
     }
@@ -24,7 +24,6 @@ pub(super) fn synced_seconds(index: usize, tempo: f64) -> f64 {
 }
 
 /// Two delay lines, each fed its own input plus the other line's output.
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 pub(super) struct CrossDelay {
     sample_rate: f64,
     lines: [Vec<f32>; 2],
@@ -33,7 +32,6 @@ pub(super) struct CrossDelay {
     time: Option<f64>,
 }
 
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 impl CrossDelay {
     pub fn new(sample_rate: f64) -> CrossDelay {
         let len = (MAX_SECONDS * sample_rate) as usize + 2;

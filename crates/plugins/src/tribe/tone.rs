@@ -11,8 +11,17 @@ const SHELF_DB: f64 = 18.0;
 const RATE_TOP_HZ: f64 = 48000.0;
 const RATE_BOTTOM_HZ: f64 = 500.0;
 
+/// The Decimator's sample-and-hold rate in Hz for `freq` 0..1 (above 0).
+pub(super) fn hold_hz(freq: f32) -> f64 {
+    RATE_TOP_HZ * (RATE_BOTTOM_HZ / RATE_TOP_HZ).powf(freq as f64)
+}
+
+/// The Decimator's bit depth for `bits` 0..1 (above 0).
+pub(super) fn bit_depth(bits: f32) -> f64 {
+    15.0 - 14.0 * bits as f64
+}
+
 /// A low shelf followed by a tanh soft clip, both growing with `amount`.
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 pub(super) struct LowBoost {
     sample_rate: f64,
     /// The amount the coefficients were made for.
@@ -24,7 +33,6 @@ pub(super) struct LowBoost {
     z: [f64; 2],
 }
 
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 impl LowBoost {
     pub fn new(sample_rate: f64) -> LowBoost {
         LowBoost { sample_rate, amount: 0.0, b: [1.0, 0.0, 0.0], a: [0.0; 2], z: [0.0; 2] }
@@ -69,7 +77,6 @@ impl LowBoost {
 }
 
 /// Sample-and-hold rate reduction and bit-depth reduction.
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 pub(super) struct Decimator {
     sample_rate: f64,
     /// 0..1; a new sample is taken when it reaches 1.
@@ -77,7 +84,6 @@ pub(super) struct Decimator {
     held: f32,
 }
 
-#[allow(dead_code)] // Used by the instrument in a later Tribe task.
 impl Decimator {
     pub fn new(sample_rate: f64) -> Decimator {
         Decimator { sample_rate, phase: 1.0, held: 0.0 }
@@ -87,8 +93,7 @@ impl Decimator {
     pub fn tick(&mut self, x: f32, freq: f32, bits: f32) -> f32 {
         let mut y = x;
         if freq > 0.0 {
-            let hz = RATE_TOP_HZ * (RATE_BOTTOM_HZ / RATE_TOP_HZ).powf(freq as f64);
-            self.phase += hz / self.sample_rate;
+            self.phase += hold_hz(freq) / self.sample_rate;
             if self.phase >= 1.0 {
                 self.phase -= self.phase.floor();
                 self.held = x;
@@ -96,7 +101,7 @@ impl Decimator {
             y = self.held;
         }
         if bits > 0.0 {
-            let levels = 2f64.powf(15.0 - 14.0 * bits as f64);
+            let levels = 2f64.powf(bit_depth(bits));
             y = ((y as f64 * levels).round() / levels) as f32;
         }
         y
