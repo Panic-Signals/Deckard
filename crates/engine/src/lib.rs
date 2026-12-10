@@ -54,6 +54,7 @@ pub use ahead::Junk;
 pub mod sample;
 pub mod sampler;
 mod sampler_tables;
+mod sidechain;
 pub mod sync;
 pub mod synth;
 pub mod vintage;
@@ -67,6 +68,7 @@ use deckard_model::{Dim, ExprKind, MidiKind, PPQ, Project};
 use deckard_plugins::{MAX_BLOCK, Shared, Slot, Transport};
 use sample::Sample;
 use sampler::SamplerRt;
+use sidechain::{sidechain_index, sidechain_listeners, sidechain_sources, sound_feeds_sidechain};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -1239,7 +1241,7 @@ const GROUP_BUS: usize = 1 << 20;
 const SOUND_BUS: usize = 1 << 21;
 const SOUND_STRIDE: usize = 1 << 10;
 
-fn sound_bus_id(g: usize, s: usize) -> usize {
+pub(crate) fn sound_bus_id(g: usize, s: usize) -> usize {
     SOUND_BUS + g * SOUND_STRIDE + s
 }
 
@@ -7442,56 +7444,6 @@ const MIN_PARALLEL_FRAMES: usize = 32;
 /// sound's buffers.
 const JOB_FRAMES: usize = 2048;
 
-/// The sounds a side-chain source stands for: (group, sound, after its fader). As
-/// Maschine taps them (docs/fx-*.md, null-tested): a sound before its fader (whatever
-/// its output); a group as the sum of the sounds going into it, each after its fader.
-fn sidechain_sources(project: &Project, src: deckard_model::ScSource) -> Vec<(usize, usize, bool)> {
-    use deckard_model::AudioDest as D;
-    match src {
-        deckard_model::ScSource::Sound(g, s) => vec![(g, s, false)],
-        deckard_model::ScSource::Group(g) => project
-            .groups
-            .iter()
-            .enumerate()
-            .flat_map(|(gi, grp)| grp.sounds.iter().enumerate().map(move |(si, snd)| (gi, si, snd)))
-            .filter(|(gi, _, snd)| snd.channel.dest == D::Group(g) || (*gi == g && snd.channel.dest == D::Parent))
-            .map(|(gi, si, _)| (gi, si, true))
-            .collect(),
-    }
-}
-
-/// Side-chain links between buses, as `(source, listener)` bus ids (a group's index, or
-/// [`sound_bus_id`]): a sound that feeds a side-chain, and each group or sound whose
-/// active effects listen to it. Computed directly from `project` rather than `fresh.fx`,
-/// because incremental [`Engine::new_after`] edits leave reused sound chains as `None`
-/// in `fresh.fx` until [`Engine::keep_parts`] runs.
-fn sidechain_listeners(project: &Project) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    for (lg, grp) in project.groups.iter().enumerate() {
-        for &(slot, src) in &grp.channel.sidechain {
-            if src != deckard_model::ScSource::Group(lg) && grp.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
-                for (sg, ss, _) in sidechain_sources(project, src) {
-                    out.push((sound_bus_id(sg, ss), lg));
-                }
-            }
-        }
-        for (ls, snd) in grp.sounds.iter().enumerate() {
-            for &(slot, src) in &snd.channel.sidechain {
-                if snd.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
-                    for (sg, ss, _) in sidechain_sources(project, src) {
-                        if (sg, ss) != (lg, ls) {
-                            out.push((sound_bus_id(sg, ss), sound_bus_id(lg, ls)));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
 /// Which sounds run in [`Engine::run_buses`] rather than [`Engine::render_pass`]: bus
 /// Sounds ([`is_sound_bus`]), plus any non-silent sound whose side-chain listens
 /// (directly or transitively) to one, so its source bus Sound fills `sc_bufs` first.
@@ -7517,50 +7469,6 @@ fn sound_buses_of(project: &Project, listeners: &[(usize, usize)]) -> Vec<Vec<bo
         }
     }
     buses
-}
-
-/// Whether sound (`g`, `s`) feeds any active effect's side-chain.
-fn sound_feeds_sidechain(project: &Project, g: usize, s: usize) -> bool {
-    let feeds = |src| sidechain_sources(project, src).into_iter().any(|(sg, ss, _)| (sg, ss) == (g, s));
-    project.groups.iter().enumerate().any(|(gi, grp)| {
-        grp.channel.sidechain.iter().any(|&(slot, src)| {
-            src != deckard_model::ScSource::Group(gi) && grp.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) && feeds(src)
-        }) || grp.sounds.iter().enumerate().any(|(si, snd)| {
-            (gi, si) != (g, s)
-                && snd
-                    .channel
-                    .sidechain
-                    .iter()
-                    .any(|&(slot, src)| snd.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) && feeds(src))
-        })
-    })
-}
-
-/// Which sounds feed side-chains, each with its buffer: keys (group, sound, after the
-/// fader).
-fn sidechain_index(project: &Project) -> HashMap<(usize, usize, bool), usize> {
-    let mut sc_index = HashMap::new();
-    let mut add = |src| {
-        for k in sidechain_sources(project, src) {
-            let n = sc_index.len();
-            sc_index.entry(k).or_insert(n);
-        }
-    };
-    for (gi, g) in project.groups.iter().enumerate() {
-        for &(slot, src) in &g.channel.sidechain {
-            if src != deckard_model::ScSource::Group(gi) && g.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
-                add(src);
-            }
-        }
-        for s in &g.sounds {
-            for &(slot, src) in &s.channel.sidechain {
-                if s.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
-                    add(src);
-                }
-            }
-        }
-    }
-    sc_index
 }
 
 /// For an edit (see [`Engine::new_after`]), a sound whose parts the playing engine has
