@@ -128,32 +128,62 @@ fn envelope_sweeps_down_to_the_pitch() {
     assert!((end - 440.0).abs() < 0.02 * 440.0, "{end}");
 }
 
-/// Depth adds Hz, so a low drum starts far above its pitch: 48 Hz at depth 31 starts near 870 Hz.
+/// Depth adds Hz, so a low drum starts far above its pitch: 48 Hz at depth 31 starts near 750 Hz.
 #[test]
 fn a_low_drum_starts_high() {
     let x = run(SR, Patch { hz: 48.0, mod_depth: 0.31, mod_hz: 1.75, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
-    assert!((780.0..880.0).contains(&start), "{start}");
+    assert!((700.0..790.0).contains(&start), "{start}");
 }
 
-/// The sweep recorded from the hardware: a 103.65 Hz pitch, half depth, slowest speed. Its pitch was
-/// 1428 Hz at the start, then 1118, 846, 611 and 415 Hz after 1, 2, 3 and 4 seconds.
+/// Pitch around `seconds` into `x`, from whole cycles in a window of `width` seconds.
+fn hz_at(x: &[f32], seconds: f64, width: f64) -> f64 {
+    let (at, half) = ((seconds * SR) as usize, (width * SR / 2.0) as usize);
+    tuned_hz(&x[at.saturating_sub(half)..at + half], SR)
+}
+
+/// A sweep recorded from the hardware at its slowest speed: a 103.65 Hz pitch with Depth near the
+/// middle (0.417 is the depth that gives the recorded start). Its pitch was 1428 Hz at the start, then
+/// 1118, 846, 611 and 415 Hz after 1, 2, 3 and 4 seconds.
 #[test]
-fn the_envelope_follows_the_measured_sweep() {
-    let p = Patch { hz: 103.65, mod_depth: 0.5, mod_hz: 0.1, decay_s: 8.6, ..patch() };
+fn the_envelope_follows_the_slow_recording() {
+    let p = Patch { hz: 103.65, mod_depth: 0.417, mod_hz: 0.1, decay_s: 8.6, ..patch() };
     let x = run(SR, p, 60, 5 * SR as usize);
-    for (seconds, hz) in [(0.01, 1428.0), (1.0, 1118.0), (2.0, 846.0), (3.0, 611.0), (4.0, 415.0)] {
-        let at = (seconds * SR) as usize;
-        let got = tuned_hz(&x[at.saturating_sub(1200)..at + 1200], SR);
-        assert!((got - hz).abs() < 0.02 * hz, "{seconds} s: {got} Hz, measured {hz}");
+    for (seconds, hz) in [(0.03, 1425.0), (1.0, 1118.0), (2.0, 846.0), (3.0, 611.0), (4.0, 415.0)] {
+        let got = hz_at(&x, seconds, 0.05);
+        assert!((got - hz).abs() < 0.02 * hz, "{seconds} s: {got} Hz, recorded {hz}");
     }
+}
+
+/// A second recording, at full Depth on a 54.2 Hz pitch, whose sweep took 0.39 s: 7555 Hz at the
+/// start, then 6494, 4561, 2961 and 1704 Hz after 32, 92, 152 and 213 ms.
+#[test]
+fn the_envelope_follows_the_full_depth_recording() {
+    let p = Patch { hz: 54.2, mod_depth: 1.0, mod_hz: 0.75 / 0.39, decay_s: 8.6, ..patch() };
+    let x = run(SR, p, 60, SR as usize);
+    for (seconds, hz) in [(0.004, 7555.0), (0.032, 6494.0), (0.092, 4561.0), (0.152, 2961.0), (0.213, 1704.0)] {
+        let got = hz_at(&x, seconds, 0.006);
+        assert!((got - hz).abs() < 0.03 * hz, "{seconds} s: {got} Hz, recorded {hz}");
+    }
+    assert!((hz_at(&x, 0.7, 0.4) - 54.2).abs() < 0.5);
+}
+
+/// Depth is squared: half the knob gives a quarter of the swing, and a negative depth swings down.
+#[test]
+fn depth_is_squared() {
+    let start = |depth: f64| {
+        let x = run(SR, Patch { hz: 2000.0, mod_depth: depth, mod_hz: 0.1, ..patch() }, 60, 4800);
+        hz_at(&x, 0.05, 0.09) - 2000.0
+    };
+    assert!((start(1.0) / start(0.5) - 4.0).abs() < 0.1, "{} vs {}", start(1.0), start(0.5));
+    assert!((start(-0.5) + start(0.5)).abs() < 20.0, "{} vs {}", start(-0.5), start(0.5));
 }
 
 /// The sweep lands on the pitch and stays there: it doesn't creep toward it for ever.
 #[test]
 fn the_envelope_lands_on_the_pitch() {
     let x = run(SR, Patch { mod_depth: 0.5, mod_hz: 10.0, ..patch() }, 60, SR as usize / 2);
-    // 0.695 cycles of 10 Hz is 69.5 ms.
+    // 0.75 cycles of 10 Hz is 75 ms.
     let after = tuned_hz(&x[(0.08 * SR) as usize..(0.4 * SR) as usize], SR);
     assert!((after - 440.0).abs() < 0.2, "{after}");
 }
@@ -187,7 +217,7 @@ fn noise_fades_through_each_cycle() {
 
 #[test]
 fn negative_depth_mirrors() {
-    let x = run(SR, Patch { mod_depth: -0.1, mod_hz: 2.0, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { mod_depth: -0.2, mod_hz: 2.0, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
     assert!(start < 0.5 * 440.0, "{start}");
 }
@@ -197,7 +227,7 @@ fn square_alternates_two_pitches() {
     let x = run(SR, Patch { mod_type: ModType::Square, mod_hz: 2.0, mod_depth: 0.2, ..patch() }, 60, SR as usize / 2);
     let high = hz_between(&x, SR, 50.0, 200.0);
     let low = hz_between(&x, SR, 300.0, 450.0);
-    assert!((high - 970.0).abs() < 0.03 * 970.0, "{high}");
+    assert!((high - 744.0).abs() < 0.03 * 744.0, "{high}");
     assert!((low - 440.0).abs() < 0.03 * 440.0, "{low}");
 }
 
@@ -258,24 +288,19 @@ fn no_extra_burst_at_the_start() {
     assert!(x.iter().all(|v| v.abs() <= 1.0));
 }
 
-/// A hit that interrupts another pops like the first, while the old hit fades out under it instead of
-/// stopping dead.
+/// A hit that interrupts another replaces it outright: from its first sample it is the same as a hit
+/// played alone, with nothing of the old one under it.
 #[test]
-fn an_interrupting_hit_pops_and_the_old_one_fades() {
+fn an_interrupting_hit_replaces_the_old_one() {
     let p = Patch { hz: 100.0, ..patch() };
-    let join = (0.05 * SR) as usize;
     let mut v = Voice::new(SR);
     v.trigger(60, 1.0);
-    let x: Vec<f32> = (0..join).map(|_| v.tick(&p, 0.0)).collect();
+    for _ in 0..(0.05 * SR) as usize {
+        v.tick(&p, 0.0);
+    }
     v.trigger(60, 1.0);
     let y: Vec<f32> = (0..480).map(|_| v.tick(&p, 0.0)).collect();
-    let alone = run(SR, p, 60, 480);
-    // The first sample is the new hit's peak plus the old hit, still at full strength.
-    let old = x[join - 1];
-    assert!(old.abs() > 0.5, "pick a join where the old hit is loud: {old}");
-    assert!((y[0] - (alone[0] + old)).abs() < 0.05, "{} vs {} + {old}", y[0], alone[0]);
-    // After the 2 ms fade only the new hit is left.
-    assert!(y[200..].iter().zip(&alone[200..]).all(|(a, b)| (a - b).abs() < 1e-3));
+    assert_eq!(y, run(SR, p, 60, 480));
 }
 
 /// Successive crossing intervals (in samples) whose length hardly changes: the pitch holding still.

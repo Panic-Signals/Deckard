@@ -62,7 +62,7 @@ unchanged. Its pages are Oscillators, Filter, Amp, Modulation and Super.
 Tribe is a drum-synth voice, designed from Korg's owner's manuals for the ER-1 and
 ER-1mkII (parts, accent, delay), the ES-1, EMX-1 and ESX-1 (Decimator) and the EMX-1 and ESX-1 (Grain Shifter). It ships
 no Korg samples or artwork and shows only the name Tribe. One voice per sound, and
-it is monophonic: a new note restarts it, and the hit it interrupts fades out over 2 ms. A sine or
+it is monophonic: a new note restarts it, cutting off the hit before it. A sine or
 triangle starts at the top of its wave, so the level steps straight to full and each hit opens with a small pop, as measured
 on the hardware. Decay runs from 10 ms to 8.6 s (time to fall 60 dB); the top is the
 hardware's, measured at 7 dB a second. Note-off is ignored.
@@ -72,8 +72,9 @@ The voice is one oscillator (sine, triangle, square or saw) at the Pitch knob's 
 pad's base note (C3; other notes transpose it), a pitch modulator, and a decay.
 Mod Speed sets the modulator's rate, up to audio rate, and Mod Depth its amount and
 direction (at 0 the type and speed do nothing). Depth adds to the frequency and does
-not multiply it: full depth is 2650 Hz at the base note, so depth 31 lifts a 48 Hz
-drum to about 870 Hz. The figure is measured on the hardware at half depth. A negative
+not multiply it: full depth is 7600 Hz at the base note. The knob is squared, so
+half depth is a quarter of that and depth 31 lifts a 48 Hz drum to about 780 Hz. Both
+are fitted to recordings of the hardware. A negative
 depth that passes below 0 Hz comes back up. The six mod types:
 
 - **Saw:** the pitch jumps up by the depth, then falls in repeating ramps.
@@ -86,7 +87,7 @@ depth that passes below 0 Hz comes back up. The six mod types:
   steady hiss.
 - **Envelope:** one falling sweep from the depth to the base pitch, shaped as measured
   on the hardware: it falls fast at first, then eases, and lands on the pitch after
-  0.695 cycles of Mod Speed (6.95 s at 0.1 Hz). Its rate is set by
+  0.75 cycles of Mod Speed (7.5 s at 0.1 Hz). Its rate is set by
   Mod Speed (the kick and tom type).
 
 The modulator restarts on each note.
