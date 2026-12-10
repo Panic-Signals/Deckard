@@ -1,11 +1,53 @@
 use crate::mikro_mk2_io::{MikroMk2Io, PadFlash, Shared, hit, pad_map_index, release, repeat_pressure_velocity};
 use deckard_mikro_mk2::{Event, Screen, leds::Leds};
-use deckard_surface::device::{PadMap, PadNotes};
+use deckard_surface::device::{Device, PadMap, PadNotes};
+use std::time::Instant;
 
 fn route() -> PadMap {
     let mut pads = vec![Vec::new(); 64];
     pads[pad_map_index(1)] = vec![(2, 3, 64)];
     PadMap { pads, velocity: 77, fixed_velocity: false, pad_velocities: vec![None; 64] }
+}
+
+fn app_with_device() -> crate::App {
+    let mut app = crate::App::default();
+    app.new_project();
+    let view = app.surface_view();
+    let mut device = Device::new(crate::mikro_mk2_io::DEVICE, None);
+    assert_eq!(device.error(), None);
+    device.open(&view, Instant::now());
+    app.mikro_mk2_device = Some(device);
+    app
+}
+
+#[test]
+fn app_dispatches_mk2_buttons_encoder_pads_and_pressure() {
+    let mut app = app_with_device();
+    let now = Instant::now();
+    let (leds, _screen, route) = app.mikro_mk2_events(
+        vec![
+            Event::Button("BUTTON_PAD_MODE", true),
+            Event::Button("BUTTON_PAD_MODE", false),
+            Event::EncoderTurn(1),
+            Event::PadOn(1, 0.8),
+            Event::PadPressure(1, 0.7),
+            Event::PadOff(1),
+        ],
+        now,
+    );
+    assert_eq!(app.mikro_mk2_error, None);
+    assert_eq!(route.pads.len(), 64);
+    assert!(leds.as_bytes().iter().any(|&level| level != 0));
+}
+
+#[test]
+fn app_mk2_events_without_a_device_are_safe() {
+    let mut app = crate::App::default();
+    app.new_project();
+    let (leds, screen, route) = app.mikro_mk2_events(vec![Event::EncoderTurn(1)], Instant::now());
+    assert!(leds.as_bytes().iter().all(|&level| level == 0));
+    assert_eq!(screen.bytes, Screen::default().bytes);
+    assert!(route.pads.is_empty());
 }
 
 #[test]
