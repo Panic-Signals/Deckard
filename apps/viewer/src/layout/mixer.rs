@@ -16,8 +16,6 @@ const SLOT_ROW: f32 = 20.0;
 /// The group tabs over the strips: the row's height and a tab's width.
 const TABS_H: f32 = 28.0;
 const TAB_W: f32 = 96.0;
-/// The mixer strip viewport stops above this bottom scrollbar area.
-const MIXER_SCROLLBAR_H: f32 = 19.0;
 /// An extra-output strip's mode menu (stereo, mono, split), under its label: its height.
 const MODE_H: f32 = 17.0;
 
@@ -651,8 +649,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
         }
     };
 
-    let area =
-        Rect::from_min_max(Pos2::new(side.right() + 2.0, rect.top()), Pos2::new(right.left() - 8.0, rect.bottom() - MIXER_SCROLLBAR_H));
+    let area = Rect::from_min_max(Pos2::new(side.right() + 2.0, rect.top()), Pos2::new(right.left() - 8.0, rect.bottom() - 1.0));
     let off = hscroll(ui, "mixer-strips", area, strips.len() as f32 * PITCH);
     let clip = painter.with_clip_rect(area);
     let mut rects = Vec::new();

@@ -63,5 +63,4 @@ fn scaled_meter_scale_round_trips_and_keeps_bottom_padding() {
         }
     }
     assert_eq!(METER_BOTTOM_PAD, 20.0);
-    assert_eq!(MIXER_SCROLLBAR_H, 19.0);
 }
