@@ -2,7 +2,9 @@
 //! buffer each source gets.
 
 use super::sound_bus_id;
+use crate::fx::sidechain::SidechainFilter;
 use deckard_model::Project;
+use deckard_plugins::MAX_BLOCK;
 use std::collections::HashMap;
 
 /// The sounds a side-chain source stands for: (group, sound, after its fader). As
@@ -25,9 +27,12 @@ pub(crate) fn sidechain_sources(project: &Project, src: deckard_model::ScSource)
 
 /// Side-chain links between buses, as `(source, listener)` bus ids (a group's index, or
 /// [`sound_bus_id`]): a sound that feeds a side-chain, and each group or sound whose
-/// active effects listen to it. Computed directly from `project` rather than `fresh.fx`,
-/// because incremental [`Engine::new_after`] edits leave reused sound chains as `None`
-/// in `fresh.fx` until [`Engine::keep_parts`] runs.
+/// active effects (or plug-in instrument) listen to it. Computed directly from `project`
+/// rather than `fresh.fx`, because incremental [`Engine::new_after`] edits leave reused
+/// sound chains as `None` in `fresh.fx` until [`Engine::keep_parts`] runs.
+///
+/// [`Engine::new_after`]: crate::Engine::new_after
+/// [`Engine::keep_parts`]: crate::Engine::keep_parts
 pub(crate) fn sidechain_listeners(project: &Project) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     for (lg, grp) in project.groups.iter().enumerate() {
@@ -40,7 +45,7 @@ pub(crate) fn sidechain_listeners(project: &Project) -> Vec<(usize, usize)> {
         }
         for (ls, snd) in grp.sounds.iter().enumerate() {
             for &(slot, src) in &snd.channel.sidechain {
-                if snd.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
+                if snd.slots.get(slot).is_some_and(slot_listens) {
                     for (sg, ss, _) in sidechain_sources(project, src) {
                         if (sg, ss) != (lg, ls) {
                             out.push((sound_bus_id(sg, ss), sound_bus_id(lg, ls)));
@@ -55,7 +60,7 @@ pub(crate) fn sidechain_listeners(project: &Project) -> Vec<(usize, usize)> {
     out
 }
 
-/// Whether sound (`g`, `s`) feeds any active effect's side-chain.
+/// Whether sound (`g`, `s`) feeds any side-chain listened to (see [`slot_listens`]).
 pub(crate) fn sound_feeds_sidechain(project: &Project, g: usize, s: usize) -> bool {
     let feeds = |src| sidechain_sources(project, src).into_iter().any(|(sg, ss, _)| (sg, ss) == (g, s));
     project.groups.iter().enumerate().any(|(gi, grp)| {
@@ -63,11 +68,7 @@ pub(crate) fn sound_feeds_sidechain(project: &Project, g: usize, s: usize) -> bo
             src != deckard_model::ScSource::Group(gi) && grp.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) && feeds(src)
         }) || grp.sounds.iter().enumerate().any(|(si, snd)| {
             (gi, si) != (g, s)
-                && snd
-                    .channel
-                    .sidechain
-                    .iter()
-                    .any(|&(slot, src)| snd.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) && feeds(src))
+                && snd.channel.sidechain.iter().any(|&(slot, src)| snd.slots.get(slot).is_some_and(slot_listens) && feeds(src))
         })
     })
 }
@@ -90,11 +91,76 @@ pub(crate) fn sidechain_index(project: &Project) -> HashMap<(usize, usize, bool)
         }
         for s in &g.sounds {
             for &(slot, src) in &s.channel.sidechain {
-                if s.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
+                if s.slots.get(slot).is_some_and(slot_listens) {
                     add(src);
                 }
             }
         }
     }
     sc_index
+}
+
+/// Whether the module in `slot` hears a side-chain routed to it: an active effect, or
+/// an active plug-in in the instrument slot. (Any plug-in: one without a side-chain
+/// input ignores what it is given.)
+pub(crate) fn slot_listens(slot: &deckard_model::SlotInfo) -> bool {
+    slot.active && (!slot.is_instrument() || slot.plugin.is_some())
+}
+
+/// What a sound's plug-in instrument (its first slot) hears, as an edit compares it:
+/// its routes and Side-Chain Input settings while it listens, else nothing. A change
+/// makes the instrument anew, so a kept one never hears a route that has gone.
+pub(crate) fn instrument_routes(s: &deckard_model::Sound) -> Option<(Vec<deckard_model::ScSource>, &[(String, f64)])> {
+    let slot = s.slots.first().filter(|x| slot_listens(x))?;
+    let routes: Vec<_> = s.channel.sidechain.iter().filter(|(k, _)| *k == 0).map(|&(_, src)| src).collect();
+    (!routes.is_empty()).then_some((routes, slot.params.as_slice()))
+}
+
+/// What a plug-in instrument hears: its sources' buffers and its Side-Chain Input filter.
+pub(crate) struct InstrumentListen {
+    /// Indices into the engine's side-chain buffers.
+    pub listen: Vec<usize>,
+    pub filter: SidechainFilter,
+    sl: Vec<f32>,
+    sr: Vec<f32>,
+}
+
+impl InstrumentListen {
+    pub fn new(listen: Vec<usize>, params: &[(String, f64)], sample_rate: f64) -> InstrumentListen {
+        let mut filter = SidechainFilter::new(sample_rate);
+        filter.set(params);
+        InstrumentListen { listen, filter, sl: vec![0.0; MAX_BLOCK], sr: vec![0.0; MAX_BLOCK] }
+    }
+
+    /// What sound `s`'s instrument hears, given the side-chain buffers it would take
+    /// (`listen`): `None` unless its slot listens and something is routed to it.
+    pub fn of(s: &deckard_model::Sound, listen: Vec<usize>, sample_rate: f64) -> Option<InstrumentListen> {
+        let slot = s.slots.first().filter(|x| slot_listens(x))?;
+        (!listen.is_empty()).then(|| InstrumentListen::new(listen, &slot.params, sample_rate))
+    }
+
+    /// The side-chain for `n` frames (at most [`MAX_BLOCK`]) starting `offset` frames
+    /// into the span: the sum of its sources in `bufs` (interleaved stereo, as
+    /// `FxChain::run` reads them), filtered. `None` when it has no sources. No
+    /// allocation: the audio thread runs this.
+    pub fn take(&mut self, bufs: &[Vec<f32>], offset: usize, n: usize) -> Option<(&[f32], &[f32])> {
+        if self.listen.is_empty() {
+            return None;
+        }
+        let n = n.min(MAX_BLOCK);
+        let (sl, sr) = (&mut self.sl[..n], &mut self.sr[..n]);
+        sl.fill(0.0);
+        sr.fill(0.0);
+        for &b in &self.listen {
+            let Some(buf) = bufs.get(b) else { continue };
+            for f in 0..n {
+                if let Some(x) = buf.get((offset + f) * 2..(offset + f) * 2 + 2) {
+                    sl[f] += x[0];
+                    sr[f] += x[1];
+                }
+            }
+        }
+        self.filter.process(sl, sr);
+        Some((&self.sl[..n], &self.sr[..n]))
+    }
 }
