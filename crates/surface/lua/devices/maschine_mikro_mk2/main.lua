@@ -133,6 +133,7 @@ local st = {
   quick_unlatch_on_up = false,
   last_held_pad = nil,
   held_group = false,
+  held_nav = false,
   held_select = false,
   held_solo = false,
   held_mute = false,
@@ -655,6 +656,7 @@ function M.open()
   st.plugin_vendor = "DECKARD"
   st.plugin_chosen = {}
   st.held_group = false
+  st.held_nav = false
   st.held_select = false
   st.held_solo = false
   st.held_mute = false
@@ -754,6 +756,22 @@ function M.button(name, down)
   -- Plug-in overlay handles PLUGIN and held-PLUGIN+MUTE/ERASE before base modifiers
   if plugin.button(st, canon, down) then return end
 
+  -- NAV is a temporary Control-mode page-navigation modifier. Handle it
+  -- before the overlay dispatcher so it cannot be mistaken for VIEW mode.
+  if canon == "NAV" then
+    st.held_nav = down
+    return
+  end
+
+  -- NAV + LEFT/RIGHT has priority over view/overlay navigation.
+  if st.held_nav and (canon == "LEFT" or canon == "RIGHT") then
+    if down then
+      if canon == "RIGHT" then deckard.next_page() else deckard.previous_page() end
+      st.popup("NAV", canon == "RIGHT" and "NEXT PAGE" or "PREVIOUS PAGE")
+    end
+    return
+  end
+
   -- Modifier holds
   if canon == "GROUP" then
     if down and st.shift() then
@@ -770,6 +788,26 @@ function M.button(name, down)
     return
   end
   if canon == "SELECT" then
+    -- MK2's documented event-selection shortcut is SHIFT + SELECT + pad.  The
+    -- EVENTS page is a Deckard editing page rather than a physical MK2 button,
+    -- so enter it through the hardware shortcut and leave it pinned for the
+    -- encoder/SHIFT-pad edits that follow.
+    if down and st.shift() then
+      st.held_select = false
+      st.clear_quick_param()
+      st.dup = nil
+      if st.overlay == "events" and st.overlay_pinned then
+        st.overlay = nil
+        st.overlay_pinned = false
+        st.overlay_used = false
+      else
+        st.overlay = "events"
+        st.overlay_pinned = true
+        st.overlay_used = false
+        st.popup("EVENTS", "SELECT NOTES")
+      end
+      return
+    end
     st.held_select = down
     return
   end
@@ -780,6 +818,10 @@ function M.button(name, down)
     else
       if not st.solo_used then
         st.solo_latched = not st.solo_latched
+        if st.solo_latched then
+          st.mute_latched = false
+          st.held_mute = false
+        end
         st.held_solo = st.solo_latched
         st.popup("SOLO", st.solo_latched and "LATCHED" or "OFF")
       else
@@ -804,6 +846,10 @@ function M.button(name, down)
     else
       if not st.mute_used then
         st.mute_latched = not st.mute_latched
+        if st.mute_latched then
+          st.solo_latched = false
+          st.held_solo = false
+        end
         st.held_mute = st.mute_latched
         st.popup("MUTE", st.mute_latched and "LATCHED" or "OFF")
       else
@@ -992,15 +1038,6 @@ function M.button(name, down)
     else
       deckard.show_plugins(true)
       st.popup("CONTROL", "PLUG-INS")
-    end
-    return
-  end
-  if canon == "NAV" then
-    st.clear_quick_param()
-    if st.overlay == "navigate" then
-      st.overlay = nil; st.overlay_pinned = false
-    else
-      st.overlay = "navigate"; st.overlay_pinned = true; st.dup = nil
     end
     return
   end
@@ -1616,7 +1653,7 @@ function M.leds()
   deckard.led("NOTE_REPEAT", nr_lit and "on" or "dim")
   local ggrp = s.groups and s.groups[s.group]
   deckard.led("GROUP", (ggrp and ggrp.palette) or WHITE, st.held_group and "on" or "dim")
-  deckard.led("SELECT", st.held_select and "on" or "dim")
+  deckard.led("SELECT", (st.held_select or st.overlay == "events") and "on" or "dim")
   deckard.led("SOLO", st.held_solo and "on" or "dim")
   deckard.led("MUTE", st.held_mute and "on" or "dim")
   deckard.led("ERASE", st.held_erase and "on" or "dim")
@@ -1633,13 +1670,17 @@ function M.leds()
   deckard.led("CHORDS", st.mode == "chords" and "on" or "dim")
   deckard.led("STEP", st.mode == "step" and "on" or "dim")
 
-  local nav_led = "dim"
+  -- NAV and VIEW/NAVIGATE are separate physical LEDs on the MK2. NAV shows
+  -- only while its page-navigation modifier is held; MIX and the software
+  -- view overlay continue to use the flashing/steady VIEW LED.
+  deckard.led("NAV", st.held_nav and "on" or "dim")
+  local view_led = "dim"
   if st.mixer_view then
-    nav_led = (math.floor(deckard.now() * 4) % 2 == 0) and "on" or "dim"
+    view_led = (math.floor(deckard.now() * 4) % 2 == 0) and "on" or "dim"
   elseif st.overlay == "navigate" then
-    nav_led = "on"
+    view_led = "on"
   end
-  deckard.led("NAVIGATE", nav_led)
+  deckard.led("NAVIGATE", view_led)
 
   -- Strip mode buttons
   deckard.led("PITCH", st.strip_mode == "pitch" and "on" or "dim")
@@ -1795,11 +1836,17 @@ function M.leds()
   elseif st.mode == "keyboard" or st.mode == "chords" then
     local grp = s.groups[s.group]
     local snd = grp and grp.sounds and grp.sounds[s.sound]
-    local pal = (grp and grp.palette) or WHITE
+    -- Keyboard/Chords use the focused Sound's colour, as the normal pad
+    -- view does.  White is reserved for root-note highlighting and the
+    -- dedicated 16-Velocities interaction below.
+    local pal = (snd and snd.used and snd.palette) or (grp and grp.palette) or WHITE
     local root_pc = ((s.scale and s.scale.root) or 60) % 12
     local active_pitches = {}
     if snd and snd.hits then
       for _, p in ipairs(snd.hits) do active_pitches[p] = true end
+    end
+    if snd and snd.held then
+      for _, p in ipairs(snd.held) do active_pitches[p] = true end
     end
     if snd and snd.held_notes then
       for _, p in ipairs(snd.held_notes) do active_pitches[p] = true end
@@ -1827,6 +1874,8 @@ function M.leds()
         if held or active then
           deckard.pad_led(i, pal, "on")
         elseif note and note % 12 == root_pc then
+          -- Root markers are white only while idle.  A pressed or sounding
+          -- root pad must stay in the Keyboard/Chords palette.
           deckard.pad_led(i, WHITE, "on")
         else
           deckard.pad_led(i, pal, "dim")

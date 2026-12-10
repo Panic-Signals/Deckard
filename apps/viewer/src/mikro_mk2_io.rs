@@ -19,6 +19,40 @@ pub const DEVICE: &str = "maschine_mikro_mk2";
 /// How often the lights and OLED screen want redrawing when nothing else asks.
 const FRAME: Duration = Duration::from_millis(16);
 
+const LOGO_FONT: &[u8] = include_bytes!("../assets/logo.ttf");
+
+/// Rasterize one line of the branding font into the MK2's 1-bit framebuffer.
+fn draw_logo_line(screen: &mut Screen, row: usize, col: usize, region_width: usize, text: &str, target_width: f32) {
+    let Ok(font) = fontdue::Font::from_bytes(LOGO_FONT, fontdue::FontSettings::default()) else { return };
+    // Match the original bold 5x7 line's 53-pixel advance.  Scaling the font
+    // before rasterization keeps the result crisp on the 1-bit framebuffer.
+    let reference_size = 9.0;
+    let reference_metrics: Vec<_> = text.chars().map(|ch| font.metrics(ch, reference_size)).collect();
+    let reference_width: f32 = reference_metrics.iter().map(|m| m.advance_width).sum();
+    let size = reference_size * target_width / reference_width;
+    let metrics: Vec<_> = text.chars().map(|ch| font.metrics(ch, size)).collect();
+    let text_width: f32 = metrics.iter().map(|m| m.advance_width).sum();
+    let mut pen = (col as f32 + (region_width as f32 - text_width) / 2.0).max(col as f32);
+    let baseline = row as f32 + size * 0.82;
+    for (ch, metric) in text.chars().zip(metrics) {
+        let (raster, bitmap) = font.rasterize(ch, size);
+        let left = (pen + raster.xmin as f32).round() as isize;
+        let top = (baseline - raster.height as f32 - raster.ymin as f32).round() as isize;
+        for y in 0..raster.height {
+            for x in 0..raster.width {
+                if bitmap[y * raster.width + x] >= 128 {
+                    let sx = left + x as isize;
+                    let sy = top + y as isize;
+                    if sx >= 0 && sy >= 0 {
+                        screen.set(sy as usize, sx as usize, true);
+                    }
+                }
+            }
+        }
+        pen += metric.advance_width;
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     /// Preferences' switch (until told, on: the app sets it as it starts).
@@ -291,7 +325,6 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                     0xfffffffffffffff0,
                     0xfffffffffffffff0,
                 ];
-
                 let ox = 3usize;
                 let oy = 4usize;
                 for (ry, row_bits) in STANDBY_ICON.iter().enumerate() {
@@ -301,12 +334,14 @@ fn run(shared: &Arc<Mutex<Shared>>) {
                         }
                     }
                 }
-                // bold-ish text (double draw)
-                bye.draw_text_centered(10, 66, 60, "DECKARD", true);
-                bye.draw_text_centered(10, 67, 60, "DECKARD", true);
+                // Keep the original composition: controller image at left,
+                // plain branding text in the upper-right quadrant, and the
+                // original lower caption. Use lowercase because the logo font
+                // reserves its uppercase glyphs for the Blade Runner mark.
+                draw_logo_line(&mut bye, 10, 66, 60, "deckard", 53.0);
                 bye.draw_text_centered(22, 66, 60, "MIKRO MK2", true);
                 bye.draw_text_centered(22, 67, 60, "MIKRO MK2", true);
-                bye.hline(38, 16, 96, true); // divider
+                bye.hline(38, 16, 96, true);
                 bye.draw_text_centered(46, 0, 128, "PRODUCTION STUDIO", true);
                 let _ = mikro.send_screen(&bye);
                 let mut s = shared.lock().unwrap();
@@ -466,7 +501,13 @@ impl PadFlash {
         for pad in 1..=16usize {
             let i = pad - 1;
             if self.held[i] {
-                out.set_pad_rgb(pad, 127, 127, 127);
+                // The Lua device owns the pad colour.  In particular,
+                // Keyboard/Chords use the Sound/group palette while held,
+                // and 16 Velocities deliberately uses white.  Replacing
+                // every held pad here with white loses that distinction.
+                let idx = pad_hw_index(pad);
+                let base = 30 + idx * 3;
+                out.set_pad_rgb(pad, self.base.as_bytes()[base], self.base.as_bytes()[base + 1], self.base.as_bytes()[base + 2]);
             } else if self.released[i] {
                 let (r, g, b) = self.rest[i];
                 out.set_pad_rgb(pad, r, g, b);
