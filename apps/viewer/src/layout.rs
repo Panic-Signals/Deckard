@@ -1694,6 +1694,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                     MixerSection::Io => m.io = !m.io,
                     MixerSection::Plugins => m.plugins = !m.plugins,
                     MixerSection::Aux => m.aux = !m.aux,
+                    MixerSection::LargeMeters => m.large_meters = !m.large_meters,
                 }
             }
             Act::Cue(t, on) => {
