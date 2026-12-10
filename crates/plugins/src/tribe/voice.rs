@@ -58,8 +58,12 @@ struct Slot {
     phase: f64,
     /// Modulator phase in cycles (for the envelope, total time times `mod_hz`).
     mod_phase: f64,
-    /// Held random value for sample-and-hold and noise.
+    /// Held random value for sample-and-hold; for noise, the target just passed.
     held: f64,
+    /// Noise only: the random target being approached.
+    target: f64,
+    /// Noise only: progress from `held` to `target`, 0..1.
+    glide: f64,
     /// 1 while playing, falling to 0 once retriggered.
     fade: f64,
     fading: bool,
@@ -105,12 +109,15 @@ impl Voice {
         }
         self.cur = 1 - old;
         let held = self.random();
+        let target = self.random();
         self.slots[self.cur] = Slot {
             note,
             amp: gain as f64,
             phase: 0.0,
             mod_phase: 0.0,
             held,
+            target,
+            glide: 0.0,
             fade: 1.0,
             fading: false,
             rise: if interrupts { 0.0 } else { 1.0 },
@@ -141,7 +148,8 @@ impl Voice {
                 }
             }
             ModType::Triangle => 1.0 - (2.0 * s.mod_phase.fract() - 1.0).abs(),
-            ModType::SampleHold | ModType::Noise => s.held,
+            ModType::SampleHold => s.held,
+            ModType::Noise => s.held + (s.target - s.held) * s.glide,
             ModType::Envelope => (-s.mod_phase).exp(),
         };
         let hz = p.hz * 2f64.powf((s.note as f64 - 60.0) / 12.0) * 2f64.powf(DEPTH_OCTAVES * p.mod_depth * m) * (1.0 + 8.0 * fm);
@@ -163,8 +171,18 @@ impl Voice {
         s.phase = (s.phase + hz / sr).fract();
         let before = s.mod_phase;
         s.mod_phase += p.mod_hz / sr;
-        if matches!(p.mod_type, ModType::SampleHold | ModType::Noise) && s.mod_phase.floor() > before.floor() {
-            s.held = self.random();
+        match p.mod_type {
+            ModType::SampleHold if s.mod_phase.floor() > before.floor() => s.held = self.random(),
+            ModType::Noise => {
+                // New targets at 16 times the speed (at most one per sample), glided between.
+                s.glide += (16.0 * p.mod_hz / sr).min(1.0);
+                if s.glide >= 1.0 {
+                    s.glide -= 1.0;
+                    s.held = s.target;
+                    s.target = self.random();
+                }
+            }
+            _ => {}
         }
         s.amp *= (-LN_60DB / (p.decay_s * sr)).exp();
         s.rise = (s.rise + 1.0 / (FADE_S * sr)).min(1.0);

@@ -164,3 +164,20 @@ fn retrigger_does_not_click() {
     let joined = max_step(&x);
     assert!(joined <= 1.5 * steady, "{joined} vs {steady}");
 }
+
+/// Successive crossing intervals (in samples) whose length hardly changes: the pitch holding still.
+fn steady_pitch_steps(x: &[f32]) -> usize {
+    let ups: Vec<f64> =
+        (1..x.len()).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).map(|i| i as f64 - x[i] as f64 / (x[i] - x[i - 1]) as f64).collect();
+    ups.windows(3).filter(|w| ((w[2] - w[1]) - (w[1] - w[0])).abs() < 0.05).count()
+}
+
+#[test]
+fn noise_is_not_sample_and_hold() {
+    let with = |mod_type| run(SR, Patch { mod_type, mod_hz: 200.0, mod_depth: 0.3, ..patch() }, 60, SR as usize);
+    let (noise, hold) = (with(ModType::Noise), with(ModType::SampleHold));
+    assert_ne!(noise, hold);
+    // Sample-and-hold sits on one pitch for each step; noise glides, so its pitch is moving nearly all the time.
+    let (n, h) = (steady_pitch_steps(&noise), steady_pitch_steps(&hold));
+    assert!(h >= 4 * n, "noise {n} vs sample-and-hold {h}");
+}
