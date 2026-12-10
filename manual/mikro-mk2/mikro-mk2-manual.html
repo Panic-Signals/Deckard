@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Deckard – Maschine Mikro MK2 Manual (Draft)</title>
+  <style>
+    :root { --ink:#1f1f1f; --muted:#555; --line:#d9d9d9; --bg:#fafafa; --panel:#fff; }
+    body { font-family: Ubuntu, "DejaVu Sans", Arial, sans-serif; color:var(--ink); margin:0; background:var(--bg); line-height:1.45; }
+    main { max-width: 980px; margin: 32px auto; padding: 0 20px 48px; }
+    h1,h2,h3 { line-height:1.2; }
+    h1 { margin-bottom: 0.2em; }
+    h2 { margin-top: 1.6em; border-bottom: 1px solid var(--line); padding-bottom: 0.2em; }
+    .muted { color:var(--muted); }
+    .note { background:#fff8d8; border:1px solid #ecd98a; padding:10px 12px; border-radius:6px; }
+    .placeholder { border:2px dashed #999; background:#f3f3f3; color:#444; padding:18px; margin:12px 0; border-radius:8px; }
+    .placeholder strong { display:block; margin-bottom:6px; }
+    table { width:100%; border-collapse:collapse; margin:10px 0 16px; background:var(--panel); }
+    th, td { border:1px solid var(--line); padding:8px 10px; vertical-align:top; }
+    th { background:#f0f0f0; text-align:left; }
+    code { background:#f1f1f1; padding:1px 4px; border-radius:4px; }
+    .small { font-size: 0.95em; }
+    @media print { body { background:white; } main { margin:0; max-width:none; } .placeholder { break-inside:avoid; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Deckard – Maschine Mikro MK2 Manual</h1>
+  <p class="muted">Draft working manual. Replace image placeholders with final images in <code>manual/mikro-mk2/images/</code>.</p>
+  <div class="note"><strong>Editing:</strong> Open this HTML file in a text editor, save, and refresh in a browser. To export PDF: open in browser and use <em>Print → Save as PDF</em>.</div>
+
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Controller overview</strong>
+    Suggested file: <code>images/controller-overview.png</code><br>
+    Show the full Maschine Mikro MK2 with labels for pads, encoder, display, transport, group, browse, note repeat, sampling, arrows, F1-F3, and mode buttons.
+  </div>
+
+  <h2>Overview</h2>
+  <p>This manual describes Deckard’s Maschine Mikro MK2 controller integration. The controller provides pad input, transport, browsing, note repeat, sampling controls, and visual feedback on the device pads and screen.</p>
+
+  <h2>Setup</h2>
+  <ul>
+    <li>Connect the Maschine Mikro MK2 by USB.</li>
+    <li>Enable the device in Deckard settings (<code>Maschine Mikro MK2</code>).</li>
+    <li>If the device is disconnected, Deckard shows a disconnected status. Reconnect the device to resume control.</li>
+  </ul>
+
+  <h3>Linux udev rule</h3>
+  <p>On Linux, install the udev rule so Deckard can access the MK2 without running as root:</p>
+  <pre><code>sudo cp scripts/linux/50-deckard-maschine-mikro-mk2.rules /etc/udev/rules.d/
+sudo udevadm control --reload &amp;&amp; sudo udevadm trigger</code></pre>
+  <p class="small muted">Rule matches Native Instruments Maschine Mikro MK2 (<code>17cc:1200</code>) for USB/HID access.</p>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Deckard settings / device enabled</strong>
+    Suggested file: <code>images/settings-mk2-enabled.png</code>
+  </div>
+
+  <h2>Pads</h2>
+  <p>The 16 pads play the focused sound/group according to the active pad mode. Pad LEDs show pad color/state and playing/held feedback.</p>
+  <table>
+    <tr><th>Mode</th><th>Behavior</th></tr>
+    <tr><td>Pad mode</td><td>Normal pad performance for the current sound layout.</td></tr>
+    <tr><td>Keyboard mode</td><td>Pads play notes/chromatic layout for the selected sound.</td></tr>
+    <tr><td>Chords mode</td><td>Pads trigger chords. Held/active chord tones are shown on the pads.</td></tr>
+    <tr><td>16 Velocities</td><td>Pads trigger the same sound at different velocity levels.</td></tr>
+    <tr><td>Fixed Velocity</td><td>Pads trigger at a fixed velocity value.</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Pad modes</strong>
+    Suggested file: <code>images/pad-modes.png</code><br>
+    Show examples of normal pad mode, keyboard mode, chords mode, and 16-velocities layout.
+  </div>
+
+  <h2>Pad Mode / Keyboard / Chords / 16 Velocities</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>PAD MODE</code> (tap)</td><td>Return to Pad mode.</td></tr>
+    <tr><td><code>SHIFT + PAD MODE</code></td><td>Toggle Keyboard mode.</td></tr>
+    <tr><td>Hold <code>PAD MODE</code> + <code>F1</code></td><td>Toggle Fixed Velocity.</td></tr>
+    <tr><td>Hold <code>PAD MODE</code> + <code>F2</code></td><td>Toggle 16 Velocities.</td></tr>
+    <tr><td>Hold <code>PAD MODE</code> + <code>F3</code></td><td>Toggle Chords mode.</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: PAD MODE combos</strong>
+    Suggested file: <code>images/pad-mode-combos.png</code><br>
+    Show PAD MODE + F1/F2/F3 and SHIFT+PAD MODE.
+  </div>
+
+  <h2>Transport</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>PLAY</code></td><td>Play / stop.</td></tr>
+    <tr><td><code>SHIFT + PLAY</code></td><td>Toggle metronome (Metro).</td></tr>
+    <tr><td><code>REC</code></td><td>Toggle recording.</td></tr>
+    <tr><td><code>SHIFT + REC</code></td><td>Start recording with count-in (when not already recording).</td></tr>
+    <tr><td><code>RESTART</code></td><td>Restart playback/transport (as mapped).</td></tr>
+    <tr><td><code>SHIFT + RESTART</code></td><td>Toggle loop.</td></tr>
+    <tr><td><code>SHIFT + NOTE REPEAT</code></td><td>Tap tempo.</td></tr>
+    <tr><td><code>ERASE</code> (hold)</td><td>Erase modifier (use with pads/targets where supported).</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Transport controls</strong>
+    Suggested file: <code>images/transport.png</code>
+  </div>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Transport controls</strong>
+    Suggested file: <code>images/transport.png</code>
+  </div>
+
+  <h2>Browse / Load</h2>
+  <p>Use Browse to navigate and load content from Deckard’s browser.</p>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>BROWSE</code></td><td>Open/close browser workflow.</td></tr>
+    <tr><td>Encoder turn</td><td>Move selection / navigate browser list.</td></tr>
+    <tr><td>Encoder press</td><td>Confirm / enter / load (context-dependent).</td></tr>
+    <tr><td><code>LEFT</code> / <code>RIGHT</code></td><td>Navigate browser/context as available.</td></tr>
+    <tr><td><code>SHIFT + BROWSE</code></td><td>Secondary browse behavior (context-dependent).</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Browse workflow</strong>
+    Suggested file: <code>images/browse.png</code><br>
+    Show browser screen, encoder, and load/preview flow.
+  </div>
+
+  <h2>Note Repeat</h2>
+  <p>Note Repeat / Arp settings can be adjusted from the controller.</p>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>NOTE REPEAT</code></td><td>Enable/configure note repeat behavior.</td></tr>
+    <tr><td>Encoder</td><td>Adjust selected note repeat/arp value.</td></tr>
+    <tr><td>Navigation buttons</td><td>Move between note repeat parameters (where applicable).</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Note Repeat</strong>
+    Suggested file: <code>images/note-repeat.png</code>
+  </div>
+
+
+  <h2>Main / F1-F3 / Encoder</h2>
+  <p>The main encoder adjusts the selected parameter.</p>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>MAIN</code></td><td>Toggle/select Main mode.</td></tr>
+    <tr><td><code>F1</code></td><td>Select Volume (Main mode) / PAD MODE option when held with PAD MODE.</td></tr>
+    <tr><td><code>F2</code></td><td>Select Swing (Main mode) / PAD MODE option when held with PAD MODE.</td></tr>
+    <tr><td><code>F3</code></td><td>Select Tempo (Main mode) / PAD MODE option when held with PAD MODE.</td></tr>
+    <tr><td>Encoder</td><td>Adjust selected value.</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Main encoder and F-keys</strong>
+    Suggested file: <code>images/main-fkeys.png</code>
+  </div>
+
+  <h2>Groups / Select / Solo / Mute / Erase</h2>
+  <p>Use Group and modifier buttons to manage groups and sounds.</p>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>GROUP</code> (hold) + pads</td><td>Select/manage groups (and create group when supported by the pad layout).</td></tr>
+    <tr><td><code>GROUP</code> + <code>LEFT</code>/<code>RIGHT</code></td><td>Move between group banks.</td></tr>
+    <tr><td><code>SELECT</code> (hold) + pad</td><td>Select sound/pad target.</td></tr>
+    <tr><td><code>SHIFT + SELECT</code></td><td>Open the event-selection page. In Drum mode, press a pad to select its notes; in Keyboard or Chords mode, press a pad to select notes at that pitch.</td></tr>
+    <tr><td><code>SOLO</code> (hold) + pad</td><td>Solo sound/group target.</td></tr>
+    <tr><td><code>MUTE</code> (hold) + pad</td><td>Mute sound/group target.</td></tr>
+    <tr><td><code>SHIFT + MUTE</code></td><td>Quick Choke All — immediately cuts off any currently playing audio/notes, including a long sample. This is separate from the per-Sound Choke-group setting available in Pad Mode.</td></tr>
+    <tr><td><code>ERASE</code> (hold) + pad</td><td>Erase target (context-dependent).</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Group and modifier buttons</strong>
+    Suggested file: <code>images/groups-modifiers.png</code><br>
+    Show GROUP/SELECT/SOLO/MUTE/ERASE + pad examples.
+  </div>
+
+  <h2>Mixer</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>SHIFT + VIEW</code> (<code>MIX</code>)</td><td>Toggle Mixer view.</td></tr>
+    <tr><td><code>LEFT</code> / <code>RIGHT</code></td><td>Move between selected sound/channel (Mixer view).</td></tr>
+    <tr><td>Encoder</td><td>Adjust selected sound/channel volume (Mixer view).</td></tr>
+    <tr><td><code>SHIFT</code> + Encoder</td><td>Adjust master volume (Mixer view).</td></tr>
+    <tr><td><code>GROUP</code> + Encoder</td><td>Adjust selected group volume (when group target is held/active).</td></tr>
+  </table>
+  <p>Tip: use <code>SELECT</code> + pad to pick a sound/channel, or <code>GROUP</code> + pad to pick a group.</p>
+  <p>Note: if Mixer is enabled while the VIEW/NAVIGATE overlay is active, press <code>VIEW</code> once to exit the overlay and return focus to Mixer controls.</p>
+
+  <h2>VIEW / NAVIGATE mode</h2>
+  <p>Press <code>VIEW</code> (the hardware button reported as <code>NAVIGATE</code>) to enter VIEW/NAVIGATE mode. This is the software-view navigation overlay. The VIEW LED is dim on standby, bright when NAVIGATE is active, and flashes when Mixer view is active.</p>
+  <p><code>NAV</code> is a separate Control-mode modifier. Hold <code>NAV</code> and press <code>LEFT</code>/<code>RIGHT</code> to move to the previous/next parameter page. It does not open the VIEW/NAVIGATE pad overlay.</p>
+  <table>
+    <tr><th>Pad</th><th>Function</th></tr>
+    <tr><td>1 / 2</td><td>Switch between instrument pages (previous / next).</td></tr>
+    <tr><td>3 / 4</td><td>Octave down / up.</td></tr>
+    <tr><td>5 / 6</td><td>Switch between scenes (previous / next).</td></tr>
+    <tr><td>7 / 8</td><td>Switch between patterns (previous / next).</td></tr>
+    <tr><td>9 / 10</td><td>Switch between groups (previous / next).</td></tr>
+    <tr><td>11 / 12</td><td>Switch between sounds (previous / next).</td></tr>
+    <tr><td>13</td><td>Toggle Song / Ideas mode.</td></tr>
+    <tr><td>14</td><td>Toggle Mixer / current Song or Ideas view (whichever was last used).</td></tr>
+    <tr><td>15</td><td>Follow playback toggle.</td></tr>
+    <tr><td>16</td><td>Toggle Channel Properties / Plug-ins.</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: VIEW/NAVIGATE pad map</strong>
+    Suggested file: <code>images/view-navigate.png</code><br>
+    Show the 16-pad NAVIGATE overlay labels/functions.
+  </div>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Mixer view</strong>
+    Suggested file: <code>images/mixer.png</code><br>
+    Show MIX view, channel selection, and volume adjustment.
+  </div>
+
+  <h2>Sampling</h2>
+  <p>Sampling controls are available when the sampling view is active.</p>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>SAMPLING</code></td><td>Open/close Sampling view (tap).</td></tr>
+    <tr><td><code>SAMPLING</code> (hold) + Encoder</td><td>Navigate Sampling tabs/pages (context-dependent).</td></tr>
+    <tr><td><code>SHIFT + SAMPLING</code></td><td>Save project.</td></tr>
+  </table>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: Sampling controls</strong>
+    Suggested file: <code>images/sampling.png</code><br>
+    Add the exact button combos used for record/sample/edit/slice.
+  </div>
+
+  <h2>Browse</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>BROWSE</code></td><td>Toggle Browser mode.</td></tr>
+    <tr><td><code>SHIFT + BROWSE</code></td><td>Toggle prehear (when browsing).</td></tr>
+    <tr><td>Encoder</td><td>Scroll/navigate browser fields/results.</td></tr>
+    <tr><td>Encoder press</td><td>Select/confirm browser field or load result (context-dependent).</td></tr>
+    <tr><td><code>LEFT</code> / <code>RIGHT</code></td><td>Move browser field/result selection (context-dependent).</td></tr>
+    <tr><td><code>STAR</code></td><td>Favorites (mapped in software, but no dedicated STAR button/LED is currently wired on MK2 hardware).</td></tr>
+  </table>
+
+  <h2>Pad modifiers and shortcuts</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>SELECT</code> + pad</td><td>Select/focus sound silently.</td></tr>
+    <tr><td><code>SHIFT + SELECT</code> + pad</td><td>Select all events triggered by that drum pad, or all events at that pitch in Keyboard/Chords mode. The selection is used by nudge, quantize, transpose, and other event edits.</td></tr>
+    <tr><td><code>MUTE</code> + pad</td><td>Mute sound.</td></tr>
+    <tr><td><code>SOLO</code> + pad</td><td>Solo sound.</td></tr>
+    <tr><td><code>MUTE</code> / <code>SOLO</code> (tap)</td><td>Latch/unlatch MUTE or SOLO (acts like holding the button). The latches are mutually exclusive: latching one automatically unlatches the other, and the corresponding LED returns to dim.</td></tr>
+    <tr><td><code>ERASE</code> + pad</td><td>Erase sound (or erase pitch in keyboard/chords mode).</td></tr>
+    <tr><td><code>SHIFT</code> + <code>ERASE</code> + pad</td><td>Reset sound.</td></tr>
+    <tr><td><code>GROUP</code> + pad</td><td>Select group (or mute/solo/delete group when those modifiers are held). Also used for group targeting.</td></tr>
+  </table>
+
+  <h3>SHIFT + pad shortcuts</h3>
+  <table>
+    <tr><th>Pad</th><th>Action</th></tr>
+    <tr><td>1</td><td>Undo</td></tr>
+    <tr><td>2</td><td>Redo</td></tr>
+    <tr><td>3</td><td>Undo step</td></tr>
+    <tr><td>4</td><td>Redo step</td></tr>
+    <tr><td>5</td><td>Quantize</td></tr>
+    <tr><td>6</td><td>Quantize 50%</td></tr>
+    <tr><td>7</td><td>Nudge -</td></tr>
+    <tr><td>8</td><td>Nudge +</td></tr>
+    <tr><td>9</td><td>Clear notes</td></tr>
+    <tr><td>10</td><td>Clear modulation</td></tr>
+    <tr><td>11</td><td>Copy</td></tr>
+    <tr><td>12</td><td>Paste</td></tr>
+    <tr><td>13</td><td>Semitone -1</td></tr>
+    <tr><td>14</td><td>Semitone +1</td></tr>
+    <tr><td>15</td><td>Octave -1</td></tr>
+    <tr><td>16</td><td>Octave +1</td></tr>
+  </table>
+
+  <h2>Other controls / shortcuts</h2>
+  <table>
+    <tr><th>Control</th><th>Action</th></tr>
+    <tr><td><code>SHIFT + GROUP</code></td><td>Step mode.</td></tr>
+    <tr><td><code>AUTO</code></td><td>Toggle auto-write (hold can write temporarily).</td></tr>
+    <tr><td><code>CONTROL</code></td><td>Toggle Plug-ins / parameter control view. When an overlay is active/unpinned, CONTROL can also pin it.</td></tr>
+    <tr><td><code>SHIFT + CONTROL</code></td><td>Pin — keeps the current mode/page/overlay active so you can release the mode button and continue working in it (unpin by pressing again / exiting as applicable).</td></tr>
+    <tr><td><code>MAIN</code></td><td>Toggle/select Main mode.</td></tr>
+    <tr><td><code>VOLUME</code> / <code>SWING</code> / <code>TEMPO</code></td><td>Hold to adjust or tap to latch selected parameter; encoder adjusts value.</td></tr>
+    <tr><td><code>SHIFT + VOLUME/SWING/TEMPO</code></td><td>Secondary parameter (Velocity / Position / Tune).</td></tr>
+    <tr><td><code>NOTE REPEAT</code></td><td>Note repeat / arp control (mode-dependent).</td></tr>
+    <tr><td><code>SHIFT + SCENE</code></td><td>Toggle Song / Ideas view.</td></tr>
+    <tr><td><code>SHIFT + GRID</code></td><td>Toggle REC MODE count-in (COUNT-IN / OFF).</td></tr>
+    <tr><td><code>SHIFT + VARIATION</code></td><td>Navigate mode (toggle).</td></tr>
+    <tr><td><code>VARIATION</code></td><td>Variation overlay (toggle).</td></tr>
+    <tr><td><code>DUPLICATE</code></td><td>Duplicate (hold/pin behavior).</td></tr>
+    <tr><td><code>SHIFT + DUPLICATE</code></td><td>Double pattern.</td></tr>
+    <tr><td><code>SCENE</code> / <code>PATTERN</code> / <code>GRID</code></td><td>Hold/pin overlays (context-dependent).</td></tr>
+    <tr><td><code>TRANSPORT LEFT/RIGHT</code></td><td>Seek playhead backward/forward. Hold <code>SHIFT</code> for smaller steps.</td></tr>
+  </table>
+
+  <h2>Screen and LED Feedback</h2>
+  <ul>
+    <li>Pads show color/brightness feedback for state, selection, and playback/held notes.</li>
+    <li>F-keys and navigation arrows light when active/available (brightness-based on MK2).</li>
+    <li>The controller screen shows Deckard status/views and a stylized DECKARD / MIKRO MK2 standby mark when inactive or disconnected.</li>
+  </ul>
+  <div class="placeholder">
+    <strong>IMAGE PLACEHOLDER: LED and screen feedback</strong>
+    Suggested file: <code>images/led-screen-feedback.png</code>
+  </div>
+
+  <h2>Troubleshooting</h2>
+  <ul>
+    <li><strong>Controller not detected:</strong> check USB connection and that “Maschine Mikro MK2” is enabled in settings.</li>
+    <li><strong>No sound:</strong> confirm Deckard audio output and selected sound/group.</li>
+    <li><strong>Unexpected pad mode:</strong> tap <code>PAD MODE</code> to return to Pad mode.</li>
+  </ul>
+
+  <h2>Notes / TODO</h2>
+  <ul>
+    <li>Replace all placeholders with final images.</li>
+    <li>Verify and fill exact transport/shift combos per final mapping.</li>
+    <li>Add page numbers / branding before final PDF export if needed.</li>
+  </ul>
+</main>
+</body>
+</html>

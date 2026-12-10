@@ -62,7 +62,6 @@ fn resized(meta: &mut deckard_model::new_sampler::ZoneMeta, old_len: usize, new_
         }
     }
 }
-
 /// The stem lane the bass is on ([`deckard_model::new_sampler::LANE_NAMES`]).
 const BASS_LANE: usize = 2;
 
@@ -183,6 +182,9 @@ mod midi_io;
 mod midi_monitor;
 mod midi_ports;
 mod mikro_io;
+mod mikro_mk2_io;
+#[cfg(test)]
+mod mikro_mk2_io_tests;
 #[cfg(test)]
 mod mikro_tests;
 mod mk3_io;
@@ -355,7 +357,6 @@ fn play_in_scene(d: &mut deckard_doc::Document, scene: usize, g: usize, pi: usiz
     let scene = if scene < d.project().scenes.len() { scene } else { d.add_scene()? };
     d.assign_pattern(scene, g, Some(pi))
 }
-
 /// macOS merges an app's windows into tabs by default. A controller panel is a second surface to
 /// play, not another document: with tabbing off it is always its own window beside the arrangement,
 /// which is the only shape that makes sense for a controller — and the only one in which the MK3
@@ -613,7 +614,6 @@ fn main() {
     // Skip loaded plug-ins' exit-time destructors (Massive's crash in them).
     deckard_plugins::exit(result.is_err() as i32)
 }
-
 /// Where a chain was left: its focused slot, the page each of its slots showed, and the
 /// page each property set (Input, Output, Groove, Macro) showed. (A sound's Groove
 /// page is kept with the sound, `Document::groove_page`.)
@@ -623,7 +623,6 @@ pub struct ChainPages {
     slot_pages: std::collections::HashMap<usize, usize>,
     prop_pages: [usize; 4],
 }
-
 /// A plug-in's parameter pages as the SOUND tab (or its strip panel) shows them, and the
 /// values of the page shown (value, text).
 pub struct PluginView {
@@ -654,7 +653,6 @@ pub struct PluginView {
     /// Values DECKARD sent (parameter, value, when) the plug-in may not report yet.
     pub sent: Vec<(u32, f64, std::time::Instant)>,
 }
-
 /// One populated slot of a [`ViewPage`]: (parameter info, display label, section heading).
 pub type ViewKnob = (deckard_plugins::ParamInfo, String, String);
 
@@ -1503,6 +1501,11 @@ pub struct App {
     mikro_device: Option<deckard_surface::device::Device>,
     /// The last Mikro script error shown.
     mikro_error: Option<String>,
+    /// The Maschine Mikro MK2 over USB, and its script while it's connected.
+    mikro_mk2: Option<mikro_mk2_io::MikroMk2Io>,
+    mikro_mk2_device: Option<deckard_surface::device::Device>,
+    /// The last Mikro MK2 script error shown.
+    mikro_mk2_error: Option<String>,
     /// MIDI controllers run by scripts (the Launchpad Pro); none found in tests.
     midi_devices: midi_devices::MidiDevices,
     /// The last MIDI controller script error shown.
@@ -1640,6 +1643,8 @@ pub struct App {
     /// The notes that have just started, sequenced or played, (group, sound, pitch): the
     /// controller's pads flash white for them.
     pub hits: std::collections::HashSet<(usize, usize, i64)>,
+    /// Velocity of recent note starts, keyed by (group, sound, pitch).
+    pub hit_vels: std::collections::HashMap<(usize, usize, i64), u8>,
     /// The (group, sound)s actively playing a loop in the engine now.
     pub loop_lit: std::collections::HashSet<(usize, usize)>,
     /// Live note pitches currently held per `(group, sound)`.
@@ -3593,6 +3598,9 @@ impl App {
         );
         ui.checkbox(&mut self.settings.mikro_enabled, "Maschine Mikro MK3").on_hover_text(
             "DECKARD drives a Maschine Mikro MK3 plugged in over USB. Switch it off when another application should have the controller to itself.",
+        );
+        ui.checkbox(&mut self.settings.mikro_mk2_enabled, "Maschine Mikro MK2").on_hover_text(
+            "DECKARD drives a Maschine Mikro MK2 plugged in over USB. Switch it off when another application should have the controller to itself.",
         );
         if ni_services::SUPPORTED {
             let seen = self.ni_services.seen;
@@ -7233,7 +7241,9 @@ impl App {
                 })
                 .collect(),
             // (Only while the plug-in browser shows, or Mikro plug-in mode can open its module loader: the list is long.)
-            modules: if self.surface.page() == "module" || (self.mikro_device.is_some() && !self.channel) {
+            modules: if self.surface.page() == "module"
+                || ((self.mikro_device.is_some() || self.mikro_mk2_device.is_some()) && !self.channel)
+            {
                 self.module_views()
             } else {
                 Vec::new()
@@ -7285,7 +7295,7 @@ impl App {
         // the results can be long.)
         if self.surface.page() == "browse"
             || self.quick_browse.is_some()
-            || ((self.jam_device.is_some() || self.mikro_device.is_some()) && self.browser.open)
+            || ((self.jam_device.is_some() || self.mikro_device.is_some() || self.mikro_mk2_device.is_some()) && self.browser.open)
         {
             let b = self.browser.view();
             for name in &b.products {
@@ -7562,12 +7572,32 @@ impl App {
                                     || noted.is_some_and(|n| n.contains(&s)),
                                 playing: self.lit.contains(&(g, s)),
                                 hits: {
-                                    let mut hits: Vec<i64> =
-                                        self.hits.iter().filter(|&&(hg, hs, _)| (hg, hs) == (g, s)).map(|&(_, _, p)| p).collect();
-                                    hits.sort_unstable();
-                                    hits
+                                    let mut hits: Vec<(i64, u8)> = self
+                                        .hits
+                                        .iter()
+                                        .filter(|&&(hg, hs, _)| (hg, hs) == (g, s))
+                                        .map(|&(_, _, p)| (p, self.hit_vels.get(&(g, s, p)).copied().unwrap_or(100)))
+                                        .collect();
+                                    hits.sort_unstable_by_key(|(p, _)| *p);
+                                    hits.iter().map(|(p, _)| *p).collect()
+                                },
+                                hit_vels: {
+                                    let mut hits: Vec<(i64, u8)> = self
+                                        .hits
+                                        .iter()
+                                        .filter(|&&(hg, hs, _)| (hg, hs) == (g, s))
+                                        .map(|&(_, _, p)| (p, self.hit_vels.get(&(g, s, p)).copied().unwrap_or(100)))
+                                        .collect();
+                                    hits.sort_unstable_by_key(|(p, _)| *p);
+                                    hits.iter().map(|(_, v)| *v).collect()
                                 },
                                 held: self.held_pitches_of(g, s),
+                                held_notes: {
+                                    let mut hs = self.held_pitches.get(&(g, s)).cloned().unwrap_or_default();
+                                    hs.sort_unstable();
+                                    hs.dedup();
+                                    hs
+                                },
                                 mix: deckard_surface::MixView {
                                     aux: snd.aux,
                                     swing: snd.swing.amount,
@@ -8894,6 +8924,9 @@ impl App {
                 j.set_output(out.sender());
             }
             if let Some(m) = &self.mikro {
+                m.set_output(out.sender());
+            }
+            if let Some(m) = &self.mikro_mk2 {
                 m.set_output(out.sender());
             }
             self.midi_wired = true;
@@ -15186,14 +15219,30 @@ impl App {
     /// the Ideas view's group progress bars fill.
     fn sync_notes_played(&mut self) {
         let played = self.notes_played();
+        let now = std::time::Instant::now();
+        self.hit_vels = self.blinks.velocities(now);
         self.lit = played.iter().map(|&(g, s, _)| (g, s)).collect();
         self.hits.clone_from(&played);
         self.loop_lit.clear();
         self.held_pitches.clear();
+        if let Some((mode, _, t)) = &self.played_timeline {
+            if let Some(head) = self.playhead() {
+                if t.length > 0 && head.mode == *mode {
+                    let pos = head.position.rem_euclid(t.length as f64) as i64;
+                    for (g, s, p) in blink::Blinks::active(t, pos) {
+                        self.held_pitches.entry((g, s)).or_default().push(p);
+                        self.lit.insert((g, s));
+                    }
+                }
+            }
+        }
         if let Some(Ok(out)) = &self.output {
             self.lit.extend(out.played_sounds());
             self.hits.extend(out.played_notes());
-            self.held_pitches = out.held_pitches();
+            self.hit_vels.extend(out.played_note_velocities());
+            // Don't merge live out.held_pitches() into view held_pitches:
+            // physical pad holds are shown via local controller state, and live
+            // held tracking can stick. Timeline-derived sustained notes are safe.
             for (g, mask) in out.loop_playing().into_iter().enumerate() {
                 let mut m = mask;
                 while m != 0 {
@@ -15289,6 +15338,7 @@ impl App {
         self.mk3_sync(ctx, &mut requests, true);
         self.jam_sync(ctx, true);
         self.mikro_sync(ctx, true);
+        self.mikro_mk2_sync(ctx, true);
         self.frame_surface_view = None;
         self.handle(requests);
         self.sync_selection();
@@ -15371,6 +15421,9 @@ impl eframe::App for App {
             j.shut_down();
         }
         if let Some(m) = &self.mikro {
+            m.shut_down();
+        }
+        if let Some(m) = &self.mikro_mk2 {
             m.shut_down();
         }
         // The app leaves without running destructors: an ASIO driver is let go of here.
@@ -15649,6 +15702,7 @@ impl App {
         self.mk3_sync(ui.ctx(), &mut hw_requests, false);
         self.jam_sync(ui.ctx(), false);
         self.mikro_sync(ui.ctx(), false);
+        self.mikro_mk2_sync(ui.ctx(), false);
         self.frame_surface_view = None;
         if !hw_requests.is_empty() {
             self.handle(hw_requests);

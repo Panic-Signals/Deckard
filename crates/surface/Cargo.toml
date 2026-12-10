@@ -8,6 +8,7 @@ description = "DECKARD's own MK3 controller layer: runs DECKARD's Lua controller
 deckard-jam = { path = "../jam" }
 deckard-mk3 = { path = "../mk3" }
 deckard-mikro = { path = "../mikro" }
+deckard-mikro-mk2 = { path = "../mikro-mk2" }
 deckard-model = { path = "../model" }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 fontdue = "0.9.4"

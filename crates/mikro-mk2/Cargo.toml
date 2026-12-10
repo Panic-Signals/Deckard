@@ -1,0 +1,17 @@
+[package]
+name = "deckard-mikro-mk2"
+version = "0.1.0"
+edition = "2024"
+description = "Direct USB HID driver for the Maschine Mikro MK2 controller: pads, buttons, encoder, LEDs, 128x64 display"
+
+[dependencies]
+hidapi = { version = "2.6.7", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
+
+[target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }

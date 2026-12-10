@@ -5674,11 +5674,15 @@ impl Engine {
     pub fn set_repeat(&mut self, repeat: Option<(deckard_model::Arp, repeat::RepeatMode)>) {
         match (repeat, self.repeater.as_mut()) {
             (Some((arp, mode)), Some(r)) => {
+                let rate_changed = arp.rate != r.arp.rate;
                 if !arp.hold && r.arp.hold {
                     r.clear();
                 }
                 r.arp = arp;
                 r.mode = mode;
+                if rate_changed {
+                    r.reschedule();
+                }
             }
             (Some((arp, mode)), None) => self.repeater = Some(repeat::Repeater::new(arp, mode)),
             (None, _) => self.repeater = None,

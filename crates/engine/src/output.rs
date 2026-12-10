@@ -166,6 +166,7 @@ struct Played {
     held: std::collections::HashMap<(usize, usize), Vec<i64>>,
     last: std::collections::HashMap<(usize, usize), Instant>,
     started: std::collections::HashMap<(usize, usize, i64), Instant>,
+    started_vel: std::collections::HashMap<(usize, usize, i64), u8>,
 }
 
 impl Sender {
@@ -201,9 +202,10 @@ impl Sender {
     pub fn note_played(&self, event: &Live) {
         let Ok(mut p) = self.played.lock() else { return };
         match *event {
-            Live::NoteOn { group, sound, pitch, length, .. } => {
+            Live::NoteOn { group, sound, pitch, velocity, length, .. } => {
                 p.last.insert((group, sound), Instant::now());
                 p.started.insert((group, sound, pitch), Instant::now());
+                p.started_vel.insert((group, sound, pitch), velocity.clamp(0, 127) as u8);
                 if length == i64::MAX {
                     p.held.entry((group, sound)).or_default().push(pitch);
                 }
@@ -212,6 +214,7 @@ impl Sender {
                 p.last.insert((group, sound), Instant::now());
                 if velocity > 0 {
                     p.started.insert((group, sound, pitch), Instant::now());
+                    p.started_vel.insert((group, sound, pitch), velocity.clamp(0, 127) as u8);
                     p.held.entry((group, sound)).or_default().push(pitch);
                 }
             }
@@ -247,7 +250,19 @@ impl Sender {
         let Ok(mut p) = self.played.lock() else { return Default::default() };
         let now = Instant::now();
         p.started.retain(|_, t| now.duration_since(*t) < FLASH);
+        let alive: std::collections::HashSet<_> = p.started.keys().copied().collect();
+        p.started_vel.retain(|k, _| alive.contains(k));
         p.started.keys().copied().collect()
+    }
+
+    /// The (group, sound, pitch, velocity)s of recent live note starts.
+    pub fn played_note_velocities(&self) -> std::collections::HashMap<(usize, usize, i64), u8> {
+        let Ok(mut p) = self.played.lock() else { return Default::default() };
+        let now = Instant::now();
+        p.started.retain(|_, t| now.duration_since(*t) < FLASH);
+        let alive: std::collections::HashSet<_> = p.started.keys().copied().collect();
+        p.started_vel.retain(|k, _| alive.contains(k));
+        p.started_vel.clone()
     }
 
     /// Live note pitches currently held per `(group, sound)`.
@@ -1196,6 +1211,11 @@ impl Output {
         self.sender.played_notes()
     }
 
+    /// See [`Sender::played_note_velocities`].
+    pub fn played_note_velocities(&self) -> std::collections::HashMap<(usize, usize, i64), u8> {
+        self.sender.played_note_velocities()
+    }
+
     /// See [`Sender::held_pitches`].
     pub fn held_pitches(&self) -> std::collections::HashMap<(usize, usize), Vec<i64>> {
         self.sender.held_pitches()
@@ -1449,6 +1469,33 @@ mod tests {
         apply(&mut engine, Command::Play(new), Instant::now(), Duration::from_millis(10), 1000.0, 1, false);
         let got: Vec<Vec<u8>> = rx.try_iter().map(|m| m.bytes().to_vec()).collect();
         assert_eq!(got, vec![vec![0x81, 60, 0], vec![0xe1, 0, 64], vec![0xb1, 74, 64], vec![0xd1, 0]]);
+    }
+
+    #[test]
+    fn live_note_tracking_keeps_velocities_and_releases_notes() {
+        let sender = Sender {
+            commands: Arc::new(Queue::new(QUEUE_ROOM)),
+            garbage: Arc::new(Queue::new(QUEUE_ROOM)),
+            sent: Arc::default(),
+            has_engine: Arc::default(),
+            stats: Arc::new(Stats::default()),
+            played: Arc::default(),
+        };
+        sender.note_played(&Live::NoteOn { group: 0, sound: 1, pitch: 60, velocity: 90, length: i64::MAX });
+        sender.note_played(&Live::NoteIn { group: 0, sound: 1, pitch: 62, velocity: 80, thru: false });
+        sender.note_played(&Live::NoteIn { group: 0, sound: 1, pitch: 64, velocity: 0, thru: false });
+        assert_eq!(sender.played_note_velocities().len(), 2);
+        assert_eq!(sender.held_pitches().get(&(0, 1)).cloned(), Some(vec![60, 62]));
+        sender.note_played(&Live::NoteRelease { group: 0, sound: 1, pitch: 60 });
+        assert_eq!(sender.held_pitches().get(&(0, 1)).cloned(), Some(vec![62]));
+        sender.note_played(&Live::ControlIn {
+            group: 0,
+            sound: 1,
+            kind: deckard_model::MidiKind::Controller { number: 0, value: 0 },
+            thru: false,
+            record: false,
+        });
+        assert!(sender.played_sounds().contains(&(0, 1)));
     }
 
     /// Audio mapped to the interface channel a CV only output is on is dropped; the CV's stays.
