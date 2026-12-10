@@ -436,3 +436,10 @@ fn low_boost_tail_has_no_subnormals() {
     assert!(l.iter().all(|v| *v == 0.0 || v.abs() >= f32::MIN_POSITIVE), "subnormals in the tail");
     assert!(l[48_000..].iter().all(|v| *v == 0.0), "the tail never ends");
 }
+
+/// Mod Depth and Pan go both ways from the middle, so their knobs fill from the centre.
+#[test]
+fn the_two_sided_knobs_say_so() {
+    let centred: Vec<u32> = CLASS.params.iter().filter(|p| p.centred).map(|p| p.id).collect();
+    assert_eq!(centred, [MOD_DEPTH, PAN]);
+}

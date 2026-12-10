@@ -13,6 +13,7 @@ use mxprj::decode::Value;
 use std::borrow::Cow;
 
 mod assign;
+mod centred_knob;
 pub(crate) mod channel;
 pub(crate) mod expr_lane;
 mod group_badge;
@@ -5448,7 +5449,9 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
                 acts.push(a);
             }
         }
-        let bipolar = matches!(edit, Some(Edit::Param(_, _, lo, _, _)) if *lo < 0.0) || matches!(edit, Some(Edit::Pan(_)));
+        let bipolar = matches!(edit, Some(Edit::Param(_, _, lo, _, _)) if *lo < 0.0)
+            || matches!(edit, Some(Edit::Pan(_)))
+            || centred_knob::plugin(app, edit);
         let strip_rename = plugin_page_view.as_ref().and_then(|pv| {
             let assign_pages_open = assign_h > 0.0 && app.remote.assign == Some(AssignTab::Pages);
             let pslot = (pv.chain, pv.slot, pv.page, i);

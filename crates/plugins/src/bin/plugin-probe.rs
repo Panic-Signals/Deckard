@@ -599,7 +599,15 @@ mod tests {
 
     #[test]
     fn dump_shape() {
-        let info = |id, title: &str| ParamInfo { id, title: title.into(), short: "S".into(), units: "Hz".into(), steps: 0, default: 0.25 };
+        let info = |id, title: &str| ParamInfo {
+            id,
+            title: title.into(),
+            short: "S".into(),
+            units: "Hz".into(),
+            steps: 0,
+            default: 0.25,
+            centred: false,
+        };
         let all = [info(7, "Cutoff"), info(9, "Hidden")];
         let v = dump_json("Fake", "V:VST3:FX:AB", Some("1.2"), &all, &all[..1], &|id, x| format!("{id}:{x:.2}"));
         assert_eq!(v["name"], "Fake");

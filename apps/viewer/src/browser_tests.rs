@@ -116,6 +116,7 @@ fn unnamed_plugin_pages_derive_category_names_from_knobs() {
         units: String::new(),
         steps: 0,
         default: 0.5,
+        centred: false,
     };
     let page = |labels: &[&str]| crate::ViewPage {
         name: String::new(),

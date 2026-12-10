@@ -44,6 +44,9 @@ pub struct Param {
     pub default: f64,
     /// 0 = continuous, else the number of steps (a choice of `steps + 1` values).
     pub steps: i32,
+    /// It rests at the middle and goes both ways (a pan, a signed depth): a knob shows its
+    /// value from the centre.
+    pub centred: bool,
 }
 
 /// A page of eight knobs: its name, and (parameter id, the section heading starting
@@ -376,6 +379,7 @@ impl Instance {
                 units: String::new(),
                 steps: p.steps,
                 default: p.default,
+                centred: p.centred,
             })
             .collect()
     }

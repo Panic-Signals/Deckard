@@ -60,7 +60,7 @@ pub(crate) const DELAY_TIME: u32 = 41;
 pub(crate) const DELAY_SYNC: u32 = 42;
 
 const fn p(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Param {
-    Param { id, name, short, default, steps }
+    Param { id, name, short, default, steps, centred: false }
 }
 
 static PARAMS: &[Param] = &[
@@ -68,10 +68,10 @@ static PARAMS: &[Param] = &[
     p(PITCH, "Pitch", "PITCH", 0.2516, 0),
     p(MOD_TYPE, "Mod Type", "TYPE", 1.0, 5),
     p(MOD_SPEED, "Mod Speed", "SPEED", 0.4256, 0),
-    p(MOD_DEPTH, "Mod Depth", "DEPTH", 0.65, 0),
+    Param { centred: true, ..p(MOD_DEPTH, "Mod Depth", "DEPTH", 0.65, 0) },
     p(DECAY, "Decay", "DECAY", 0.5, 0),
     p(LEVEL, "Level", "LEVEL", 0.8, 0),
-    p(PAN, "Pan", "PAN", 0.5, 0),
+    Param { centred: true, ..p(PAN, "Pan", "PAN", 0.5, 0) },
     p(ACCENT, "Accent", "ACCENT", 0.5, 0),
     p(RING, "Ring Mod", "RING", 0.0, 0),
     p(CROSS, "Cross Mod", "CROSS", 0.0, 0),

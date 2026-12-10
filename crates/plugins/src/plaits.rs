@@ -112,7 +112,7 @@ const VOICE_COUNTS: [usize; 4] = [1, 2, 4, 8];
 const MAX_VOICES: usize = 8;
 
 const fn p(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Param {
-    Param { id, name, short, default, steps }
+    Param { id, name, short, default, steps, centred: false }
 }
 
 static PARAMS: &[Param] = &[

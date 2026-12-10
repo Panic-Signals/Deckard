@@ -95,3 +95,14 @@ fn choosing_a_source_routes_it_to_the_instrument_slot() {
 fn tribe_has_pictures() {
     assert!(crate::plugin_pictures::has("tribe"));
 }
+
+/// Mod Depth and Pan fill from the centre of the knob; a one-way knob like Decay doesn't.
+#[test]
+fn the_two_sided_knobs_are_centred() {
+    let app = app_with_tribe();
+    let view = app.plugin_views.get(&(Chain::Sound(0, 0), 0)).expect("Tribe's pages are shown");
+    let centred =
+        |title: &str| view.pages.iter().flat_map(|pg| pg.knobs.iter().flatten()).find(|(info, ..)| info.title == title).unwrap().0.centred;
+    assert!(centred("Mod Depth") && centred("Pan"));
+    assert!(!centred("Decay") && !centred("Pitch"));
+}
