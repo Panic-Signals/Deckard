@@ -49,6 +49,10 @@ const DEPTH_HZ: f64 = 12_000.0;
 const NOISE_HZ: f64 = 32_000.0;
 /// Where in its cycle the oscillator starts: a quarter in, the top of a sine or triangle.
 const START_PHASE: f64 = 0.25;
+/// How much louder a hit starts than its body (0.5 is half as loud again), and the time constant, in
+/// seconds, over which that extra falls away.
+const SNAP: f64 = 0.5;
+const SNAP_S: f64 = 0.005;
 /// ln(1000): a 60 dB fall.
 const LN_60DB: f64 = 6.908;
 
@@ -80,6 +84,8 @@ struct Slot {
     held: f64,
     /// Noise only: progress toward the next random value, 0..1.
     noise_clock: f64,
+    /// Extra level at the start of the hit, falling to nothing in a few milliseconds: the snap.
+    snap: f64,
     /// 1 while playing, falling to 0 once retriggered.
     fade: f64,
     fading: bool,
@@ -127,6 +133,7 @@ impl Voice {
             // A sine or triangle starts at its peak, so every hit opens with a small pop, as the
             // hardware's does. (The square starts high anyway; the saw starts from zero.)
             phase: START_PHASE,
+            snap: SNAP,
             mod_phase: 0.0,
             held,
             noise_clock: 0.0,
@@ -188,7 +195,7 @@ impl Voice {
                 2.0 * t - 1.0 - blep(t, hz / sr)
             }
         };
-        let out = x * s.amp * s.fade;
+        let out = x * s.amp * (1.0 + s.snap) * s.fade;
 
         s.phase = (s.phase + hz / sr).fract();
         let before = s.mod_phase;
@@ -205,6 +212,10 @@ impl Voice {
             _ => {}
         }
         s.amp *= (-LN_60DB / (p.decay_s * sr)).exp();
+        s.snap *= (-1.0 / (SNAP_S * sr)).exp();
+        if s.snap < 1e-6 {
+            s.snap = 0.0;
+        }
         if s.fading {
             s.fade -= 1.0 / (FADE_S * sr);
         }

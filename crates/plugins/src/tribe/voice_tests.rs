@@ -90,7 +90,7 @@ fn square_and_saw_play_in_tune_and_in_range() {
         let x = run(SR, Patch { wave, ..patch() }, 60, 48_000);
         let hz = tuned_hz(&x, SR);
         assert!((hz - 440.0).abs() < 1.0, "{wave:?}: {hz} Hz");
-        assert!(x.iter().all(|s| s.abs() <= 1.2), "{wave:?} overshoots");
+        assert!(x.iter().all(|s| s.abs() <= 1.7), "{wave:?} overshoots");
     }
 }
 
@@ -198,7 +198,7 @@ fn noise_and_sample_hold_wander() {
     for mod_type in [ModType::Noise, ModType::SampleHold] {
         let x = run(SR, Patch { mod_type, mod_hz: 200.0, mod_depth: 0.3, ..patch() }, 60, 12_000);
         assert_ne!(x, plain, "{mod_type:?}");
-        assert!(x.iter().all(|s| s.is_finite() && s.abs() <= 1.0), "{mod_type:?}");
+        assert!(x.iter().all(|s| s.is_finite() && s.abs() <= 1.5), "{mod_type:?}");
     }
 }
 
@@ -218,7 +218,7 @@ fn stays_below_nyquist() {
     v.trigger(127, 1.0);
     for _ in 0..SR as usize {
         let s = v.tick(&p, 1.0);
-        assert!(s.is_finite() && s.abs() <= 1.0, "{s}");
+        assert!(s.is_finite() && s.abs() <= 1.5, "{s}");
     }
 }
 
@@ -229,6 +229,18 @@ fn a_hit_opens_with_a_pop() {
         let x = run(SR, Patch { wave, ..patch() }, 60, 8);
         assert!(x[0] > 0.99, "{wave:?} starts at {}", x[0]);
     }
+}
+
+/// The snap: a hit starts half as loud again as its body, and that extra is gone within 30 ms.
+#[test]
+fn the_snap_is_brief() {
+    let p = Patch { hz: 1000.0, decay_s: 4.0, ..patch() };
+    let x = run(SR, p, 60, 4800);
+    let peak = |from: usize, to: usize| x[from..to].iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!((peak(0, 48) - 1.5).abs() < 0.05, "start {}", peak(0, 48));
+    // 5 ms in, about a third of the extra is left.
+    assert!((1.1..1.3).contains(&peak(240, 288)), "5 ms {}", peak(240, 288));
+    assert!(peak(1440, 1488) < 1.0, "30 ms {}", peak(1440, 1488));
 }
 
 /// A hit that interrupts another pops like the first, while the old hit fades out under it instead of
