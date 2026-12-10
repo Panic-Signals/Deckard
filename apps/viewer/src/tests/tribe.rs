@@ -26,7 +26,7 @@ fn app_with_tribe() -> crate::App {
 #[test]
 fn tribe_is_added_from_the_menu() {
     use egui_kittest::kittest::Queryable;
-    let Some(mut h) = crate::tests::harness(false, false) else { return };
+    let mut h = crate::tests::blank_harness(false);
     h.state_mut().chain_tab = ChainTab::Sound;
     h.run_steps(3);
     h.get_by_label("Add plug-in").click();
@@ -38,7 +38,8 @@ fn tribe_is_added_from_the_menu() {
     let doc = h.state().doc.clone().unwrap();
     let d = doc.borrow();
     let slot = &d.project().groups[0].sounds[0].slots[0];
-    assert_eq!(slot.module, "Tribe", "{}", h.state().status);
+    assert_eq!(slot.module, "PluginHost", "{}", h.state().status);
+    assert_eq!(slot.name, "Tribe");
     assert!(slot.plugin.is_some(), "a hosted plug-in: {slot:?}");
 }
 
