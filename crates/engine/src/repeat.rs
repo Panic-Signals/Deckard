@@ -319,6 +319,16 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_rate_reschedules_the_next_repeat() {
+        let mut r = Repeater::new(arp(ArpType::Up), RepeatMode::NoteRepeat);
+        r.press(0, 0, 60, 100);
+        assert!(!r.due(0.0, 1.0, Some(0.0)).is_empty());
+        r.next_at = Some(999.0);
+        r.reschedule();
+        assert!(r.next_at.is_none());
+    }
+
+    #[test]
     fn note_repeat_repeats_each_held_pad_at_the_rate() {
         let mut r = Repeater::new(Arp { rate: 240, gate: 0.5, ..Arp::default() }, RepeatMode::NoteRepeat);
         r.press(0, 3, 60, 100);

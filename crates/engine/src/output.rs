@@ -1471,6 +1471,33 @@ mod tests {
         assert_eq!(got, vec![vec![0x81, 60, 0], vec![0xe1, 0, 64], vec![0xb1, 74, 64], vec![0xd1, 0]]);
     }
 
+    #[test]
+    fn live_note_tracking_keeps_velocities_and_releases_notes() {
+        let sender = Sender {
+            commands: Arc::new(Queue::new(QUEUE_ROOM)),
+            garbage: Arc::new(Queue::new(QUEUE_ROOM)),
+            sent: Arc::default(),
+            has_engine: Arc::default(),
+            stats: Arc::new(Stats::default()),
+            played: Arc::default(),
+        };
+        sender.note_played(&Live::NoteOn { group: 0, sound: 1, pitch: 60, velocity: 90, length: i64::MAX });
+        sender.note_played(&Live::NoteIn { group: 0, sound: 1, pitch: 62, velocity: 80, thru: false });
+        sender.note_played(&Live::NoteIn { group: 0, sound: 1, pitch: 64, velocity: 0, thru: false });
+        assert_eq!(sender.played_note_velocities().len(), 2);
+        assert_eq!(sender.held_pitches().get(&(0, 1)).cloned(), Some(vec![60, 62]));
+        sender.note_played(&Live::NoteRelease { group: 0, sound: 1, pitch: 60 });
+        assert_eq!(sender.held_pitches().get(&(0, 1)).cloned(), Some(vec![62]));
+        sender.note_played(&Live::ControlIn {
+            group: 0,
+            sound: 1,
+            kind: deckard_model::MidiKind::Controller { number: 0, value: 0 },
+            thru: false,
+            record: false,
+        });
+        assert!(sender.played_sounds().contains(&(0, 1)));
+    }
+
     /// Audio mapped to the interface channel a CV only output is on is dropped; the CV's stays.
     #[test]
     fn audio_mapped_to_a_cv_jack_is_dropped() {
