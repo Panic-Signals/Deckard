@@ -482,8 +482,8 @@ knobs.
   itself (another Tribe with a partner, a sound with a side-chained compressor) must be
   on an earlier pad than Tribe, or Tribe hears silence from it; two Tribes can't be
   each other's partner.
-- **Effects:** Low Boost, a Decimator and a cross-feedback delay that can follow the
-  tempo.
+- **Effects:** Low Boost, a Decimator, a tempo-synced Grain effect that repeats a
+  sliver of the drum, and a cross-feedback delay that can follow the tempo.
 
 Its pages are Voice, Partner, Delay and Side-Chain Input. Add it from **+ ▸ Internal ▸
 Tribe**. See [native-plugins.md](docs/native-plugins.md) for the details.

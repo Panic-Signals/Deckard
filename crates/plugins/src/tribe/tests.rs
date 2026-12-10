@@ -95,7 +95,7 @@ fn the_class_is_registered() {
     assert!(c.instrument && !c.scope);
     assert_eq!(CLASSES[0].name, "Replicant");
     let ids: Vec<u32> = PARAMS.iter().map(|p| p.id).collect();
-    assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 21, 30, 31, 32, 40, 41, 42]);
+    assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 21, 30, 31, 32, 40, 41, 42, 50, 51]);
     let mut unique = ids.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -132,6 +132,12 @@ fn texts() {
     assert_eq!(t(&inst, WAVE, 1.0 / 3.0), "Triangle");
     assert_eq!(t(&inst, WAVE, 2.0 / 3.0), "Square");
     assert_eq!(t(&inst, WAVE, 1.0), "Saw");
+    assert_eq!(t(&inst, GRAIN_SPEED, 0.0), "128");
+    assert_eq!(t(&inst, GRAIN_SPEED, default_of(GRAIN_SPEED)), "1");
+    assert_eq!(t(&inst, GRAIN_SPEED, 40.0 / 127.0), "2.67");
+    assert_eq!(t(&inst, GRAIN_SPEED, 1.0), "0.10");
+    assert_eq!(t(&inst, GRAIN_BALANCE, 0.0), "Off");
+    assert_eq!(t(&inst, GRAIN_BALANCE, 0.5), "50 %");
     assert_eq!(t(&inst, MOD_TYPE, 1.0), "Envelope");
     assert_eq!(t(&inst, MOD_TYPE, 0.6), "S&H");
     assert_eq!(t(&inst, MOD_SPEED, 0.0), "0.10 Hz");
@@ -405,4 +411,17 @@ fn glides_settle_to_exactly_zero() {
     t.set_param(LEVEL, 0.0);
     run(&mut t, 2.0);
     assert_eq!((t.gains[0].now, t.gains[1].now), (0.0, 0.0));
+}
+
+/// With Grain up, a short drum's first sliver keeps sounding after the drum itself has gone.
+#[test]
+fn grain_holds_a_decayed_drum() {
+    let late = |balance: f64| {
+        let mut inst = tribe(&[(DECAY, 0.0), (GRAIN_SPEED, 0.0), (GRAIN_BALANCE, balance)]);
+        inst.note_on(60, 127);
+        let (l, _) = render(&mut inst, 48_000);
+        peak(&l[24_000..])
+    };
+    assert!(late(0.0) < 1e-4, "the plain drum should be gone");
+    assert!(late(1.0) > 0.05, "the grain should still sound");
 }

@@ -60,7 +60,7 @@ unchanged. Its pages are Oscillators, Filter, Amp, Modulation and Super.
 ## Tribe
 
 Tribe is a drum-synth voice, designed from Korg's owner's manuals for the ER-1 and
-ER-1mkII (parts, accent, delay) and the ES-1, EMX-1 and ESX-1 (Decimator). It ships
+ER-1mkII (parts, accent, delay), the ES-1, EMX-1 and ESX-1 (Decimator) and the EMX-1 and ESX-1 (Grain Shifter). It ships
 no Korg samples or artwork and shows only the name Tribe. One voice per sound, and
 it is monophonic: a new note restarts it, crossfading over 2 ms. Note-off is ignored.
 It has no scope picture yet.
@@ -102,11 +102,20 @@ Sounds that listen are played in pad order, so from a later pad such a partner g
 Tribe silence, and Ring Mod at 100 then silences Tribe too. Two Tribes can't be each
 other's partner. A partner that listens to nothing works from any pad.
 
-**Effects,** in this order after the voice: Low Boost, Decimator, Level and Pan, Delay.
+**Effects,** in this order after the voice: Low Boost, Decimator, Grain, Level and Pan, Delay.
 
 - **Low Boost** emphasises the lows and distorts near maximum.
 - **Decimator** has Freq (lowers the sample rate, no smoothing) and Bits (lowers the
   bit depth, from 16 bits just above 0 down to 2 at full). Both off at 0.
+- **Grain** records a very short piece of the voice and repeats it until it records the
+  next, which turns a drum into a buzz, a stutter or a held tone. A hit starts a
+  recording, so the grain is the start of the drum; after that a new one is taken at
+  the interval Speed sets, which follows the project tempo. Speed reads in 16th-note
+  steps: 128, 32, 16, 12, 8, 6, 4, 3, 2.67, 2, 1.33 and 1 through the middle of the
+  knob, then 0.90 down to 0.10 in steps of 0.04. Raising Speed also shortens the grain,
+  from 100 ms to 2 ms, and a grain is never longer than its interval. Balance mixes
+  from the plain voice (0, off) to grains only (100). Once the drum has decayed, a new
+  recording catches silence: at a slow Speed the grain rings until then.
 - **Delay** is a stereo delay whose sides feed each other, so a panned voice bounces
   across. Depth sets level and feedback together (0 is off; the feedback is
   soft-limited, so it stays stable at 100). Time runs 5 ms to 2 s, and changing it
@@ -116,7 +125,7 @@ other's partner. A partner that listens to nothing works from any pad.
   voice has decayed.
 
 Its pages are Voice, Partner (Ring Mod, Cross Mod, Low Boost, the Decimator and
-Accent), Delay, and Side-Chain Input.
+Accent), Delay (the delay and Grain), and Side-Chain Input.
 
 ## A plug-in instrument can hear a side-chain
 

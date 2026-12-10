@@ -18,7 +18,8 @@ be an oscillator at all.
 
 Tribe also carries three effects from the Electribe family per voice: Low Boost and
 the cross-feedback delay (ER-1), and the Decimator (ES-1, EMX-1, ESX-1; the R series
-has none, but the user asked for it by name).
+has none, but the user asked for it by name). Added after the first build, at the
+user's request: the Grain Shifter (EMX-1, ESX-1).
 
 ## Sources
 
@@ -26,6 +27,7 @@ Korg's owner's manuals, read for behaviour (page numbers are the manuals' own):
 
 - ER-1 and ER-1mkII: parts and parameters p.8, p.24-25; delay p.25, p.28; accent p.27.
 - ES-1 p.37, EMX-1 p.45, ESX-1 p.55: Decimator.
+- EMX-1 p.43, ESX-1 p.53: Grain Shifter.
 
 The manuals give names, ranges and one sentence of behaviour per control. They give no
 curves, tapers or block diagram. Everything below that level is the builder's to voice
@@ -210,7 +212,7 @@ the partner is a separate Sound and the user mutes or lowers it as they wish.
 
 ### Part 4: the effects in the voice
 
-In this order, after the amp: Low Boost → Decimator → Level and Pan → Delay.
+In this order, after the amp: Low Boost → Decimator → Grain → Level and Pan → Delay.
 (The manual gives no order; this one keeps the delay tails clean of the decimator.
 Builder may argue for another if it sounds better, and must say so.)
 
@@ -220,6 +222,14 @@ Builder may argue for another if it sounds better, and must say so.)
   - **Decim Freq**: lowers the sampling frequency (sample and hold, no smoothing);
     right is more lo-fi.
   - **Decim Bits**: lowers the bit depth; right is fewer bits.
+- **Grain**, two knobs as on the EMX-1/ESX-1's Grain Shifter: it records a very short
+  piece of the sound at an interval and repeats it until the next recording.
+  - **Grain Speed**: the interval, from the manual's table in 16th-note steps (128
+    down to 1/10), following the tempo; raising it also shortens the grain.
+  - **Grain Balance** (0–100): plain voice to grains only; off at 0.
+  - Not from the manual, which gives no figures or describes a kit-wide effect: the
+    grain runs from 100 ms down to 2 ms, a hit restarts the recording so the grain is
+    the drum's attack, and each grain's ends are faded so the loop doesn't click.
 - **Delay**: a stereo cross-feedback delay (each side feeds back into the other), so a
   panned voice bounces across.
   - **Delay Depth** (0–100): one knob for both delay level and feedback, as on the
@@ -244,7 +254,7 @@ Three pages of the generic knob layout (sections in brackets):
    [Amp] Decay, Level, Pan
 2. **Partner / Tone**: [Partner] Ring Mod, Cross Mod · [Tone] Low Boost, Decim Freq,
    Decim Bits · [Amp] Accent
-3. **Delay**: Depth, Time, Sync
+3. **Delay**: [Delay] Depth, Time, Sync · [Grain] Speed, Balance
 
 The plug-in view adds the fourth, Side-Chain Input, itself.
 

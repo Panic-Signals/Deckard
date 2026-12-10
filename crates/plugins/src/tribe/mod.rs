@@ -8,6 +8,9 @@
 mod delay;
 #[cfg(test)]
 mod delay_tests;
+mod grain;
+#[cfg(test)]
+mod grain_tests;
 #[cfg(test)]
 mod tests;
 mod tone;
@@ -21,6 +24,7 @@ use crate::Transport;
 use crate::native::{Class, Engine, Page, Param};
 use crate::replicant::{step, time_text};
 use delay::{CrossDelay, SYNC_STEPS, synced_seconds};
+use grain::{GrainShifter, grain_seconds, interval_seconds, interval_steps};
 use tone::{Decimator, LowBoost, bit_depth, hold_hz};
 use voice::{ModType, Patch, Voice, Wave};
 
@@ -49,6 +53,8 @@ pub(crate) const CROSS: u32 = 21;
 pub(crate) const LOW_BOOST: u32 = 30;
 pub(crate) const DECIM_FREQ: u32 = 31;
 pub(crate) const DECIM_BITS: u32 = 32;
+pub(crate) const GRAIN_SPEED: u32 = 50;
+pub(crate) const GRAIN_BALANCE: u32 = 51;
 pub(crate) const DELAY_DEPTH: u32 = 40;
 pub(crate) const DELAY_TIME: u32 = 41;
 pub(crate) const DELAY_SYNC: u32 = 42;
@@ -75,6 +81,8 @@ static PARAMS: &[Param] = &[
     p(DELAY_DEPTH, "Delay Depth", "DEPTH", 0.0, 0),
     p(DELAY_TIME, "Delay Time", "TIME", 0.6529, 0),
     p(DELAY_SYNC, "Delay Sync", "SYNC", 0.0, 1),
+    p(GRAIN_SPEED, "Grain Speed", "SPEED", 0.5, 0),
+    p(GRAIN_BALANCE, "Grain Balance", "BALANCE", 0.0, 0),
 ];
 
 static PAGES: &[Page] = &[
@@ -95,7 +103,10 @@ static PAGES: &[Page] = &[
         name: "Partner",
         knobs: &[(RING, "Partner"), (CROSS, ""), (LOW_BOOST, "Tone"), (DECIM_FREQ, ""), (DECIM_BITS, ""), (ACCENT, "Amp")],
     },
-    Page { name: "Delay", knobs: &[(DELAY_DEPTH, "Delay"), (DELAY_TIME, ""), (DELAY_SYNC, "")] },
+    Page {
+        name: "Delay",
+        knobs: &[(DELAY_DEPTH, "Delay"), (DELAY_TIME, ""), (DELAY_SYNC, ""), (GRAIN_SPEED, "Grain"), (GRAIN_BALANCE, "")],
+    },
 ];
 
 const WAVES: [(Wave, &str); 4] = [(Wave::Sine, "Sine"), (Wave::Triangle, "Triangle"), (Wave::Square, "Square"), (Wave::Saw, "Saw")];
@@ -111,7 +122,7 @@ const MOD_TYPES: [(ModType, &str); 6] = [
 const SYNC_TEXTS: [&str; 16] = ["1/4", "1/3", "1/2", "2/3", "3/4", "1", "1.33", "1.5", "2", "2.5", "3", "4", "5", "6", "7", "8"];
 /// Velocities from this up are accented (DECKARD's default step velocity is 100).
 const ACCENTED: u8 = 110;
-/// Time constant of the glide on Level, Pan, Ring and Cross, in seconds.
+/// Time constant of the glide on Level, Pan, Ring, Cross and Grain Balance, in seconds.
 const SMOOTH_SECONDS: f64 = 0.005;
 
 fn pitch_hz(v: f64) -> f64 {
@@ -143,6 +154,11 @@ fn hz_text(hz: f64) -> String {
     }
 }
 
+/// A count of 16th-note steps: whole numbers plain, fractions to two decimals.
+fn steps_text(steps: f64) -> String {
+    if steps.fract() == 0.0 { format!("{steps:.0}") } else { format!("{steps:.2}") }
+}
+
 /// A value gliding toward its target, one sample at a time.
 #[derive(Clone, Copy, Default)]
 struct Glide {
@@ -172,10 +188,12 @@ pub struct Tribe {
     delay_depth: f32,
     delay_time: f64,
     sync: bool,
+    grain_speed: f64,
     /// Left and right gain (from Level and Pan), Ring and Cross.
     gains: [Glide; 2],
     ring: Glide,
     cross: Glide,
+    grain_balance: Glide,
     /// The glides' per-sample step.
     smooth: f32,
     /// Until the first block (and after a reset), knob changes land at once.
@@ -183,6 +201,7 @@ pub struct Tribe {
     voice: Voice,
     boost: LowBoost,
     decimator: Decimator,
+    grain: GrainShifter,
     delay: CrossDelay,
 }
 
@@ -199,14 +218,17 @@ impl Tribe {
             delay_depth: 0.0,
             delay_time: 0.0,
             sync: false,
+            grain_speed: 0.5,
             gains: [Glide::default(); 2],
             ring: Glide::default(),
             cross: Glide::default(),
+            grain_balance: Glide::default(),
             smooth: (1.0 - (-1.0 / (SMOOTH_SECONDS * sr)).exp()) as f32,
             started: false,
             voice: Voice::new(sr),
             boost: LowBoost::new(sr),
             decimator: Decimator::new(sr),
+            grain: GrainShifter::new(sr),
             delay: CrossDelay::new(sr),
         };
         for p in PARAMS {
@@ -224,7 +246,7 @@ impl Tribe {
     }
 
     fn snap(&mut self) {
-        for g in self.gains.iter_mut().chain([&mut self.ring, &mut self.cross]) {
+        for g in self.gains.iter_mut().chain([&mut self.ring, &mut self.cross, &mut self.grain_balance]) {
             g.now = g.target;
         }
     }
@@ -260,6 +282,8 @@ impl Engine for Tribe {
             DELAY_DEPTH => self.delay_depth = v as f32,
             DELAY_TIME => self.delay_time = v,
             DELAY_SYNC => self.sync = step(v, 1) == 1,
+            GRAIN_SPEED => self.grain_speed = v,
+            GRAIN_BALANCE => self.grain_balance.target = v as f32,
             _ => {}
         }
         if !self.started {
@@ -291,6 +315,8 @@ impl Engine for Tribe {
             DELAY_TIME if self.sync => SYNC_TEXTS[step(v, SYNC_STEPS.len() - 1)].into(),
             DELAY_TIME => time_text(free_seconds(v)),
             DELAY_SYNC => ["Off", "On"][step(v, 1)].into(),
+            GRAIN_SPEED => steps_text(interval_steps(v)),
+            GRAIN_BALANCE if v <= 0.0 => "Off".into(),
             _ => format!("{:.0} %", v * 100.0),
         }
     }
@@ -299,6 +325,7 @@ impl Engine for Tribe {
         let a = self.accent;
         let gain = if velocity >= ACCENTED { (100.0 + 27.0 * a) / 127.0 } else { (100.0 - 70.0 * a) / 127.0 };
         self.voice.trigger(pitch, gain);
+        self.grain.hit();
     }
 
     fn note_off(&mut self, _pitch: u8) {}
@@ -307,6 +334,7 @@ impl Engine for Tribe {
         self.voice.reset();
         self.boost.reset();
         self.decimator.reset();
+        self.grain.reset();
         self.delay.reset();
         self.snap();
         self.started = false;
@@ -327,6 +355,8 @@ impl Engine for Tribe {
         } else {
             free_seconds(self.delay_time)
         };
+        let grain_every = interval_seconds(self.grain_speed, transport.tempo);
+        let grain_len = grain_seconds(self.grain_speed);
         let k = self.smooth;
         for (n, (out_l, out_r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             // The partner, in mono; a broken sample counts as silence.
@@ -341,6 +371,7 @@ impl Engine for Tribe {
             }
             x = self.boost.tick(x, self.low_boost);
             x = self.decimator.tick(x, self.decim_freq, self.decim_bits);
+            x = self.grain.tick(x, self.grain_balance.next(k), grain_every, grain_len);
             let (l, r) = (x * self.gains[0].next(k), x * self.gains[1].next(k));
             (*out_l, *out_r) = self.delay.tick(l, r, self.delay_depth, seconds);
         }
