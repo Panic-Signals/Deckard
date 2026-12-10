@@ -196,6 +196,13 @@ impl MikroMk2Io {
         MikroMk2Io { shared: Arc::default() }
     }
 
+    /// A connected handle with deterministic input queues for app-side tests.
+    #[cfg(test)]
+    pub(crate) fn test_connected(events: Vec<Event>, pending: Vec<(usize, usize, i64, i64)>) -> MikroMk2Io {
+        let shared = Shared { connected: true, events, pending, ..Shared::default() };
+        MikroMk2Io { shared: Arc::new(Mutex::new(shared)) }
+    }
+
     /// The screen frame `shut_down` queued, if it has.
     #[cfg(test)]
     pub(crate) fn queued_screen(&self) -> Option<Screen> {

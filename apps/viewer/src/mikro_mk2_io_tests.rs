@@ -51,6 +51,21 @@ fn app_mk2_events_without_a_device_are_safe() {
 }
 
 #[test]
+fn app_sync_disconnects_and_connects_the_mk2_script() {
+    let ctx = eframe::egui::Context::default();
+    let mut app = crate::App::default();
+    app.new_project();
+    app.mikro_mk2 = Some(MikroMk2Io::detached());
+    app.mikro_mk2_sync(&ctx, true);
+    assert!(app.mikro_mk2_device.is_none());
+
+    app.mikro_mk2 = Some(MikroMk2Io::test_connected(vec![Event::Button("BUTTON_PAD_MODE", true)], vec![(0, 0, 60, 100)]));
+    app.mikro_mk2_sync(&ctx, false);
+    assert!(app.mikro_mk2_device.is_some());
+    assert_eq!(app.mikro_mk2_error, None);
+}
+
+#[test]
 fn pad_indices_cover_the_four_by_four_hardware_layout() {
     assert_eq!(pad_map_index(1), 24);
     assert_eq!(pad_map_index(4), 27);
@@ -118,6 +133,26 @@ fn detached_io_queues_state_and_shutdown_frame() {
     io.set_screen(Screen::new());
     io.shut_down();
     assert!(io.queued_screen().is_none());
+}
+
+#[test]
+fn io_accessors_track_routes_notes_outputs_and_shutdown() {
+    let io = MikroMk2Io::test_connected(vec![Event::EncoderTurn(1)], vec![(0, 0, 60, 90)]);
+    assert!(io.connected());
+    assert_eq!(io.take_events(), vec![Event::EncoderTurn(1)]);
+    assert!(io.take_events().is_empty());
+    assert_eq!(io.take_pending(), vec![(0, 0, 60, 90)]);
+    assert!(io.take_pending().is_empty());
+
+    io.set_velocity_scaling(-2);
+    io.set_route(route());
+    assert_eq!(io.keyboard_key(3), Some(64));
+    assert_eq!(io.active_pitches(0, 3), Vec::<i64>::new());
+    assert!(io.last_used().is_none());
+    io.set_leds(Leds::blank());
+    io.set_screen(Screen::new());
+    io.shut_down();
+    assert!(!io.closed());
 }
 
 #[test]
