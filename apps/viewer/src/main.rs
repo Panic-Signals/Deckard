@@ -184,6 +184,8 @@ mod midi_ports;
 mod mikro_io;
 mod mikro_mk2_io;
 #[cfg(test)]
+mod mikro_mk2_io_tests;
+#[cfg(test)]
 mod mikro_tests;
 mod mk3_io;
 mod mk3_layout;

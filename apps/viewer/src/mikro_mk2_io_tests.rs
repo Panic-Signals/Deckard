@@ -1,0 +1,95 @@
+use crate::mikro_mk2_io::{MikroMk2Io, PadFlash, Shared, hit, pad_map_index, release, repeat_pressure_velocity};
+use deckard_mikro_mk2::{Event, Screen, leds::Leds};
+use deckard_surface::device::{PadMap, PadNotes};
+
+fn route() -> PadMap {
+    let mut pads = vec![Vec::new(); 64];
+    pads[pad_map_index(1)] = vec![(2, 3, 64)];
+    PadMap { pads, velocity: 77, fixed_velocity: false, pad_velocities: vec![None; 64] }
+}
+
+#[test]
+fn pad_indices_cover_the_four_by_four_hardware_layout() {
+    assert_eq!(pad_map_index(1), 24);
+    assert_eq!(pad_map_index(4), 27);
+    assert_eq!(pad_map_index(13), 0);
+    assert_eq!(pad_map_index(16), 3);
+    assert_eq!(pad_map_index(0), 0);
+    assert_eq!(pad_map_index(17), 0);
+}
+
+#[test]
+fn hit_uses_route_overrides_fixed_velocity_and_pressure() {
+    let r = route();
+    assert_eq!(hit(Some(&r), 1, 0.5, 0), (vec![(2, 3, 64)], 90));
+
+    let mut fixed = r.clone();
+    fixed.fixed_velocity = true;
+    assert_eq!(hit(Some(&fixed), 1, 0.5, 0).1, 77);
+
+    let mut sixteen = r;
+    sixteen.pad_velocities[pad_map_index(1)] = Some(101);
+    assert_eq!(hit(Some(&sixteen), 1, 0.5, 0).1, 101);
+    assert!(hit(None, 1, 0.0, 0).1 >= 1);
+}
+
+#[test]
+fn repeat_pressure_skips_fixed_and_sixteen_velocity_routes() {
+    let r = route();
+    assert!(repeat_pressure_velocity(Some(&r), 1, 0.75, 0).is_some());
+
+    let mut fixed = r.clone();
+    fixed.fixed_velocity = true;
+    assert_eq!(repeat_pressure_velocity(Some(&fixed), 1, 0.75, 0), None);
+
+    fixed.fixed_velocity = false;
+    fixed.pad_velocities[pad_map_index(1)] = Some(99);
+    assert_eq!(repeat_pressure_velocity(Some(&fixed), 1, 0.75, 0), None);
+}
+
+#[test]
+fn pad_flash_preserves_script_colours_and_flashes_release() {
+    let mut base = Leds::blank();
+    base.set_pad_rgb(1, 10, 20, 30);
+    let mut flash = PadFlash::default();
+    flash.on_script_leds(base.clone());
+    flash.on_pad(1, true);
+    let pad_bytes = 30 + 12 * 3;
+    assert_eq!(&flash.leds().as_bytes()[pad_bytes..pad_bytes + 3], &[10, 20, 30]);
+    flash.on_pad(1, false);
+    assert_eq!(&flash.leds().as_bytes()[pad_bytes..pad_bytes + 3], &[10, 20, 30]);
+    flash.on_pad(0, true);
+    flash.on_pad(17, false);
+}
+
+#[test]
+fn detached_io_queues_state_and_shutdown_frame() {
+    let io = MikroMk2Io::detached();
+    assert!(!io.connected());
+    assert!(io.take_events().is_empty());
+    assert!(io.take_pending().is_empty());
+    io.set_enabled(true);
+    io.set_velocity_scaling(3);
+    io.set_route(route());
+    assert_eq!(io.keyboard_key(3), Some(64));
+    io.set_leds(Leds::blank());
+    io.set_screen(Screen::new());
+    io.shut_down();
+    assert!(io.queued_screen().is_none());
+}
+
+#[test]
+fn release_clears_active_notes_without_an_engine() {
+    let mut shared = Shared::default();
+    shared.active.insert((1, 2, 60));
+    let mut sounding: Vec<PadNotes> = vec![vec![(1, 2, 60)], Vec::new()];
+    release(&mut shared, &mut sounding);
+    assert!(shared.active.is_empty());
+    assert!(sounding.iter().all(Vec::is_empty));
+}
+
+#[test]
+fn event_coalescing_keeps_order() {
+    let events = vec![Event::PadOn(1, 0.5), Event::PadOff(1)];
+    assert_eq!(crate::mikro_mk2_io::coalesced(events.clone()), events);
+}

@@ -54,7 +54,8 @@ fn draw_logo_line(screen: &mut Screen, row: usize, col: usize, region_width: usi
 }
 
 #[derive(Default)]
-struct Shared {
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) struct Shared {
     /// Preferences' switch (until told, on: the app sets it as it starts).
     enabled: bool,
     connected: bool,
@@ -63,7 +64,7 @@ struct Shared {
     /// Pad hits that came while no engine played: (group, sound, pitch, velocity).
     pending: Vec<(usize, usize, i64, i64)>,
     /// Notes currently held by Mikro pads, for the piano-roll UI.
-    active: std::collections::HashSet<(usize, usize, i64)>,
+    pub(crate) active: std::collections::HashSet<(usize, usize, i64)>,
     /// Last time Mikro input changed the playable route or started a pad note.
     last_used: Option<Instant>,
     output: Option<Sender>,
@@ -205,7 +206,7 @@ impl MikroMk2Io {
 /// Convert pad 1..16 to PadMap 0..63 index.
 /// Pad 1 is bottom-left (col 0, row 3).
 /// In PadMap: idx = col + row * 8.
-fn pad_map_index(pad: usize) -> usize {
+pub(crate) fn pad_map_index(pad: usize) -> usize {
     if !(1..=16).contains(&pad) {
         return 0;
     }
@@ -460,7 +461,7 @@ fn run(shared: &Arc<Mutex<Shared>>) {
 
 /// Immediate pad LED flash for the HID thread.
 #[derive(Default, Clone)]
-struct PadFlash {
+pub(crate) struct PadFlash {
     base: Leds,
     rest: [(u8, u8, u8); 16],
     held: [bool; 16],
@@ -468,7 +469,7 @@ struct PadFlash {
 }
 
 impl PadFlash {
-    fn on_script_leds(&mut self, next: Leds) {
+    pub(crate) fn on_script_leds(&mut self, next: Leds) {
         self.base = next;
         for pad in 1..=16usize {
             let i = pad - 1;
@@ -482,7 +483,7 @@ impl PadFlash {
         }
     }
 
-    fn on_pad(&mut self, pad: usize, down: bool) {
+    pub(crate) fn on_pad(&mut self, pad: usize, down: bool) {
         if !(1..=16).contains(&pad) {
             return;
         }
@@ -496,7 +497,7 @@ impl PadFlash {
         }
     }
 
-    fn leds(&self) -> Leds {
+    pub(crate) fn leds(&self) -> Leds {
         let mut out = self.base.clone();
         for pad in 1..=16usize {
             let i = pad - 1;
@@ -526,7 +527,7 @@ fn pad_hw_index(pad_number: usize) -> usize {
 }
 
 /// Release any sounding notes when the Mikro MK3 disconnects or is turned off.
-fn release(s: &mut Shared, sounding: &mut [PadNotes]) {
+pub(crate) fn release(s: &mut Shared, sounding: &mut [PadNotes]) {
     s.active.clear();
     let Some(o) = s.output.as_ref().filter(|o| o.has_engine()) else {
         for notes in sounding {
