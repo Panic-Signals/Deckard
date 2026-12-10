@@ -118,7 +118,7 @@ Pad index to "Maschine pad number" (bottom-left = 1) mapping needs careful verif
 
 ### 4. SamL98/NIProtocol (C++)
 - URL: https://github.com/SamL98/NIProtocol
-- Description: "Applications for interacting with the Native Instruments Maschine 2 application (and Mikro MK2)". 
+- Description: "Applications for interacting with the Native Instruments Maschine 2 application (and Mikro MK2)".
 - Relevance: more about NI software protocol/app interaction than raw HID controller driver. Inspect before relying.
 
 ### 5. Ardour Maschine2 / maschine.rs (credited by mikrobe)

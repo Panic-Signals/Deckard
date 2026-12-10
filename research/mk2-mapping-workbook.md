@@ -1,6 +1,6 @@
 # Maschine Mikro MK2 - Mapping workbook
 
-Working document for identifying controls, SHIFT labels, HID events, and screen feedback.  
+Working document for identifying controls, SHIFT labels, HID events, and screen feedback.
 **Status:** draft from photo OCR + community protocol sources. Verify everything on the real unit.
 
 ## Sources used
