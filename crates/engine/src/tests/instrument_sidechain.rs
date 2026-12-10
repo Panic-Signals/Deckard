@@ -102,13 +102,18 @@ fn instance(class: &'static Class) -> Shared {
 /// A stopped engine for `p` whose sounds `plugins` play those classes, and whose
 /// sounds with a Sampler (other than sound 0) play a one-frame click.
 fn engine(p: &Project, plugins: &[(usize, &'static Class)]) -> (Engine, SampleCache, Vec<Vec<bool>>) {
-    let mut cache = SampleCache::default();
-    for &(s, class) in plugins {
-        cache.test_plugins.push((Slot::Sound { group: 0, sound: s }, instance(class)));
-    }
-    let (mut e, report) = Engine::new(p, None, 48_000, Mode::Arrangement, &mut cache);
     let mut frames = vec![[0f32; 2]; 100];
     frames[0] = [1.0, 1.0];
+    engine_with(p, plugins.iter().map(|&(s, class)| (s, instance(class))).collect(), frames)
+}
+
+/// As [`engine`], with these plug-in instances, the Sampler sounds playing `frames`.
+fn engine_with(p: &Project, plugins: Vec<(usize, Shared)>, frames: Vec<[f32; 2]>) -> (Engine, SampleCache, Vec<Vec<bool>>) {
+    let mut cache = SampleCache::default();
+    for (s, plugin) in plugins {
+        cache.test_plugins.push((Slot::Sound { group: 0, sound: s }, plugin));
+    }
+    let (mut e, report) = Engine::new(p, None, 48_000, Mode::Arrangement, &mut cache);
     set_sample(&mut e, frames, &[], false);
     // (`set_sample` gives sound 0 the click too: it plays its plug-in only.)
     e.sounds[0][0] = None;
@@ -330,4 +335,43 @@ fn a_listening_instrument_plays_live() {
     q.groups[0].sounds[0].channel.sidechain.clear();
     let (e, _, _) = engine(&q, &[(0, &GATE)]);
     assert!(!e.live_hint[0][0], "(with no route it may be rendered ahead)");
+}
+
+/// Tribe from the plug-in crate, as the app finds it.
+fn tribe_class() -> &'static Class {
+    deckard_plugins::native::CLASSES.iter().copied().find(|c| c.name == "Tribe").expect("Tribe is registered")
+}
+
+/// One hit of Tribe (Ring Mod at full) on sound 0, side-chained from sound 1 (a
+/// 300 Hz tone, routed nowhere) when `routed`, the tone playing when `partner`.
+fn tribe_hit(routed: bool, partner: bool) -> Vec<f32> {
+    let class = tribe_class();
+    let mut p = listening(class, 0.5);
+    if !routed {
+        p.groups[0].sounds[0].channel.sidechain.clear();
+    }
+    let id = deckard_plugins::state::PluginId::parse(&class.plugin_id(), class.name).expect("an id");
+    let mut tribe = deckard_plugins::Plugin::native(class, id, class.name, 48_000.0);
+    tribe.set_param(20, 1.0); // Ring Mod
+    let tone = (0..48_000).map(|i| [(0.8 * (std::f64::consts::TAU * 300.0 * i as f64 / 48_000.0).sin()) as f32; 2]).collect();
+    let (mut e, _, _) = engine_with(&p, vec![(0, tribe.shared())], tone);
+    e.note_on(0, 0, 60, 127, 960);
+    if partner {
+        e.note_on(0, 1, 60, 127, 960);
+    }
+    let mut out = vec![0f32; 2 * 4800];
+    e.process(&mut out);
+    out
+}
+
+#[test]
+fn tribe_ring_mod_follows_its_partner() {
+    let silent = peak(&tribe_hit(true, false));
+    let alone = tribe_hit(false, false);
+    let with = tribe_hit(true, true);
+    assert_eq!(silent, 0.0, "Ring Mod at full with a silent partner: silence");
+    assert!(peak(&alone) > 0.05, "no route: the hit sounds: {}", peak(&alone));
+    assert!(peak(&with) > 0.05, "the partner sounding: the hit sounds: {}", peak(&with));
+    let diff = alone.iter().zip(&with).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(diff > 0.05, "and differs from the unrouted hit: {diff}");
 }
