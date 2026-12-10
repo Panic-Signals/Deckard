@@ -46,6 +46,55 @@ fn decoder_reports_encoder_turn_delta() {
 }
 
 #[test]
+fn decoder_ignores_short_unknown_and_duplicate_reports_and_wraps_encoder() {
+    let mut d = Decoder::new();
+    let mut out = Vec::new();
+    d.decode(&[], &mut out);
+    d.decode(&[0x01, 0, 0], &mut out);
+    d.decode(&[0x7f; 65], &mut out);
+    assert!(out.is_empty());
+
+    let mut controls = [0u8; 6];
+    controls[0] = 0x01;
+    controls[5] = 15;
+    d.decode(&controls, &mut out);
+    controls[5] = 0;
+    d.decode(&controls, &mut out);
+    assert_eq!(out, vec![Event::EncoderTurn(1)]);
+
+    out.clear();
+    d.decode(&controls, &mut out);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn decoder_reports_pad_threshold_boundaries_and_ignores_duplicates() {
+    let mut d = Decoder::new();
+    let mut out = Vec::new();
+    let mut report = [0u8; 65];
+    report[0] = 0x20;
+    d.decode(&report, &mut out);
+
+    let set_pressure = |report: &mut [u8; 65], pressure: u16| {
+        report[1..3].copy_from_slice(&pressure.to_le_bytes());
+    };
+    set_pressure(&mut report, 256);
+    d.decode(&report, &mut out);
+    assert!(matches!(out.as_slice(), [Event::PadOn(13, _)]));
+    out.clear();
+    d.decode(&report, &mut out);
+    assert!(out.is_empty());
+    set_pressure(&mut report, 128);
+    d.decode(&report, &mut out);
+    assert_eq!(out, vec![Event::PadOff(13)]);
+
+    out.clear();
+    set_pressure(&mut report, 256);
+    d.decode(&report, &mut out);
+    assert!(matches!(out.as_slice(), [Event::PadOn(13, _)]));
+}
+
+#[test]
 fn decoder_reports_pad_on_pressure_and_off() {
     let mut d = Decoder::new();
     let mut out = Vec::new();
