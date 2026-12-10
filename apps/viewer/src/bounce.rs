@@ -210,6 +210,7 @@ impl App {
                 .max_height(crate::layout::dialog_max_height(ctx))
                 .max_width(crate::layout::dialog_max_width(ctx))
                 .vscroll(true)
+                .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ctx, |ui| {
                     crate::layout::dialog_style(ui);
                     ui.label(
@@ -243,6 +244,7 @@ impl App {
                 .max_height(crate::layout::dialog_max_height(ctx))
                 .max_width(crate::layout::dialog_max_width(ctx))
                 .vscroll(true)
+                .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ctx, |ui| {
                     crate::layout::dialog_style(ui);
                     ui.horizontal(|ui| {

@@ -321,14 +321,23 @@ fn recent_label(p: &std::path::Path) -> String {
 }
 
 /// Draw `items` into a menu.
-pub fn show(ui: &mut Ui, items: &[Item], out: &mut Vec<Command>) {
+pub fn show(ui: &mut Ui, items: &[Item], out: &mut Vec<Command>, small_screen_workarounds: bool) {
     for it in items {
         match it {
             Item::Separator => {
                 ui.separator();
             }
             Item::Submenu { label, items } => {
-                ui.menu_button(label, |ui| show(ui, items, out));
+                ui.menu_button(label, |ui| {
+                    if small_screen_workarounds && matches!(label.as_str(), "Undo History" | "Redo History" | "Open Recent") {
+                        egui::ScrollArea::vertical()
+                            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                            .max_height((ui.ctx().content_rect().height() - 32.0).max(160.0))
+                            .show(ui, |ui| show(ui, items, out, small_screen_workarounds));
+                    } else {
+                        show(ui, items, out, small_screen_workarounds);
+                    }
+                });
             }
             Item::Command { label, cmd, shortcut, enabled, checked } => {
                 // Checked entries are highlighted, like the app's other menus.
@@ -720,5 +729,32 @@ mod session_menu_tests {
         assert!(file.iter().any(|(l, _)| l == "Stop Session Recording"));
         assert!(!file.iter().any(|(l, _)| l == "Record Session to File…"));
         assert_eq!(labels(&app, "View").iter().find(|(l, _)| l == "Session Recorder"), Some(&("Session Recorder".to_string(), true)));
+    }
+}
+
+#[cfg(test)]
+mod small_screen_menu_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn open_recent_uses_the_small_screen_scroll_container() {
+        let items = vec![Item::Submenu {
+            label: "Open Recent".into(),
+            items: (0..40).map(|i| cmd(format!("Project {i}"), Command::ClearRecent)).collect(),
+        }];
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 360.0)).build_ui_state(
+            move |ui, chosen: &mut Vec<Command>| {
+                ui.menu_button("File", |ui| show(ui, &items, chosen, true));
+            },
+            Vec::new(),
+        );
+        h.run_steps(2);
+        h.get_by_label("File").click();
+        h.run_steps(2);
+        h.get_by_label("Open Recent ⏵").hover();
+        h.run_steps(2);
+        assert!(h.query_by_label("Project 39").is_some());
     }
 }

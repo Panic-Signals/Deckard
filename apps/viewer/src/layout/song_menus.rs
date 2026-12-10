@@ -80,18 +80,24 @@ pub fn section_menu(ui: &mut Ui, app: &App, p: &Project, i: usize, acts: &mut Ve
     let song = |a: SongAct| move || Act::Song(a);
     item(ui, "Create", true, song(SongAct::CreateSection(i)), acts);
     ui.menu_button("Select", |ui| {
-        if ui.selectable_label(scene.is_none(), "None").clicked() {
-            acts.push(Act::Song(SongAct::ClearSection(i)));
-            ui.close();
-        }
-        scenes_menu(ui, "select", p, scene, |_| true, |s| Act::SectionScene(i, s), acts);
+        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+            if ui.selectable_label(scene.is_none(), "None").clicked() {
+                acts.push(Act::Song(SongAct::ClearSection(i)));
+                ui.close();
+            }
+            scenes_menu(ui, "select", p, scene, |_| true, |s| Act::SectionScene(i, s), acts);
+        });
     });
     ui.menu_button("Insert", |ui| {
-        scenes_menu(ui, "insert", p, None, |_| true, |s| Act::Song(SongAct::InsertSection(i, s)), acts);
+        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+            scenes_menu(ui, "insert", p, None, |_| true, |s| Act::Song(SongAct::InsertSection(i, s)), acts)
+        });
     });
     ui.menu_button("Insert as Clips", |ui| {
-        let plays = |s: usize| !p.scenes[s].patterns.is_empty();
-        scenes_menu(ui, "insert", p, None, plays, |s| Act::Song(SongAct::InsertAsClips(i, s)), acts);
+        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+            let plays = |s: usize| !p.scenes[s].patterns.is_empty();
+            scenes_menu(ui, "insert", p, None, plays, |s| Act::Song(SongAct::InsertAsClips(i, s)), acts);
+        });
     });
     item(ui, "Clear", scene.is_some(), song(SongAct::ClearSection(i)), acts);
     ui.separator();
@@ -194,7 +200,7 @@ fn block_at(p: &Project, g: usize, tick: i64) -> Option<(usize, usize)> {
 /// A stretch of group `g`'s lane with no clip on it (`resp`), the pointer at `raw`
 /// ticks: a click picks the pattern block there (the lane lies over the blocks), a
 /// right-click opens the block's menu and the lane's, for the bar nearest the click.
-pub fn lane_gap(ui: &mut Ui, p: &Project, g: usize, resp: Response, raw: f32, acts: &mut Vec<Act>) {
+pub fn lane_gap(ui: &mut Ui, app: &App, p: &Project, g: usize, resp: Response, raw: f32, acts: &mut Vec<Act>) {
     let bar = p.bar_length().max(1);
     let raw = menu_tick(ui, &resp, raw.max(0.0) as i64);
     if resp.clicked() && !resp.double_clicked() {
@@ -209,14 +215,14 @@ pub fn lane_gap(ui: &mut Ui, p: &Project, g: usize, resp: Response, raw: f32, ac
             pattern_block_menu(ui, p, i, g, pi, acts);
             ui.separator();
         }
-        lane_menu(ui, p, g, tick, acts);
+        lane_menu(ui, app, p, g, tick, acts);
     });
 }
 
 /// A lane's menu at `tick`: Insert Clip and Add Scene, the pattern the section there
 /// plays for this group (any of the group's patterns, whichever scene they were made
 /// in), and Insert as Clip.
-fn lane_menu(ui: &mut Ui, p: &Project, g: usize, tick: i64, acts: &mut Vec<Act>) {
+fn lane_menu(ui: &mut Ui, app: &App, p: &Project, g: usize, tick: i64, acts: &mut Vec<Act>) {
     ui.set_min_width(170.0);
     let Some(grp) = p.groups.get(g) else { return };
     item(ui, "Insert Clip", true, || Act::CreateClipIn(g, tick), acts);
@@ -225,26 +231,30 @@ fn lane_menu(ui: &mut Ui, p: &Project, g: usize, tick: i64, acts: &mut Vec<Act>)
     let scene = section_at(p, tick as f64).and_then(|i| p.sections[i].scene).filter(|&s| s < p.scenes.len());
     ui.add_enabled_ui(scene.is_some(), |ui| {
         ui.menu_button("Pattern", |ui| {
-            let Some(s) = scene else { return };
-            let playing = p.scenes[s].patterns.iter().find(|(pg, _)| *pg == g).map(|x| x.1);
-            item(ui, "Create", true, || Act::NewPattern(s, g), acts);
-            if ui.selectable_label(playing.is_none(), "None").clicked() {
-                acts.push(Act::AssignPattern(s, g, None));
-                ui.close();
-            }
-            for (pi, pat) in grp.patterns.iter().enumerate() {
-                if ui.selectable_label(playing == Some(pi), &pat.name).clicked() {
-                    acts.push(Act::AssignPattern(s, g, Some(pi)));
+            menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+                let Some(s) = scene else { return };
+                let playing = p.scenes[s].patterns.iter().find(|(pg, _)| *pg == g).map(|x| x.1);
+                item(ui, "Create", true, || Act::NewPattern(s, g), acts);
+                if ui.selectable_label(playing.is_none(), "None").clicked() {
+                    acts.push(Act::AssignPattern(s, g, None));
                     ui.close();
                 }
-            }
+                for (pi, pat) in grp.patterns.iter().enumerate() {
+                    if ui.selectable_label(playing == Some(pi), &pat.name).clicked() {
+                        acts.push(Act::AssignPattern(s, g, Some(pi)));
+                        ui.close();
+                    }
+                }
+            });
         });
     });
     ui.add_enabled_ui(!grp.patterns.is_empty(), |ui| {
         ui.menu_button("Insert as Clip", |ui| {
-            for (pi, pat) in grp.patterns.iter().enumerate() {
-                item(ui, &pat.name, true, || Act::Song(SongAct::InsertClip(g, pi, tick)), acts);
-            }
+            menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+                for (pi, pat) in grp.patterns.iter().enumerate() {
+                    item(ui, &pat.name, true, || Act::Song(SongAct::InsertClip(g, pi, tick)), acts);
+                }
+            });
         });
     });
 }

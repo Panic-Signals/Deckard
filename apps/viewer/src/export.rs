@@ -329,6 +329,7 @@ impl App {
             .max_height(crate::layout::dialog_max_height(ctx))
             .max_width(crate::layout::dialog_max_width(ctx))
             .vscroll(true)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ctx, |ui| {
                 crate::layout::dialog_style(ui);
                 ui.add_enabled_ui(running.is_none(), |ui| {
@@ -452,16 +453,19 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, v: &mut T, choices: &
 /// as a tree (a group's box checks all its sounds); then the extra-output strips on a
 /// hardware output, each a stem of its own.
 fn output_list(ui: &mut egui::Ui, p: &Project, s: &mut Settings, cv_mask: u32) {
-    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-        source_list(ui, p, s);
-        for (i, x) in extra_stems(p, cv_mask) {
-            let key = strip_key(x);
-            let mut on = !s.extras_off.contains(&key);
-            if ui.checkbox(&mut on, ex::extra_stem_name(p, i).unwrap_or_default()).changed() {
-                toggle(&mut s.extras_off, key, on);
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(180.0)
+        .show(ui, |ui| {
+            source_list(ui, p, s);
+            for (i, x) in extra_stems(p, cv_mask) {
+                let key = strip_key(x);
+                let mut on = !s.extras_off.contains(&key);
+                if ui.checkbox(&mut on, ex::extra_stem_name(p, i).unwrap_or_default()).changed() {
+                    toggle(&mut s.extras_off, key, on);
+                }
             }
-        }
-    });
+        });
 }
 
 fn source_list(ui: &mut egui::Ui, p: &Project, s: &mut Settings) {

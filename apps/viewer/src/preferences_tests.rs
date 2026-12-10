@@ -89,6 +89,25 @@ fn stems_as_samplers_toggle_is_on_general_tab() {
     assert!(h.state().settings.stems_gpu);
 }
 
+/// Small-screen workarounds are off by default and can be enabled from General.
+#[test]
+fn small_screen_workarounds_toggle_is_on_general_tab() {
+    let app = crate::App { prefs: Some(7), ..Default::default() };
+    let mut h = Harness::builder().with_size(egui::vec2(820.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut crate::App| {
+            let ctx = ui.ctx().clone();
+            app.preferences(&ctx);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Small Screen Workarounds").is_some());
+    assert!(!h.state().settings.small_screen_workarounds);
+    h.get_by_label("Small Screen Workarounds").click();
+    h.run_steps(3);
+    assert!(h.state().settings.small_screen_workarounds);
+}
+
 /// The pads' velocity curve is picked here too, as on the MK3's Settings page: Linear to
 /// begin with, and choosing another sets it.
 #[test]

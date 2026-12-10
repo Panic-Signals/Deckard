@@ -233,6 +233,50 @@ fn zoom_bar_zooms_and_scrolls_the_sample() {
 }
 
 #[test]
+fn small_screen_sampling_pane_scrolls_with_shift_and_side_swipe() {
+    let mut app = App {
+        settings: settings::Settings { small_screen_workarounds: true, ..Default::default() },
+        model: "M3".into(),
+        show_controller: true,
+        follow: true,
+        grid: PPQ / 4,
+        prop_set: 1,
+        ..Default::default()
+    };
+    app.new_project();
+    let mut h = Harness::builder().with_size(egui::vec2(900.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut App| {
+            let project = app.doc.as_ref().unwrap().borrow().project().clone();
+            let mut acts = Vec::new();
+            layout::sampling::panel(
+                ui,
+                app,
+                &project,
+                egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(500.0, 300.0)),
+                &mut acts,
+            );
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.hover_at(egui::pos2(250.0, 150.0));
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 48.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.run_steps(2);
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(48.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::default(),
+    });
+    h.run_steps(2);
+}
+
+#[test]
 fn sampling_edit_and_slice() {
     let Some(mut h) = harness(false, true) else { return };
     let tmp = tempfile::tempdir().unwrap();
