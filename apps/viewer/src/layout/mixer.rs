@@ -1423,15 +1423,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     if !app.mixer_sections.large_meters
         && let Some(f) = &st.io[2]
     {
-        io_button(
-            ui,
-            painter,
-            out.intersect(clip),
-            ui.id().with(("mixer-io", st.ch, 2)),
-            f,
-            app.settings.small_screen_workarounds,
-            acts,
-        );
+        io_button(ui, painter, out.intersect(clip), ui.id().with(("mixer-io", st.ch, 2)), f, app.settings.small_screen_workarounds, acts);
     }
     if extra.is_some() {
         dashed_edge(painter, r.shrink(0.5), EXTRA_EDGE);
