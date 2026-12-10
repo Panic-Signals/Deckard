@@ -96,11 +96,17 @@ is pulled down still feeds Tribe, which is how to have one that modulates but is
 heard. A muted partner plays no notes, so it feeds nothing, and Ring Mod at 100 then
 silences Tribe.
 
+A partner that itself listens to a side-chain (another Tribe with a partner of its
+own, or a sound with a side-chained compressor) reaches Tribe only from an earlier pad.
+Sounds that listen are played in pad order, so from a later pad such a partner gives
+Tribe silence, and Ring Mod at 100 then silences Tribe too. Two Tribes can't be each
+other's partner. A partner that listens to nothing works from any pad.
+
 **Effects,** in this order after the voice: Low Boost, Decimator, Level and Pan, Delay.
 
 - **Low Boost** emphasises the lows and distorts near maximum.
 - **Decimator** has Freq (lowers the sample rate, no smoothing) and Bits (lowers the
-  bit depth). Both off at 0.
+  bit depth, from 16 bits just above 0 down to 2 at full). Both off at 0.
 - **Delay** is a stereo delay whose sides feed each other, so a panned voice bounces
   across. Depth sets level and feedback together (0 is off; the feedback is
   soft-limited, so it stays stable at 100). Time runs 5 ms to 2 s, and changing it
@@ -121,4 +127,13 @@ before the sound in the same block. Where the signal is tapped is as for effects
 sound before its fader, a group after its sounds' faders. So a source with its fader
 down still feeds, and a muted source plays no notes, so it feeds nothing. A source
 that hears itself, or two that hear each other, behave as they do for effects.
-Hosted VST3 and AU instruments are unchanged. Tribe is the first instrument to use it.
+
+Sounds that listen to a side-chain are played one after another in pad order. A
+source that listens to a side-chain itself (a Tribe with a partner, a sound with a
+side-chained compressor) is heard only by a sound on a later pad: a sound on an
+earlier pad hears silence from it. A source that listens to nothing can be on any pad.
+
+This is not only for DECKARD's own plug-ins. A hosted VST3 or AU instrument with a
+side-chain input is fed the same way when a source is routed to its slot, and then
+plays live rather than being rendered ahead. That has not been tried with hosted
+plug-ins yet. Tribe is the first instrument made to use it.

@@ -478,7 +478,10 @@ knobs.
   apart they and the rest sit.
 - **Partner:** Ring Mod and Cross Mod use any other sound as the partner, chosen on
   the Side-Chain Input page. A partner with its fader down still feeds Tribe; a muted
-  one plays nothing, so it feeds nothing.
+  one plays nothing, so it feeds nothing. A partner that listens to a side-chain
+  itself (another Tribe with a partner, a sound with a side-chained compressor) must be
+  on an earlier pad than Tribe, or Tribe hears silence from it; two Tribes can't be
+  each other's partner.
 - **Effects:** Low Boost, a Decimator and a cross-feedback delay that can follow the
   tempo.
 
