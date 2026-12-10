@@ -147,7 +147,9 @@ fn texts() {
     assert_eq!(t(&inst, DECIM_FREQ, 0.0), "Off");
     assert_eq!(t(&inst, DECIM_FREQ, 4f64.ln() / 96f64.ln()), "12.0 kHz");
     assert_eq!(t(&inst, DECIM_BITS, 0.0), "Off");
-    assert_eq!(t(&inst, DECIM_BITS, 6.0 / 14.0), "9.0 bit");
+    assert_eq!(t(&inst, DECIM_BITS, 1e-6), "16.0 bit");
+    assert_eq!(t(&inst, DECIM_BITS, 6.0 / 14.0), "10.0 bit");
+    assert_eq!(t(&inst, DECIM_BITS, 1.0), "2.0 bit");
     assert_eq!(t(&inst, DELAY_TIME, default_of(DELAY_TIME)), "250 ms");
     assert_eq!(t(&inst, DELAY_TIME, (240f64).ln() / 400f64.ln()), "1.20 s");
     assert_eq!(t(&inst, DELAY_SYNC, 0.0), "Off");
@@ -378,4 +380,27 @@ fn rapid_hits_do_not_click_or_pile_up() {
     }
     out.extend(render(&mut inst, 24_000).0);
     assert!(peak(&out) <= 1.5 * single, "{} vs {single}", peak(&out));
+}
+
+#[test]
+fn glides_settle_to_exactly_zero() {
+    let mut t = Tribe::new(SR);
+    let (mut l, mut r) = (vec![0.0; crate::MAX_BLOCK], vec![0.0; crate::MAX_BLOCK]);
+    let mut run = |t: &mut Tribe, seconds: f64| {
+        for _ in 0..(seconds * SR) as usize / crate::MAX_BLOCK {
+            t.process_sc(&mut l, &mut r, None, &Transport::default());
+        }
+    };
+    for (id, v) in [(RING, 1.0), (CROSS, 1.0), (LEVEL, 1.0), (PAN, 0.5)] {
+        t.set_param(id, v);
+    }
+    run(&mut t, 0.1);
+    for (id, v) in [(RING, 0.0), (CROSS, 0.0), (PAN, 0.0)] {
+        t.set_param(id, v);
+    }
+    run(&mut t, 2.0);
+    assert_eq!((t.ring.now, t.cross.now, t.gains[1].now), (0.0, 0.0, 0.0));
+    t.set_param(LEVEL, 0.0);
+    run(&mut t, 2.0);
+    assert_eq!((t.gains[0].now, t.gains[1].now), (0.0, 0.0));
 }

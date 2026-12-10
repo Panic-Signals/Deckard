@@ -16,12 +16,12 @@ pub(super) fn hold_hz(freq: f32) -> f64 {
     RATE_TOP_HZ * (RATE_BOTTOM_HZ / RATE_TOP_HZ).powf(freq as f64)
 }
 
-/// The Decimator's bit depth for `bits` 0..1 (above 0).
+/// The Decimator's bit depth, sign bit included, for `bits` 0..1 (above 0): 16 down to 2.
 pub(super) fn bit_depth(bits: f32) -> f64 {
-    15.0 - 14.0 * bits as f64
+    16.0 - 14.0 * bits as f64
 }
 
-/// A low shelf followed by a tanh soft clip, both growing with `amount`.
+/// A low shelf followed by a tanh soft clip, both growing from nothing with `amount`.
 pub(super) struct LowBoost {
     sample_rate: f64,
     /// The amount the coefficients were made for.
@@ -38,9 +38,11 @@ impl LowBoost {
         LowBoost { sample_rate, amount: 0.0, b: [1.0, 0.0, 0.0], a: [0.0; 2], z: [0.0; 2] }
     }
 
-    /// `amount` 0..1. 0 returns `x` unchanged (bit-exact).
+    /// `amount` 0..1. 0 returns `x` unchanged (bit-exact) and clears the filter, so it starts afresh
+    /// when the amount rises again.
     pub fn tick(&mut self, x: f32, amount: f32) -> f32 {
         if amount <= 0.0 {
+            self.z = [0.0; 2];
             return x;
         }
         if amount != self.amount {
@@ -50,7 +52,11 @@ impl LowBoost {
         let y = self.b[0] * xin + self.z[0];
         self.z[0] = self.b[1] * xin - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * xin - self.a[1] * y;
-        let d = 1.0 + 3.0 * (amount as f64).powi(2);
+        // The drive fades out toward 0, so the clip vanishes as the shelf does.
+        let d = 4.0 * (amount as f64).powi(2);
+        if d < 1e-6 {
+            return y as f32;
+        }
         ((d * y).tanh() / d.tanh()) as f32
     }
 
@@ -101,7 +107,8 @@ impl Decimator {
             y = self.held;
         }
         if bits > 0.0 {
-            let levels = 2f64.powf(bit_depth(bits));
+            // Steps per unit: one bit holds the sign.
+            let levels = 2f64.powf(bit_depth(bits) - 1.0);
             y = ((y as f64 * levels).round() / levels) as f32;
         }
         y

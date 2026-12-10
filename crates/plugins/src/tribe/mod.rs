@@ -153,6 +153,10 @@ struct Glide {
 impl Glide {
     fn next(&mut self, k: f32) -> f32 {
         self.now += (self.target - self.now) * k;
+        // Land on the target rather than creep toward it in subnormals.
+        if (self.target - self.now).abs() < 1e-6 {
+            self.now = self.target;
+        }
         self.now
     }
 }

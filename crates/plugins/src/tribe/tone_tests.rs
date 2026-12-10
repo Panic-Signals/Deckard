@@ -108,3 +108,22 @@ fn decimator_stays_bounded() {
         assert!(y.is_finite() && y.abs() <= 1.0, "{y}");
     }
 }
+
+#[test]
+fn low_boost_is_continuous_at_zero() {
+    let amp = 0.1;
+    let gain = rms(&boosted(1000.0, amp, 0.001)) / rms(&sine(1000.0, amp, 48000)[24000..]);
+    assert!((gain - 1.0).abs() < 0.01, "gain {gain} at amount 0.001");
+}
+
+#[test]
+fn low_boost_does_not_click_when_it_leaves_zero() {
+    let n = SR as usize;
+    let x = sine(60.0, 0.5, 3 * n);
+    let mut b = LowBoost::new(SR);
+    let y: Vec<f32> = x.iter().enumerate().map(|(i, v)| b.tick(*v, if (n..2 * n).contains(&i) { 0.0 } else { 0.5 })).collect();
+    let step = |r: std::ops::Range<usize>| r.map(|i| (y[i] - y[i - 1]).abs()).fold(0.0f32, f32::max);
+    let steady = step(n / 2..n);
+    let back = step(2 * n..2 * n + 4800);
+    assert!(back <= 1.5 * steady, "step {back} at the re-enable, {steady} steady");
+}

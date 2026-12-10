@@ -148,3 +148,16 @@ fn sync_index_is_clamped() {
     assert_eq!(synced_seconds(16, 120.0), synced_seconds(15, 120.0));
     assert_eq!(synced_seconds(usize::MAX, 120.0), synced_seconds(15, 120.0));
 }
+
+#[test]
+fn a_dead_tail_is_exactly_zero() {
+    let sr = 48000.0;
+    let mut d = CrossDelay::new(sr);
+    d.tick(1.0, 0.0, 1.0, 0.01);
+    for _ in 0..60 * sr as usize {
+        d.tick(0.0, 0.0, 1.0, 0.01);
+    }
+    for line in d.lines() {
+        assert!(line.iter().all(|v| v.to_bits() == 0), "{:e}", line.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+    }
+}
