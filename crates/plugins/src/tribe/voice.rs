@@ -32,7 +32,7 @@ pub(super) struct Patch {
     pub mod_type: ModType,
     /// 0.1..5000.
     pub mod_hz: f64,
-    /// -1..1; full depth is five octaves.
+    /// -1..1; full depth swings the pitch by 12 kHz.
     pub mod_depth: f64,
     /// Seconds to fall 60 dB.
     pub decay_s: f64,
@@ -42,8 +42,11 @@ pub(super) struct Patch {
 const FLOOR: f64 = 3.162_277_660_168_379_5e-5;
 /// Seconds a retriggered voice takes to fade out.
 const FADE_S: f64 = 0.002;
-/// Octaves of pitch swing at full depth.
-const DEPTH_OCTAVES: f64 = 5.0;
+/// Hz of pitch swing at full depth (at note 60): the modulator adds to the frequency, it doesn't
+/// multiply it, so a low drum can start kilohertz up and fall.
+const DEPTH_HZ: f64 = 12_000.0;
+/// New random values per second for the Noise modulator, the same at any sample rate.
+const NOISE_HZ: f64 = 32_000.0;
 /// ln(1000): a 60 dB fall.
 const LN_60DB: f64 = 6.908;
 
@@ -71,12 +74,10 @@ struct Slot {
     phase: f64,
     /// Modulator phase in cycles (for the envelope, total time times `mod_hz`).
     mod_phase: f64,
-    /// Held random value for sample-and-hold; for noise, the target just passed.
+    /// The current random value, for sample-and-hold and for noise.
     held: f64,
-    /// Noise only: the random target being approached.
-    target: f64,
-    /// Noise only: progress from `held` to `target`, 0..1.
-    glide: f64,
+    /// Noise only: progress toward the next random value, 0..1.
+    noise_clock: f64,
     /// 1 while playing, falling to 0 once retriggered.
     fade: f64,
     fading: bool,
@@ -120,15 +121,13 @@ impl Voice {
         }
         self.cur = 1 - old;
         let held = self.random();
-        let target = self.random();
         self.slots[self.cur] = Slot {
             note,
             amp: gain as f64,
             phase: 0.0,
             mod_phase: 0.0,
             held,
-            target,
-            glide: 0.0,
+            noise_clock: 0.0,
             fade: 1.0,
             fading: false,
             rise: if interrupts { 0.0 } else { 1.0 },
@@ -160,10 +159,11 @@ impl Voice {
             }
             ModType::Triangle => 1.0 - (2.0 * s.mod_phase.fract() - 1.0).abs(),
             ModType::SampleHold => s.held,
-            ModType::Noise => s.held + (s.target - s.held) * s.glide,
+            // Hiss whose amount falls away once per cycle of the speed.
+            ModType::Noise => s.held * (1.0 - s.mod_phase.fract()),
             ModType::Envelope => (-s.mod_phase).exp(),
         };
-        let hz = p.hz * 2f64.powf((s.note as f64 - 60.0) / 12.0) * 2f64.powf(DEPTH_OCTAVES * p.mod_depth * m) * (1.0 + 8.0 * fm);
+        let hz = (p.hz + DEPTH_HZ * p.mod_depth * m) * 2f64.powf((s.note as f64 - 60.0) / 12.0) * (1.0 + 8.0 * fm);
         let hz = hz.abs().clamp(1.0, 0.45 * sr);
         let x = match p.wave {
             Wave::Sine => (TAU * s.phase).sin(),
@@ -195,12 +195,10 @@ impl Voice {
         match p.mod_type {
             ModType::SampleHold if s.mod_phase.floor() > before.floor() => s.held = self.random(),
             ModType::Noise => {
-                // New targets at 16 times the speed (at most one per sample), glided between.
-                s.glide += (16.0 * p.mod_hz / sr).min(1.0);
-                if s.glide >= 1.0 {
-                    s.glide -= 1.0;
-                    s.held = s.target;
-                    s.target = self.random();
+                s.noise_clock += (NOISE_HZ / sr).min(1.0);
+                if s.noise_clock >= 1.0 {
+                    s.noise_clock -= 1.0;
+                    s.held = self.random();
                 }
             }
             _ => {}

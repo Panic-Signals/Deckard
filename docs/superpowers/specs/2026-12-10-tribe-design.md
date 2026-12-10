@@ -164,6 +164,11 @@ the depth at the trigger, then falls in repeating ramps):
 - **Saw**: the pitch falls cyclically. **Square**: two pitches alternate.
   **Triangle**: rises and falls. **S&H**: a new random pitch each cycle.
 - **Noise**: noise is added to the pitch (the snare type).
+- Retuned against the user's ER-1 after the first build: depth adds Hz (full depth
+  12 kHz) where the first build multiplied (±5 octaves), and Noise is hiss at any speed,
+  its amount falling through each cycle of Mod Speed (the manual's "cyclically"),
+  where the first build glided between random pitches at 16 times Mod Speed. Both
+  are fitted to the user's description of the hardware, not to measurements.
 - **Envelope**: one falling sweep from the depth to the base pitch, at a rate set by
   Mod Speed (the kick and tom type).
 - The modulator restarts on each note. Negative depth mirrors the direction.

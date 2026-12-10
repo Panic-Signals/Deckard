@@ -121,16 +121,53 @@ fn depth_zero_ignores_type_and_speed() {
 
 #[test]
 fn envelope_sweeps_down_to_the_pitch() {
-    let x = run(SR, Patch { mod_depth: 0.4, mod_hz: 20.0, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { mod_depth: 0.4, mod_hz: 40.0, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
     let end = hz_between(&x, SR, 400.0, 500.0);
     assert!(start > 2.0 * 440.0, "{start}");
     assert!((end - 440.0).abs() < 0.02 * 440.0, "{end}");
 }
 
+/// Depth adds Hz, so a low drum starts kilohertz above its pitch: 48 Hz at depth 31 starts near 3.7 kHz.
+#[test]
+fn a_low_drum_starts_high() {
+    let x = run(SR, Patch { hz: 48.0, mod_depth: 0.31, mod_hz: 1.75, ..patch() }, 60, SR as usize / 2);
+    let start = hz_between(&x, SR, 0.0, 20.0);
+    assert!((3400.0..3800.0).contains(&start), "{start}");
+}
+
+/// At full speed the sweep is over within a cycle, but it still moves the wave: a thump, not nothing.
+#[test]
+fn a_fast_envelope_still_changes_the_hit() {
+    let slow = Patch { hz: 48.0, mod_depth: 0.31, mod_hz: 10.0, ..patch() };
+    let a = run(SR, slow, 60, 4800);
+    let b = run(SR, Patch { mod_hz: 5000.0, ..slow }, 60, 4800);
+    let c = run(SR, Patch { mod_hz: 500.0, ..slow }, 60, 4800);
+    let differ = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(p, q)| (p - q).abs()).fold(0.0, f32::max);
+    assert!(differ(&a, &c) > 0.5 && differ(&b, &c) > 0.5);
+    assert!(differ(&b, &run(SR, Patch { mod_depth: 0.0, ..slow }, 60, 4800)) > 0.5, "full speed does nothing");
+}
+
+/// Noise is hiss whatever the speed: even at 1.75 Hz a 48 Hz drum turns into a broad band of noise.
+#[test]
+fn noise_is_broad_at_a_slow_speed() {
+    let x = run(SR, Patch { hz: 48.0, mod_type: ModType::Noise, mod_depth: 0.31, mod_hz: 1.75, ..patch() }, 60, 4800);
+    let ups = (1..x.len()).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).count();
+    assert!(ups > 30, "{ups} crossings in 100 ms: still a tone");
+}
+
+/// The hiss falls away through each cycle of the speed and comes back at the next.
+#[test]
+fn noise_fades_through_each_cycle() {
+    let x = run(SR, Patch { hz: 48.0, mod_type: ModType::Noise, mod_depth: 0.31, mod_hz: 2.0, ..patch() }, 60, 48_000);
+    let ups = |from: usize| (from + 1..from + 2400).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).count();
+    assert!(ups(0) > 2 * ups(21_000), "start {} vs end of cycle {}", ups(0), ups(21_000));
+    assert!(ups(24_000) > 2 * ups(21_000), "next cycle {} vs end of cycle {}", ups(24_000), ups(21_000));
+}
+
 #[test]
 fn negative_depth_mirrors() {
-    let x = run(SR, Patch { mod_depth: -0.4, mod_hz: 20.0, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { mod_depth: -0.02, mod_hz: 2.0, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
     assert!(start < 0.5 * 440.0, "{start}");
 }
@@ -140,7 +177,7 @@ fn square_alternates_two_pitches() {
     let x = run(SR, Patch { mod_type: ModType::Square, mod_hz: 2.0, mod_depth: 0.2, ..patch() }, 60, SR as usize / 2);
     let high = hz_between(&x, SR, 50.0, 200.0);
     let low = hz_between(&x, SR, 300.0, 450.0);
-    assert!((high - 880.0).abs() < 0.03 * 880.0, "{high}");
+    assert!((high - 2840.0).abs() < 0.03 * 2840.0, "{high}");
     assert!((low - 440.0).abs() < 0.03 * 440.0, "{low}");
 }
 
