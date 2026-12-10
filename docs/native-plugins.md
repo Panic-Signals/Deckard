@@ -63,8 +63,9 @@ Tribe is a drum-synth voice, designed from Korg's owner's manuals for the ER-1 a
 ER-1mkII (parts, accent, delay), the ES-1, EMX-1 and ESX-1 (Decimator) and the EMX-1 and ESX-1 (Grain Shifter). It ships
 no Korg samples or artwork and shows only the name Tribe. One voice per sound, and
 it is monophonic: a new note restarts it, and the hit it interrupts fades out over 2 ms. A sine or
-triangle starts at the top of its wave, and is half as loud again for its first few milliseconds, so each hit opens with a
-snap, as the hardware's does. Note-off is ignored.
+triangle starts at the top of its wave, so the level steps straight to full and each hit opens with a small pop, as measured
+on the hardware. Decay runs from 10 ms to 8.6 s (time to fall 60 dB); the top is the
+hardware's, measured at 7 dB a second. Note-off is ignored.
 It has no scope picture yet.
 
 The voice is one oscillator (sine, triangle, square or saw) at the Pitch knob's frequency for the

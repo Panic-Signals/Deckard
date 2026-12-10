@@ -133,8 +133,9 @@ fn mod_hz(v: f64) -> f64 {
     0.1 * 50_000f64.powf(v)
 }
 
+/// 10 ms to 8.6 s. The top is measured: the hardware at full Decay falls 7 dB a second.
 fn decay_seconds(v: f64) -> f64 {
-    0.01 * 400f64.powf(v)
+    0.01 * 860f64.powf(v)
 }
 
 fn free_seconds(v: f64) -> f64 {

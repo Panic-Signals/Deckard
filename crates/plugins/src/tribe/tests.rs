@@ -146,8 +146,9 @@ fn texts() {
     assert_eq!(t(&inst, MOD_DEPTH, 0.65), "+30");
     assert_eq!(t(&inst, MOD_DEPTH, 0.5), "0");
     assert_eq!(t(&inst, MOD_DEPTH, 0.0), "-100");
-    assert_eq!(t(&inst, DECAY, 0.5), "200 ms");
-    assert_eq!(t(&inst, DECAY, (150f64).ln() / 400f64.ln()), "1.50 s");
+    assert_eq!(t(&inst, DECAY, 0.0), "10 ms");
+    assert_eq!(t(&inst, DECAY, (150f64).ln() / 860f64.ln()), "1.50 s");
+    assert_eq!(t(&inst, DECAY, 1.0), "8.60 s");
     assert_eq!(t(&inst, LEVEL, 0.8), "80 %");
     assert_eq!(t(&inst, PAN, 0.5), "C");
     assert_eq!(t(&inst, PAN, 0.25), "50L");
