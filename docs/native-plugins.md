@@ -75,7 +75,9 @@ direction (at 0 the type and speed do nothing). Depth adds to the frequency and 
 not multiply it: full depth is 7600 Hz at the base note. The knob is squared, so
 half depth is a quarter of that and depth 31 lifts a 48 Hz drum to about 780 Hz. Both
 are fitted to recordings of the hardware. A negative
-depth that passes below 0 Hz comes back up. The six mod types:
+depth lowers the pitch toward 0 Hz without passing it, so a negative envelope starts
+low and rises to the pitch. That downward law is DECKARD's and is not measured. Noise
+and S&H swing both ways whatever the sign. The six mod types:
 
 - **Saw:** the pitch jumps up by the depth, then falls in repeating ramps.
 - **Square:** the pitch alternates between two values.

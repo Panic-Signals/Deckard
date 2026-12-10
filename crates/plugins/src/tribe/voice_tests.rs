@@ -168,7 +168,7 @@ fn the_envelope_follows_the_full_depth_recording() {
     assert!((hz_at(&x, 0.7, 0.4) - 54.2).abs() < 0.5);
 }
 
-/// Depth is squared: half the knob gives a quarter of the swing, and a negative depth swings down.
+/// Depth is squared: half the knob gives a quarter of the swing.
 #[test]
 fn depth_is_squared() {
     let start = |depth: f64| {
@@ -176,7 +176,26 @@ fn depth_is_squared() {
         hz_at(&x, 0.05, 0.09) - 2000.0
     };
     assert!((start(1.0) / start(0.5) - 4.0).abs() < 0.1, "{} vs {}", start(1.0), start(0.5));
-    assert!((start(-0.5) + start(0.5)).abs() < 20.0, "{} vs {}", start(-0.5), start(0.5));
+}
+
+/// A negative depth goes the other way, even where the swing is far larger than the pitch: the
+/// envelope starts well below a low pitch and rises to it, where a positive one starts above.
+#[test]
+fn a_negative_envelope_rises_to_a_low_pitch() {
+    let hit = |depth: f64| run(SR, Patch { hz: 100.0, mod_depth: depth, mod_hz: 2.0, decay_s: 8.6, ..patch() }, 60, SR as usize);
+    let (down, up) = (hit(0.3), hit(-0.3));
+    assert!(hz_at(&down, 0.1, 0.1) > 300.0, "{}", hz_at(&down, 0.1, 0.1));
+    assert!(hz_at(&up, 0.1, 0.19) < 40.0, "{}", hz_at(&up, 0.1, 0.19));
+    assert!((hz_at(&up, 0.7, 0.4) - 100.0).abs() < 1.0, "{}", hz_at(&up, 0.7, 0.4));
+}
+
+/// A small downward swing subtracts, and a large one nears zero without passing it.
+#[test]
+fn a_downward_swing_never_crosses_zero() {
+    assert!((swung(2000.0, -20.0) - 1980.0).abs() < 0.5);
+    assert!((swung(2000.0, 500.0) - 2500.0).abs() < 1e-9);
+    let low = swung(50.0, -7600.0);
+    assert!(low > 0.0 && low < 1.0, "{low}");
 }
 
 /// The sweep lands on the pitch and stays there: it doesn't creep toward it for ever.
@@ -219,7 +238,7 @@ fn noise_fades_through_each_cycle() {
 fn negative_depth_mirrors() {
     let x = run(SR, Patch { mod_depth: -0.2, mod_hz: 2.0, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
-    assert!(start < 0.5 * 440.0, "{start}");
+    assert!(start < 0.7 * 440.0, "{start}");
 }
 
 #[test]

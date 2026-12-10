@@ -171,7 +171,7 @@ the depth at the trigger, then falls in repeating ramps):
   are fitted to the user's description of the hardware, not to measurements.
 - **Envelope**: one falling sweep from the depth to the base pitch, at a rate set by
   Mod Speed (the kick and tom type).
-- The modulator restarts on each note. Negative depth mirrors the direction.
+- The modulator restarts on each note. Negative depth lowers the pitch toward 0 Hz without passing it (not measured); Noise and S&H swing both ways whatever the sign.
 
 Builder's to voice: the knob tapers (pitch and speed are wide exponential ranges), how
 far full depth reaches, the decay's time range and curve, the envelope's curve, how

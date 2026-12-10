@@ -45,6 +45,14 @@ const FLOOR: f64 = 3.162_277_660_168_379_5e-5;
 /// swing at half depth is a quarter of this. Fitted to two recordings of the hardware: 7623 Hz above
 /// a 54 Hz pitch at full depth, 1323 Hz above a 104 Hz pitch at about half.
 const DEPTH_HZ: f64 = 7600.0;
+
+/// `hz` moved by `swing` Hz. Upward it adds, as measured. Downward it can't simply subtract: a drum's
+/// pitch is far smaller than the swing, and a pitch below zero sounds the same as one above it. So a
+/// downward swing divides instead, `hz / (1 + swing / hz)`: the same as subtracting while the swing is
+/// small, and nearing zero without crossing it as the swing grows. Not measured.
+pub(super) fn swung(hz: f64, swing: f64) -> f64 {
+    if swing >= 0.0 { hz + swing } else { hz * hz / (hz - swing) }
+}
 /// The envelope's sweep, fitted to the same recordings: it falls as `(1 - t / T)^ENV_CURVE` (close to
 /// a parabola) and lands on the pitch at `T = ENV_CYCLES / speed` seconds. `T` was 7.5 s at the
 /// slowest speed; that it shrinks in step with the speed is assumed.
@@ -156,7 +164,14 @@ impl Voice {
             ModType::Noise => s.held * (1.0 - s.mod_phase.fract()),
             ModType::Envelope => (1.0 - s.mod_phase / ENV_CYCLES).max(0.0).powf(ENV_CURVE),
         };
-        let hz = (p.hz + DEPTH_HZ * p.mod_depth * p.mod_depth.abs() * m) * 2f64.powf((s.note as f64 - 60.0) / 12.0) * (1.0 + 8.0 * fm);
+        let swing = DEPTH_HZ * p.mod_depth * p.mod_depth.abs() * m;
+        // The two random shapes swing both ways whatever the knob's sign, and their hiss comes from
+        // swinging through zero, so they keep the plain sum.
+        let swept = match p.mod_type {
+            ModType::Noise | ModType::SampleHold => p.hz + swing,
+            _ => swung(p.hz, swing),
+        };
+        let hz = swept * 2f64.powf((s.note as f64 - 60.0) / 12.0) * (1.0 + 8.0 * fm);
         let hz = hz.abs().clamp(1.0, 0.45 * sr);
         let x = match p.wave {
             Wave::Sine => (TAU * s.phase).sin(),
