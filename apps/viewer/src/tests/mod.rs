@@ -23,6 +23,7 @@ mod scrolling_sampler;
 mod small_screen;
 mod song_coverage;
 mod stems;
+mod tribe;
 mod window_and_transport;
 
 const PROJECT: &str = "/Users/Shared/Velvet Lounge Library/Projects/Cloud 9 Vibes.mxprj";

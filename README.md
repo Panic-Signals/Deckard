@@ -20,7 +20,7 @@ DECKARD also does a few things Maschine doesn't:
   as curves on each note.
 - **Modulation:** a mod matrix with up to 16 LFOs and envelopes per project.
 - **Launchpad Pro MK3:** a session grid you can use alongside the MK3.
-- **Two synths of its own:** Replicant and Plaits.
+- **Three synths of its own:** Replicant, Plaits and Tribe.
 - **CV out to a modular:** LFOs and envelopes as CV, and **Zhora**, which plays a
   modular voice and keeps it in tune.
 - **Custom themes** for the MK3's screens, which anyone can write.
@@ -194,8 +194,8 @@ find:
 - **Sampler and Audio:** the Sampler plays multi-sample zones. Audio plays loops that
   follow the tempo.
 - **Drum synths:** Kick, Snare, Hi-hat, Tom, Percussion and Cymbal.
-- **Synths:** Bass Synth and Poly Synth, plus DECKARD's own **Replicant** and
-  **Plaits** (see below), and **Zhora**, which plays a modular synth over CV.
+- **Synths:** Bass Synth and Poly Synth, plus DECKARD's own **Replicant**,
+  **Plaits** and **Tribe** (see below), and **Zhora**, which plays a modular synth over CV.
 - **Effects:** Compressor, Gate, Transient Master, Limiter, Maximizer, EQ, Filter,
   Chorus, Flanger, FM, Freq Shifter, Phaser, Ice, Metaverb, Reflex, Reverb, Beat Delay,
   Grain Delay, Grain Stretch, Resochord, Distortion, Lo-Fi, Saturator and more, plus
@@ -464,6 +464,26 @@ instruments (Kick, Snare, Hi-hat, Tom, Percussion, Cymbal, Bass Synth, Poly Synt
 previews the patch on the right screen, beside its picture: a waveform of the
 current sound and the note's amplitude envelope, redrawn as knobs turn (it needs
 nothing playing).
+
+### Tribe
+
+Tribe is a drum-synth voice that comes a lot closer to a whole kit than it looks: one
+sine or triangle oscillator, a pitch modulator that runs from slow sweeps up to audio
+rate, and a decay. Kicks, toms, snares, zaps and bells all come from the same few
+knobs.
+
+- **Modulator:** Saw, Square, Triangle, S&H, Noise or Envelope, with its speed and a
+  depth that goes up or down.
+- **Accent:** hits at velocity 110 and up are accented; the Accent knob sets how far
+  apart they and the rest sit.
+- **Partner:** Ring Mod and Cross Mod use any other sound as the partner, chosen on
+  the Side-Chain Input page. A partner with its fader down still feeds Tribe; a muted
+  one plays nothing, so it feeds nothing.
+- **Effects:** Low Boost, a Decimator and a cross-feedback delay that can follow the
+  tempo.
+
+Its pages are Voice, Partner, Delay and Side-Chain Input. Add it from **+ ▸ Internal ▸
+Tribe**. See [native-plugins.md](docs/native-plugins.md) for the details.
 
 ### Plaits
 

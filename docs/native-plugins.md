@@ -56,3 +56,69 @@ random phases on each note; Super Detune spreads them (the JP-8000's curve, as m
 by Adam Szabo: gentle for most of the knob, about ±1.8 semitones at full) and Super Mix
 sets the side copies against the centre one. Off by default, so older sounds are
 unchanged. Its pages are Oscillators, Filter, Amp, Modulation and Super.
+
+## Tribe
+
+Tribe is a drum-synth voice, designed from Korg's owner's manuals for the ER-1 and
+ER-1mkII (parts, accent, delay) and the ES-1, EMX-1 and ESX-1 (Decimator). It ships
+no Korg samples or artwork and shows only the name Tribe. One voice per sound, and
+it is monophonic: a new note restarts it, crossfading over 2 ms. Note-off is ignored.
+It has no scope picture yet.
+
+The voice is one oscillator (sine or triangle) at the Pitch knob's frequency for the
+pad's base note (C3; other notes transpose it), a pitch modulator, and a decay.
+Mod Speed sets the modulator's rate, up to audio rate, and Mod Depth its amount and
+direction (at 0 the type and speed do nothing). The six mod types:
+
+- **Saw:** the pitch jumps up by the depth, then falls in repeating ramps.
+- **Square:** the pitch alternates between two values.
+- **Triangle:** the pitch rises and falls.
+- **S&H:** a new random pitch at each step, at Mod Speed.
+- **Noise:** a gliding random signal at 16 times Mod Speed (the snare type).
+- **Envelope:** one falling sweep from the depth to the base pitch, at a rate set by
+  Mod Speed (the kick and tom type).
+
+The modulator restarts on each note.
+
+**Accent.** A hit at velocity 110 or more is accented (DECKARD's default step
+velocity is 100, so a step entered normally is not). The Accent knob sets the gap:
+at 0 every hit plays at the same level whatever its velocity. As it rises, accented
+hits play at (100 + 27a) / 127 and the others at (100 - 70a) / 127, with a the
+knob from 0 to 1. Like any knob it can be moved per step.
+
+**Partner.** Tribe takes a side-chain. Ring Mod crossfades the voice toward the voice
+multiplied by the partner (at 100, nothing sounds unless both do). Cross Mod makes
+the partner's audio modulate the oscillator's frequency. Both sum the partner to
+mono, both are 0 by default, and with no source chosen both do nothing. Any sound can
+be the partner: a second Tribe or anything else. Pick it on the **Side-Chain Input**
+page (Source, with gain and filter), the last of Tribe's pages. A partner whose fader
+is pulled down still feeds Tribe, which is how to have one that modulates but is not
+heard. A muted partner plays no notes, so it feeds nothing, and Ring Mod at 100 then
+silences Tribe.
+
+**Effects,** in this order after the voice: Low Boost, Decimator, Level and Pan, Delay.
+
+- **Low Boost** emphasises the lows and distorts near maximum.
+- **Decimator** has Freq (lowers the sample rate, no smoothing) and Bits (lowers the
+  bit depth). Both off at 0.
+- **Delay** is a stereo delay whose sides feed each other, so a panned voice bounces
+  across. Depth sets level and feedback together (0 is off; the feedback is
+  soft-limited, so it stays stable at 100). Time runs 5 ms to 2 s, and changing it
+  while the tail sounds shifts the tail's pitch. With Sync on, Time picks a multiple of
+  a 16th-note step at the project tempo: 1/4, 1/3, 1/2, 2/3, 3/4, 1, 1.33, 1.5, 2,
+  2.5, 3, 4, 5, 6, 7 or 8, halved until it fits in 2 s. The tail rings on after the
+  voice has decayed.
+
+Its pages are Voice, Partner (Ring Mod, Cross Mod, Low Boost, the Decimator and
+Accent), Delay, and Side-Chain Input.
+
+## A plug-in instrument can hear a side-chain
+
+A sound's instrument slot takes a side-chain source when its plug-in reports one
+(`Engine::has_sidechain`), as an effect does. The plug-in gets a **Side-Chain Input**
+page after its own pages, with Source, Gain and Filter, and the source is rendered
+before the sound in the same block. Where the signal is tapped is as for effects: a
+sound before its fader, a group after its sounds' faders. So a source with its fader
+down still feeds, and a muted source plays no notes, so it feeds nothing. A source
+that hears itself, or two that hear each other, behave as they do for effects.
+Hosted VST3 and AU instruments are unchanged. Tribe is the first instrument to use it.
