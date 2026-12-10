@@ -676,3 +676,31 @@ fn record_app_shots() {
     h.run_steps(10);
     window(&mut h, "sampling-record-app.png", Some((208, 535, 900, 385)));
 }
+
+/// The synths chapter's Tribe pictures: its Voice page in the Control area and on the
+/// MK3, and its Side-Chain Input page with another sound chosen as the partner.
+#[test]
+#[ignore]
+fn tribe_shots() {
+    let tribe = deckard_plugins::native::CLASSES.iter().copied().find(|c| c.name == "Tribe").unwrap();
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    quiet(&mut app);
+    app.new_project();
+    // A Tribe on sound 2 as the partner, then the one shown on sound 1, hearing it.
+    for sound in [1, 0] {
+        (app.group, app.sound, app.chain_tab, app.channel) = (0, sound, ChainTab::Sound, false);
+        app.add_slot(AddWhat::Plugin(native_entry(tribe)));
+    }
+    app.slot = Some(0);
+    app.slot_plugin_in(Chain::Sound(0, 0), 0).unwrap();
+    app.doc.as_ref().unwrap().borrow_mut().set_chain_sidechain(Chain::Sound(0, 0), 0, Some(deckard_model::ScSource::Sound(0, 1))).unwrap();
+    // Ring Mod (parameter 20) up, as the partner page would be used.
+    set(&mut app, Chain::Sound(0, 0), 0, 20, 0.6);
+    let mut h = harness(app);
+    mk3(&mut h, "mk3-tribe.png");
+    window(&mut h, "tribe.png", Some(CONTROL));
+    apply_acts(h.state_mut(), vec![Act::PluginPage(1)]);
+    window(&mut h, "tribe-partner.png", Some(CONTROL));
+    apply_acts(h.state_mut(), vec![Act::PluginPage(3)]);
+    window(&mut h, "tribe-side-chain.png", Some(CONTROL));
+}
