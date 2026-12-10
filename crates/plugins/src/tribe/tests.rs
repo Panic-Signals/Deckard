@@ -425,3 +425,13 @@ fn grain_holds_a_decayed_drum() {
     assert!(late(0.0) < 1e-4, "the plain drum should be gone");
     assert!(late(1.0) > 0.05, "the grain should still sound");
 }
+
+/// Low Boost's filter rings out to exactly zero, without passing through subnormal values.
+#[test]
+fn low_boost_tail_has_no_subnormals() {
+    let mut inst = tribe(&[(LOW_BOOST, 0.5), (DECAY, 0.0)]);
+    inst.note_on(60, 127);
+    let (l, _) = render(&mut inst, 2 * 48_000);
+    assert!(l.iter().all(|v| *v == 0.0 || v.abs() >= f32::MIN_POSITIVE), "subnormals in the tail");
+    assert!(l[48_000..].iter().all(|v| *v == 0.0), "the tail never ends");
+}

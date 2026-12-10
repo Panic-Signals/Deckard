@@ -33,9 +33,11 @@ pub(super) fn interval_steps(speed: f64) -> f64 {
     }
 }
 
-/// Seconds between recordings at this Speed and tempo.
+/// Seconds between recordings at this Speed and tempo. A tempo of 0 or less (or not a number) counts
+/// as 120, as it does for the delay; others are held to 1..=1000.
 pub(super) fn interval_seconds(speed: f64, tempo: f64) -> f64 {
-    interval_steps(speed) * 15.0 / tempo.clamp(1.0, 1000.0)
+    let tempo = if tempo > 0.0 { tempo.clamp(1.0, 1000.0) } else { 120.0 };
+    interval_steps(speed) * 15.0 / tempo
 }
 
 /// Seconds of sound a grain holds: shorter as Speed rises.

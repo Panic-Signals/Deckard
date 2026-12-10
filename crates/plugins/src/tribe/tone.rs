@@ -7,6 +7,8 @@ use std::f64::consts::TAU;
 const SHELF_HZ: f64 = 120.0;
 /// Shelf gain at full amount, in dB.
 const SHELF_DB: f64 = 18.0;
+/// Filter state below this counts as silence.
+const QUIET: f64 = 1e-20;
 /// Decimator sample-and-hold rate at `freq` 0 and 1, in Hz.
 const RATE_TOP_HZ: f64 = 48000.0;
 const RATE_BOTTOM_HZ: f64 = 500.0;
@@ -52,6 +54,12 @@ impl LowBoost {
         let y = self.b[0] * xin + self.z[0];
         self.z[0] = self.b[1] * xin - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * xin - self.a[1] * y;
+        // A ringing-out filter would otherwise creep through subnormals, which are slow to compute.
+        for z in &mut self.z {
+            if z.abs() < QUIET {
+                *z = 0.0;
+            }
+        }
         // The drive fades out toward 0, so the clip vanishes as the shelf does.
         let d = 4.0 * (amount as f64).powi(2);
         if d < 1e-6 {

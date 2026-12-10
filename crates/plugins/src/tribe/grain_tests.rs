@@ -41,7 +41,11 @@ fn intervals_never_grow_as_speed_rises() {
 fn a_step_follows_the_tempo() {
     assert!((interval_seconds(0.5, 120.0) - 0.125).abs() < 1e-12);
     assert!((interval_seconds(0.5, 60.0) - 0.25).abs() < 1e-12);
-    assert!(interval_seconds(0.5, 0.0).is_finite() && interval_seconds(0.5, f64::MAX) > 0.0);
+    assert!(interval_seconds(0.5, f64::MAX) > 0.0);
+    // A missing tempo counts as 120, as it does for the delay.
+    for broken in [0.0, -5.0, f64::NAN] {
+        assert!((interval_seconds(0.5, broken) - 0.125).abs() < 1e-12, "{broken}");
+    }
 }
 
 #[test]
