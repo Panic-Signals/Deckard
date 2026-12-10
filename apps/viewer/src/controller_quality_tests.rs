@@ -21,6 +21,34 @@ fn mk3_group_led_follows_the_press_in_the_same_pass() {
     assert_ne!(out.leds.get("LED_GROUP_A").unwrap() & 3, 2);
 }
 
+#[test]
+fn full_mk3_jam_and_mk2_controllers_boot_together() {
+    let mut app = app();
+    let view = app.surface_view();
+    let now = Instant::now();
+    let mut jam = deckard_surface::device::Device::new(crate::jam_io::DEVICE, None);
+    let mut mk2 = deckard_surface::device::Device::new(crate::mikro_mk2_io::DEVICE, None);
+
+    assert_eq!(jam.error(), None);
+    assert_eq!(mk2.error(), None);
+    jam.open(&view, now);
+    mk2.open(&view, now);
+
+    assert_eq!(jam.error(), None);
+    assert_eq!(mk2.error(), None);
+    let mk3 = app.mk3_events(Vec::new(), &mut Vec::new());
+    let _ = jam.leds(&view, now);
+    let _ = jam.oso();
+    let _ = mk2.mikro_mk2_leds(&view, now);
+    let _ = mk2.mikro_mk2_screen(&view, now);
+    let _ = jam.pad_map(&view, now);
+    let _ = mk2.pad_map(&view, now);
+    assert!(!mk3.leds.buttons.is_empty() || !mk3.leds.pads.is_empty(), "the full virtual MK3 rendered a frame");
+
+    assert_eq!(jam.close().len(), 0);
+    assert_eq!(mk2.close().len(), 0);
+}
+
 fn summary(values: &[f64]) -> serde_json::Value {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
