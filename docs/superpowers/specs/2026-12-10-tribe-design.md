@@ -54,7 +54,8 @@ samples, names no Korg product in the app, and does not copy the panel artwork.
   most of what gating an input did.)
 - Motion sequence. Step mod and pattern automation already do this for every knob, and
   for more than one knob per sound.
-- The ER-1's sequencer, accent part, pattern and song modes.
+- The ER-1's sequencer, pattern and song modes, and a kit-wide accent lane (Tribe's
+  accent is a knob in the voice, below).
 - A custom panel. Tribe uses the generic knob pages.
 - The other Electribe effects (reverb, phaser, isolator and so on). DECKARD has its own.
 
@@ -171,8 +172,26 @@ Noise is band-limited, and anti-aliasing at audio-rate modulation. Aim for the E
 character: it should make a convincing kick, tom, snare-ish noise burst and FM bell
 from defaults plus a few knobs.
 
-**Velocity** sets level (this stands in for the ER-1's accent). A **Velocity** knob
-(0–100, default full) sets how much, as Replicant has; at 0 every hit is full level.
+### Accent
+
+The ER-1 has one accent pattern for the kit and an Accent Level knob that widens the
+gap between accented and unaccented steps (p.27): at zero both play at the same level;
+as it rises, accented steps rise to full and unaccented ones fall to about a quarter
+(velocity 30 of 127). It changes level only.
+
+Tribe has an **Accent** knob (0–100) with that curve, chosen by the user over a
+kit-wide accent lane in the sequencer (a separate, larger feature). A hit is accented
+or not, two levels as on the hardware, by its velocity: a high-velocity hit is
+accented. At 0 every hit plays at the same level whatever its velocity.
+
+- Accents are programmed per pad, by the velocity of the steps.
+- The knob is an ordinary parameter, so auto-write, pattern automation and step mod
+  move it per step like any other: the accent amount can itself be sequenced.
+- Default: a moderate amount, so accents are heard on a fresh Tribe.
+
+Builder's call: the velocity at which a hit counts as accented, chosen so a step
+entered at DECKARD's default velocity is unaccented and a full-velocity one is
+accented; and the exact curve between the manual's end points.
 
 ### Part 3: the partner (side-chain)
 
@@ -224,7 +243,7 @@ Three pages of the generic knob layout (sections in brackets):
 1. **Voice**: [Oscillator] Wave, Pitch · [Modulation] Mod Type, Mod Speed, Mod Depth ·
    [Amp] Decay, Level, Pan
 2. **Partner / Tone**: [Partner] Ring Mod, Cross Mod · [Tone] Low Boost, Decim Freq,
-   Decim Bits · [Amp] Velocity
+   Decim Bits · [Amp] Accent
 3. **Delay**: Depth, Time, Sync
 
 The plug-in view adds the fourth, Side-Chain Input, itself.
@@ -258,6 +277,8 @@ pull request.
 - Voice: sounds and decays to silence; in tune at the base note and an octave up; each
   mod type changes the pitch as described (and depth 0 leaves it alone); every knob at
   both extremes is finite and bounded; state round-trips.
+- Accent: at 0 a soft and a hard hit are equally loud; raised, the hard hit is louder
+  and the soft one quieter than at 0, reaching the manual's end points at 100.
 - Partner: with no side-chain, Ring and Cross at 100 leave the output as it was; with
   a partner, Ring at 100 is silent while the partner is silent and Cross changes the
   spectrum.
