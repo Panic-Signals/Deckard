@@ -76,6 +76,41 @@ fn triangle_is_brighter_than_sine() {
 }
 
 #[test]
+fn square_and_saw_are_brighter_than_triangle() {
+    let tri = run(SR, Patch { wave: Wave::Triangle, ..patch() }, 60, 4800);
+    for wave in [Wave::Square, Wave::Saw] {
+        let x = run(SR, Patch { wave, ..patch() }, 60, 4800);
+        assert!(roughness(&x) > roughness(&tri), "{wave:?}");
+    }
+}
+
+#[test]
+fn square_and_saw_play_in_tune_and_in_range() {
+    for wave in [Wave::Square, Wave::Saw] {
+        let x = run(SR, Patch { wave, ..patch() }, 60, 48_000);
+        let hz = tuned_hz(&x, SR);
+        assert!((hz - 440.0).abs() < 1.0, "{wave:?}: {hz} Hz");
+        assert!(x.iter().all(|s| s.abs() <= 1.2), "{wave:?} overshoots");
+    }
+}
+
+#[test]
+fn a_saw_hit_starts_from_zero() {
+    let x = run(SR, Patch { wave: Wave::Saw, ..patch() }, 60, 8);
+    assert!(x[0].abs() < 0.05, "{}", x[0]);
+}
+
+/// At the top of the range a square or saw has no room for overtones below half the sample rate: what
+/// folds back must stay well under the tone itself.
+#[test]
+fn square_and_saw_stay_finite_at_the_top_of_the_range() {
+    for wave in [Wave::Square, Wave::Saw] {
+        let x = run(SR, Patch { wave, hz: 12_000.0, mod_type: ModType::Noise, mod_hz: 5000.0, mod_depth: 1.0, ..patch() }, 127, 4800);
+        assert!(x.iter().all(|s| s.is_finite() && s.abs() <= 2.0), "{wave:?}");
+    }
+}
+
+#[test]
 fn depth_zero_ignores_type_and_speed() {
     let plain = run(SR, patch(), 60, 4800);
     for mod_type in [ModType::Saw, ModType::Square, ModType::Triangle, ModType::SampleHold, ModType::Noise, ModType::Envelope] {

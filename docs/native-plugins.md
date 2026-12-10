@@ -65,7 +65,7 @@ no Korg samples or artwork and shows only the name Tribe. One voice per sound, a
 it is monophonic: a new note restarts it, crossfading over 2 ms. Note-off is ignored.
 It has no scope picture yet.
 
-The voice is one oscillator (sine or triangle) at the Pitch knob's frequency for the
+The voice is one oscillator (sine, triangle, square or saw) at the Pitch knob's frequency for the
 pad's base note (C3; other notes transpose it), a pitch modulator, and a decay.
 Mod Speed sets the modulator's rate, up to audio rate, and Mod Depth its amount and
 direction (at 0 the type and speed do nothing). The six mod types:

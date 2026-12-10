@@ -6,7 +6,7 @@
 
 Add a new built-in DECKARD instrument, **Tribe**: an analog-modelling drum synth voice
 in the manner of Korg's Electribe·R (ER-1 and ER-1mkII). The appeal is how much comes
-out of very little: one sine or triangle oscillator, one pitch modulator that runs from
+out of very little: one sine, triangle, square or saw oscillator, one pitch modulator that runs from
 slow sweeps up to audio rate, and a decay. Kicks, toms, snares, zaps, bells and noise
 all come from the same nine knobs.
 
@@ -147,7 +147,7 @@ out.
 
 | Knob | Range | Behaviour |
 |---|---|---|
-| Wave | Sine, Triangle | The oscillator. |
+| Wave | Sine, Triangle, Square, Saw | The oscillator. Square and Saw are DECKARD's additions: the ER-1 has only the first two. |
 | Pitch | 20 Hz – 12 kHz | Frequency at the pad's base note (C3). Other notes transpose it by semitones, so Tribe plays chromatically in keyboard mode. Text in Hz. |
 | Mod Type | Saw, Square, Triangle, S&H, Noise, Envelope | The pitch modulator's shape, below. |
 | Mod Speed | 0.1 Hz – 5 kHz | The modulator's rate; reaches audio rate (FM). Text in Hz. |

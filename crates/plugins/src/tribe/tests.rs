@@ -129,7 +129,9 @@ fn texts() {
     let mut inst = tribe(&[]);
     let t = |inst: &Instance, id, v| inst.param_text(id, v);
     assert_eq!(t(&inst, WAVE, 0.0), "Sine");
-    assert_eq!(t(&inst, WAVE, 1.0), "Triangle");
+    assert_eq!(t(&inst, WAVE, 1.0 / 3.0), "Triangle");
+    assert_eq!(t(&inst, WAVE, 2.0 / 3.0), "Square");
+    assert_eq!(t(&inst, WAVE, 1.0), "Saw");
     assert_eq!(t(&inst, MOD_TYPE, 1.0), "Envelope");
     assert_eq!(t(&inst, MOD_TYPE, 0.6), "S&H");
     assert_eq!(t(&inst, MOD_SPEED, 0.0), "0.10 Hz");

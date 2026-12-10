@@ -1,4 +1,4 @@
-//! One Tribe voice: a sine or triangle oscillator, a pitch modulator that sweeps or wobbles it, and a
+//! One Tribe voice: a sine, triangle, square or saw oscillator, a pitch modulator that sweeps or wobbles it, and a
 //! decay. Two internal slots let a retrigger fade the old hit out while the new one starts.
 
 use std::f64::consts::TAU;
@@ -8,6 +8,8 @@ use std::f64::consts::TAU;
 pub(super) enum Wave {
     Sine,
     Triangle,
+    Square,
+    Saw,
 }
 
 /// What shapes the pitch modulation.
@@ -44,6 +46,20 @@ const FADE_S: f64 = 0.002;
 const DEPTH_OCTAVES: f64 = 5.0;
 /// ln(1000): a 60 dB fall.
 const LN_60DB: f64 = 6.908;
+
+/// The correction that rounds off a step at phase 0, so a square or saw aliases less. `t` is the
+/// phase (0..1) and `dt` the phase step per sample.
+fn blep(t: f64, dt: f64) -> f64 {
+    if t < dt {
+        let x = t / dt;
+        2.0 * x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + 2.0 * x + 1.0
+    } else {
+        0.0
+    }
+}
 
 /// One hit in flight.
 #[derive(Clone, Copy, Default)]
@@ -159,6 +175,16 @@ impl Voice {
                 } else {
                     4.0 * s.phase - 4.0
                 }
+            }
+            Wave::Square => {
+                let dt = hz / sr;
+                let half = (s.phase + 0.5).fract();
+                (if s.phase < 0.5 { 1.0 } else { -1.0 }) + blep(s.phase, dt) - blep(half, dt)
+            }
+            // Shifted half a cycle so a hit starts from zero, as the sine and triangle do.
+            Wave::Saw => {
+                let t = (s.phase + 0.5).fract();
+                2.0 * t - 1.0 - blep(t, hz / sr)
             }
         };
         let out = x * s.amp * s.fade * s.rise;

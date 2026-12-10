@@ -1,6 +1,6 @@
 //! Tribe: a drum-synth voice with a side-chain partner.
 //!
-//! One voice (sine or triangle, a pitch modulator, a decay) that a partner on the side-chain can
+//! One voice (sine, triangle, square or saw, a pitch modulator, a decay) that a partner on the side-chain can
 //! ring-modulate and frequency-modulate, then Low Boost, the Decimator, level and pan, and a delay whose
 //! two sides feed each other. Accent sets how far apart accented hits (velocity 110 and up) and the rest
 //! sit, as the drum part of an ER-1 does (its manual's levels: 127 and 30 at full Accent).
@@ -58,7 +58,7 @@ const fn p(id: u32, name: &'static str, short: &'static str, default: f64, steps
 }
 
 static PARAMS: &[Param] = &[
-    p(WAVE, "Wave", "WAVE", 0.0, 1),
+    p(WAVE, "Wave", "WAVE", 0.0, 3),
     p(PITCH, "Pitch", "PITCH", 0.2516, 0),
     p(MOD_TYPE, "Mod Type", "TYPE", 1.0, 5),
     p(MOD_SPEED, "Mod Speed", "SPEED", 0.4256, 0),
@@ -98,7 +98,7 @@ static PAGES: &[Page] = &[
     Page { name: "Delay", knobs: &[(DELAY_DEPTH, "Delay"), (DELAY_TIME, ""), (DELAY_SYNC, "")] },
 ];
 
-const WAVES: [(Wave, &str); 2] = [(Wave::Sine, "Sine"), (Wave::Triangle, "Triangle")];
+const WAVES: [(Wave, &str); 4] = [(Wave::Sine, "Sine"), (Wave::Triangle, "Triangle"), (Wave::Square, "Square"), (Wave::Saw, "Saw")];
 const MOD_TYPES: [(ModType, &str); 6] = [
     (ModType::Saw, "Saw"),
     (ModType::Square, "Square"),
@@ -237,7 +237,7 @@ impl Engine for Tribe {
         }
         let v = value.clamp(0.0, 1.0);
         match id {
-            WAVE => self.patch.wave = WAVES[step(v, 1)].0,
+            WAVE => self.patch.wave = WAVES[step(v, 3)].0,
             PITCH => self.patch.hz = pitch_hz(v),
             MOD_TYPE => self.patch.mod_type = MOD_TYPES[step(v, 5)].0,
             MOD_SPEED => self.patch.mod_hz = mod_hz(v),
@@ -270,7 +270,7 @@ impl Engine for Tribe {
     fn text(&self, id: u32, v: f64) -> String {
         let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
         match id {
-            WAVE => WAVES[step(v, 1)].1.into(),
+            WAVE => WAVES[step(v, 3)].1.into(),
             PITCH => hz_text(pitch_hz(v)),
             MOD_TYPE => MOD_TYPES[step(v, 5)].1.into(),
             MOD_SPEED => hz_text(mod_hz(v)),

@@ -468,7 +468,7 @@ nothing playing).
 ### Tribe
 
 Tribe is a drum-synth voice that comes a lot closer to a whole kit than it looks: one
-sine or triangle oscillator, a pitch modulator that runs from slow sweeps up to audio
+sine, triangle, square or saw oscillator, a pitch modulator that runs from slow sweeps up to audio
 rate, and a decay. Kicks, toms, snares, zaps and bells all come from the same few
 knobs.
 
