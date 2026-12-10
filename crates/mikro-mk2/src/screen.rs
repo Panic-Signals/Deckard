@@ -529,4 +529,45 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn screen_edge_cases_cover_clipping_aliases_and_packets() {
+        let mut s = Screen::new();
+        s.mark_clean();
+        assert!(!s.is_dirty());
+        s.clear();
+        s.fill_white();
+        assert!(s.get(0, 0));
+        s.set(64, 0, false);
+        s.set(0, 128, false);
+        assert!(!s.get(64, 0));
+        assert!(!s.get(0, 128));
+        s.invert(64, 0);
+        s.invert(0, 128);
+        s.frame_rect(10, 10, 0, 20, true);
+        s.frame_rect(10, 10, 20, 0, true);
+        s.progress_bar(0, 0, 2, 2, 0.5);
+        s.progress_bar(0, 0, 20, 5, 0.0);
+        s.progress_bar(0, 0, 20, 5, 1.5);
+        s.line(2, 2, 2, 8, true);
+        s.line(2, 8, 8, 2, false);
+        s.hline(0, 120, 20, true);
+        s.vline(60, 60, 20, true);
+        s.rect(60, 120, 10, 20, true);
+        s.draw_text(63, 126, "TOO LONG", true);
+        s.draw_text(0, 0, "–—‘’“”•?", true);
+        s.draw_text(0, 0, "\u{2603}", true);
+        s.draw_text_scrolled(64, 0, 20, 0, "ignored", true);
+        s.draw_text_scrolled(0, 0, 4, 0, "ignored", true);
+        s.draw_text_scrolled(0, 0, 20, 0, "", true);
+        s.draw_text_centered(0, 0, 2, "long", true);
+        s.draw_text_right(0, 0, "right", true);
+        s.draw_big_digit(60, 120, 15, 0, true);
+        s.blit_bitmap(60, 120, 16, 8, &[0xff]);
+
+        let packets = s.packets();
+        assert_eq!(packets.len(), 4);
+        assert_eq!(packets[0][0], 0xe0);
+        assert_eq!(&packets[3][3..5], &6u16.to_le_bytes());
+    }
 }

@@ -156,6 +156,39 @@ fn io_accessors_track_routes_notes_outputs_and_shutdown() {
 }
 
 #[test]
+fn io_accessors_handle_missing_routes_and_route_changes() {
+    let io = MikroMk2Io::detached();
+    assert_eq!(io.keyboard_key(3), None);
+    assert!(io.active_pitches(0, 0).is_empty());
+    io.set_route(route());
+    assert!(io.last_used().is_none());
+    let mut changed = route();
+    changed.pads[pad_map_index(1)] = vec![(4, 5, 65)];
+    io.set_route(changed);
+    assert!(io.last_used().is_some());
+    assert_eq!(io.keyboard_key(5), Some(65));
+    assert_eq!(io.keyboard_key(99), None);
+}
+
+#[test]
+fn pad_flash_updates_base_only_for_released_pads() {
+    let mut first = Leds::blank();
+    first.set_pad_rgb(1, 1, 2, 3);
+    let mut flash = PadFlash::default();
+    flash.on_script_leds(first);
+    flash.on_pad(1, true);
+    let mut second = Leds::blank();
+    second.set_pad_rgb(1, 9, 8, 7);
+    second.set_pad_rgb(2, 6, 5, 4);
+    flash.on_script_leds(second);
+    let output = flash.leds();
+    let p1 = 30 + 12 * 3;
+    let p2 = 30 + 13 * 3;
+    assert_eq!(&output.as_bytes()[p1..p1 + 3], &[9, 8, 7]);
+    assert_eq!(&output.as_bytes()[p2..p2 + 3], &[6, 5, 4]);
+}
+
+#[test]
 fn release_clears_active_notes_without_an_engine() {
     let mut shared = Shared::default();
     shared.active.insert((1, 2, 60));

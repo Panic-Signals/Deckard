@@ -135,3 +135,25 @@ impl Leds {
         &self.bytes
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leds_clamp_values_and_reject_invalid_pads() {
+        let mut leds = Leds::blank();
+        leds.set_button("BUTTON_PLAY", 255);
+        leds.set_button("not a button", 127);
+        leds.set_group_rgb(255, 128, 1);
+        leds.set_pad_rgb_index(16, 1, 2, 3);
+        leds.set_pad_rgb_index(0, 255, 128, 1);
+        leds.set_pad_rgb(0, 1, 2, 3);
+        leds.set_pad_rgb(17, 1, 2, 3);
+        assert_eq!(leds.bytes[LED_PLAY], 127);
+        assert_eq!(&leds.bytes[LED_GROUP_R..LED_GROUP_R + 3], &[127, 127, 1]);
+        assert_eq!(&leds.bytes[LED_PADS_RGB..LED_PADS_RGB + 3], &[127, 127, 1]);
+        assert_eq!(leds.scaled(255).bytes[LED_PLAY], 127);
+        assert_eq!(leds.scaled(0).bytes[LED_PLAY], 0);
+    }
+}
