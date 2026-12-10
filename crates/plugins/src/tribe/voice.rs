@@ -1,0 +1,185 @@
+//! One Tribe voice: a sine or triangle oscillator, a pitch modulator that sweeps or wobbles it, and a
+//! decay. Two internal slots let a retrigger fade the old hit out while the new one starts.
+
+use std::f64::consts::TAU;
+
+/// The oscillator's wave.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[allow(dead_code)] // Used by the instrument in a later Tribe task.
+pub(super) enum Wave {
+    Sine,
+    Triangle,
+}
+
+/// What shapes the pitch modulation.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[allow(dead_code)] // Used by the instrument in a later Tribe task.
+pub(super) enum ModType {
+    Saw,
+    Square,
+    Triangle,
+    SampleHold,
+    Noise,
+    Envelope,
+}
+
+/// The knob settings a voice plays with, in real units.
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // Used by the instrument in a later Tribe task.
+pub(super) struct Patch {
+    pub wave: Wave,
+    /// 20..12000, at note 60.
+    pub hz: f64,
+    pub mod_type: ModType,
+    /// 0.1..5000.
+    pub mod_hz: f64,
+    /// -1..1; full depth is five octaves.
+    pub mod_depth: f64,
+    /// Seconds to fall 60 dB.
+    pub decay_s: f64,
+}
+
+/// Below this amplitude (-90 dB) a slot is finished.
+const FLOOR: f64 = 3.162_277_660_168_379_5e-5;
+/// Seconds a retriggered voice takes to fade out.
+const FADE_S: f64 = 0.002;
+/// Octaves of pitch swing at full depth.
+const DEPTH_OCTAVES: f64 = 5.0;
+/// ln(1000): a 60 dB fall.
+const LN_60DB: f64 = 6.908;
+
+/// One hit in flight.
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    note: u8,
+    /// Current level: the hit's gain times the decay so far.
+    amp: f64,
+    /// Oscillator phase, 0..1.
+    phase: f64,
+    /// Modulator phase in cycles (for the envelope, total time times `mod_hz`).
+    mod_phase: f64,
+    /// Held random value for sample-and-hold and noise.
+    held: f64,
+    /// 1 while playing, falling to 0 once retriggered.
+    fade: f64,
+    fading: bool,
+    /// 1 for a first hit; a hit that interrupts another rises from 0 so the two crossfade.
+    rise: f64,
+}
+
+impl Slot {
+    fn sounding(&self) -> bool {
+        self.amp > FLOOR && self.fade > 0.0
+    }
+}
+
+/// A drum voice.
+#[allow(dead_code)] // Used by the instrument in a later Tribe task.
+pub(super) struct Voice {
+    sample_rate: f64,
+    slots: [Slot; 2],
+    cur: usize,
+    rng: u64,
+}
+
+#[allow(dead_code)] // Used by the instrument in a later Tribe task.
+impl Voice {
+    pub fn new(sample_rate: f64) -> Voice {
+        Voice { sample_rate, slots: [Slot::default(); 2], cur: 0, rng: 0x9E37_79B9_7F4A_7C15 }
+    }
+
+    /// A random value in -1..1 from the voice's xorshift.
+    fn random(&mut self) -> f64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    }
+
+    /// Start (or restart) at `note`; `gain` is the hit's level (accent).
+    pub fn trigger(&mut self, note: u8, gain: f32) {
+        let old = self.cur;
+        let interrupts = self.slots[old].sounding();
+        if interrupts {
+            self.slots[old].fading = true;
+        }
+        self.cur = 1 - old;
+        let held = self.random();
+        self.slots[self.cur] = Slot {
+            note,
+            amp: gain as f64,
+            phase: 0.0,
+            mod_phase: 0.0,
+            held,
+            fade: 1.0,
+            fading: false,
+            rise: if interrupts { 0.0 } else { 1.0 },
+        };
+    }
+
+    /// One mono sample. `fm` is the partner's sample scaled by Cross Mod (0 = none).
+    pub fn tick(&mut self, patch: &Patch, fm: f32) -> f32 {
+        let mut out = 0.0;
+        for i in 0..2 {
+            if self.slots[i].sounding() {
+                out += self.tick_slot(i, patch, fm as f64);
+            }
+        }
+        out as f32
+    }
+
+    fn tick_slot(&mut self, i: usize, p: &Patch, fm: f64) -> f64 {
+        let sr = self.sample_rate;
+        let mut s = self.slots[i];
+        let m = match p.mod_type {
+            ModType::Saw => 1.0 - s.mod_phase.fract(),
+            ModType::Square => {
+                if s.mod_phase.fract() < 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            ModType::Triangle => 1.0 - (2.0 * s.mod_phase.fract() - 1.0).abs(),
+            ModType::SampleHold | ModType::Noise => s.held,
+            ModType::Envelope => (-s.mod_phase).exp(),
+        };
+        let hz = p.hz * 2f64.powf((s.note as f64 - 60.0) / 12.0) * 2f64.powf(DEPTH_OCTAVES * p.mod_depth * m) * (1.0 + 8.0 * fm);
+        let hz = hz.abs().clamp(1.0, 0.45 * sr);
+        let x = match p.wave {
+            Wave::Sine => (TAU * s.phase).sin(),
+            Wave::Triangle => {
+                if s.phase < 0.25 {
+                    4.0 * s.phase
+                } else if s.phase < 0.75 {
+                    2.0 - 4.0 * s.phase
+                } else {
+                    4.0 * s.phase - 4.0
+                }
+            }
+        };
+        let out = x * s.amp * s.fade * s.rise;
+
+        s.phase = (s.phase + hz / sr).fract();
+        let before = s.mod_phase;
+        s.mod_phase += p.mod_hz / sr;
+        if matches!(p.mod_type, ModType::SampleHold | ModType::Noise) && s.mod_phase.floor() > before.floor() {
+            s.held = self.random();
+        }
+        s.amp *= (-LN_60DB / (p.decay_s * sr)).exp();
+        s.rise = (s.rise + 1.0 / (FADE_S * sr)).min(1.0);
+        if s.fading {
+            s.fade -= 1.0 / (FADE_S * sr);
+        }
+        self.slots[i] = s;
+        out
+    }
+
+    pub fn reset(&mut self) {
+        self.slots = [Slot::default(); 2];
+    }
+
+    pub fn sounding(&self) -> bool {
+        self.slots.iter().any(Slot::sounding)
+    }
+}

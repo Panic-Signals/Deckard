@@ -1,0 +1,166 @@
+use super::voice::*;
+
+fn patch() -> Patch {
+    Patch { wave: Wave::Sine, hz: 440.0, mod_type: ModType::Envelope, mod_hz: 10.0, mod_depth: 0.0, decay_s: 2.0 }
+}
+
+fn run(sr: f64, p: Patch, note: u8, n: usize) -> Vec<f32> {
+    let mut v = Voice::new(sr);
+    v.trigger(note, 1.0);
+    (0..n).map(|_| v.tick(&p, 0.0)).collect()
+}
+
+/// Pitch of `x` from its upward zero crossings.
+fn hz_of(x: &[f32], sr: f64) -> f64 {
+    let ups = x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+    ups as f64 * sr / x.len() as f64
+}
+
+/// Pitch between `from_ms` and `to_ms`.
+fn hz_between(x: &[f32], sr: f64, from_ms: f64, to_ms: f64) -> f64 {
+    hz_of(&x[(from_ms * sr / 1000.0) as usize..(to_ms * sr / 1000.0) as usize], sr)
+}
+
+/// Sharpness of the wave: the squared second difference, which a triangle's corners raise far above a sine's curve.
+/// (The plain sum of absolute values comes out slightly lower for a triangle, so it can't tell them apart.)
+fn roughness(x: &[f32]) -> f32 {
+    x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).powi(2)).sum()
+}
+
+/// Pitch from the span between the first and last upward crossing (exact to a fraction of a cycle).
+fn tuned_hz(x: &[f32], sr: f64) -> f64 {
+    let ups: Vec<usize> = (1..x.len()).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).collect();
+    (ups.len() - 1) as f64 * sr / (ups[ups.len() - 1] - ups[0]) as f64
+}
+
+const SR: f64 = 48_000.0;
+
+#[test]
+fn silent_before_a_hit() {
+    let mut v = Voice::new(SR);
+    assert_eq!(v.tick(&patch(), 0.0), 0.0);
+    assert!(!v.sounding());
+}
+
+#[test]
+fn in_tune_at_any_sample_rate() {
+    for sr in [44_100.0, 48_000.0, 96_000.0] {
+        let x = run(sr, patch(), 60, sr as usize / 2);
+        assert!((tuned_hz(&x, sr) - 440.0).abs() < 2.0);
+        let x = run(sr, patch(), 72, sr as usize / 2);
+        assert!((tuned_hz(&x, sr) - 880.0).abs() < 4.0);
+    }
+}
+
+#[test]
+fn decays_to_silence() {
+    let p = Patch { decay_s: 0.1, ..patch() };
+    let x = run(SR, p, 60, SR as usize);
+    let peak = x[..480].iter().fold(0.0f32, |a, b| a.max(b.abs()));
+    assert!(peak > 0.5, "{peak}");
+    // -60 dB falls exactly at decay_s, so check from 10 % past it.
+    assert!(x[(0.11 * SR) as usize..].iter().all(|s| s.abs() < 1e-3 * peak));
+    let mut v = Voice::new(SR);
+    v.trigger(60, 1.0);
+    for _ in 0..(0.2 * SR) as usize {
+        v.tick(&p, 0.0);
+    }
+    assert!(!v.sounding());
+}
+
+#[test]
+fn triangle_is_brighter_than_sine() {
+    let sine = run(SR, patch(), 60, 4800);
+    let tri = run(SR, Patch { wave: Wave::Triangle, ..patch() }, 60, 4800);
+    assert!(roughness(&tri) > roughness(&sine));
+}
+
+#[test]
+fn depth_zero_ignores_type_and_speed() {
+    let plain = run(SR, patch(), 60, 4800);
+    for mod_type in [ModType::Saw, ModType::Square, ModType::Triangle, ModType::SampleHold, ModType::Noise, ModType::Envelope] {
+        let x = run(SR, Patch { mod_type, mod_hz: 50.0, mod_depth: 0.0, ..patch() }, 60, 4800);
+        assert_eq!(x, plain, "{mod_type:?}");
+    }
+}
+
+#[test]
+fn envelope_sweeps_down_to_the_pitch() {
+    let x = run(SR, Patch { mod_depth: 0.4, mod_hz: 20.0, ..patch() }, 60, SR as usize / 2);
+    let start = hz_between(&x, SR, 0.0, 20.0);
+    let end = hz_between(&x, SR, 400.0, 500.0);
+    assert!(start > 2.0 * 440.0, "{start}");
+    assert!((end - 440.0).abs() < 0.02 * 440.0, "{end}");
+}
+
+#[test]
+fn negative_depth_mirrors() {
+    let x = run(SR, Patch { mod_depth: -0.4, mod_hz: 20.0, ..patch() }, 60, SR as usize / 2);
+    let start = hz_between(&x, SR, 0.0, 20.0);
+    assert!(start < 0.5 * 440.0, "{start}");
+}
+
+#[test]
+fn square_alternates_two_pitches() {
+    let x = run(SR, Patch { mod_type: ModType::Square, mod_hz: 2.0, mod_depth: 0.2, ..patch() }, 60, SR as usize / 2);
+    let high = hz_between(&x, SR, 50.0, 200.0);
+    let low = hz_between(&x, SR, 300.0, 450.0);
+    assert!((high - 880.0).abs() < 0.03 * 880.0, "{high}");
+    assert!((low - 440.0).abs() < 0.03 * 440.0, "{low}");
+}
+
+#[test]
+fn saw_repeats() {
+    let x = run(SR, Patch { mod_type: ModType::Saw, mod_hz: 4.0, mod_depth: 0.2, ..patch() }, 60, SR as usize);
+    for cycle in 0..3 {
+        let t = cycle as f64 * 250.0;
+        let first = hz_between(&x, SR, t, t + 30.0);
+        let last = hz_between(&x, SR, t + 220.0, t + 250.0);
+        assert!(first > 1.5 * last, "cycle {cycle}: {first} vs {last}");
+    }
+}
+
+#[test]
+fn noise_and_sample_hold_wander() {
+    let plain = run(SR, patch(), 60, 12_000);
+    for mod_type in [ModType::Noise, ModType::SampleHold] {
+        let x = run(SR, Patch { mod_type, mod_hz: 200.0, mod_depth: 0.3, ..patch() }, 60, 12_000);
+        assert_ne!(x, plain, "{mod_type:?}");
+        assert!(x.iter().all(|s| s.is_finite() && s.abs() <= 1.0), "{mod_type:?}");
+    }
+}
+
+#[test]
+fn cross_mod_changes_the_wave() {
+    let p = patch();
+    let mut v = Voice::new(SR);
+    v.trigger(60, 1.0);
+    let modded: Vec<f32> = (0..4800).map(|n| v.tick(&p, 0.5 * (std::f64::consts::TAU * 300.0 * n as f64 / SR).sin() as f32)).collect();
+    assert_ne!(modded, run(SR, p, 60, 4800));
+}
+
+#[test]
+fn stays_below_nyquist() {
+    let p = Patch { hz: 12_000.0, mod_type: ModType::Saw, mod_hz: 5000.0, mod_depth: 1.0, ..patch() };
+    let mut v = Voice::new(SR);
+    v.trigger(127, 1.0);
+    for _ in 0..SR as usize {
+        let s = v.tick(&p, 1.0);
+        assert!(s.is_finite() && s.abs() <= 1.0, "{s}");
+    }
+}
+
+#[test]
+fn retrigger_does_not_click() {
+    let p = patch();
+    let join = (0.05 * SR) as usize;
+    let max_step = |x: &[f32]| x[join - 1..join + (0.003 * SR) as usize].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+    let steady = max_step(&run(SR, p, 60, 2 * join));
+    let mut v = Voice::new(SR);
+    v.trigger(60, 1.0);
+    let mut x: Vec<f32> = (0..join).map(|_| v.tick(&p, 0.0)).collect();
+    v.trigger(60, 1.0);
+    x.extend((0..join).map(|_| v.tick(&p, 0.0)));
+    let joined = max_step(&x);
+    assert!(joined <= 1.5 * steady, "{joined} vs {steady}");
+}

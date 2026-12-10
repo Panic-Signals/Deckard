@@ -32,6 +32,7 @@ pub mod seh;
 mod shared;
 pub mod state;
 pub mod tap;
+mod tribe;
 pub use held::{Held, LongHold, Why, note_counts, take_long_holds};
 pub use seh::set_fault_logger;
 
