@@ -220,6 +220,66 @@ fn a_bypassed_instrument_does_not_listen() {
     p.groups[0].sounds[0].slots[0].active = false;
     assert!(crate::sidechain::sidechain_listeners(&p).is_empty());
     assert!(crate::sidechain::sidechain_index(&p).is_empty());
+    // In the engine: its instrument has no side-chain, so it renders with the others
+    // (not in the listening pass), and may be rendered ahead.
+    let (e, _, _) = engine(&p, &[(0, &HEAR)]);
+    assert!(e.instruments[0][0].as_ref().expect("its instrument").sidechain.is_none());
+    assert!(!e.live_hint[0][0]);
+}
+
+#[test]
+fn an_instrument_classified_plugin_in_a_later_slot_does_not_listen() {
+    // Sound 0: its Sampler in slot 0, and a plug-in whose id says instrument in slot
+    // 1, the route to that slot: nothing hears it, as before.
+    let mut p = listening(&HEAR, 0.5);
+    let sampler = p.groups[0].sounds[1].sampler.clone();
+    let snd = &mut p.groups[0].sounds[0];
+    snd.plugin = None;
+    snd.instrument = "Sampler".into();
+    snd.sampler = sampler;
+    let mut later = plugin_slot(&HEAR);
+    later.params = sc_params(0.5);
+    let snd = &mut p.groups[0].sounds[0];
+    snd.slots = vec![
+        deckard_model::SlotInfo { module: "Sampler".into(), name: "Sampler".into(), active: true, plugin: None, params: Vec::new() },
+        later,
+    ];
+    snd.channel.sidechain = vec![(1, ScSource::Sound(0, 1))];
+    assert!(crate::sidechain::sidechain_index(&p).is_empty());
+    assert!(crate::sidechain::sidechain_listeners(&p).is_empty());
+    let (e, _, _) = engine(&p, &[]);
+    assert!(!e.live_hint[0][0], "no reason to play live");
+}
+
+/// Hear on sound 0, side-chained from Gate on sound 1 (routed nowhere, a steady 1.0),
+/// at Side-Chain Input gain `gain`; slot 0 has one setting besides, `other`.
+fn hearing_gate(gain: f64, other: f64) -> Project {
+    let mut p = listening(&HEAR, gain);
+    p.groups[0].sounds[0].slots[0].params.push(("other".into(), other));
+    give_instrument(&mut p, 1, &GATE, Vec::new());
+    p
+}
+
+/// Play `from`, then take up `to` as an edit while playing: the level before and
+/// after, and whether the edit kept sound 0's instrument.
+fn edit_hearing(from: &Project, to: &Project) -> (f32, f32, bool) {
+    let (mut e, mut cache, chains) = engine(from, &[(0, &HEAR), (1, &GATE)]);
+    let before = level(&mut e);
+    let (fresh, _) = Engine::new_after(to, Some((from, chains.as_slice())), None, 48_000, e.mode(), &mut cache);
+    let kept = fresh.reuse[0][0].as_ref().is_some_and(|r| r.instrument);
+    drop(e.adopt(fresh, to));
+    (before, level(&mut e), kept)
+}
+
+#[test]
+fn only_the_side_chain_settings_remake_a_listening_instrument() {
+    let (before, after, kept) = edit_hearing(&hearing_gate(0.5, 0.0), &hearing_gate(0.5, 1.0));
+    assert!(before > 0.1, "it hears Gate: {before}");
+    assert!(kept, "another setting of its slot keeps the instrument (and its filter) as it plays");
+    assert_eq!(after, before, "and it sounds the same");
+    let (before, after, kept) = edit_hearing(&hearing_gate(0.5, 0.0), &hearing_gate(0.0, 0.0));
+    assert!(!kept, "a Side-Chain Input setting makes it anew");
+    assert!(after < before * 0.5, "with the new gain: {after} vs {before}");
 }
 
 #[test]

@@ -45,7 +45,7 @@ pub(crate) fn sidechain_listeners(project: &Project) -> Vec<(usize, usize)> {
         }
         for (ls, snd) in grp.sounds.iter().enumerate() {
             for &(slot, src) in &snd.channel.sidechain {
-                if snd.slots.get(slot).is_some_and(slot_listens) {
+                if snd.slots.get(slot).is_some_and(|x| slot_listens(slot, x)) {
                     for (sg, ss, _) in sidechain_sources(project, src) {
                         if (sg, ss) != (lg, ls) {
                             out.push((sound_bus_id(sg, ss), sound_bus_id(lg, ls)));
@@ -68,7 +68,7 @@ pub(crate) fn sound_feeds_sidechain(project: &Project, g: usize, s: usize) -> bo
             src != deckard_model::ScSource::Group(gi) && grp.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) && feeds(src)
         }) || grp.sounds.iter().enumerate().any(|(si, snd)| {
             (gi, si) != (g, s)
-                && snd.channel.sidechain.iter().any(|&(slot, src)| snd.slots.get(slot).is_some_and(slot_listens) && feeds(src))
+                && snd.channel.sidechain.iter().any(|&(slot, src)| snd.slots.get(slot).is_some_and(|x| slot_listens(slot, x)) && feeds(src))
         })
     })
 }
@@ -91,7 +91,7 @@ pub(crate) fn sidechain_index(project: &Project) -> HashMap<(usize, usize, bool)
         }
         for s in &g.sounds {
             for &(slot, src) in &s.channel.sidechain {
-                if s.slots.get(slot).is_some_and(slot_listens) {
+                if s.slots.get(slot).is_some_and(|x| slot_listens(slot, x)) {
                     add(src);
                 }
             }
@@ -100,20 +100,23 @@ pub(crate) fn sidechain_index(project: &Project) -> HashMap<(usize, usize, bool)
     sc_index
 }
 
-/// Whether the module in `slot` hears a side-chain routed to it: an active effect, or
-/// an active plug-in in the instrument slot. (Any plug-in: one without a side-chain
-/// input ignores what it is given.)
-pub(crate) fn slot_listens(slot: &deckard_model::SlotInfo) -> bool {
-    slot.active && (!slot.is_instrument() || slot.plugin.is_some())
+/// Whether the module in a sound's slot `index` hears a side-chain routed to it: an
+/// active effect, or an active plug-in in the instrument slot (the first). (Any
+/// plug-in there: one without a side-chain input ignores what it is given. One a later
+/// slot holds whose id says instrument is in no chain, and hears nothing.)
+pub(crate) fn slot_listens(index: usize, slot: &deckard_model::SlotInfo) -> bool {
+    slot.active && (!slot.is_instrument() || (index == 0 && slot.plugin.is_some()))
 }
 
 /// What a sound's plug-in instrument (its first slot) hears, as an edit compares it:
 /// its routes and Side-Chain Input settings while it listens, else nothing. A change
-/// makes the instrument anew, so a kept one never hears a route that has gone.
-pub(crate) fn instrument_routes(s: &deckard_model::Sound) -> Option<(Vec<deckard_model::ScSource>, &[(String, f64)])> {
-    let slot = s.slots.first().filter(|x| slot_listens(x))?;
+/// makes the instrument anew, so a kept one never hears a route that has gone. (Its
+/// slot's other settings don't: they leave it, and its filter's state, as it plays.)
+pub(crate) fn instrument_routes(s: &deckard_model::Sound) -> Option<(Vec<deckard_model::ScSource>, Vec<(&str, f64)>)> {
+    let slot = s.slots.first().filter(|x| slot_listens(0, x))?;
     let routes: Vec<_> = s.channel.sidechain.iter().filter(|(k, _)| *k == 0).map(|&(_, src)| src).collect();
-    (!routes.is_empty()).then_some((routes, slot.params.as_slice()))
+    let filter = slot.params.iter().filter(|(k, _)| k.starts_with("side_chain_filter/")).map(|(k, v)| (k.as_str(), *v)).collect();
+    (!routes.is_empty()).then_some((routes, filter))
 }
 
 /// What a plug-in instrument hears: its sources' buffers and its Side-Chain Input filter.
@@ -135,7 +138,7 @@ impl InstrumentListen {
     /// What sound `s`'s instrument hears, given the side-chain buffers it would take
     /// (`listen`): `None` unless its slot listens and something is routed to it.
     pub fn of(s: &deckard_model::Sound, listen: Vec<usize>, sample_rate: f64) -> Option<InstrumentListen> {
-        let slot = s.slots.first().filter(|x| slot_listens(x))?;
+        let slot = s.slots.first().filter(|x| slot_listens(0, x))?;
         (!listen.is_empty()).then(|| InstrumentListen::new(listen, &slot.params, sample_rate))
     }
 

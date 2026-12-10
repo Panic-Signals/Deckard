@@ -2070,12 +2070,13 @@ struct InstrumentRt {
     extras: Vec<ExtraRt>,
     /// It is Zhora: it makes CV only, and its sound plays its return (see `zhora_rt`).
     cv_only: bool,
-    listen: Option<sidechain::InstrumentListen>,
+    /// What it hears of the side-chain routed to its slot (`None`: nothing is).
+    sidechain: Option<sidechain::InstrumentListen>,
 }
 
 impl InstrumentRt {
     fn new(plugin: Shared, gain: (f32, f32), muted: bool) -> InstrumentRt {
-        InstrumentRt { plugin, gain, muted, owner: None, scan: 0, heard: None, extras: Vec::new(), cv_only: false, listen: None }
+        InstrumentRt { plugin, gain, muted, owner: None, scan: 0, heard: None, extras: Vec::new(), cv_only: false, sidechain: None }
     }
 
     /// As [`Unit::listen`].
@@ -3486,7 +3487,7 @@ impl Engine {
                         };
                         let mut inst = InstrumentRt::new(plugin.clone(), gain, m.muted);
                         inst.cv_only = deckard_plugins::zhora::is_zhora(&pr.id);
-                        inst.listen = sidechain::InstrumentListen::of(s, hears(gi, si, 0), sr_f);
+                        inst.sidechain = sidechain::InstrumentListen::of(s, hears(gi, si, 0), sr_f);
                         inst.listen(Owner::Sound(gi, si), &plugin, &pr.id, project);
                         inst.heard = Some(cache.heard.clone());
                         row.push(Some(inst));
@@ -3540,7 +3541,7 @@ impl Engine {
                         matches!(snd.channel.audio_in, deckard_model::AudioSource::Ext(_))
                             || sc_index.keys().any(|&(sg, ss, _)| (sg, ss) == (g, s))
                             // (From the project: an edit leaves a kept chain unbuilt here.)
-                            || snd.slots.iter().enumerate().any(|(slot, x)| sidechain::slot_listens(x) && !hears(g, s, slot).is_empty())
+                            || snd.slots.iter().enumerate().any(|(slot, x)| sidechain::slot_listens(slot, x) && !hears(g, s, slot).is_empty())
                             || matches!(routes.get(g).and_then(|r| r.get(s)), Some(Some(midi::OutRoute::Sound(_))))
                             || routed_to(g, s)
                             || explicit(&snd.channel.midi_source)
@@ -7243,7 +7244,7 @@ impl Engine {
                     continue;
                 }
                 let chain = self.fx.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut);
-                if (chain.as_ref().is_some_and(|c| c.listens()) || inst.as_ref().is_some_and(|i| i.listen.is_some())) != (pass == 1) {
+                if (chain.as_ref().is_some_and(|c| c.listens()) || inst.as_ref().is_some_and(|i| i.sidechain.is_some())) != (pass == 1) {
                     continue;
                 }
                 self.job_list.push((g, s));
@@ -7832,7 +7833,7 @@ fn render_sound(
             let n = (frames - done).min(MAX_BLOCK);
             let t = at_frame(done);
             let started = std::time::Instant::now();
-            let sc_in = inst.listen.as_mut().and_then(|x| x.take(sc, done, n));
+            let sc_in = inst.sidechain.as_mut().and_then(|x| x.take(sc, done, n));
             let mut p = inst.plugin.try_audio().ok();
             let (l, r) = if let Some(p) = p.as_mut() {
                 let out = p.process_input_sc(n, &t, None, sc_in);
