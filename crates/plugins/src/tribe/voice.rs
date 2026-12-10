@@ -32,7 +32,7 @@ pub(super) struct Patch {
     pub mod_type: ModType,
     /// 0.1..5000.
     pub mod_hz: f64,
-    /// -1..1; full depth swings the pitch by 12 kHz.
+    /// -1..1; full depth swings the pitch by `DEPTH_HZ`.
     pub mod_depth: f64,
     /// Seconds to fall 60 dB.
     pub decay_s: f64,
@@ -43,8 +43,14 @@ const FLOOR: f64 = 3.162_277_660_168_379_5e-5;
 /// Seconds a retriggered voice takes to fade out.
 const FADE_S: f64 = 0.002;
 /// Hz of pitch swing at full depth (at note 60): the modulator adds to the frequency, it doesn't
-/// multiply it, so a low drum can start kilohertz up and fall.
-const DEPTH_HZ: f64 = 12_000.0;
+/// multiply it, so a low drum can start far above its pitch and fall. Measured on the hardware at half
+/// depth (1323 Hz above a 104 Hz pitch); that the knob is linear is assumed.
+const DEPTH_HZ: f64 = 2650.0;
+/// The envelope's sweep, measured on the hardware at its slowest speed: it falls as
+/// `(1 - t / T)^ENV_CURVE` and lands on the pitch at `T = ENV_CYCLES / speed` seconds (6.95 s at
+/// 0.1 Hz). That `T` shrinks in step with the speed is assumed.
+const ENV_CYCLES: f64 = 0.695;
+const ENV_CURVE: f64 = 1.7;
 /// New random values per second for the Noise modulator, the same at any sample rate.
 const NOISE_HZ: f64 = 32_000.0;
 /// Where in its cycle the oscillator starts: a quarter in, the top of a sine or triangle.
@@ -163,7 +169,7 @@ impl Voice {
             ModType::SampleHold => s.held,
             // Hiss whose amount falls away once per cycle of the speed.
             ModType::Noise => s.held * (1.0 - s.mod_phase.fract()),
-            ModType::Envelope => (-s.mod_phase).exp(),
+            ModType::Envelope => (1.0 - s.mod_phase / ENV_CYCLES).max(0.0).powf(ENV_CURVE),
         };
         let hz = (p.hz + DEPTH_HZ * p.mod_depth * m) * 2f64.powf((s.note as f64 - 60.0) / 12.0) * (1.0 + 8.0 * fm);
         let hz = hz.abs().clamp(1.0, 0.45 * sr);

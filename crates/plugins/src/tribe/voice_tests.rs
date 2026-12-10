@@ -121,34 +121,54 @@ fn depth_zero_ignores_type_and_speed() {
 
 #[test]
 fn envelope_sweeps_down_to_the_pitch() {
-    let x = run(SR, Patch { mod_depth: 0.4, mod_hz: 40.0, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { mod_depth: 0.4, mod_hz: 4.0, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
     let end = hz_between(&x, SR, 400.0, 500.0);
     assert!(start > 2.0 * 440.0, "{start}");
     assert!((end - 440.0).abs() < 0.02 * 440.0, "{end}");
 }
 
-/// Depth adds Hz, so a low drum starts kilohertz above its pitch: 48 Hz at depth 31 starts near 3.7 kHz.
+/// Depth adds Hz, so a low drum starts far above its pitch: 48 Hz at depth 31 starts near 870 Hz.
 #[test]
 fn a_low_drum_starts_high() {
     let x = run(SR, Patch { hz: 48.0, mod_depth: 0.31, mod_hz: 1.75, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
-    assert!((3400.0..3800.0).contains(&start), "{start}");
+    assert!((780.0..880.0).contains(&start), "{start}");
 }
 
-/// At full speed the sweep is over within a cycle, but it still moves the wave: a thump, not nothing.
+/// The sweep recorded from the hardware: a 103.65 Hz pitch, half depth, slowest speed. Its pitch was
+/// 1428 Hz at the start, then 1118, 846, 611 and 415 Hz after 1, 2, 3 and 4 seconds.
 #[test]
-fn a_fast_envelope_still_changes_the_hit() {
+fn the_envelope_follows_the_measured_sweep() {
+    let p = Patch { hz: 103.65, mod_depth: 0.5, mod_hz: 0.1, decay_s: 8.6, ..patch() };
+    let x = run(SR, p, 60, 5 * SR as usize);
+    for (seconds, hz) in [(0.01, 1428.0), (1.0, 1118.0), (2.0, 846.0), (3.0, 611.0), (4.0, 415.0)] {
+        let at = (seconds * SR) as usize;
+        let got = tuned_hz(&x[at.saturating_sub(1200)..at + 1200], SR);
+        assert!((got - hz).abs() < 0.02 * hz, "{seconds} s: {got} Hz, measured {hz}");
+    }
+}
+
+/// The sweep lands on the pitch and stays there: it doesn't creep toward it for ever.
+#[test]
+fn the_envelope_lands_on_the_pitch() {
+    let x = run(SR, Patch { mod_depth: 0.5, mod_hz: 10.0, ..patch() }, 60, SR as usize / 2);
+    // 0.695 cycles of 10 Hz is 69.5 ms.
+    let after = tuned_hz(&x[(0.08 * SR) as usize..(0.4 * SR) as usize], SR);
+    assert!((after - 440.0).abs() < 0.2, "{after}");
+}
+
+/// Speed changes the hit well past the point where the ear can follow the sweep.
+#[test]
+fn a_faster_envelope_changes_the_hit() {
     let slow = Patch { hz: 48.0, mod_depth: 0.31, mod_hz: 10.0, ..patch() };
     let a = run(SR, slow, 60, 4800);
-    let b = run(SR, Patch { mod_hz: 5000.0, ..slow }, 60, 4800);
+    let b = run(SR, Patch { mod_hz: 100.0, ..slow }, 60, 4800);
     let c = run(SR, Patch { mod_hz: 500.0, ..slow }, 60, 4800);
     let differ = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(p, q)| (p - q).abs()).fold(0.0, f32::max);
-    assert!(differ(&a, &c) > 0.5 && differ(&b, &c) > 0.5);
-    assert!(differ(&b, &run(SR, Patch { mod_depth: 0.0, ..slow }, 60, 4800)) > 0.5, "full speed does nothing");
+    assert!(differ(&a, &b) > 0.5 && differ(&b, &c) > 0.2, "{} {}", differ(&a, &b), differ(&b, &c));
 }
 
-/// Noise is hiss whatever the speed: even at 1.75 Hz a 48 Hz drum turns into a broad band of noise.
 #[test]
 fn noise_is_broad_at_a_slow_speed() {
     let x = run(SR, Patch { hz: 48.0, mod_type: ModType::Noise, mod_depth: 0.31, mod_hz: 1.75, ..patch() }, 60, 4800);
@@ -167,7 +187,7 @@ fn noise_fades_through_each_cycle() {
 
 #[test]
 fn negative_depth_mirrors() {
-    let x = run(SR, Patch { mod_depth: -0.02, mod_hz: 2.0, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { mod_depth: -0.1, mod_hz: 2.0, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
     assert!(start < 0.5 * 440.0, "{start}");
 }
@@ -177,7 +197,7 @@ fn square_alternates_two_pitches() {
     let x = run(SR, Patch { mod_type: ModType::Square, mod_hz: 2.0, mod_depth: 0.2, ..patch() }, 60, SR as usize / 2);
     let high = hz_between(&x, SR, 50.0, 200.0);
     let low = hz_between(&x, SR, 300.0, 450.0);
-    assert!((high - 2840.0).abs() < 0.03 * 2840.0, "{high}");
+    assert!((high - 970.0).abs() < 0.03 * 970.0, "{high}");
     assert!((low - 440.0).abs() < 0.03 * 440.0, "{low}");
 }
 

@@ -72,8 +72,8 @@ The voice is one oscillator (sine, triangle, square or saw) at the Pitch knob's 
 pad's base note (C3; other notes transpose it), a pitch modulator, and a decay.
 Mod Speed sets the modulator's rate, up to audio rate, and Mod Depth its amount and
 direction (at 0 the type and speed do nothing). Depth adds to the frequency and does
-not multiply it: full depth is 12 kHz at the base note, so depth 31 lifts a 48 Hz drum
-to about 3.7 kHz, and a small depth is already a large sweep on a low drum. A negative
+not multiply it: full depth is 2650 Hz at the base note, so depth 31 lifts a 48 Hz
+drum to about 870 Hz. The figure is measured on the hardware at half depth. A negative
 depth that passes below 0 Hz comes back up. The six mod types:
 
 - **Saw:** the pitch jumps up by the depth, then falls in repeating ramps.
@@ -84,7 +84,9 @@ depth that passes below 0 Hz comes back up. The six mod types:
   noise (the snare type). The amount of hiss falls away through each cycle of Mod
   Speed and returns at the next: slow speeds give a burst per cycle, fast ones a
   steady hiss.
-- **Envelope:** one falling sweep from the depth to the base pitch, at a rate set by
+- **Envelope:** one falling sweep from the depth to the base pitch, shaped as measured
+  on the hardware: it falls fast at first, then eases, and lands on the pitch after
+  0.695 cycles of Mod Speed (6.95 s at 0.1 Hz). Its rate is set by
   Mod Speed (the kick and tom type).
 
 The modulator restarts on each note.
