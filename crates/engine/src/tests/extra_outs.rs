@@ -301,14 +301,14 @@ fn a_new_strip_remakes_what_is_heard() {
         channels: Default::default(),
     };
     b.extra_outs = vec![strip.clone()];
-    let r = reuse_of(&a, &b, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&a, &b, 0, 0, 1000.0, &SampleCache::default());
     assert!(!r.chain && r.instrument);
     b.extra_outs[0].owner = Owner::Sound(0, 0);
-    let r = reuse_of(&a, &b, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&a, &b, 0, 0, 1000.0, &SampleCache::default());
     assert!(r.chain && !r.instrument);
     let mut c = b.clone();
     c.extra_outs[0].level = 0.5;
-    let r = reuse_of(&b, &c, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&b, &c, 0, 0, 1000.0, &SampleCache::default());
     assert!(r.chain && r.instrument, "a level is no new strip");
 }
 
@@ -318,7 +318,7 @@ fn a_new_strip_remakes_what_is_heard() {
 fn a_new_motion_remakes_the_sampler() {
     use deckard_model::new_sampler::Motion;
     let (_tmp, a, _) = new_sampler_project(deckard_model::new_sampler::PlayMode::Repitch);
-    let host = deckard_plugins::Host::default();
+    let host = SampleCache::default();
     assert!(reuse_of(&a, &a.clone(), 0, 0, 48_000.0, &host).sampler, "nothing changed: kept");
     let mut b = a.clone();
     b.groups[0].sounds[0].new_sampler.as_mut().unwrap().motion = Motion::Next;

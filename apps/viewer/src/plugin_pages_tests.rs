@@ -29,15 +29,7 @@ fn fake_params() -> Vec<ParamInfo> {
         (18, "LFO Rate"),
     ]
     .into_iter()
-    .map(|(id, title)| ParamInfo {
-        id,
-        title: title.into(),
-        short: title.into(),
-        units: String::new(),
-        steps: 0,
-        default: 0.5,
-        centred: false,
-    })
+    .map(|(id, title)| ParamInfo { id, title: title.into(), short: title.into(), default: 0.5, ..Default::default() })
     .collect()
 }
 

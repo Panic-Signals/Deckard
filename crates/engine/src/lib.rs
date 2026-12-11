@@ -41,6 +41,7 @@ pub mod pad_scope;
 pub mod pads;
 #[cfg(test)]
 mod performance_regressions;
+mod played;
 pub mod pool;
 mod prehear;
 pub mod queue;
@@ -2965,6 +2966,8 @@ pub struct SampleCache {
     previous_found: HashMap<FoundKey, std::path::PathBuf>,
     /// Plug-in instances, kept across engines (they are slow to load and hold state).
     pub plugins: deckard_plugins::Host,
+    /// The instance each slot's engine was given (an edit keeps only that one playing).
+    played: played::Played,
     /// Where the engines made with it note plug-ins' extra pairs making sound (one board,
     /// so parts an edit keeps and parts it makes anew note on the same).
     heard: Arc<meters::HeardBoard>,
@@ -3002,7 +3005,9 @@ impl SampleCache {
         if let Some((_, p)) = self.test_plugins.iter().find(|(s, _)| *s == slot) {
             return Ok(p.clone());
         }
-        self.plugins.instance(slot, plugin_id, name, chunk, sample_rate)
+        let p = self.plugins.instance(slot, plugin_id, name, chunk, sample_rate)?;
+        self.played.note(slot, &p);
+        Ok(p)
     }
 
     /// The instance already playing `slot` (see [`deckard_plugins::Host::loaded`]).
@@ -3157,7 +3162,7 @@ impl Engine {
                 (0..grp.sounds.len())
                     .map(|s| {
                         let (p, _) = prev?;
-                        let mut r = reuse_of(p, project, g, s, sr_f, &cache.plugins);
+                        let mut r = reuse_of(p, project, g, s, sr_f, cache);
                         // A sound whose level feeds a side-chain (its group's sum)
                         // has that in its chain.
                         let (a, b) = (&p.groups[g].sounds[s], &grp.sounds[s]);
@@ -7534,19 +7539,15 @@ fn chain_shape(s: &deckard_model::Sound) -> Vec<(usize, &str, bool, Option<(&str
 }
 
 /// Whether `slot`'s plug-in can be kept as it plays when `old` becomes `new`: either
-/// the saved chunk is unchanged, or the live instance already holds `new`'s chunk (a
-/// knob turn saved back into the document).
-fn plugin_kept(
-    plugins: &deckard_plugins::Host,
-    slot: Slot,
-    old: &Option<deckard_model::PluginRef>,
-    new: &Option<deckard_model::PluginRef>,
-) -> bool {
+/// the saved chunk is unchanged, or the playing instance already holds `new`'s chunk (a
+/// knob turn saved back into the document). A new instance put in the slot holding
+/// `new`'s chunk isn't the one playing: see [`played`].
+fn plugin_kept(cache: &SampleCache, slot: Slot, old: &Option<deckard_model::PluginRef>, new: &Option<deckard_model::PluginRef>) -> bool {
     if old == new {
         return true;
     }
     let (Some(a), Some(b)) = (old, new) else { return false };
-    a.id == b.id && a.name == b.name && plugins.existing(slot).is_some_and(|s| s.chunk_is(&b.chunk))
+    a.id == b.id && a.name == b.name && cache.plugins.existing(slot).is_some_and(|s| s.chunk_is(&b.chunk) && cache.played.is(slot, &s))
 }
 
 /// The synth a sound plays (its first slot's module, when on and one of
@@ -7558,7 +7559,7 @@ fn synth_of(s: &deckard_model::Sound) -> Option<(&str, &[(String, f64)])> {
 
 /// What a sound being edited can keep of what plays, comparing it as it was (`old`,
 /// in `prev`) with what it is (`new`).
-fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, plugins: &deckard_plugins::Host) -> Reuse {
+fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, cache: &SampleCache) -> Reuse {
     let (og, ng) = (&prev.groups[g], &project.groups[g]);
     let (old, new) = (&og.sounds[s], &ng.sounds[s]);
     let same_silence = muting(prev, g, s).silent == muting(project, g, s).silent;
@@ -7600,14 +7601,14 @@ fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, plug
         v.sort_by_key(|&(o, bus, id, _)| (heard_rank(&Heard { owner: o, bus }), id));
         v
     }
-    r.instrument = plugin_kept(plugins, Slot::Sound { group: g, sound: s }, &old.plugin, &new.plugin)
+    r.instrument = plugin_kept(cache, Slot::Sound { group: g, sound: s }, &old.plugin, &new.plugin)
         && strips(prev, g, s, false) == strips(project, g, s, false)
         && sidechain::instrument_routes(old) == sidechain::instrument_routes(new);
     // The chain: the same slots and side-chains (its effects' settings may differ).
     let same_fx_plugins = effect_slots(old)
         .into_iter()
         .zip(effect_slots(new))
-        .all(|((slot, a), (_, b))| plugin_kept(plugins, Slot::Chain { group: g, sound: s, slot }, &a.plugin, &b.plugin));
+        .all(|((slot, a), (_, b))| plugin_kept(cache, Slot::Chain { group: g, sound: s, slot }, &a.plugin, &b.plugin));
     if chain_shape(old) == chain_shape(new)
         && same_fx_plugins
         && old.channel.sidechain == new.channel.sidechain

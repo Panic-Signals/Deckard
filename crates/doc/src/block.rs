@@ -233,9 +233,39 @@ impl R<'_> {
     }
 }
 
+fn write_text(w: &mut W, t: &str) {
+    w.u32(t.len());
+    for &c in t.as_bytes() {
+        w.u8(c);
+    }
+}
+
+fn write_new_samplers(w: &mut W, b: &Block) {
+    w.u32(b.new_samplers.len());
+    for (g, s, t) in &b.new_samplers {
+        w.u32(*g);
+        w.u32(*s);
+        write_text(w, t);
+    }
+    w.u32(b.zone_metas.len());
+    for (g, s, z, t) in &b.zone_metas {
+        w.u32(*g);
+        w.u32(*s);
+        w.u32(*z);
+        write_text(w, t);
+    }
+}
+
 pub(crate) fn encode(b: &Block) -> Vec<u8> {
+    encode_as(b, VERSION)
+}
+
+/// Encode `b` as format `version` (1..=`VERSION`), writing only the sections that existed
+/// in that version. Production writes [`VERSION`] via [`encode`]; tests call this to build
+/// exact older-version payloads without hardcoding trailing byte lengths.
+pub(crate) fn encode_as(b: &Block, version: u32) -> Vec<u8> {
     let mut w = W::default();
-    w.u32(VERSION as usize);
+    w.u32(version as usize);
     w.u32(b.patterns.len());
     for (g, p, entries) in &b.patterns {
         w.u32(*g);
@@ -270,93 +300,93 @@ pub(crate) fn encode(b: &Block) -> Vec<u8> {
             w.u8(v);
         }
     }
-    w.u32(b.touch.len());
-    for (g, s, t) in &b.touch {
-        w.u32(*g);
-        w.u32(*s);
-        for v in t.values() {
-            w.u8(v as u8);
-        }
-    }
-    w.u32(b.routes.len());
-    for (g, s, text) in &b.routes {
-        w.u32(*g);
-        w.u32(*s);
-        w.u32(text.len());
-        for &c in text.as_bytes() {
-            w.u8(c);
-        }
-    }
-    w.u32(b.prob_locked.len());
-    for (g, s) in &b.prob_locked {
-        w.u32(*g);
-        w.u32(*s);
-    }
-    w.u8(b.screen.is_some() as u8);
-    if let Some(s) = &b.screen {
-        for v in [s.group, s.sound, s.scene, s.pattern] {
-            w.u32(v);
-        }
-        w.u32(s.slot.map_or(0, |i| i + 1));
-        w.u8(s.channel as u8);
-        for text in [&s.page, &s.mode] {
-            w.u32(text.len());
-            for &c in text.as_bytes() {
-                w.u8(c);
+    if version >= 2 {
+        w.u32(b.touch.len());
+        for (g, s, t) in &b.touch {
+            w.u32(*g);
+            w.u32(*s);
+            for v in t.values() {
+                w.u8(v as u8);
             }
         }
     }
-    let view = b.screen.as_ref().map_or("", |s| s.view.as_str());
-    for text in [b.lfos.as_str(), &b.cc_routes, &b.scene_settings, &b.extra_outs, view, &b.cv_routes] {
-        w.u32(text.len());
-        for &c in text.as_bytes() {
-            w.u8(c);
+    if version >= 3 {
+        w.u32(b.routes.len());
+        for (g, s, text) in &b.routes {
+            w.u32(*g);
+            w.u32(*s);
+            write_text(&mut w, text);
         }
     }
-    w.u32(b.audio_offsets.len());
-    for &(g, p, s, ticks) in &b.audio_offsets {
-        w.u32(g);
-        w.u32(p);
-        w.u32(s);
-        w.i64(ticks);
-    }
-    w.u32(b.ratchets.len());
-    for e in &b.ratchets {
-        w.u32(e.group);
-        w.u32(e.pattern);
-        w.u32(e.sound);
-        w.i64(e.position);
-        w.i32(e.pitch);
-        w.u32(e.ordinal);
-        w.u32(e.ratchet.to_int() as usize);
-    }
-    w.u32(b.grooves.len());
-    for (g, s, text) in &b.grooves {
-        w.u32(*g);
-        w.u32(*s);
-        w.u32(text.len());
-        for &c in text.as_bytes() {
-            w.u8(c);
+    if version >= 4 {
+        w.u32(b.prob_locked.len());
+        for (g, s) in &b.prob_locked {
+            w.u32(*g);
+            w.u32(*s);
         }
     }
-    let text = |w: &mut W, t: &str| {
-        w.u32(t.len());
-        for &c in t.as_bytes() {
-            w.u8(c);
+    if version >= 5 {
+        w.u8(b.screen.is_some() as u8);
+        if let Some(s) = &b.screen {
+            for v in [s.group, s.sound, s.scene, s.pattern] {
+                w.u32(v);
+            }
+            w.u32(s.slot.map_or(0, |i| i + 1));
+            w.u8(s.channel as u8);
+            write_text(&mut w, &s.page);
+            write_text(&mut w, &s.mode);
         }
-    };
-    w.u32(b.new_samplers.len());
-    for (g, s, t) in &b.new_samplers {
-        w.u32(*g);
-        w.u32(*s);
-        text(&mut w, t);
     }
-    w.u32(b.zone_metas.len());
-    for (g, s, z, t) in &b.zone_metas {
-        w.u32(*g);
-        w.u32(*s);
-        w.u32(*z);
-        text(&mut w, t);
+    if version >= 6 {
+        write_text(&mut w, &b.lfos);
+    }
+    if version >= 7 {
+        write_text(&mut w, &b.cc_routes);
+    }
+    if version >= 8 {
+        write_text(&mut w, &b.scene_settings);
+    }
+    if version >= 9 {
+        write_text(&mut w, &b.extra_outs);
+    }
+    if version >= 10 {
+        let view = b.screen.as_ref().map_or("", |s| s.view.as_str());
+        write_text(&mut w, view);
+    }
+    if version >= 11 {
+        write_text(&mut w, &b.cv_routes);
+    }
+    if version >= 12 {
+        w.u32(b.audio_offsets.len());
+        for &(g, p, s, ticks) in &b.audio_offsets {
+            w.u32(g);
+            w.u32(p);
+            w.u32(s);
+            w.i64(ticks);
+        }
+    }
+    if version >= 13 {
+        w.u32(b.ratchets.len());
+        for e in &b.ratchets {
+            w.u32(e.group);
+            w.u32(e.pattern);
+            w.u32(e.sound);
+            w.i64(e.position);
+            w.i32(e.pitch);
+            w.u32(e.ordinal);
+            w.u32(e.ratchet.to_int() as usize);
+        }
+    }
+    if version >= 14 {
+        w.u32(b.grooves.len());
+        for (g, s, text) in &b.grooves {
+            w.u32(*g);
+            w.u32(*s);
+            write_text(&mut w, text);
+        }
+    }
+    if version >= 15 {
+        write_new_samplers(&mut w, b);
     }
     w.0
 }
@@ -990,11 +1020,7 @@ mod tests {
         let b = Block { audio_offsets: vec![(0, 1, 3, -960)], ratchets: vec![ratchet], ..Block::default() };
         let full = Block { new_samplers: vec![(0, 2, "v 1".into())], zone_metas: vec![(0, 2, 1, "file a".into())], ..b.clone() };
         assert_eq!(decode(&encode(&full)).unwrap(), full);
-        let mut bytes = encode(&b);
-        // Version 13: no Groove or New Sampler counts (three u32 zeros) at the end.
-        bytes[..4].copy_from_slice(&13u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 12);
-        assert_eq!(decode(&bytes).unwrap(), b);
+        assert_eq!(decode(&encode_as(&b, 13)).unwrap(), b);
     }
 
     /// Version 14 ended with the Groove settings. (On the way to the New Sampler it was
@@ -1012,10 +1038,7 @@ mod tests {
         };
         let base = Block { audio_offsets: vec![(0, 1, 3, -960)], ratchets: vec![ratchet], ..Block::default() };
         for b in [base.clone(), Block { grooves: vec![(0, 1, "page 1".into()), (2, 3, "page 2\nx 0.5".into())], ..base.clone() }] {
-            let mut bytes = encode(&b);
-            bytes[..4].copy_from_slice(&14u32.to_le_bytes());
-            bytes.truncate(bytes.len() - 8);
-            assert_eq!(decode(&bytes).unwrap(), b);
+            assert_eq!(decode(&encode_as(&b, 14)).unwrap(), b);
         }
         for b in [
             base.clone(),
@@ -1027,13 +1050,11 @@ mod tests {
             },
             Block { zone_metas: vec![(3, 2, 1, "file a".into()); 5], ..base.clone() },
         ] {
-            // As written then: no Groove count before the New Sampler's.
-            let mut bytes = encode(&base);
-            bytes[..4].copy_from_slice(&14u32.to_le_bytes());
-            bytes.truncate(bytes.len() - 12);
-            let whole = encode(&b);
-            bytes.extend_from_slice(&whole[encode(&base).len() - 8..]);
-            assert_eq!(decode(&bytes).unwrap(), b);
+            // As written then: ratchets (v13) followed directly by New Sampler sounds and zones.
+            let mut w = W(encode_as(&base, 13));
+            w.0[..4].copy_from_slice(&14u32.to_le_bytes());
+            write_new_samplers(&mut w, &b);
+            assert_eq!(decode(&w.0).unwrap(), b);
         }
     }
 
@@ -1042,14 +1063,11 @@ mod tests {
     #[test]
     fn a_version_13_block_of_the_new_samplers_reads() {
         let old = |b: &Block| {
-            let mut w = encode(&Block { new_samplers: Vec::new(), zone_metas: Vec::new(), ..b.clone() });
-            // As written then: the ratchets' count and the Groove settings' weren't there.
-            w.truncate(w.len() - 16);
-            w[..4].copy_from_slice(&13u32.to_le_bytes());
-            let whole = encode(b);
-            let tail = encode(&Block { new_samplers: Vec::new(), zone_metas: Vec::new(), ..b.clone() }).len() - 8;
-            w.extend_from_slice(&whole[tail..]);
-            w
+            // As written then: v12 followed directly by New Sampler sounds and zones.
+            let mut w = W(encode_as(b, 12));
+            w.0[..4].copy_from_slice(&13u32.to_le_bytes());
+            write_new_samplers(&mut w, b);
+            w.0
         };
         let base = Block { audio_offsets: vec![(0, 1, 3, -960)], ..Block::default() };
         for b in [
@@ -1069,22 +1087,14 @@ mod tests {
     #[test]
     fn version_4_blocks_still_read() {
         let b = Block { prob_locked: vec![(0, 1)], ..Block::default() };
-        let mut bytes = encode(&b);
-        // Version 4: no screen or LFOs at the end.
-        bytes[..4].copy_from_slice(&4u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 17);
-        assert_eq!(decode(&bytes).unwrap(), b);
+        assert_eq!(decode(&encode_as(&b, 4)).unwrap(), b);
     }
 
     #[test]
     fn version_5_blocks_still_read() {
         let b = Block { prob_locked: vec![(0, 1)], ..Block::default() };
         let full = Block { lfos: "lfo".into(), ..b.clone() };
-        let mut bytes = encode(&full);
-        // Version 5: no LFO text (a length and 3 bytes) at the end.
-        bytes[..4].copy_from_slice(&5u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 19);
-        assert_eq!(decode(&bytes).unwrap(), b);
+        assert_eq!(decode(&encode_as(&full, 5)).unwrap(), b);
     }
 
     #[test]
@@ -1101,11 +1111,7 @@ mod tests {
     fn version_6_blocks_still_read() {
         let b = Block { lfos: "lfo".into(), ..Block::default() };
         let full = Block { cc_routes: "cc".into(), ..b.clone() };
-        let mut bytes = encode(&full);
-        // Version 6: no CC route text (a length and 2 bytes) at the end.
-        bytes[..4].copy_from_slice(&6u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 14);
-        assert_eq!(decode(&bytes).unwrap(), b);
+        assert_eq!(decode(&encode_as(&full, 6)).unwrap(), b);
         assert_eq!(decode(&encode(&full)).unwrap(), full);
     }
 
@@ -1200,13 +1206,12 @@ mod tests {
         assert!(d.undo());
         assert_eq!(d.to_bytes().unwrap(), before);
         // A block with other sections: the version 8 bytes, with only the version and
-        // the zero-length texts of the versions since (9, 10 and 11) added.
+        // the zero-length/empty sections added since.
         let b = Block { lfos: "lfo".into(), prob_locked: vec![(0, 1)], ..Block::default() };
         let now = encode(&b);
-        let mut v8 = now.clone();
-        v8[..4].copy_from_slice(&8u32.to_le_bytes());
-        v8.truncate(v8.len() - 12);
-        assert_eq!(now[now.len() - 4..], [0, 0, 0, 0]);
+        let v8 = encode_as(&b, 8);
+        assert_eq!(&now[4..v8.len()], &v8[4..]);
+        assert!(now[v8.len()..].iter().all(|&byte| byte == 0));
         assert_eq!(decode(&v8).unwrap(), b);
     }
 
@@ -1228,12 +1233,7 @@ mod tests {
     fn version_10_blocks_still_read() {
         let b = Block { extra_outs: "ex".into(), ..Block::default() };
         let full = Block { cv_routes: "cv".into(), ..b.clone() };
-        let mut bytes = encode(&full);
-        // Version 10: no CV route text (a length and 2 bytes) and no audio offsets (a
-        // count of 0) at the end.
-        bytes[..4].copy_from_slice(&10u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 10);
-        assert_eq!(decode(&bytes).unwrap(), b);
+        assert_eq!(decode(&encode_as(&full, 10)).unwrap(), b);
         assert_eq!(decode(&encode(&full)).unwrap(), full);
     }
 
@@ -1241,19 +1241,12 @@ mod tests {
     fn a_version_11_block_reads_with_no_offsets() {
         let b = Block { cv_routes: "cv".into(), ..Block::default() };
         let full = Block { audio_offsets: vec![(0, 1, 3, -960)], ..b.clone() };
-        let mut bytes = encode(&full);
-        // Version 11: no audio offsets (a count and one 20-byte entry) at the end.
-        bytes[..4].copy_from_slice(&11u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 24);
-        let old = decode(&bytes).unwrap();
+        let old = decode(&encode_as(&full, 11)).unwrap();
         assert!(old.audio_offsets.is_empty());
         assert_eq!(old, b);
         assert_eq!(decode(&encode(&full)).unwrap(), full);
         // A project carrying that version 11 block saves it as the version written now.
-        let mut v11 = encode(&Block { prob_locked: vec![(0, 1)], ..Block::default() });
-        v11[..4].copy_from_slice(&11u32.to_le_bytes());
-        // (Without the Audio offsets' count, the ratchets' and the New Sampler's two.)
-        v11.truncate(v11.len() - 16);
+        let v11 = encode_as(&Block { prob_locked: vec![(0, 1)], ..Block::default() }, 11);
         let file = set_root_child(&doc_with(&[]).to_bytes().unwrap(), DOMAIN, ITEM, FRAME, Some(&v11)).unwrap();
         let saved = Document::from_bytes(file, None).unwrap().to_bytes().unwrap();
         assert_eq!(root_child(&saved, DOMAIN, ITEM).unwrap()[..4], VERSION.to_le_bytes());
@@ -1263,11 +1256,7 @@ mod tests {
     fn version_8_blocks_still_read() {
         let b = Block { scene_settings: "tempo 1 120".into(), ..Block::default() };
         let full = Block { extra_outs: "ex".into(), ..b.clone() };
-        let mut bytes = encode(&full);
-        // Version 8: no extra-output text (a length and 2 bytes) at the end.
-        bytes[..4].copy_from_slice(&8u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 14);
-        assert_eq!(decode(&bytes).unwrap(), b);
+        assert_eq!(decode(&encode_as(&full, 8)).unwrap(), b);
         assert_eq!(decode(&encode(&full)).unwrap(), full);
     }
 
@@ -1304,21 +1293,65 @@ mod tests {
     #[test]
     fn version_3_blocks_still_read() {
         let b = Block { routes: vec![(0, 1, "x".into())], ..Block::default() };
-        let mut bytes = encode(&b);
-        // Version 3: no PROB LOCK count or screen at the end.
-        bytes[..4].copy_from_slice(&3u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 21);
-        assert_eq!(decode(&bytes).unwrap(), b);
+        assert_eq!(decode(&encode_as(&b, 3)).unwrap(), b);
     }
 
     #[test]
     fn version_2_blocks_still_read() {
         let b = Block { touch: vec![(0, 1, PadTouch { cc: 74, ..PadTouch::default() })], ..Block::default() };
-        let mut bytes = encode(&b);
-        // Version 2: no routes or PROB LOCK counts, nor a screen, at the end.
-        bytes[..4].copy_from_slice(&2u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 25);
-        assert_eq!(decode(&bytes).unwrap(), b);
+        assert_eq!(decode(&encode_as(&b, 2)).unwrap(), b);
+    }
+
+    #[test]
+    fn encode_as_produces_exact_sections_for_every_version() {
+        let b = Block {
+            touch: vec![(0, 1, PadTouch { cc: 74, ..PadTouch::default() })],
+            routes: vec![(0, 1, "r".into())],
+            prob_locked: vec![(0, 1)],
+            screen: Some(SavedScreen { page: "control".into(), mode: "pad".into(), view: "song 1".into(), ..SavedScreen::default() }),
+            lfos: "lfo".into(),
+            cc_routes: "cc".into(),
+            scene_settings: "tempo 1 120".into(),
+            extra_outs: "ex".into(),
+            cv_routes: "cv".into(),
+            audio_offsets: vec![(0, 0, 0, 120)],
+            ratchets: vec![RatchetEntry {
+                group: 0,
+                pattern: 0,
+                sound: 0,
+                position: 0,
+                pitch: 60,
+                ordinal: 0,
+                ratchet: Ratchet { repeats: 2, ..Ratchet::default() },
+            }],
+            grooves: vec![(0, 0, "page 1".into())],
+            new_samplers: vec![(0, 0, "v 1".into())],
+            zone_metas: vec![(0, 0, 0, "file a".into())],
+            ..Block::default()
+        };
+        assert_eq!(encode_as(&b, VERSION), encode(&b));
+        let mut prev_len = 0;
+        for v in 1..=VERSION {
+            let bytes = encode_as(&b, v);
+            assert!(bytes.len() > prev_len, "version {v} should add bytes beyond version {}", v - 1);
+            prev_len = bytes.len();
+            let got = decode(&bytes).unwrap_or_else(|e| panic!("version {v} failed to decode: {e}"));
+            assert_eq!(got.touch.is_empty(), v < 2);
+            assert_eq!(got.routes.is_empty(), v < 3);
+            assert_eq!(got.prob_locked.is_empty(), v < 4);
+            assert_eq!(got.screen.is_none(), v < 5);
+            assert_eq!(got.lfos.is_empty(), v < 6);
+            assert_eq!(got.cc_routes.is_empty(), v < 7);
+            assert_eq!(got.scene_settings.is_empty(), v < 8);
+            assert_eq!(got.extra_outs.is_empty(), v < 9);
+            assert_eq!(got.screen.as_ref().is_none_or(|s| s.view.is_empty()), v < 10);
+            assert_eq!(got.cv_routes.is_empty(), v < 11);
+            assert_eq!(got.audio_offsets.is_empty(), v < 12);
+            assert_eq!(got.ratchets.is_empty(), v < 13);
+            assert_eq!(got.grooves.is_empty(), v < 14);
+            assert_eq!(got.new_samplers.is_empty(), v < 15);
+            assert_eq!(got.zone_metas.is_empty(), v < 15);
+        }
     }
 
     #[test]
@@ -1373,11 +1406,7 @@ mod tests {
         assert_eq!(root_child(&d.to_bytes().unwrap(), DOMAIN, ITEM), None);
         // Version 12: the same bytes without the ratchets' section.
         let b = Block { lfos: "x".into(), ..Block::default() };
-        let mut old = encode(&b);
-        // (And without the New Sampler's two counts, which came after.)
-        old.truncate(old.len() - 12);
-        old[..4].copy_from_slice(&12u32.to_le_bytes());
-        assert_eq!(decode(&old).unwrap(), b);
+        assert_eq!(decode(&encode_as(&b, 12)).unwrap(), b);
     }
 
     /// Ruling in the plan: this lives here, on a new project, not in `tests/notes.rs`
