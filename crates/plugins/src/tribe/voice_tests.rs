@@ -1,7 +1,8 @@
 use super::voice::*;
+use std::f64::consts::TAU;
 
 fn patch() -> Patch {
-    Patch { wave: Wave::Sine, hz: 440.0, mod_type: ModType::Envelope, mod_hz: 10.0, mod_depth: 0.0, decay_s: 2.0 }
+    Patch { wave: Wave::Sine, hz: 440.0, mod_type: ModType::Envelope, mod_hz: 10.0, env_rate: 4.0, mod_depth: 0.0, decay_s: 2.0 }
 }
 
 fn run(sr: f64, p: Patch, note: u8, n: usize) -> Vec<f32> {
@@ -119,24 +120,14 @@ fn depth_zero_ignores_type_and_speed() {
     }
 }
 
-/// The speed in Hz at step `s` of the hardware's 0..127.
-fn speed(s: f64) -> f64 {
-    0.1 * 50_000f64.powf(s / 127.0)
-}
-
-/// The speed in Hz whose envelope lands after `seconds`.
-fn speed_landing_in(seconds: f64) -> f64 {
-    let (mut lo, mut hi) = (0.1f64, 5000.0f64);
-    for _ in 0..60 {
-        let mid = (lo * hi).sqrt();
-        if 1.0 / env_rate(mid) > seconds { lo = mid } else { hi = mid }
-    }
-    lo
+/// `p` with the Speed knob at step `s` of the hardware's 0..127.
+fn at_speed(s: f64, p: Patch) -> Patch {
+    Patch { mod_hz: lfo_hz(s / 127.0), env_rate: env_rate(s / 127.0), ..p }
 }
 
 #[test]
 fn envelope_sweeps_down_to_the_pitch() {
-    let x = run(SR, Patch { mod_depth: 0.5, mod_hz: speed(65.0), ..patch() }, 60, SR as usize);
+    let x = run(SR, at_speed(65.0, Patch { mod_depth: 0.5, ..patch() }), 60, SR as usize);
     let start = hz_between(&x, SR, 0.0, 20.0);
     let end = hz_between(&x, SR, 500.0, 900.0);
     assert!(start > 2.0 * 440.0, "{start}");
@@ -147,7 +138,7 @@ fn envelope_sweeps_down_to_the_pitch() {
 /// 1430 Hz.
 #[test]
 fn a_low_drum_starts_high() {
-    let x = run(SR, Patch { hz: 48.0, mod_depth: 35.0 / 63.0, mod_hz: speed(11.0), ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, at_speed(11.0, Patch { hz: 48.0, mod_depth: 35.0 / 63.0, ..patch() }), 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
     assert!((1380.0..1450.0).contains(&start), "{start}");
 }
@@ -163,7 +154,7 @@ fn hz_at(x: &[f32], seconds: f64, width: f64) -> f64 {
 /// 1118, 846, 611 and 415 Hz after 1, 2, 3 and 4 seconds.
 #[test]
 fn the_envelope_follows_the_slow_recording() {
-    let p = Patch { hz: 103.65, mod_depth: 0.5474, mod_hz: 0.1, decay_s: 8.6, ..patch() };
+    let p = at_speed(0.0, Patch { hz: 103.65, mod_depth: 0.5474, decay_s: 8.6, ..patch() });
     let x = run(SR, p, 60, 5 * SR as usize);
     for (seconds, hz) in [(0.03, 1425.0), (1.0, 1118.0), (2.0, 846.0), (3.0, 611.0), (4.0, 415.0)] {
         let got = hz_at(&x, seconds, 0.05);
@@ -175,7 +166,7 @@ fn the_envelope_follows_the_slow_recording() {
 /// start, then 6494, 4561, 2961 and 1704 Hz after 32, 92, 152 and 213 ms.
 #[test]
 fn the_envelope_follows_the_full_depth_recording() {
-    let p = Patch { hz: 54.2, mod_depth: 1.0, mod_hz: speed_landing_in(0.39), decay_s: 8.6, ..patch() };
+    let p = Patch { hz: 54.2, mod_depth: 1.0, env_rate: 1.0 / 0.39, decay_s: 8.6, ..patch() };
     let x = run(SR, p, 60, SR as usize);
     for (seconds, hz) in [(0.004, 7555.0), (0.032, 6494.0), (0.092, 4561.0), (0.152, 2961.0), (0.213, 1704.0)] {
         let got = hz_at(&x, seconds, 0.006);
@@ -194,7 +185,7 @@ fn depth_follows_the_recorded_swings() {
     }
     assert!((swing_hz(-0.5) + swing_hz(0.5)).abs() < 1e-9);
     let start = |depth: f64| {
-        let x = run(SR, Patch { hz: 2000.0, mod_depth: depth, mod_hz: 0.1, ..patch() }, 60, 4800);
+        let x = run(SR, at_speed(0.0, Patch { hz: 2000.0, mod_depth: depth, ..patch() }), 60, 4800);
         hz_at(&x, 0.05, 0.09) - 2000.0
     };
     assert!((start(1.0) / start(0.5) - 2f64.powf(2.9)).abs() < 0.2, "{} vs {}", start(1.0), start(0.5));
@@ -206,7 +197,7 @@ fn depth_follows_the_recorded_swings() {
 #[test]
 fn the_envelope_takes_the_recorded_times() {
     for (s, seconds) in [(0.0, 7.5), (11.0, 5.8), (37.0, 2.3), (65.0, 0.40), (94.0, 0.062), (119.0, 0.0127)] {
-        let got = 1.0 / env_rate(speed(s));
+        let got = 1.0 / env_rate(s / 127.0);
         assert!((got - seconds).abs() < 0.08 * seconds, "speed {s}: {got} s, recorded {seconds}");
     }
 }
@@ -215,8 +206,7 @@ fn the_envelope_takes_the_recorded_times() {
 /// idles at 17.6 Hz, as recorded, then rises to the pitch as the envelope lands (0.4 s at speed 65).
 #[test]
 fn a_negative_envelope_idles_then_rises() {
-    let hit =
-        |depth: f64| run(SR, Patch { hz: 76.3, mod_depth: depth / 63.0, mod_hz: speed(65.0), decay_s: 8.6, ..patch() }, 60, SR as usize);
+    let hit = |depth: f64| run(SR, at_speed(65.0, Patch { hz: 76.3, mod_depth: depth / 63.0, decay_s: 8.6, ..patch() }), 60, SR as usize);
     for depth in [-35.0, -62.0] {
         let x = hit(depth);
         let idle = hz_at(&x, 0.15, 0.25);
@@ -230,7 +220,7 @@ fn a_negative_envelope_idles_then_rises() {
 /// The sweep lands on the pitch and stays there: it doesn't creep toward it for ever.
 #[test]
 fn the_envelope_lands_on_the_pitch() {
-    let x = run(SR, Patch { mod_depth: 0.5, mod_hz: speed(94.0), ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, at_speed(94.0, Patch { mod_depth: 0.5, ..patch() }), 60, SR as usize / 2);
     // Speed 94 lands in 62 ms.
     let after = tuned_hz(&x[(0.08 * SR) as usize..(0.4 * SR) as usize], SR);
     assert!((after - 440.0).abs() < 0.2, "{after}");
@@ -239,28 +229,69 @@ fn the_envelope_lands_on_the_pitch() {
 /// Speed changes the hit well past the point where the ear can follow the sweep.
 #[test]
 fn a_faster_envelope_changes_the_hit() {
-    let slow = Patch { hz: 48.0, mod_depth: 0.31, mod_hz: 10.0, ..patch() };
-    let a = run(SR, slow, 60, 4800);
-    let b = run(SR, Patch { mod_hz: 100.0, ..slow }, 60, 4800);
-    let c = run(SR, Patch { mod_hz: 500.0, ..slow }, 60, 4800);
+    let drum = Patch { hz: 48.0, mod_depth: 0.5, ..patch() };
+    let hit = |s: f64| run(SR, at_speed(s, drum), 60, 4800);
+    let (a, b, c) = (hit(65.0), hit(94.0), hit(119.0));
     let differ = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(p, q)| (p - q).abs()).fold(0.0, f32::max);
     assert!(differ(&a, &b) > 0.5 && differ(&b, &c) > 0.2, "{} {}", differ(&a, &b), differ(&b, &c));
 }
 
-#[test]
-fn noise_is_broad_at_a_slow_speed() {
-    let x = run(SR, Patch { hz: 48.0, mod_type: ModType::Noise, mod_depth: 0.5, mod_hz: 1.75, ..patch() }, 60, 4800);
-    let ups = (1..x.len()).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).count();
-    assert!(ups > 30, "{ups} crossings in 100 ms: still a tone");
+/// The level of the tone at `hz` in `x` (the amplitude of the best-fitting sine) and the rms of
+/// everything else.
+fn tone_and_hiss(x: &[f32], hz: f64) -> (f64, f64) {
+    let n = ((x.len() as f64 * hz / SR).floor() * SR / hz) as usize;
+    let (mut a, mut b) = (0.0, 0.0);
+    for (i, &v) in x[..n].iter().enumerate() {
+        let w = TAU * hz * i as f64 / SR;
+        a += v as f64 * w.sin();
+        b += v as f64 * w.cos();
+    }
+    let (a, b) = (2.0 * a / n as f64, 2.0 * b / n as f64);
+    let rest = x[..n].iter().enumerate().map(|(i, &v)| {
+        let w = TAU * hz * i as f64 / SR;
+        (v as f64 - a * w.sin() - b * w.cos()).powi(2)
+    });
+    (a.hypot(b), (rest.sum::<f64>() / n as f64).sqrt())
 }
 
-/// The hiss falls away through each cycle of the speed and comes back at the next.
+/// Noise, as recorded from the hardware on a 76.3 Hz pitch: the tone stays on its pitch with hiss
+/// laid over it. The hiss was 13 dB under the tone at depth 17 of 63, level with it at 35, and at 62
+/// the tone had gone.
 #[test]
-fn noise_fades_through_each_cycle() {
-    let x = run(SR, Patch { hz: 48.0, mod_type: ModType::Noise, mod_depth: 0.31, mod_hz: 2.0, ..patch() }, 60, 48_000);
-    let ups = |from: usize| (from + 1..from + 2400).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).count();
-    assert!(ups(0) > 2 * ups(21_000), "start {} vs end of cycle {}", ups(0), ups(21_000));
-    assert!(ups(24_000) > 2 * ups(21_000), "next cycle {} vs end of cycle {}", ups(24_000), ups(21_000));
+fn noise_lays_hiss_over_the_tone() {
+    let ratio = |depth: f64| {
+        let p = Patch { hz: 76.3, mod_type: ModType::Noise, mod_depth: depth / 63.0, mod_hz: 0.05, decay_s: 8.6, ..patch() };
+        let x = run(SR, p, 60, 4800);
+        let (tone, hiss) = tone_and_hiss(&x, 76.3);
+        hiss / (tone / 2f64.sqrt())
+    };
+    assert!((0.15..0.32).contains(&ratio(17.0)), "depth 17: {}", ratio(17.0));
+    assert!((0.6..1.4).contains(&ratio(35.0)), "depth 35: {}", ratio(35.0));
+    assert!((ratio(-35.0) / ratio(35.0) - 1.0).abs() < 0.2, "the sign makes no difference");
+    assert!(ratio(62.0) > 2.5, "depth 62: {}", ratio(62.0));
+}
+
+/// The hiss swells and fades as a triangle at the speed: full at the hit, gone half a cycle later,
+/// back at the next. (At 2.5 Hz the recording has no hiss at 0.2 s and all of it again at 0.4 s.)
+#[test]
+fn the_hiss_pulses_at_the_speed() {
+    let p = Patch { hz: 76.3, mod_type: ModType::Noise, mod_depth: 35.0 / 63.0, mod_hz: 2.5, decay_s: 60.0, ..patch() };
+    let x = run(SR, p, 60, SR as usize / 2);
+    let hiss = |seconds: f64| tone_and_hiss(&x[(seconds * SR) as usize..][..1300], 76.3).1;
+    assert!(hiss(0.19) < 0.15 * hiss(0.0), "half way: {} vs {}", hiss(0.19), hiss(0.0));
+    assert!(hiss(0.09) > 0.3 * hiss(0.0) && hiss(0.09) < 0.75 * hiss(0.0), "a quarter in: {} vs {}", hiss(0.09), hiss(0.0));
+    assert!(hiss(0.385) > 0.8 * hiss(0.0), "the next cycle: {} vs {}", hiss(0.385), hiss(0.0));
+}
+
+/// The modulator's rate at four speeds, as recorded: 0.17 Hz at 11, 2.5 Hz at 37, 53 Hz at 65 and
+/// 1116 Hz at 94. It never passes 5 kHz.
+#[test]
+fn the_modulator_runs_at_the_recorded_rates() {
+    for (s, hz) in [(11.0, 0.17), (37.0, 2.5), (65.0, 53.0), (94.0, 1116.0)] {
+        let got = lfo_hz(s / 127.0);
+        assert!((got - hz).abs() < 0.12 * hz, "speed {s}: {got} Hz, recorded {hz}");
+    }
+    assert_eq!(lfo_hz(1.0), 5000.0);
 }
 
 #[test]

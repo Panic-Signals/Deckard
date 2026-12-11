@@ -129,10 +129,6 @@ fn pitch_hz(v: f64) -> f64 {
     20.0 * 600f64.powf(v)
 }
 
-fn mod_hz(v: f64) -> f64 {
-    0.1 * 50_000f64.powf(v)
-}
-
 /// 10 ms to 8.6 s. The top is measured: the hardware at full Decay falls 7 dB a second.
 fn decay_seconds(v: f64) -> f64 {
     0.01 * 860f64.powf(v)
@@ -209,7 +205,15 @@ pub struct Tribe {
 impl Tribe {
     pub fn new(sr: f64) -> Tribe {
         let mut t = Tribe {
-            patch: Patch { wave: Wave::Sine, hz: 100.0, mod_type: ModType::Envelope, mod_hz: 10.0, mod_depth: 0.0, decay_s: 0.2 },
+            patch: Patch {
+                wave: Wave::Sine,
+                hz: 100.0,
+                mod_type: ModType::Envelope,
+                mod_hz: 10.0,
+                env_rate: 1.0,
+                mod_depth: 0.0,
+                decay_s: 0.2,
+            },
             level: 0.0,
             pan: 0.5,
             accent: 0.5,
@@ -263,7 +267,7 @@ impl Engine for Tribe {
             WAVE => self.patch.wave = WAVES[step(v, 3)].0,
             PITCH => self.patch.hz = pitch_hz(v),
             MOD_TYPE => self.patch.mod_type = MOD_TYPES[step(v, 5)].0,
-            MOD_SPEED => self.patch.mod_hz = mod_hz(v),
+            MOD_SPEED => (self.patch.mod_hz, self.patch.env_rate) = (voice::lfo_hz(v), voice::env_rate(v)),
             MOD_DEPTH => self.patch.mod_depth = (v - 0.5) * 2.0,
             DECAY => self.patch.decay_s = decay_seconds(v),
             LEVEL => {
@@ -298,7 +302,9 @@ impl Engine for Tribe {
             WAVE => WAVES[step(v, 3)].1.into(),
             PITCH => hz_text(pitch_hz(v)),
             MOD_TYPE => MOD_TYPES[step(v, 5)].1.into(),
-            MOD_SPEED => hz_text(mod_hz(v)),
+            // The envelope keeps its own time: show how long its sweep takes.
+            MOD_SPEED if self.patch.mod_type == ModType::Envelope => time_text(1.0 / voice::env_rate(v)),
+            MOD_SPEED => hz_text(voice::lfo_hz(v)),
             MOD_DEPTH => match ((v - 0.5) * 200.0).round() as i64 {
                 0 => "0".into(),
                 d => format!("{d:+}"),

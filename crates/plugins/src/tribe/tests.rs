@@ -140,9 +140,10 @@ fn texts() {
     assert_eq!(t(&inst, GRAIN_BALANCE, 0.5), "50 %");
     assert_eq!(t(&inst, MOD_TYPE, 1.0), "Envelope");
     assert_eq!(t(&inst, MOD_TYPE, 0.6), "S&H");
-    assert_eq!(t(&inst, MOD_SPEED, 0.0), "0.10 Hz");
-    assert_eq!(t(&inst, MOD_SPEED, default_of(MOD_SPEED)), "300 Hz");
-    assert_eq!(t(&inst, MOD_SPEED, 1.0), "5.00 kHz");
+    // With the envelope (the default type), Speed reads as the sweep's length.
+    assert_eq!(t(&inst, MOD_SPEED, 0.0), "7.53 s");
+    assert_eq!(t(&inst, MOD_SPEED, default_of(MOD_SPEED)), "63 ms");
+    assert_eq!(t(&inst, MOD_SPEED, 1.0), "8 ms");
     assert_eq!(t(&inst, MOD_DEPTH, 0.65), "+30");
     assert_eq!(t(&inst, MOD_DEPTH, 0.5), "0");
     assert_eq!(t(&inst, MOD_DEPTH, 0.0), "-100");
@@ -442,4 +443,15 @@ fn low_boost_tail_has_no_subnormals() {
 fn the_two_sided_knobs_say_so() {
     let centred: Vec<u32> = CLASS.params.iter().filter(|p| p.centred).map(|p| p.id).collect();
     assert_eq!(centred, [MOD_DEPTH, PAN]);
+}
+
+/// With any other type, Speed reads as the modulator's rate.
+#[test]
+fn speed_reads_in_hz_for_a_repeating_type() {
+    let mut inst = Instance::new(&CLASS, SR);
+    inst.set_param(MOD_TYPE, 0.0);
+    let t = |v: f64| inst.param_text(MOD_SPEED, v);
+    assert_eq!(t(0.0), "0.05 Hz");
+    assert_eq!(t(65.0 / 127.0), "53 Hz");
+    assert_eq!(t(1.0), "5.00 kHz");
 }

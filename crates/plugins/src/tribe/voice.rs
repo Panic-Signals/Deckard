@@ -30,9 +30,11 @@ pub(super) struct Patch {
     /// 20..12000, at note 60.
     pub hz: f64,
     pub mod_type: ModType,
-    /// 0.1..5000.
+    /// The modulator's rate, 0.05..5000 Hz ([`lfo_hz`] of the Speed knob).
     pub mod_hz: f64,
-    /// -1..1, squared (keeping its sign) before it scales `DEPTH_HZ`.
+    /// The envelope's rate ([`env_rate`] of the Speed knob).
+    pub env_rate: f64,
+    /// -1..1.
     pub mod_depth: f64,
     /// Seconds to fall 60 dB.
     pub decay_s: f64,
@@ -59,17 +61,30 @@ pub(super) fn swing_hz(depth: f64) -> f64 {
 /// pitch after `T` seconds.
 const ENV_CURVE: f64 = 1.9;
 
-/// How fast the envelope runs, as `1 / T` per second, for a speed in Hz. The envelope keeps its own
-/// time and not the speed's Hz. Fitted to recordings of the hardware, whose speed runs 0 to 127: `T`
-/// was 7.5 s at 0, 5.8 s at 11, 2.3 s at 37, 0.40 s at 65, 62 ms at 94 and 13 ms at 119. Above the
-/// low end each step is 6.6% faster; the bottom levels off.
-pub(super) fn env_rate(mod_hz: f64) -> f64 {
+/// How fast the envelope runs, as `1 / T` per second, for the Speed knob at `v` (0..1). The envelope
+/// keeps its own time and not the modulator's Hz. Fitted to recordings of the hardware, whose speed
+/// runs 0 to 127: `T` was 7.5 s at 0, 5.8 s at 11, 2.3 s at 37, 0.40 s at 65, 62 ms at 94 and 13 ms
+/// at 119. Above the low end each step is 6.6% faster; the bottom levels off.
+pub(super) fn env_rate(v: f64) -> f64 {
     const BLEND: f64 = 1.4;
-    let fast = 0.039 * (mod_hz / 0.1).max(0.0).powf(0.751);
+    let fast = 0.039 * (8.128 * v).exp();
     (0.1153f64.powf(BLEND) + fast.powf(BLEND)).powf(1.0 / BLEND)
 }
-/// New random values per second for the Noise modulator, the same at any sample rate.
-const NOISE_HZ: f64 = 32_000.0;
+
+/// The modulator's rate in Hz for the Speed knob at `v` (0..1). Fitted to the rate the hardware's
+/// noise pulses at: 0.17 Hz at speed 11 of 127, 2.5 Hz at 37, 53 Hz at 65 and 1116 Hz at 94, each
+/// step 11% faster. Nothing above 94 is measured, and the fit would pass 5 kHz at 108, so it is
+/// held there.
+pub(super) fn lfo_hz(v: f64) -> f64 {
+    (0.0542 * 10f64.powf(5.842 * v)).min(5000.0)
+}
+
+/// How far the Noise modulator throws the oscillator's phase, in radians rms, for a depth of -1..1.
+/// Fitted to recordings of the hardware, whose depth runs to 63: the hiss was 13 dB under the tone at
+/// 17, level with it at 35, and had replaced it at 62.
+pub(super) fn hiss_radians(depth: f64) -> f64 {
+    1.79 * depth.abs().powf(1.6)
+}
 /// Where in its cycle the oscillator starts: a quarter in, the top of a sine or triangle.
 const START_PHASE: f64 = 0.25;
 /// ln(1000): a 60 dB fall.
@@ -101,10 +116,8 @@ struct Slot {
     mod_phase: f64,
     /// How far through its sweep the envelope is: 0 at the hit, 1 when it lands.
     env: f64,
-    /// The current random value, for sample-and-hold and for noise.
+    /// The current random value, for sample-and-hold.
     held: f64,
-    /// Noise only: progress toward the next random value, 0..1.
-    noise_clock: f64,
 }
 
 impl Slot {
@@ -147,7 +160,6 @@ impl Voice {
             mod_phase: 0.0,
             env: 0.0,
             held,
-            noise_clock: 0.0,
         };
     }
 
@@ -173,38 +185,49 @@ impl Voice {
             }
             ModType::Triangle => 1.0 - (2.0 * s.mod_phase.fract() - 1.0).abs(),
             ModType::SampleHold => s.held,
-            // Hiss whose amount falls away once per cycle of the speed.
-            ModType::Noise => s.held * (1.0 - s.mod_phase.fract()),
+            // Noise doesn't move the pitch: see `jitter` below.
+            ModType::Noise => 0.0,
             ModType::Envelope => (1.0 - s.env).max(0.0).powf(ENV_CURVE),
         };
         let swing = swing_hz(p.mod_depth) * m;
-        // The two random shapes swing both ways whatever the knob's sign, and their hiss comes from
-        // swinging through zero, so they keep the plain sum. (Not measured.)
+        // Sample-and-hold swings both ways whatever the knob's sign, so it keeps the plain sum. (Not
+        // measured.)
         let swept = match p.mod_type {
-            ModType::Noise | ModType::SampleHold => p.hz + swing,
+            ModType::SampleHold => p.hz + swing,
             _ => (p.hz + swing).max(FLOOR_HZ.min(p.hz)),
         };
         let hz = swept * 2f64.powf((s.note as f64 - 60.0) / 12.0) * (1.0 + 8.0 * fm);
         let hz = hz.abs().clamp(1.0, 0.45 * sr);
+        // Noise, as measured on the hardware: the pitch stays put and the oscillator is read a random
+        // distance off its phase, new every sample, so the tone keeps its pitch under a layer of hiss.
+        // The distance swells and fades as a triangle at the speed, full at the hit; the sum of two
+        // random values gives the recorded spread (0.816 is its rms).
+        let jitter = if p.mod_type == ModType::Noise && p.mod_depth != 0.0 {
+            let swell = (1.0 - 2.0 * s.mod_phase.fract()).abs();
+            hiss_radians(p.mod_depth) * swell * (self.random() + self.random()) / 0.816 / TAU
+        } else {
+            0.0
+        };
+        let at = (s.phase + jitter).rem_euclid(1.0);
         let x = match p.wave {
-            Wave::Sine => (TAU * s.phase).sin(),
+            Wave::Sine => (TAU * at).sin(),
             Wave::Triangle => {
-                if s.phase < 0.25 {
-                    4.0 * s.phase
-                } else if s.phase < 0.75 {
-                    2.0 - 4.0 * s.phase
+                if at < 0.25 {
+                    4.0 * at
+                } else if at < 0.75 {
+                    2.0 - 4.0 * at
                 } else {
-                    4.0 * s.phase - 4.0
+                    4.0 * at - 4.0
                 }
             }
             Wave::Square => {
                 let dt = hz / sr;
-                let half = (s.phase + 0.5).fract();
-                (if s.phase < 0.5 { 1.0 } else { -1.0 }) + blep(s.phase, dt) - blep(half, dt)
+                let half = (at + 0.5).fract();
+                (if at < 0.5 { 1.0 } else { -1.0 }) + blep(at, dt) - blep(half, dt)
             }
             // Shifted so a hit starts from zero: the saw has no peak to start on without a second jump.
             Wave::Saw => {
-                let t = (s.phase + 0.25).fract();
+                let t = (at + 0.25).fract();
                 2.0 * t - 1.0 - blep(t, hz / sr)
             }
         };
@@ -214,18 +237,10 @@ impl Voice {
         let before = s.mod_phase;
         s.mod_phase += p.mod_hz / sr;
         if p.mod_type == ModType::Envelope && s.env < 1.0 {
-            s.env += env_rate(p.mod_hz) / sr;
+            s.env += p.env_rate / sr;
         }
-        match p.mod_type {
-            ModType::SampleHold if s.mod_phase.floor() > before.floor() => s.held = self.random(),
-            ModType::Noise => {
-                s.noise_clock += (NOISE_HZ / sr).min(1.0);
-                if s.noise_clock >= 1.0 {
-                    s.noise_clock -= 1.0;
-                    s.held = self.random();
-                }
-            }
-            _ => {}
+        if p.mod_type == ModType::SampleHold && s.mod_phase.floor() > before.floor() {
+            s.held = self.random();
         }
         s.amp *= (-LN_60DB / (p.decay_s * sr)).exp();
         self.slot = s;

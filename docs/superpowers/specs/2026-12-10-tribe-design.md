@@ -163,7 +163,7 @@ the depth at the trigger, then falls in repeating ramps):
 
 - **Saw**: the pitch falls cyclically. **Square**: two pitches alternate.
   **Triangle**: rises and falls. **S&H**: a new random pitch each cycle.
-- **Noise**: noise is added to the pitch (the snare type).
+- **Noise**: hiss laid over the tone (the snare type). As measured on the hardware, it jitters the oscillator's phase and leaves the pitch alone, and the amount swells and fades as a triangle at Mod Speed.
 - Retuned against the user's ER-1 after the first build: depth adds Hz (full depth
   12 kHz) where the first build multiplied (±5 octaves), and Noise is hiss at any speed,
   its amount falling through each cycle of Mod Speed (the manual's "cyclically"),
