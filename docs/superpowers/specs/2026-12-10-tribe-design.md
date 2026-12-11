@@ -150,7 +150,7 @@ out.
 | Knob | Range | Behaviour |
 |---|---|---|
 | Wave | Sine, Triangle, Square, Saw | The oscillator. Square and Saw are DECKARD's additions: the ER-1 has only the first two. |
-| Pitch | 20 Hz – 12 kHz | Frequency at the pad's base note (C3). Other notes transpose it by semitones, so Tribe plays chromatically in keyboard mode. Text in Hz. |
+| Pitch | 31 Hz – 8.77 kHz (as recorded; the manual says 20 Hz – 12 kHz) | Frequency at the pad's base note (C3). Other notes transpose it by semitones, so Tribe plays chromatically in keyboard mode. Text in Hz. |
 | Mod Type | Saw, Square, Triangle, S&H, Noise, Envelope | The pitch modulator's shape, below. |
 | Mod Speed | 0.1 Hz – 5 kHz | The modulator's rate; reaches audio rate (FM). Text in Hz. |
 | Mod Depth | −100 … 0 … +100 | Amount and direction. At 0, type and speed do nothing. |
@@ -171,7 +171,7 @@ the depth at the trigger, then falls in repeating ramps):
   are fitted to the user's description of the hardware, not to measurements.
 - **Envelope**: one falling sweep from the depth to the base pitch, at a rate set by
   Mod Speed (the kick and tom type).
-- The modulator restarts on each note. Negative depth subtracts, and the oscillator idles at 17.6 Hz where the swing is larger than the pitch (measured); Noise and S&H swing both ways whatever the sign (not measured). Depth follows depth^2.9 up to 7600 Hz, and the envelope lands after 7.5 s to 8 ms on its own scale; both are fitted to recordings.
+- The modulator restarts on each note. Negative depth subtracts, and the oscillator idles at 17.6 Hz where the swing is larger than the pitch (measured); Noise and S&H swing both ways whatever the sign (not measured). Pitch and depth work on the square root of the frequency (pitch `(5.59 + 88.05 v^2)^2` Hz, depth adding 94.3 times the knob squared), and the envelope is a straight ramp of that root lasting 6.35 s to 7 ms on its own scale; all fitted to recordings.
 
 Builder's to voice: the knob tapers (pitch and speed are wide exponential ranges), how
 far full depth reaches, the decay's time range and curve, the envelope's curve, how

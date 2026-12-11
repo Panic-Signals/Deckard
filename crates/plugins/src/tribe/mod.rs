@@ -65,7 +65,7 @@ const fn p(id: u32, name: &'static str, short: &'static str, default: f64, steps
 
 static PARAMS: &[Param] = &[
     p(WAVE, "Wave", "WAVE", 0.0, 3),
-    p(PITCH, "Pitch", "PITCH", 0.2516, 0),
+    p(PITCH, "Pitch", "PITCH", 0.2238, 0),
     p(MOD_TYPE, "Mod Type", "TYPE", 1.0, 5),
     p(MOD_SPEED, "Mod Speed", "SPEED", 0.74, 0),
     Param { centred: true, ..p(MOD_DEPTH, "Mod Depth", "DEPTH", 0.65, 0) },
@@ -124,10 +124,6 @@ const SYNC_TEXTS: [&str; 16] = ["1/4", "1/3", "1/2", "2/3", "3/4", "1", "1.33", 
 const ACCENTED: u8 = 110;
 /// Time constant of the glide on Level, Pan, Ring, Cross and Grain Balance, in seconds.
 const SMOOTH_SECONDS: f64 = 0.005;
-
-fn pitch_hz(v: f64) -> f64 {
-    20.0 * 600f64.powf(v)
-}
 
 /// 10 ms to 8.6 s. The top is measured: the hardware at full Decay falls 7 dB a second.
 fn decay_seconds(v: f64) -> f64 {
@@ -265,7 +261,7 @@ impl Engine for Tribe {
         let v = value.clamp(0.0, 1.0);
         match id {
             WAVE => self.patch.wave = WAVES[step(v, 3)].0,
-            PITCH => self.patch.hz = pitch_hz(v),
+            PITCH => self.patch.hz = voice::pitch_hz(v),
             MOD_TYPE => self.patch.mod_type = MOD_TYPES[step(v, 5)].0,
             MOD_SPEED => (self.patch.mod_hz, self.patch.env_rate) = (voice::lfo_hz(v), voice::env_rate(v)),
             MOD_DEPTH => self.patch.mod_depth = (v - 0.5) * 2.0,
@@ -300,7 +296,7 @@ impl Engine for Tribe {
         let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
         match id {
             WAVE => WAVES[step(v, 3)].1.into(),
-            PITCH => hz_text(pitch_hz(v)),
+            PITCH => hz_text(voice::pitch_hz(v)),
             MOD_TYPE => MOD_TYPES[step(v, 5)].1.into(),
             // The envelope keeps its own time: show how long its sweep takes.
             MOD_SPEED if self.patch.mod_type == ModType::Envelope => time_text(1.0 / voice::env_rate(v)),

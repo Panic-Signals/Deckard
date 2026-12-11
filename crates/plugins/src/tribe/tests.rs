@@ -111,7 +111,8 @@ fn the_class_is_registered() {
 
 #[test]
 fn pitch_knob_reads_in_hz_and_plays_it() {
-    let v440 = (440f64 / 20.0).ln() / 600f64.ln();
+    let knob = |hz: f64| ((hz.sqrt() - 5.59) / 88.05).sqrt();
+    let v440 = knob(440.0);
     let mut inst = tribe(&[(MOD_DEPTH, 0.5), (PITCH, v440), (DECAY, 1.0)]);
     inst.note_on(60, 100);
     let (l, _) = render(&mut inst, 48_000);
@@ -120,8 +121,9 @@ fn pitch_knob_reads_in_hz_and_plays_it() {
     let hz = ups as f64 * SR / x.len() as f64;
     assert!((hz - 440.0).abs() < 2.0, "{hz} Hz");
     assert_eq!(inst.param_text(PITCH, default_of(PITCH)), "100 Hz");
-    assert_eq!(inst.param_text(PITCH, 1.0), "12.0 kHz");
-    assert_eq!(inst.param_text(PITCH, (1200f64 / 20.0).ln() / 600f64.ln()), "1.20 kHz");
+    assert_eq!(inst.param_text(PITCH, 1.0), "8.77 kHz");
+    assert_eq!(inst.param_text(PITCH, knob(1200.0)), "1.20 kHz");
+    assert_eq!(inst.param_text(PITCH, 0.0), "31 Hz");
 }
 
 #[test]
@@ -141,9 +143,9 @@ fn texts() {
     assert_eq!(t(&inst, MOD_TYPE, 1.0), "Envelope");
     assert_eq!(t(&inst, MOD_TYPE, 0.6), "S&H");
     // With the envelope (the default type), Speed reads as the sweep's length.
-    assert_eq!(t(&inst, MOD_SPEED, 0.0), "7.53 s");
-    assert_eq!(t(&inst, MOD_SPEED, default_of(MOD_SPEED)), "63 ms");
-    assert_eq!(t(&inst, MOD_SPEED, 1.0), "8 ms");
+    assert_eq!(t(&inst, MOD_SPEED, 0.0), "6.35 s");
+    assert_eq!(t(&inst, MOD_SPEED, default_of(MOD_SPEED)), "55 ms");
+    assert_eq!(t(&inst, MOD_SPEED, 1.0), "7 ms");
     assert_eq!(t(&inst, MOD_DEPTH, 0.65), "+30");
     assert_eq!(t(&inst, MOD_DEPTH, 0.5), "0");
     assert_eq!(t(&inst, MOD_DEPTH, 0.0), "-100");

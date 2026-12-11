@@ -42,33 +42,41 @@ pub(super) struct Patch {
 
 /// Below this amplitude (-90 dB) a slot is finished.
 const FLOOR: f64 = 3.162_277_660_168_379_5e-5;
-/// Hz of pitch swing at full depth (at note 60): the modulator adds to the frequency, it doesn't
-/// multiply it, so a low drum can start far above its pitch and fall. The knob follows a steep curve,
-/// `depth^DEPTH_CURVE`. Fitted to recordings of the hardware, whose depth runs to 63: a swing of
-/// 168 Hz at 17, 1367 Hz at 35 and 7623 Hz at 63.
-const DEPTH_HZ: f64 = 7600.0;
-const DEPTH_CURVE: f64 = 2.9;
-/// The lowest the modulator can push the pitch. A downward swing larger than the pitch doesn't pass
-/// through zero: the hardware's oscillator idles at 17.6 Hz until the swing lets go.
-const FLOOR_HZ: f64 = 17.6;
-
-/// The pitch swing in Hz for a depth of -1..1.
-pub(super) fn swing_hz(depth: f64) -> f64 {
-    DEPTH_HZ * depth.signum() * depth.abs().powf(DEPTH_CURVE)
+/// The hardware works on the square root of the frequency: both the Pitch knob and the modulator add
+/// to it, and the frequency is the square of the sum. Every recorded sweep fits that to within a few
+/// Hz, at pitches from 33 Hz to 8.8 kHz.
+///
+/// The pitch in Hz (at note 60) for the Pitch knob at `v` (0..1): `(5.59 + 88.05 v^2)^2`, 31 Hz to
+/// 8.77 kHz. Recorded on the hardware's 0..127: 32.79 Hz at 5, 76.29 at 24, 261.09 at 44, 1945.5 at
+/// 84, 3243.5 at 97, 6247.9 at 116 and 8767.6 at 127, all within 0.2% of the curve.
+pub(super) fn pitch_hz(v: f64) -> f64 {
+    (5.59 + 88.05 * v * v).powi(2)
 }
 
-/// The envelope's sweep: it falls as `(1 - t / T)^ENV_CURVE` (close to a parabola) and lands on the
-/// pitch after `T` seconds.
-const ENV_CURVE: f64 = 1.9;
+/// How far a depth of -1..1 moves the square root of the frequency: the knob squared, with its sign.
+/// Recorded on the hardware, whose depth runs to 63: 6.87 at 17 and 29.2 at 35, at every pitch.
+pub(super) fn depth_root(depth: f64) -> f64 {
+    94.3 * depth * depth.abs()
+}
 
-/// How fast the envelope runs, as `1 / T` per second, for the Speed knob at `v` (0..1). The envelope
-/// keeps its own time and not the modulator's Hz. Fitted to recordings of the hardware, whose speed
-/// runs 0 to 127: `T` was 7.5 s at 0, 5.8 s at 11, 2.3 s at 37, 0.40 s at 65, 62 ms at 94 and 13 ms
-/// at 119. Above the low end each step is 6.6% faster; the bottom levels off.
+/// The lowest the modulator can push the pitch, as the square root of 17.6 Hz. A downward swing
+/// larger than the pitch doesn't pass through zero: the hardware's oscillator idles there until the
+/// swing lets go.
+const FLOOR_ROOT: f64 = 4.195;
+
+/// The frequency in Hz of a `hz` pitch with the modulator at `m` of the depth's swing.
+pub(super) fn swept_hz(hz: f64, depth: f64, m: f64) -> f64 {
+    let root = hz.max(0.0).sqrt();
+    (root + depth_root(depth) * m).max(FLOOR_ROOT.min(root)).powi(2)
+}
+
+/// How fast the envelope runs, as `1 / T` per second, for the Speed knob at `v` (0..1): it is a
+/// straight ramp (of the square root of the frequency) that lands on the pitch after `T` seconds. The
+/// envelope keeps its own time and not the modulator's Hz. Recorded on the hardware, whose speed runs
+/// 0 to 127: `T` was 6.35 s at 0, 5.1 s at 11, 2.0 s at 37, 0.35 s at 65, 117 ms at 82, 53 ms at 94
+/// and about 9 ms at 119. Above the low end each step is 6.6% faster; the bottom levels off.
 pub(super) fn env_rate(v: f64) -> f64 {
-    const BLEND: f64 = 1.4;
-    let fast = 0.039 * (8.128 * v).exp();
-    (0.1153f64.powf(BLEND) + fast.powf(BLEND)).powf(1.0 / BLEND)
+    (0.0531 + (0.04464 * (8.128 * v).exp()).powf(1.5)).powf(2.0 / 3.0)
 }
 
 /// The modulator's rate in Hz for the Speed knob at `v` (0..1). Fitted to recordings of the hardware,
@@ -80,9 +88,9 @@ pub(super) fn lfo_hz(v: f64) -> f64 {
     (0.0271 * 10f64.powf(5.842 * v)).min(5000.0)
 }
 
-/// Where sample-and-hold's random values fall, as a share of the swing: recorded steps ran from below
-/// the pitch (a third of them down at the floor) to above the full swing (a fifth held at it).
-const HOLD_RANGE: (f64, f64) = (-0.9, 1.4);
+/// How far past the swing sample-and-hold's random values reach, either way, before they are held at
+/// it: on the recordings about a fifth of the steps sit at the full swing.
+const HOLD_REACH: f64 = 1.5;
 
 /// How far the Noise modulator throws the oscillator's phase, in radians rms, for a depth of -1..1.
 /// Fitted to recordings of the hardware, whose depth runs to 63: the hiss was 13 dB under the tone at
@@ -189,21 +197,12 @@ impl Voice {
                 }
             }
             ModType::Triangle => 1.0 - (2.0 * s.mod_phase.fract() - 1.0).abs(),
-            ModType::SampleHold => s.held,
             // Noise doesn't move the pitch: see `jitter` below.
             ModType::Noise => 0.0,
-            ModType::Envelope => (1.0 - s.env).max(0.0).powf(ENV_CURVE),
+            ModType::Envelope => (1.0 - s.env).max(0.0),
+            ModType::SampleHold => (HOLD_REACH * s.held).clamp(-1.0, 1.0),
         };
-        let swing = swing_hz(p.mod_depth) * m;
-        // Sample-and-hold, as recorded: the sign of the depth makes no difference, and a step never
-        // goes above the full swing.
-        let swept = match p.mod_type {
-            ModType::SampleHold => {
-                let share = HOLD_RANGE.0 + (HOLD_RANGE.1 - HOLD_RANGE.0) * (s.held + 1.0) / 2.0;
-                (p.hz + swing_hz(p.mod_depth).abs() * share.min(1.0)).max(FLOOR_HZ.min(p.hz))
-            }
-            _ => (p.hz + swing).max(FLOOR_HZ.min(p.hz)),
-        };
+        let swept = swept_hz(p.hz, p.mod_depth, m);
         let hz = swept * 2f64.powf((s.note as f64 - 60.0) / 12.0) * (1.0 + 8.0 * fm);
         let hz = hz.abs().clamp(1.0, 0.45 * sr);
         // Noise, as measured on the hardware: the pitch stays put and the oscillator is read a random
