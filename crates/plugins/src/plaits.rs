@@ -111,23 +111,19 @@ const QUIET_BLOCKS: u32 = 100;
 const VOICE_COUNTS: [usize; 4] = [1, 2, 4, 8];
 const MAX_VOICES: usize = 8;
 
-const fn p(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Param {
-    Param { id, name, short, default, steps, centred: false }
-}
-
 static PARAMS: &[Param] = &[
-    p(ENGINE, "Engine", "ENGINE", 8.0 / 23.0, 23),
-    p(HARMONICS, "Harmonics", "HARMONICS", 0.5, 0),
-    p(TIMBRE, "Timbre", "TIMBRE", 0.5, 0),
-    p(MORPH, "Morph", "MORPH", 0.5, 0),
-    p(DECAY, "Decay", "DECAY", 0.5, 0),
-    p(COLOUR, "LPG Colour", "COLOUR", 0.5, 0),
-    p(LEVEL, "Level", "LEVEL", 0.7, 0),
-    p(OUT_AUX, "Out / Aux", "OUT/AUX", 0.0, 0),
-    p(ENVELOPE, "Envelope", "ENVELOPE", 0.0, 1),
-    p(RELEASE, "Release", "RELEASE", 0.3, 0),
-    p(VOICES, "Voices", "VOICES", 2.0 / 3.0, 3),
-    p(VELOCITY, "Velocity", "VELOCITY", 0.5, 0),
+    Param::new(ENGINE, "Engine", "ENGINE", 8.0 / 23.0, 23),
+    Param::new(HARMONICS, "Harmonics", "HARMONICS", 0.5, 0),
+    Param::new(TIMBRE, "Timbre", "TIMBRE", 0.5, 0),
+    Param::new(MORPH, "Morph", "MORPH", 0.5, 0),
+    Param::new(DECAY, "Decay", "DECAY", 0.5, 0),
+    Param::new(COLOUR, "LPG Colour", "COLOUR", 0.5, 0),
+    Param::new(LEVEL, "Level", "LEVEL", 0.7, 0),
+    Param::new(OUT_AUX, "Out / Aux", "OUT/AUX", 0.0, 0),
+    Param::new(ENVELOPE, "Envelope", "ENVELOPE", 0.0, 1),
+    Param::new(RELEASE, "Release", "RELEASE", 0.3, 0),
+    Param::new(VOICES, "Voices", "VOICES", 2.0 / 3.0, 3),
+    Param::new(VELOCITY, "Velocity", "VELOCITY", 0.5, 0),
 ];
 
 static PAGES: &[Page] = &[

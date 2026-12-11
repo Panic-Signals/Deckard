@@ -59,30 +59,26 @@ pub(crate) const DELAY_DEPTH: u32 = 40;
 pub(crate) const DELAY_TIME: u32 = 41;
 pub(crate) const DELAY_SYNC: u32 = 42;
 
-const fn p(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Param {
-    Param { id, name, short, default, steps, centred: false }
-}
-
 static PARAMS: &[Param] = &[
-    p(WAVE, "Wave", "WAVE", 0.0, 3),
-    p(PITCH, "Pitch", "PITCH", 0.2238, 0),
-    p(MOD_TYPE, "Mod Type", "TYPE", 1.0, 5),
-    p(MOD_SPEED, "Mod Speed", "SPEED", 0.74, 0),
-    Param { centred: true, ..p(MOD_DEPTH, "Mod Depth", "DEPTH", 0.65, 0) },
-    p(DECAY, "Decay", "DECAY", 0.5, 0),
-    p(LEVEL, "Level", "LEVEL", 0.8, 0),
-    Param { centred: true, ..p(PAN, "Pan", "PAN", 0.5, 0) },
-    p(ACCENT, "Accent", "ACCENT", 0.5, 0),
-    p(RING, "Ring Mod", "RING", 0.0, 0),
-    p(CROSS, "Cross Mod", "CROSS", 0.0, 0),
-    p(LOW_BOOST, "Low Boost", "LOW BOOST", 0.0, 0),
-    p(DECIM_FREQ, "Decimator Freq", "DECIM FRQ", 0.0, 0),
-    p(DECIM_BITS, "Decimator Bits", "DECIM BIT", 0.0, 0),
-    p(DELAY_DEPTH, "Delay Depth", "DEPTH", 0.0, 0),
-    p(DELAY_TIME, "Delay Time", "TIME", 0.6529, 0),
-    p(DELAY_SYNC, "Delay Sync", "SYNC", 0.0, 1),
-    p(GRAIN_SPEED, "Grain Speed", "SPEED", 0.5, 0),
-    p(GRAIN_BALANCE, "Grain Balance", "BALANCE", 0.0, 0),
+    Param::new(WAVE, "Wave", "WAVE", 0.0, 3),
+    Param::new(PITCH, "Pitch", "PITCH", 0.2238, 0),
+    Param::new(MOD_TYPE, "Mod Type", "TYPE", 1.0, 5),
+    Param::new(MOD_SPEED, "Mod Speed", "SPEED", 0.74, 0),
+    Param::new(MOD_DEPTH, "Mod Depth", "DEPTH", 0.65, 0).centred(),
+    Param::new(DECAY, "Decay", "DECAY", 0.5, 0),
+    Param::new(LEVEL, "Level", "LEVEL", 0.8, 0),
+    Param::new(PAN, "Pan", "PAN", 0.5, 0).centred(),
+    Param::new(ACCENT, "Accent", "ACCENT", 0.5, 0),
+    Param::new(RING, "Ring Mod", "RING", 0.0, 0),
+    Param::new(CROSS, "Cross Mod", "CROSS", 0.0, 0),
+    Param::new(LOW_BOOST, "Low Boost", "LOW BOOST", 0.0, 0),
+    Param::new(DECIM_FREQ, "Decimator Freq", "DECIM FRQ", 0.0, 0),
+    Param::new(DECIM_BITS, "Decimator Bits", "DECIM BIT", 0.0, 0),
+    Param::new(DELAY_DEPTH, "Delay Depth", "DEPTH", 0.0, 0),
+    Param::new(DELAY_TIME, "Delay Time", "TIME", 0.6529, 0),
+    Param::new(DELAY_SYNC, "Delay Sync", "SYNC", 0.0, 1),
+    Param::new(GRAIN_SPEED, "Grain Speed", "SPEED", 0.5, 0),
+    Param::new(GRAIN_BALANCE, "Grain Balance", "BALANCE", 0.0, 0),
 ];
 
 static PAGES: &[Page] = &[

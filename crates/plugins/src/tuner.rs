@@ -37,10 +37,8 @@ pub const MUTE: u32 = 2;
 const REFERENCE_LOW: f64 = 430.0;
 const REFERENCE_STEPS: usize = 20;
 
-static PARAMS: &[Param] = &[
-    Param { id: REFERENCE, name: "Reference", short: "A4", default: 0.5, steps: REFERENCE_STEPS as i32, centred: false },
-    Param { id: MUTE, name: "Mute", short: "MUTE", default: 0.0, steps: 1, centred: false },
-];
+static PARAMS: &[Param] =
+    &[Param::new(REFERENCE, "Reference", "A4", 0.5, REFERENCE_STEPS as i32), Param::new(MUTE, "Mute", "MUTE", 0.0, 1)];
 
 static PAGES: &[Page] = &[Page { name: "TUNER", knobs: &[(REFERENCE, "TUNER"), (MUTE, "")] }];
 

@@ -1566,7 +1566,7 @@ impl Params {
 }
 
 /// A plug-in parameter, as [`Plugin::parameters`] lists it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParamInfo {
     pub id: u32,
     pub title: String,
