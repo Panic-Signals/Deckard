@@ -49,6 +49,19 @@ pub struct Param {
     pub centred: bool,
 }
 
+impl Param {
+    /// A parameter with optional display flags at their defaults (`centred: false`).
+    pub const fn new(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Self {
+        Self { id, name, short, default, steps, centred: false }
+    }
+
+    /// Mark the parameter as centred (rests at the middle and goes both ways, like a pan).
+    pub const fn centred(mut self) -> Self {
+        self.centred = true;
+        self
+    }
+}
+
 /// A page of eight knobs: its name, and (parameter id, the section heading starting
 /// at that knob, empty for none).
 #[derive(Debug, Clone, Copy)]
@@ -1044,5 +1057,23 @@ mod tests {
         inst.set_param(id, 1.0);
         assert!(!inst.set_preview(job.render()));
         assert!(inst.scope(8).is_none() && inst.preview_job().is_some());
+    }
+
+    #[test]
+    fn param_builder_and_param_info_defaults() {
+        const PLAIN: Param = Param::new(1, "Cutoff", "CUTOFF", 0.5, 0);
+        const CENTRED: Param = Param::new(2, "Pan", "PAN", 0.5, 0).centred();
+        assert!(!PLAIN.centred);
+        assert_eq!((PLAIN.id, PLAIN.name, PLAIN.short, PLAIN.default, PLAIN.steps), (1, "Cutoff", "CUTOFF", 0.5, 0));
+        assert!(CENTRED.centred);
+        assert_eq!((CENTRED.id, CENTRED.name, CENTRED.short), (2, "Pan", "PAN"));
+
+        let info = ParamInfo { id: 3, title: "Level".into(), default: 0.75, ..Default::default() };
+        assert_eq!(info.id, 3);
+        assert_eq!(info.title, "Level");
+        assert!(info.short.is_empty() && info.units.is_empty());
+        assert_eq!(info.steps, 0);
+        assert_eq!(info.default, 0.75);
+        assert!(!info.centred);
     }
 }
