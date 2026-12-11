@@ -353,7 +353,7 @@ impl SharedPlugin {
     /// misses its step) costs far more than that wait. Whoever holds it longer (an
     /// editor being made) is not waited for.
     /// A parked instance isn't waited for at all.
-    fn try_briefly(&self) -> TryLockResult<MutexGuard<'_, Plugin>> {
+    fn try_briefly(&self, mut elapsed: impl FnMut(&Instant) -> Duration) -> TryLockResult<MutexGuard<'_, Plugin>> {
         if self.parks.load(Ordering::Acquire) > 0 {
             return Err(TryLockError::WouldBlock);
         }
@@ -368,7 +368,7 @@ impl SharedPlugin {
                 return Err(TryLockError::WouldBlock);
             }
             match self.plugin.try_lock() {
-                Err(TryLockError::WouldBlock) if started.elapsed() < BRIEFLY => {}
+                Err(TryLockError::WouldBlock) if elapsed(&started) < BRIEFLY => {}
                 r => return r,
             }
         }
@@ -377,7 +377,7 @@ impl SharedPlugin {
     /// The instance for the audio thread (see [`SharedPlugin::try_briefly`]), with what
     /// came for it while it was busy applied first, in order.
     pub fn try_audio(&self) -> TryLockResult<MutexGuard<'_, Plugin>> {
-        let mut p = self.try_briefly()?;
+        let mut p = self.try_briefly(Instant::elapsed)?;
         self.catch_up(&mut p);
         Ok(p)
     }
@@ -509,6 +509,10 @@ fn apply_control(p: &mut Plugin, number: usize, value: u16) {
 }
 
 #[cfg(test)]
+#[path = "shared_retry_tests.rs"]
+mod retry_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -521,49 +525,6 @@ mod tests {
         assert!(native.params().is_none());
         assert!(native.controller().is_none());
         assert!(native.is_dirty().is_none());
-    }
-
-    fn tuner() -> Shared {
-        let class = &crate::tuner::CLASS;
-        let id = crate::PluginId::parse(&class.plugin_id(), class.name).unwrap();
-        Plugin::native(class, id, class.name, 48_000.0).shared()
-    }
-
-    /// The screens hold one of DECKARD's own plug-ins for a few microseconds to read it:
-    /// the audio thread, arriving meanwhile, still gets it (and so plays its block).
-    #[test]
-    fn the_audio_thread_gets_an_instance_a_reader_lets_go_in_a_moment() {
-        let plugin = tuner();
-        let (rounds, mut got) = (200, 0);
-        for _ in 0..rounds {
-            let held = std::sync::Barrier::new(2);
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    let reading = plugin.peek_wait();
-                    held.wait();
-                    let started = Instant::now();
-                    while started.elapsed() < Duration::from_micros(20) {
-                        std::hint::spin_loop();
-                    }
-                    drop(reading);
-                });
-                held.wait();
-                got += usize::from(plugin.try_audio().is_ok());
-            });
-        }
-        // (A reader the system put to sleep mid-read is the rare round lost.)
-        let minimum = if cfg!(windows) { rounds * 4 / 5 } else { rounds * 9 / 10 };
-        assert!(got >= minimum, "the audio thread got it {got} times of {rounds}");
-    }
-
-    /// Whoever keeps an instance (an editor being made) isn't waited for.
-    #[test]
-    fn the_audio_thread_gives_up_on_an_instance_that_is_kept() {
-        let plugin = tuner();
-        let _kept = plugin.peek_wait();
-        let started = Instant::now();
-        assert!(plugin.try_audio().is_err());
-        assert!(started.elapsed() < Duration::from_millis(5), "waited {:?}", started.elapsed());
     }
 
     #[test]
