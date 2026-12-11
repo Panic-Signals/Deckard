@@ -27,28 +27,3 @@ fn returns_would_block_at_the_deadline() {
     assert!(matches!(result, Err(TryLockError::WouldBlock)));
     assert_eq!(elapsed.len(), 0, "gave up before the deadline");
 }
-
-#[test]
-#[ignore = "scheduler-dependent contention measurement"]
-fn measure_audio_acquisitions_under_brief_contention() {
-    let plugin = tuner();
-    let (rounds, mut got) = (200, 0);
-    for _ in 0..rounds {
-        let held = std::sync::Barrier::new(2);
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                let reading = plugin.peek_wait();
-                held.wait();
-                let started = Instant::now();
-                while started.elapsed() < Duration::from_micros(20) {
-                    std::hint::spin_loop();
-                }
-                drop(reading);
-            });
-            held.wait();
-            got += usize::from(plugin.try_audio().is_ok());
-        });
-    }
-    let percent = 100.0 * got as f64 / rounds as f64;
-    println!("Audio lock acquisition rate: {percent:.1}% ({got}/{rounds})");
-}
