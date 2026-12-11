@@ -36,6 +36,30 @@ page:
 
 DECKARD reloads a script when you save it. Delete your copy to get DECKARD's back.
 
+### Wrapping a built-in script
+
+Instead of copying a whole script, a replacement file can load DECKARD's shipped version
+with `require("builtin.<module>")` and override only the handlers it wants to change:
+
+```lua
+local base = require("builtin.pages.control")
+local M = setmetatable({}, { __index = base })
+
+function M.button(name, down)
+  if name == "AUTO" and down then
+    deckard.auto_write(not deckard.state().auto_write)
+    return true
+  end
+  return base.button and base.button(name, down)
+end
+
+return M
+```
+
+`builtin.` always reads from DECKARD's built-in scripts (skipping your folder, including
+device-specific overrides under `devices/`), so updates to DECKARD's built-in script keep
+working for every handler you didn't replace.
+
 ### Looking up a file
 
 For each script it needs, DECKARD takes the first of these that exists:

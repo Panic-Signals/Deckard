@@ -142,11 +142,16 @@ impl Sources {
                 }
             }
         }
-        paths.iter().find_map(|p| SHIPPED.iter().find(|(s, _)| s == p).map(|(p, text)| (format!("@{p}"), text.to_string()))).or_else(|| {
-            // A stock palette has no file of its own; the editor's form is generated.
-            let id = paths.iter().find_map(|p| p.strip_prefix("themes/")?.strip_suffix(".lua"))?;
-            crate::theme_file::source(id).map(|text| (format!("@themes/{id}.lua"), text))
-        })
+        shipped_in(paths)
+    }
+
+    /// DECKARD's own shipped script at `path`, ignoring any file in the user's folder.
+    /// Used by `require("builtin.<module>")` so a user override can wrap the shipped copy.
+    pub fn get_shipped(&self, path: &str) -> Option<(String, String)> {
+        let shared = !self.midi || path.starts_with("lib/");
+        let paths = [format!("devices/{}/{path}", self.device), path.to_string()];
+        let paths = &paths[..if shared { 2 } else { 1 }];
+        shipped_in(paths)
     }
 
     /// The names of the scripts in folder `dir` (`themes`): DECKARD's and the user's,
@@ -267,13 +272,31 @@ pub(crate) fn list_lua(dir: &Path) -> Vec<Stamp> {
     out
 }
 
+/// First shipped script matching any candidate path in `paths`, falling back to generated
+/// stock themes.
+fn shipped_in(paths: &[String]) -> Option<(String, String)> {
+    paths.iter().find_map(|p| SHIPPED.iter().find(|(s, _)| s == p).map(|(p, text)| (format!("@{p}"), text.to_string()))).or_else(|| {
+        // A stock palette has no file of its own; the editor's form is generated.
+        let id = paths.iter().find_map(|p| p.strip_prefix("themes/")?.strip_suffix(".lua"))?;
+        crate::theme_file::source(id).map(|text| (format!("@themes/{id}.lua"), text))
+    })
+}
+
 /// Run the script at `path`, returning what it returns.
 pub fn run<T: mlua::FromLuaMulti>(lua: &Lua, sources: &Sources, path: &str) -> mlua::Result<T> {
     let (name, text) = sources.get(path).ok_or_else(|| mlua::Error::runtime(format!("no script {path}")))?;
     lua.load(text).set_name(name).call(())
 }
 
+/// Run DECKARD's own shipped script at `path`, bypassing the user's folder.
+pub fn run_shipped<T: mlua::FromLuaMulti>(lua: &Lua, sources: &Sources, path: &str) -> mlua::Result<T> {
+    let (name, text) = sources.get_shipped(path).ok_or_else(|| mlua::Error::runtime(format!("no built-in script {path}")))?;
+    lua.load(text).set_name(name).call(())
+}
+
 /// `require("lib.util")` loads `lib/util.lua` once, from the user's folder or DECKARD's.
+/// `require("builtin.pages.control")` loads DECKARD's shipped `pages/control.lua` even
+/// when the user's folder replaces it, so a user script can wrap the built-in one.
 pub fn install_require(lua: &Lua, sources: Sources) -> mlua::Result<()> {
     lua.set_app_data(sources);
     lua.set_named_registry_value("deckard.loaded", lua.create_table()?)?;
@@ -283,7 +306,11 @@ pub fn install_require(lua: &Lua, sources: Sources) -> mlua::Result<()> {
             return Ok(v);
         }
         let sources = lua.app_data_ref::<Sources>().map(|s| s.clone()).unwrap_or_default();
-        let v: mlua::Value = run(lua, &sources, &format!("{}.lua", name.replace('.', "/")))?;
+        let v: mlua::Value = if let Some(rest) = name.strip_prefix("builtin.") {
+            run_shipped(lua, &sources, &format!("{}.lua", rest.replace('.', "/")))?
+        } else {
+            run(lua, &sources, &format!("{}.lua", name.replace('.', "/")))?
+        };
         let v = if v.is_nil() { mlua::Value::Boolean(true) } else { v };
         loaded.set(name.as_str(), v.clone())?;
         Ok(v)
