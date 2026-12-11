@@ -2,7 +2,7 @@
 
 Sixteen drum engines are DECKARD's own designs, not ports of Maschine's DSP:
 
-- **Kick:** Rasper, Snappy, Bold, Maple, Push (`synth/kick/bd.rs`)
+- **Kick:** Rasper, Snappy, Bold, Maple, Push (`synth/kick/bd.rs`, their numbers in `bd_designs.rs`)
 - **Snare:** Airy, Vintage, Chrome, Iron (`synth/snare/modal.rs`), Breaker (`synth/snare/breaker.rs`); also Sharp's body and wires, under its ported attack (`synth/snare/disco.rs`)
 - **Tom:** Floor, High (`synth/tom/modal.rs`)
 - **Perc:** Kettle (`synth/perc/kettle.rs`)
@@ -98,3 +98,44 @@ velocities 30 and 127, notes 48 and 72):
 | Iron | 13.5 | 2.9 |
 
 Velocity 30 is the weakest setting or close to it on all of them. None of them null against Maschine.
+
+The modal Kicks were rebuilt on 2026-12-09. They were tuned at the defaults only, and above
+250 Hz they went silent after the first 5 ms, where Maschine's keep a band of noise under the
+whole first 100 ms, 30 to 40 dB under the body, which is most of their knock. They now share
+one `Design` (`synth/kick/bd.rs`): a body that rises in over a few milliseconds, two shell
+modes, a click, and that noise. Measured along the way:
+
+- Rasper, Snappy and Push move an octave per 12 steps of Tune or note; Bold and Maple about
+  three quarters of one.
+- A soft strike loses the click and the noise faster than the body.
+- Snappy's Punch Amount, Decay and Mode act on the noise (Amount 0 takes 10 to 20 dB off it),
+  and Snap moves the strike's transient from the first 5 ms to the next 15.
+- Maple's Skin Tune moves its two skin modes, and its room is a pink tail that Size stretches.
+- Rasper's Crispness Mode, Decay and Amount change nothing in Maschine's render (by 1e-5 at
+  most), so they change nothing here.
+
+Each engine's numbers were fitted to its renders (each knob's extremes, velocities 30 and 127,
+notes 48 and 72) by an optimiser over a model of `modal_lite`'s voice, scored by octave bands in
+six time windows, third-octave bands below 400 Hz (to hold the pitch) and the level. The fit
+also weighs the strike: octave bands over 0–3, 3–8 and 8–20 ms, and the energy above 1 kHz
+against below 300 Hz at the strike and in the knock after it. Each setting is scored over three
+noise patterns, since a click this short swings by up to 5 dB with its noise; the model draws
+the click's and the shell's noise apart, as `modal_lite` does. Bold, Maple and Push hold the
+pitch shape read off Maschine's renders (a hold of 8 to 30 ms before the fall). Maple and Push
+were also fitted to the loudness curve (5 ms peaks over the first 160 ms): Push's body rises in
+1 ms, so its 89 Hz mode no longer cancels the body's first 10 ms, and Maple's body has a front
+boost (×1.5, falling over 8 ms) for Maschine's harder first swings. That costs Maple about 1 dB
+on the octave-band score, which misses the thump. Mean difference
+by the octave-band score over each engine's renders, DECKARD's own renders:
+
+| engine | before (dB) | now (dB) |
+|---|---|---|
+| Rasper | 11.6 | 3.7 |
+| Snappy | 12.5 | 4.5 |
+| Bold | 18.0 | 4.0 |
+| Maple | 12.4 | 5.3 |
+| Push | 13.9 | 4.4 |
+
+The level is within 0.2 dB of Maschine's in half the renders and 2.8 dB in the worst (Push at
+Punch 0). Notes far from 60 are the weakest renders. None of them null
+against Maschine. The table of figures at the defaults above predates this.

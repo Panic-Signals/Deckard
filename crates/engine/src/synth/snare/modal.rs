@@ -108,17 +108,7 @@ fn db(x: f32) -> f32 {
     10f32.powf(x / 20.0)
 }
 
-/// How hard the strike is, 0..1, from the velocity under the Velocity setting (−1..1): at 1
-/// it follows the velocity, at 0 it's full, at −1 it's inverted. The velocity reaches its
-/// top at 0.88 and bends a little.
-pub(super) fn hardness(vel: f32, setting: f32) -> f32 {
-    let x = (vel.clamp(0.0, 1.0) / 0.88).min(1.0);
-    let x = x * (0.6 + 0.4 * x);
-    let s = setting.clamp(-1.0, 1.0) + 1.0;
-    let a = s.min(1.0);
-    let y = 1.0 - x + a * x;
-    (y + (s - a) * (x - y)).clamp(0.0, 1.0)
-}
+pub(super) use crate::synth::modal_lite::hardness;
 
 /// A strike of `d`. `p` by meaning: tune, decay, skin tune, impact, body, spectra mode, spectra
 /// tune, spectra amount, spectra decay, velocity.

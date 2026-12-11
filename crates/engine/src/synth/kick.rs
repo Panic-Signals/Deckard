@@ -6,6 +6,7 @@
 //! `processAudio` in chunks of at most 16.
 
 mod bd;
+mod bd_designs;
 mod dusty;
 mod env;
 mod grit;

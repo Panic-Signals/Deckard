@@ -38,6 +38,14 @@ pub struct Osc {
     pub decay: f32,
     /// tanh drive (0: clean).
     pub drive: f32,
+    /// The level rises with this time constant (s; 0: at once).
+    pub attack: f32,
+    /// The pitch stays at `f_start` this long (s) before it falls.
+    pub pitch_hold: f32,
+    /// A boost on the strike's front: the level × (1 + `punch`), the extra falling with
+    /// time constant `punch_fall` (s).
+    pub punch: f32,
+    pub punch_fall: f32,
 }
 
 /// One decaying mode.
@@ -342,6 +350,12 @@ pub struct Voice {
     swell_k: f32,
     osc_hold: u32,
     osc_dec: f32,
+    /// The body's rise: its level and per-sample approach to 1.
+    osc_rise: f32,
+    osc_att: f32,
+    /// The front boost's extra and its per-sample fall.
+    osc_punch: f32,
+    osc_punch_k: f32,
     t: f32,
     click: NoiseRt,
     noise: NoiseRt,
@@ -378,6 +392,10 @@ impl Voice {
             swell_k: 0.0,
             osc_hold: 0,
             osc_dec: 0.0,
+            osc_rise: 1.0,
+            osc_att: 0.0,
+            osc_punch: 0.0,
+            osc_punch_k: 0.0,
             t: 0.0,
             click: NoiseRt::default(),
             noise: NoiseRt::default(),
@@ -423,6 +441,9 @@ impl Voice {
         (self.swell, self.swell_k) = if p.swell > 0.0 { (0.0, 1.0 - (-1.0 / (p.swell * sr)).exp()) } else { (1.0, 0.0) };
         self.osc_hold = (p.osc.hold.max(0.0) * sr) as u32;
         self.osc_dec = (-1.0 / (p.osc.decay.max(1e-4) * sr)).exp();
+        self.osc_punch = p.osc.punch.max(0.0);
+        self.osc_punch_k = (-1.0 / (p.osc.punch_fall.max(1e-4) * sr)).exp();
+        (self.osc_rise, self.osc_att) = if p.osc.attack > 0.0 { (0.0, 1.0 - (-1.0 / (p.osc.attack * sr)).exp()) } else { (1.0, 0.0) };
         self.t = 0.0;
         self.noise_pos = (self.noise_pos + 7919) % noise::LEN;
         self.click.start(p.click, sr, self.noise_pos);
@@ -483,14 +504,17 @@ impl Voice {
             let (mut a, mut b) = (0.0f32, 0.0f32);
             // Body oscillator.
             if o.level > 0.0 && self.osc_level > 1e-6 {
-                let f = o.f_end + (o.f_start - o.f_end) * (-self.t / o.fall.max(1e-4)).exp();
+                let since = (self.t - o.pitch_hold).max(0.0);
+                let f = o.f_end + (o.f_start - o.f_end) * (-since / o.fall.max(1e-4)).exp();
                 self.phase += f * dt;
                 self.phase -= self.phase.floor();
                 let mut s = (self.phase * std::f32::consts::TAU).sin();
                 if o.drive > 0.0 {
                     s = (s * (1.0 + o.drive)).tanh() / (1.0 + o.drive).tanh();
                 }
-                let v = s * o.level * self.osc_level;
+                self.osc_rise += (1.0 - self.osc_rise) * self.osc_att;
+                let v = s * o.level * self.osc_level * self.osc_rise * (1.0 + self.osc_punch);
+                self.osc_punch *= self.osc_punch_k;
                 a += v;
                 b += v;
                 if self.osc_hold > 0 {
@@ -603,6 +627,18 @@ pub fn vel_gain(v: f32, s: f32) -> f32 {
     x * x
 }
 
+/// How hard the strike is, 0..1, from the velocity under the Velocity setting (−1..1): at 1
+/// it follows the velocity, at 0 it's full, at −1 it's inverted. The velocity reaches its
+/// top at 0.88 and bends a little.
+pub fn hardness(vel: f32, setting: f32) -> f32 {
+    let x = (vel.clamp(0.0, 1.0) / 0.88).min(1.0);
+    let x = x * (0.6 + 0.4 * x);
+    let s = setting.clamp(-1.0, 1.0) + 1.0;
+    let a = s.min(1.0);
+    let y = 1.0 - x + a * x;
+    (y + (s - a) * (x - y)).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,7 +658,19 @@ mod tests {
     fn strikes_sound_and_end() {
         let mut v = Voice::new(48_000.0);
         let mut p = Patch {
-            osc: Osc { level: 0.8, f_start: 200.0, f_end: 50.0, fall: 0.03, hold: 0.02, decay: 0.1, drive: 0.5 },
+            osc: Osc {
+                level: 0.8,
+                f_start: 200.0,
+                f_end: 50.0,
+                fall: 0.03,
+                hold: 0.02,
+                decay: 0.1,
+                drive: 0.5,
+                attack: 0.0,
+                pitch_hold: 0.0,
+                punch: 0.0,
+                punch_fall: 0.0,
+            },
             ..Patch::default()
         };
         p.mode(120.0, 0.3, 0.2, 0.0);
@@ -634,6 +682,61 @@ mod tests {
         assert!(peak > 0.3 && y.iter().all(|x| x.is_finite()), "peak {peak}");
         render(&mut v, 96_000);
         assert!(!v.active(), "it ends");
+    }
+
+    /// A body alone: a sine from `f_start` to `f_end`, held and slowly decaying.
+    fn body(pitch_hold: f32, punch: f32) -> Patch {
+        Patch {
+            osc: Osc {
+                level: 0.5,
+                f_start: 200.0,
+                f_end: 50.0,
+                fall: 0.002,
+                hold: 0.5,
+                decay: 1.0,
+                drive: 0.0,
+                attack: 0.0,
+                pitch_hold,
+                punch,
+                punch_fall: 0.008,
+            },
+            ..Patch::default()
+        }
+    }
+
+    /// Zero crossings in `y[a..b]`.
+    fn crossings(y: &[f32], a: usize, b: usize) -> usize {
+        y[a..b].windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count()
+    }
+
+    /// The pitch stays at `f_start` for `pitch_hold` before it falls.
+    #[test]
+    fn pitch_hold_keeps_the_start_pitch() {
+        let mut v = Voice::new(48_000.0);
+        v.strike(body(0.02, 0.0));
+        let held = render(&mut v, 4800);
+        let mut v = Voice::new(48_000.0);
+        v.strike(body(0.0, 0.0));
+        let fallen = render(&mut v, 4800);
+        // 5 to 15 ms: 200 Hz crosses zero 4 times per 10 ms, 50 Hz once.
+        assert!(crossings(&held, 240, 720) >= 3, "held: {}", crossings(&held, 240, 720));
+        assert!(crossings(&fallen, 240, 720) <= 2, "fallen: {}", crossings(&fallen, 240, 720));
+    }
+
+    /// The front boost raises the first milliseconds and is gone by 50 ms.
+    #[test]
+    fn front_boost_fades() {
+        let peak = |y: &[f32], a: usize, b: usize| y[a..b].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let mut v = Voice::new(48_000.0);
+        v.strike(body(0.0, 0.0));
+        let plain = render(&mut v, 4800);
+        let mut v = Voice::new(48_000.0);
+        v.strike(body(0.0, 1.0));
+        let boosted = render(&mut v, 4800);
+        let early = peak(&boosted, 0, 240) / peak(&plain, 0, 240);
+        let late = peak(&boosted, 2400, 3360) / peak(&plain, 2400, 3360);
+        assert!(early > 1.5, "early ×{early}");
+        assert!((late - 1.0).abs() < 0.01, "late ×{late}");
     }
 
     #[test]
