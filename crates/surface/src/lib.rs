@@ -2310,6 +2310,8 @@ mod tests;
 mod tests_support;
 
 #[cfg(test)]
+mod sources_tests;
+#[cfg(test)]
 mod sources_watch_tests;
 #[cfg(test)]
 mod state_tests;
