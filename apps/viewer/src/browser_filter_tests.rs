@@ -572,9 +572,12 @@ fn quick_browse_recovers_after_the_library_write_lock_times_out() {
 
     let mut writer = rusqlite::Connection::open(&path).unwrap();
     let lock = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
-    let mut reopened = with_library(&path);
+    let mut reopened = App::default();
+    reopened.browser.start_with_initial_busy_timeout(None, path.clone(), vec![], Some(std::time::Duration::ZERO));
+    reopened.browser.wait();
     assert!(!reopened.browser.waiting(), "the failed open should answer the initial request");
-    assert!(reopened.browser.error.is_some(), "opening should time out while the writer holds the lock");
+    let error = reopened.browser.error.as_deref().expect("expected the initial open to report the writer lock");
+    assert!(error.contains("database is locked"), "unexpected open error: {error}");
     lock.commit().unwrap();
 
     reopened.browser.locate_item(Kind::Instrument, "Analog preset".into());

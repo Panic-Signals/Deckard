@@ -267,7 +267,16 @@ pub struct Library {
 impl Library {
     /// NI's index at `ni` (read-only), DECKARD's at `own` (created if new).
     pub fn new(ni: Option<PathBuf>, own: &std::path::Path) -> Result<Library, String> {
-        let own = user::UserIndex::open(own)?;
+        Self::new_with_busy_timeout(ni, own, None)
+    }
+
+    /// Open with an optional SQLite busy timeout on the writable index connection.
+    pub fn new_with_busy_timeout(
+        ni: Option<PathBuf>,
+        own: &std::path::Path,
+        busy_timeout: Option<std::time::Duration>,
+    ) -> Result<Self, String> {
+        let own = user::UserIndex::open_with_busy_timeout(own, busy_timeout)?;
         // The scanner and both Browser readers use independent connections.
         // Keep readers on the last commit while the scanner publishes updates.
         let _ = own.db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0));

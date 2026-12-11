@@ -158,6 +158,16 @@ impl Browser {
     /// Start the library: NI's index at `ni` (read-only), DECKARD's at `own`, the
     /// folders `roots` scanned into it; then the current query.
     pub fn start(&mut self, ni: Option<PathBuf>, own: PathBuf, roots: Vec<Root>) {
+        self.start_with_initial_busy_timeout(ni, own, roots, None);
+    }
+
+    pub(crate) fn start_with_initial_busy_timeout(
+        &mut self,
+        ni: Option<PathBuf>,
+        own: PathBuf,
+        roots: Vec<Root>,
+        mut initial_busy_timeout: Option<std::time::Duration>,
+    ) {
         self.searches = Searches::load(own.with_file_name("quick_browse.json"));
         let (jobs, rx) = mpsc::channel::<Job>();
         let (tx, answers) = mpsc::channel::<Answer>();
@@ -192,7 +202,7 @@ impl Browser {
                             continue;
                         }
                     };
-                    match Library::new(ni.clone(), &own) {
+                    match Library::new_with_busy_timeout(ni.clone(), &own, initial_busy_timeout.take()) {
                         Ok(lib) => break (lib, job),
                         // A later search can reopen the database after a transient fault.
                         Err(error) => {

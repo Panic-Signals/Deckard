@@ -54,8 +54,15 @@ impl UserIndex {
     }
 
     pub fn open(db: &Path) -> Result<UserIndex, String> {
+        Self::open_with_busy_timeout(db, None)
+    }
+
+    pub(super) fn open_with_busy_timeout(db: &Path, busy_timeout: Option<std::time::Duration>) -> Result<Self, String> {
         let err = |e: rusqlite::Error| format!("{}: {e}", db.display());
         let db = Connection::open(db).map_err(err)?;
+        if let Some(timeout) = busy_timeout {
+            db.busy_timeout(timeout).map_err(err)?;
+        }
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS items (path TEXT PRIMARY KEY, kind INTEGER NOT NULL, user INTEGER NOT NULL,
                 name TEXT NOT NULL, product TEXT, bank TEXT NOT NULL, types TEXT NOT NULL, characters TEXT NOT NULL,
