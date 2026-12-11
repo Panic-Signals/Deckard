@@ -15,7 +15,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod pending;
+
 pub struct NiIndex {
+    pending_revision: std::cell::Cell<i64>,
     path: PathBuf,
     /// The connection, and whether it was opened immutable (no `-wal` then).
     db: std::cell::RefCell<(Connection, bool)>,
@@ -46,6 +49,35 @@ fn index_in(base: &Path) -> Option<PathBuf> {
 /// (`Shared/favorites.db3`): a table of ids, which the index's items carry.
 fn favorites_of(index: &Path) -> Option<PathBuf> {
     Some(index.parent()?.parent()?.join("Shared").join("favorites.db3"))
+}
+
+// A refresh can see a replaced immutable SQLite file, an active WAL, or
+// favorites maintained by a different NI application. Inspect all four files.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct SourceStamp([Option<FileStamp>; 4]);
+
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl SourceStamp {
+    pub(super) fn read(index: &Path) -> Self {
+        let favorites = favorites_of(index);
+        let files = [Some(index.to_owned()), Some(wal_of(index)), favorites.clone(), favorites.as_deref().map(wal_of)];
+        Self(files.map(|path| {
+            let metadata = std::fs::metadata(path?).ok()?;
+            Some(FileStamp {
+                size: metadata.len(),
+                modified: metadata.modified().ok(),
+                #[cfg(unix)]
+                inode: std::os::unix::fs::MetadataExt::ino(&metadata),
+            })
+        }))
+    }
 }
 
 /// Maschine's favourites, read afresh (it may have changed them). None without the file.
@@ -92,7 +124,12 @@ pub fn nks_presets_for(plugin: &str) -> Vec<PathBuf> {
 impl NiIndex {
     /// Open it read-only (see [`connect`]).
     pub fn open(path: &Path) -> Result<NiIndex, String> {
-        Ok(NiIndex { path: path.to_path_buf(), db: std::cell::RefCell::new(connect(path)?), unindexed: std::cell::RefCell::new(None) })
+        Ok(NiIndex {
+            pending_revision: Default::default(),
+            path: path.to_path_buf(),
+            db: std::cell::RefCell::new(connect(path)?),
+            unindexed: std::cell::RefCell::new(None),
+        })
     }
 
     pub fn query(&self, q: &Query) -> Result<Results, String> {
@@ -165,11 +202,13 @@ impl NiIndex {
             let id: i64 = r.get(0).map_err(err)?;
             let product: Option<String> = r.get(8).map_err(err)?;
             let vendor_str: String = r.get(10).unwrap_or_default();
-            let bank: Vec<String> = (5..8).filter_map(|i| r.get::<_, Option<String>>(i).ok().flatten()).filter(|s| !s.is_empty()).collect();
+            let bank = deckard_ni_content::metadata::trim_bank_chain(
+                (5..8).map(|i| r.get::<_, Option<String>>(i).ok().flatten().unwrap_or_default()).collect(),
+            );
             let matches_facet = (q.products.is_empty()
                 || product.as_ref().is_some_and(|p| q.products.iter().any(|want| want.eq_ignore_ascii_case(p)))
                 || bank.first().is_some_and(|p| q.products.iter().any(|want| want.eq_ignore_ascii_case(p))))
-                && q.vendor.as_ref().is_none_or(|v| v.eq_ignore_ascii_case(&vendor_str));
+                && q.admits_vendor(&vendor_str);
             if matches_facet && let Some(p) = &product {
                 products.insert(p.clone());
             }
@@ -184,6 +223,8 @@ impl NiIndex {
             let preview_subpath = preview_subpath(&path, content_root.as_deref(), upid.as_deref());
             let tempo = r.get::<_, Option<f64>>(3).map_err(err)?.filter(|t| *t > 0.0).or_else(|| crate::names::tempo_in_name(&name));
             let item = Item {
+                native_key: None,
+                reaktor_snapshot: None,
                 vendor: vendor_str,
                 kind: q.kind,
                 user: q.user,
@@ -205,14 +246,14 @@ impl NiIndex {
         }
         if !q.user && has_state {
             if self.unindexed.borrow().is_none() {
-                *self.unindexed.borrow_mut() = Some(scan_unindexed_content_paths(db));
+                *self.unindexed.borrow_mut() = Some(pending::scan_unindexed_content_paths(db)?.0);
             }
             if let Some(extra) = self.unindexed.borrow().as_ref() {
                 for item in extra.iter().filter(|i| i.kind == q.kind) {
                     let matches_facet = (q.products.is_empty()
                         || item.product.as_ref().is_some_and(|p| q.products.iter().any(|want| want.eq_ignore_ascii_case(p)))
                         || item.bank.first().is_some_and(|p| q.products.iter().any(|want| want.eq_ignore_ascii_case(p))))
-                        && q.vendor.as_ref().is_none_or(|v| v.eq_ignore_ascii_case(&item.vendor));
+                        && q.admits_vendor(&item.vendor);
                     if matches_facet && let Some(p) = &item.product {
                         products.insert(p.clone());
                     }
@@ -223,6 +264,22 @@ impl NiIndex {
             }
         }
         Ok(Results::of(items, q, products.into_iter().collect()))
+    }
+
+    /// Only match a content root's identifier when its declared product agrees
+    /// with the Browser label. An expansion may contain presets for other products.
+    pub(crate) fn browser_owners(&self) -> Vec<(String, String, PathBuf)> {
+        let db = self.db.borrow();
+        let Ok(mut statement) = db.0.prepare(
+            "SELECT DISTINCT upid,alias,path FROM k_content_path
+             WHERE content_type=2 AND trim(upid)<>'' AND trim(alias)<>'' AND trim(path)<>''",
+        ) else {
+            return Vec::new();
+        };
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?.into())))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -242,86 +299,6 @@ fn is_fx_product(product: &str) -> bool {
         product,
         "Filter MS-20" | "Guitar Rig 6" | "Infiltrator" | "OVox" | "Phasis" | "Raum" | "Replika XT" | "Solid Bus Comp" | "Transit"
     )
-}
-
-fn scan_unindexed_content_paths(db: &Connection) -> Vec<Item> {
-    let sql = "SELECT c.alias, c.path FROM k_content_path c \
-               WHERE c.content_type = 2 AND c.state = 2 AND coalesce(c.alias, '') <> '' \
-               AND NOT EXISTS (SELECT 1 FROM k_sound_info k WHERE k.content_path_id = c.id AND k.hidden_for = 0)";
-    let Ok(mut st) = db.prepare(sql) else { return Vec::new() };
-    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (alias, dir) in rows.flatten() {
-        if alias.eq_ignore_ascii_case("Freelance Soundlabs") {
-            continue;
-        }
-        let root = PathBuf::from(&dir);
-        if !root.is_dir() {
-            continue;
-        }
-        let product = normalize_content_alias(&alias);
-        let fx_default = is_fx_product(&product);
-        walk_unindexed_dir(&root, &product, fx_default, &mut out);
-    }
-    out
-}
-
-fn walk_unindexed_dir(dir: &Path, product: &str, fx_default: bool, out: &mut Vec<Item>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_dir() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.eq_ignore_ascii_case("Snapshots2")
-                || name.eq_ignore_ascii_case("Samples")
-                || name.eq_ignore_ascii_case("Documentation")
-                || name.eq_ignore_ascii_case("Pictures")
-                || name.eq_ignore_ascii_case("Resources")
-            {
-                continue;
-            }
-            walk_unindexed_dir(&path, product, fx_default, out);
-        } else if ft.is_file() {
-            let Some(ext) = path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()) else { continue };
-            let kind = match ext.as_str() {
-                "mxprj" => crate::Kind::Project,
-                "mxgrp" => crate::Kind::Group,
-                "mxsnd" => crate::Kind::Sound,
-                "mxfx" | "nksfx" => crate::Kind::Effect,
-                "mxinst" | "nksn" | "nki" | "nmsv" | "nfm8" | "nrkt" | "rkplr" | "ens" => crate::Kind::Instrument,
-                "nksf" => {
-                    if fx_default {
-                        crate::Kind::Effect
-                    } else {
-                        crate::Kind::Instrument
-                    }
-                }
-                _ => continue,
-            };
-            let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
-            let tempo = crate::names::tempo_in_name(&stem);
-            out.push(Item {
-                vendor: "Native Instruments".into(),
-                kind,
-                user: false,
-                name: stem,
-                path,
-                product: Some(product.to_string()),
-                bank: vec![product.to_string()],
-                types: Vec::new(),
-                characters: Vec::new(),
-                tempo,
-                author: String::new(),
-                favorite: false,
-                uuid: None,
-                preview_subpath: None,
-            });
-        }
-    }
 }
 
 fn has_column(db: &Connection, table: &str, col: &str) -> bool {
@@ -373,7 +350,7 @@ fn wal_of(path: &Path) -> PathBuf {
 }
 
 /// `path` for a `file:` URI: `%`, `?` and `#` escaped, `\` as `/` (Windows).
-fn uri_path(path: &Path) -> String {
+pub(crate) fn uri_path(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
     let s = s.replace('%', "%25").replace('?', "%3f").replace('#', "%23");
     if s.starts_with('/') { s } else { format!("/{s}") }

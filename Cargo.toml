@@ -29,6 +29,10 @@ opt-level = 3
 [profile.dev.package.deckard-analysis]
 opt-level = 3
 
+# Opening a prepared Browser category decodes its on-disk index.
+[profile.dev.package.deckard-library]
+opt-level = 2
+
 # Decoding an MP3 and keying a sample by its audio: a song takes a second, not a minute,
 # in dev builds too.
 [profile.dev.package.symphonia-bundle-mp3]

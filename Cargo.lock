@@ -2235,6 +2235,7 @@ dependencies = [
  "alsa",
  "cpal",
  "deckard-model",
+ "deckard-ni-content",
  "deckard-plugins",
  "deckard-stretch",
  "hound",
@@ -2258,8 +2259,13 @@ dependencies = [
 name = "deckard-library"
 version = "0.1.0"
 dependencies = [
+ "bincode",
+ "crc32fast",
+ "deckard-ni-content",
  "mxprj",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
