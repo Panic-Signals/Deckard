@@ -40,6 +40,14 @@ jobs:
         run: cargo build --workspace --all-targets --locked
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Measure audio lock acquisition rate
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          log=$(mktemp)
+          cargo test --locked -p deckard-plugins --lib shared::retry_tests::measure_audio_acquisitions_under_brief_contention \
+            -- --exact --ignored --show-output | tee "$log"
+          grep '^Audio lock acquisition rate:' "$log" >> "$GITHUB_STEP_SUMMARY"
 
   # At least 70% of the lines a pull request adds or changes must run under the tests.
   # Measured on Linux only: the rest of the code is the same on every system. Tests that

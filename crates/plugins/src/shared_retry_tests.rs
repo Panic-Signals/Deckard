@@ -49,5 +49,6 @@ fn measure_audio_acquisitions_under_brief_contention() {
             got += usize::from(plugin.try_audio().is_ok());
         });
     }
-    eprintln!("acquired the plug-in in {got} of {rounds} rounds");
+    let percent = 100.0 * got as f64 / rounds as f64;
+    println!("Audio lock acquisition rate: {percent:.1}% ({got}/{rounds})");
 }
