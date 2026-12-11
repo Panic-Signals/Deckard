@@ -45,3 +45,7 @@ harness = false
 [[test]]
 name = "au_host"
 harness = false
+
+[[test]]
+name = "reaktor_factory_recall"
+harness = false

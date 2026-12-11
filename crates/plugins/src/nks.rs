@@ -510,7 +510,7 @@ fn native_preset_for_plugin(ext: &str, plugin: &str, bytes: &[u8], installed: &[
     let reaktor = if ext == "nrkt" {
         let effect = plugin.ends_with("FX");
         Some(crate::reaktor_preset::wrap(bytes, |ensemble| {
-            let opened = reaktor_ens::state(ensemble, None, effect, installed)?;
+            let opened = reaktor_ens::state(ensemble, effect, installed)?;
             Ok(crate::state::unwrap_chunk(&opened.chunk, Format::Vst3)?.component)
         })?)
     } else {
@@ -526,10 +526,11 @@ fn native_preset_for_plugin(ext: &str, plugin: &str, bytes: &[u8], installed: &[
     Ok(Resolved { id, name: reaktor.map_or_else(|| e.name.clone(), |r| r.0), chunk, pages })
 }
 
-/// Resolve a native preset at `path` from disk. Multi-snapshot Reaktor `.ens` / `.rkplr`
-/// ensembles are opened via Reaktor's NKS `LOAD_BY_PATH` command (`0x6E690008`) instead of
-/// reading the 45–125 MB ensemble on the UI thread, and `.ens` / `.rkplr` / `.nrkt` effects
-/// route to `"Reaktor 6 FX"`.
+pub use crate::reaktor_factory::load as reaktor_factory_snapshot;
+
+/// Resolve a native preset at `path`. A catalog UUID for an ensemble must
+/// match an embedded program. An explicitly opened bare ensemble loads its
+/// default. Reaktor effects use the separate Reaktor 6 FX class.
 pub fn native_preset_file(
     path: &std::path::Path,
     uuid: Option<&str>,
@@ -538,12 +539,21 @@ pub fn native_preset_file(
 ) -> Option<Result<Resolved, String>> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if matches!(ext.as_str(), "ens" | "rkplr") {
+        if let Some(uuid) = uuid {
+            let result = deckard_ni_content::metadata::read_reaktor_ensemble(path).and_then(|rows| {
+                let row = rows
+                    .iter()
+                    .find(|row| row.reference.uuid().eq_ignore_ascii_case(uuid))
+                    .ok_or("Reaktor snapshot identifier does not match a program in this ensemble")?;
+                reaktor_factory_snapshot(path, &row.reference, effect, installed)
+            });
+            return Some(result);
+        }
         #[cfg(windows)]
-        return Some(reaktor_ens::state(path, uuid, effect, installed));
+        return Some(reaktor_ens::state(path, effect, installed));
         #[cfg(not(windows))]
         {
-            let _ = (uuid, effect, installed);
-            return Some(Err(format!("{}: .{ext} presets can only be loaded on Windows", path.display())));
+            return Some(crate::reaktor_factory::open(path, None, effect, installed));
         }
     }
     if !matches!(ext.as_str(), "nfm8" | "nmsv" | "nksn" | "nki" | "nrkt") {
@@ -560,6 +570,7 @@ pub fn native_preset_file(
     native_preset_or_open(path, &bytes, installed)
 }
 
+#[cfg(any(windows, test))]
 mod reaktor_ens {
     /// Name a hosted Reaktor ensemble slot after its ensemble file (e.g. `"Monark"`,
     /// `"Prism FX"`), falling back to the Reaktor host name when the path has no stem.
@@ -567,30 +578,8 @@ mod reaktor_ens {
         path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or(fallback).to_string()
     }
 
-    /// Convert `k_sound_info.uuid` into the 16-byte nibble-swapped trailer Maschine sends in
-    /// Reaktor's `LOAD_BY_PATH` payload (`0x6E690008`). Missing or malformed UUIDs give `[0; 16]`.
-    pub fn nibble_swap_uuid(uuid: Option<&str>) -> [u8; 16] {
-        let mut out = [0u8; 16];
-        let Some(u) = uuid else { return out };
-        let hex: Vec<u8> = u.bytes().filter(|&b| b != b'-').collect();
-        if hex.len() != 32 {
-            return out;
-        }
-        for (slot, pair) in out.iter_mut().zip(hex.chunks_exact(2)) {
-            let Ok(s) = std::str::from_utf8(pair) else { return [0; 16] };
-            let Ok(b) = u8::from_str_radix(s, 16) else { return [0; 16] };
-            *slot = (b >> 4) | (b << 4);
-        }
-        out
-    }
-
     #[cfg(windows)]
-    pub fn state(
-        path: &std::path::Path,
-        uuid: Option<&str>,
-        effect: bool,
-        installed: &[crate::scan::Entry],
-    ) -> Result<super::Resolved, String> {
+    pub fn state(path: &std::path::Path, effect: bool, installed: &[crate::scan::Entry]) -> Result<super::Resolved, String> {
         use std::ffi::c_void;
         use std::path::PathBuf;
         use std::sync::Mutex;
@@ -663,7 +652,8 @@ mod reaktor_ens {
         }
 
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let id_16 = nibble_swap_uuid(uuid);
+        // This route explicitly opens a bare ensemble. Snapshot loads use a checked program.
+        let id_16 = [0; 16];
         let key: Key = (path.to_path_buf(), id_16, effect, meta.len(), meta.modified().ok());
         if let Some((_, resolved)) = RECENT.lock().unwrap().iter().find(|(k, _)| *k == key) {
             return Ok(resolved.clone());
@@ -937,7 +927,7 @@ fn parse_dsiny(raw: &[u8]) -> Vec<Vec<Knob>> {
 }
 
 /// Controller pages from an embedded `DSINy` frame inside Reaktor's saved VST3 component state.
-fn parse_reaktor_state_dsiny(component: &[u8]) -> Vec<Vec<Knob>> {
+pub(crate) fn parse_reaktor_state_dsiny(component: &[u8]) -> Vec<Vec<Knob>> {
     parse_dsiny_in(component).unwrap_or_default()
 }
 
@@ -1571,13 +1561,14 @@ mod tests {
     }
 
     #[test]
-    fn nibble_swap_matches_maschines_nks_uuid() {
-        assert_eq!(
-            reaktor_ens::nibble_swap_uuid(Some("6d63bc67-8fd2-9fb4-786f-75f05c168407")),
-            [0xd6, 0x36, 0xcb, 0x76, 0xf8, 0x2d, 0xf9, 0x4b, 0x87, 0xf6, 0x57, 0x0f, 0xc5, 0x61, 0x48, 0x70]
-        );
-        assert_eq!(reaktor_ens::nibble_swap_uuid(None), [0; 16]);
-        assert_eq!(reaktor_ens::nibble_swap_uuid(Some("short")), [0; 16]);
+    fn missing_snapshot_id_cannot_turn_into_a_default_ensemble_load() {
+        let path = std::env::temp_dir().join(format!("deckard-missing-program-{}.ens", std::process::id()));
+        std::fs::write(&path, [0; 128]).unwrap();
+        let snapshot = native_preset_file(&path, Some("malformed"), false, &[]).unwrap().unwrap_err();
+        let direct = native_preset_file(&path, None, false, &[]).unwrap().unwrap_err();
+        std::fs::remove_file(path).unwrap();
+        assert!(snapshot.contains("Reaktor NISound"));
+        assert_ne!(snapshot, direct);
     }
 
     #[test]
