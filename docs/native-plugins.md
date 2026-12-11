@@ -70,9 +70,9 @@ It has no scope picture yet.
 
 The voice is one oscillator (sine, triangle, square or saw) at the Pitch knob's frequency for the
 pad's base note (C3; other notes transpose it), a pitch modulator, and a decay.
-Mod Speed sets the modulator's rate, from 0.05 Hz to 5 kHz (fitted to recordings up to
-1.1 kHz at 74% of the knob; above that it is not measured and holds at 5 kHz from
-85%), and Mod Depth its amount and
+Mod Speed sets the modulator's rate, from 0.03 Hz to 5 kHz (fitted to recordings up to
+560 Hz at 74% of the knob; above that it is not measured and holds at 5 kHz from
+90%), and Mod Depth its amount and
 direction (at 0 the type and speed do nothing). Depth adds to the frequency and does
 not multiply it: full depth is 7600 Hz at the base note. The knob follows a steep
 curve (depth to the power 2.9), so half depth is about an eighth of that: on the
@@ -80,19 +80,21 @@ hardware's scale of 63, depth 17 swings 168 Hz and depth 35 swings 1367 Hz. A ne
 depth subtracts, and where the swing is larger than the pitch the oscillator idles at
 17.6 Hz until the swing lets go, so a negative envelope on a low drum is a thump, a
 gap, then a quick rise to the pitch. All of this is fitted to recordings of the
-hardware. S&H swings both ways whatever the sign (not measured). The six mod types:
+hardware. The six mod types:
 
 - **Saw:** the pitch jumps up by the depth, then falls in repeating ramps.
 - **Square:** the pitch alternates between two values.
 - **Triangle:** the pitch rises and falls.
-- **S&H:** a new random pitch at each step, at Mod Speed.
+- **S&H:** a new random pitch at each cycle of Mod Speed. As recorded, the sign of the
+  depth makes no difference: steps fall anywhere from the 17.6 Hz idle (about a third
+  of them) up to the pitch plus the full swing, where about a fifth are held.
 - **Noise:** hiss laid over the tone (the snare type). The pitch stays where it is:
   the oscillator is read a random distance off its phase at every sample, so the tone
   keeps its pitch and gains a layer of white hiss. Mod Depth sets how much, in either
   direction: at 27% the hiss is well under the tone, at 55% level with it, and near
-  full it replaces the tone. The hiss swells and fades as a triangle at Mod Speed,
-  full at the hit and gone half a cycle later, which is heard as a pulsing at slow
-  speeds. All of this is fitted to recordings of the hardware.
+  full it replaces the tone. The hiss swells and fades as a triangle twice in each
+  cycle of Mod Speed, full at the hit and gone a quarter of a cycle later, which is
+  heard as a pulsing at slow speeds. All of this is fitted to recordings of the hardware.
 - **Envelope:** one falling sweep from the depth to the base pitch, shaped as measured
   on the hardware: it falls fast at first, then eases, and lands on the pitch (the
   kick and tom type). Mod Speed sets how long that takes on the envelope's own scale,

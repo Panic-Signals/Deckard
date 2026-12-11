@@ -71,13 +71,18 @@ pub(super) fn env_rate(v: f64) -> f64 {
     (0.1153f64.powf(BLEND) + fast.powf(BLEND)).powf(1.0 / BLEND)
 }
 
-/// The modulator's rate in Hz for the Speed knob at `v` (0..1). Fitted to the rate the hardware's
-/// noise pulses at: 0.17 Hz at speed 11 of 127, 2.5 Hz at 37, 53 Hz at 65 and 1116 Hz at 94, each
-/// step 11% faster. Nothing above 94 is measured, and the fit would pass 5 kHz at 108, so it is
-/// held there.
+/// The modulator's rate in Hz for the Speed knob at `v` (0..1). Fitted to recordings of the hardware,
+/// whose speed runs 0 to 127: sample-and-hold stepped 1.4 times a second at 37 and 27 times at 65,
+/// and the noise pulsed twice a cycle at rates that give 0.085 Hz at 11, 1.25 Hz at 37, 26.5 Hz at 65
+/// and 558 Hz at 94. Each step is 11% faster. Nothing above 94 is measured, and the fit would pass
+/// 5 kHz at 114, so it is held there.
 pub(super) fn lfo_hz(v: f64) -> f64 {
-    (0.0542 * 10f64.powf(5.842 * v)).min(5000.0)
+    (0.0271 * 10f64.powf(5.842 * v)).min(5000.0)
 }
+
+/// Where sample-and-hold's random values fall, as a share of the swing: recorded steps ran from below
+/// the pitch (a third of them down at the floor) to above the full swing (a fifth held at it).
+const HOLD_RANGE: (f64, f64) = (-0.9, 1.4);
 
 /// How far the Noise modulator throws the oscillator's phase, in radians rms, for a depth of -1..1.
 /// Fitted to recordings of the hardware, whose depth runs to 63: the hiss was 13 dB under the tone at
@@ -190,20 +195,23 @@ impl Voice {
             ModType::Envelope => (1.0 - s.env).max(0.0).powf(ENV_CURVE),
         };
         let swing = swing_hz(p.mod_depth) * m;
-        // Sample-and-hold swings both ways whatever the knob's sign, so it keeps the plain sum. (Not
-        // measured.)
+        // Sample-and-hold, as recorded: the sign of the depth makes no difference, and a step never
+        // goes above the full swing.
         let swept = match p.mod_type {
-            ModType::SampleHold => p.hz + swing,
+            ModType::SampleHold => {
+                let share = HOLD_RANGE.0 + (HOLD_RANGE.1 - HOLD_RANGE.0) * (s.held + 1.0) / 2.0;
+                (p.hz + swing_hz(p.mod_depth).abs() * share.min(1.0)).max(FLOOR_HZ.min(p.hz))
+            }
             _ => (p.hz + swing).max(FLOOR_HZ.min(p.hz)),
         };
         let hz = swept * 2f64.powf((s.note as f64 - 60.0) / 12.0) * (1.0 + 8.0 * fm);
         let hz = hz.abs().clamp(1.0, 0.45 * sr);
         // Noise, as measured on the hardware: the pitch stays put and the oscillator is read a random
         // distance off its phase, new every sample, so the tone keeps its pitch under a layer of hiss.
-        // The distance swells and fades as a triangle at the speed, full at the hit; the sum of two
-        // random values gives the recorded spread (0.816 is its rms).
+        // The distance swells and fades as a triangle twice in each cycle of the speed, full at the
+        // hit; the sum of two random values gives the recorded spread (0.816 is its rms).
         let jitter = if p.mod_type == ModType::Noise && p.mod_depth != 0.0 {
-            let swell = (1.0 - 2.0 * s.mod_phase.fract()).abs();
+            let swell = (1.0 - 2.0 * (2.0 * s.mod_phase).fract()).abs();
             hiss_radians(p.mod_depth) * swell * (self.random() + self.random()) / 0.816 / TAU
         } else {
             0.0

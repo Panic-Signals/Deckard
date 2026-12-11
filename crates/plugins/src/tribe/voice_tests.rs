@@ -271,11 +271,12 @@ fn noise_lays_hiss_over_the_tone() {
     assert!(ratio(62.0) > 2.5, "depth 62: {}", ratio(62.0));
 }
 
-/// The hiss swells and fades as a triangle at the speed: full at the hit, gone half a cycle later,
-/// back at the next. (At 2.5 Hz the recording has no hiss at 0.2 s and all of it again at 0.4 s.)
+/// The hiss swells and fades as a triangle twice a cycle: full at the hit, gone a quarter of a cycle
+/// later, back at the half. (At 1.25 Hz the recording has no hiss at 0.2 s and all of it again at
+/// 0.4 s.)
 #[test]
 fn the_hiss_pulses_at_the_speed() {
-    let p = Patch { hz: 76.3, mod_type: ModType::Noise, mod_depth: 35.0 / 63.0, mod_hz: 2.5, decay_s: 60.0, ..patch() };
+    let p = Patch { hz: 76.3, mod_type: ModType::Noise, mod_depth: 35.0 / 63.0, mod_hz: 1.25, decay_s: 60.0, ..patch() };
     let x = run(SR, p, 60, SR as usize / 2);
     let hiss = |seconds: f64| tone_and_hiss(&x[(seconds * SR) as usize..][..1300], 76.3).1;
     assert!(hiss(0.19) < 0.15 * hiss(0.0), "half way: {} vs {}", hiss(0.19), hiss(0.0));
@@ -283,11 +284,11 @@ fn the_hiss_pulses_at_the_speed() {
     assert!(hiss(0.385) > 0.8 * hiss(0.0), "the next cycle: {} vs {}", hiss(0.385), hiss(0.0));
 }
 
-/// The modulator's rate at four speeds, as recorded: 0.17 Hz at 11, 2.5 Hz at 37, 53 Hz at 65 and
-/// 1116 Hz at 94. It never passes 5 kHz.
+/// The modulator's rate at four speeds, as recorded: 0.085 Hz at 11, 1.3 Hz at 37, 26.6 Hz at 65 and
+/// 558 Hz at 94. It never passes 5 kHz.
 #[test]
 fn the_modulator_runs_at_the_recorded_rates() {
-    for (s, hz) in [(11.0, 0.17), (37.0, 2.5), (65.0, 53.0), (94.0, 1116.0)] {
+    for (s, hz) in [(11.0, 0.085), (37.0, 1.3), (65.0, 26.6), (94.0, 558.0)] {
         let got = lfo_hz(s / 127.0);
         assert!((got - hz).abs() < 0.12 * hz, "speed {s}: {got} Hz, recorded {hz}");
     }
@@ -398,4 +399,34 @@ fn noise_is_not_sample_and_hold() {
     // Sample-and-hold sits on one pitch for each step; noise glides, so its pitch is moving nearly all the time.
     let (n, h) = (steady_pitch_steps(&noise), steady_pitch_steps(&hold));
     assert!(h >= 4 * n, "noise {n} vs sample-and-hold {h}");
+}
+
+/// Sample-and-hold, as recorded on a 76.3 Hz pitch at depth 35 of 63 and speed 65: a new pitch 27
+/// times a second, none above the pitch plus the swing (1443 Hz) where about a fifth of them sit, and
+/// about a third down at the 17.6 Hz floor. The sign of the depth makes no difference.
+#[test]
+fn sample_and_hold_steps_as_recorded() {
+    for depth in [35.0, -35.0] {
+        let p = at_speed(65.0, Patch { hz: 76.3, mod_type: ModType::SampleHold, mod_depth: depth / 63.0, decay_s: 60.0, ..patch() });
+        let step = SR / p.mod_hz;
+        assert!((p.mod_hz - 26.6).abs() < 1.5, "{} steps a second", p.mod_hz);
+        let mut v = Voice::new(SR);
+        let (mut top, mut floor, mut between) = (0, 0, 0);
+        // Many hits, each read over its first step: the pitch from the phase the oscillator covers.
+        for _ in 0..300 {
+            v.trigger(60, 1.0);
+            let x: Vec<f32> = (0..step as usize - 2).map(|_| v.tick(&p, 0.0)).collect();
+            let ups = (1..x.len()).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).count() as f64;
+            let hz = ups * SR / x.len() as f64;
+            assert!(hz < 1443.0 + 2.0 * SR / x.len() as f64, "depth {depth}: {hz} Hz is above the swing");
+            match hz {
+                h if h > 1380.0 => top += 1,
+                h if h < 30.0 => floor += 1,
+                _ => between += 1,
+            }
+        }
+        assert!((30..100).contains(&top), "depth {depth}: {top} of 300 at the top");
+        assert!((70..150).contains(&floor), "depth {depth}: {floor} of 300 at the floor");
+        assert!(between > 100, "depth {depth}: {between} of 300 in between");
+    }
 }
