@@ -23,7 +23,7 @@ use crate::Transport;
 use crate::native::{Class, Engine, Page, Param};
 use crate::replicant::{step, time_text};
 use delay::{CrossDelay, SYNC_STEPS, synced_seconds};
-use grain::{GrainShifter, grain_seconds, interval_seconds, interval_steps};
+use grain::{GrainShifter, grain_seconds, interval_steps};
 use tone::{Decimator, LowBoost, bit_depth, hold_hz};
 use voice::{ModType, Patch, Voice, Wave};
 
@@ -344,8 +344,7 @@ impl Engine for Tribe {
         } else {
             free_seconds(self.delay_time)
         };
-        let grain_every = interval_seconds(self.grain_speed, transport.tempo);
-        let grain_len = grain_seconds(self.grain_speed);
+        let grain_len = grain_seconds(self.grain_speed, transport.tempo);
         let k = self.smooth;
         for (n, (out_l, out_r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             // The partner, in mono; a broken sample counts as silence.
@@ -360,7 +359,7 @@ impl Engine for Tribe {
             }
             x = self.boost.tick(x, self.low_boost);
             x = self.decimator.tick(x, self.decim_freq, self.decim_bits);
-            x = self.grain.tick(x, self.grain_balance.next(k), grain_every, grain_len);
+            x = self.grain.tick(x, self.grain_balance.next(k), grain_len);
             let (l, r) = (x * self.gains[0].next(k), x * self.gains[1].next(k));
             (*out_l, *out_r) = self.delay.tick(l, r, self.delay_depth, seconds);
         }

@@ -7,11 +7,11 @@ fn sine(hz: f64, n: usize) -> Vec<f32> {
     (0..n).map(|i| (0.8 * (TAU * hz * i as f64 / SR).sin()) as f32).collect()
 }
 
-/// A hit, then `x` through the shifter at this balance, interval and grain length (seconds).
-fn run(x: &[f32], balance: f32, interval: f64, grain: f64) -> Vec<f32> {
+/// A hit, then `x` through the shifter at this balance and slice length (seconds).
+fn run(x: &[f32], balance: f32, grain: f64) -> Vec<f32> {
     let mut g = GrainShifter::new(SR);
     g.hit();
-    x.iter().map(|&v| g.tick(v, balance, interval, grain)).collect()
+    x.iter().map(|&v| g.tick(v, balance, grain)).collect()
 }
 
 #[test]
@@ -32,9 +32,6 @@ fn the_speed_table() {
 fn intervals_never_grow_as_speed_rises() {
     let steps: Vec<f64> = (0..=127).map(|s| interval_steps(s as f64 / 127.0)).collect();
     assert!(steps.windows(2).all(|w| w[1] <= w[0]));
-    let grains: Vec<f64> = (0..=127).map(|s| grain_seconds(s as f64 / 127.0)).collect();
-    assert!(grains.windows(2).all(|w| w[1] < w[0]));
-    assert!((grains[0] - 0.1).abs() < 1e-12 && (grains[127] - 0.002).abs() < 1e-12);
 }
 
 #[test]
@@ -48,64 +45,102 @@ fn a_step_follows_the_tempo() {
     }
 }
 
+/// A slice is half the interval, as recorded at 120 BPM: 62.5 ms at Speed 64 of 127 and 31.25 ms at
+/// 107. The longest is 4 s.
+#[test]
+fn a_slice_is_half_the_interval() {
+    assert!((grain_seconds(64.0 / 127.0, 120.0) - 0.0625).abs() < 1e-12);
+    assert!((grain_seconds(107.0 / 127.0, 120.0) - 0.03125).abs() < 1e-12);
+    assert!((grain_seconds(30.0 / 127.0, 120.0) - 0.25).abs() < 1e-12);
+    assert!((grain_seconds(64.0 / 127.0, 60.0) - 0.125).abs() < 1e-12);
+    assert_eq!(grain_seconds(0.0, 120.0), 4.0);
+    assert_eq!(grain_seconds(0.0, 1.0), 4.0);
+}
+
 #[test]
 fn balance_zero_changes_nothing() {
     let x = sine(220.0, 24_000);
-    assert_eq!(run(&x, 0.0, 0.125, 0.01), x);
+    assert_eq!(run(&x, 0.0, 0.01), x);
+}
+
+/// The cycle as recorded: with a slice of 62.5 ms (3000 samples), the first is heard as it is
+/// recorded and repeats four times, the sixth is a new recording that repeats twice, and the ninth
+/// starts the cycle again.
+#[test]
+fn the_first_and_sixth_slices_are_recorded() {
+    // A ramp, so every sample says where it came from.
+    let x: Vec<f32> = (0..30_000).map(|i| i as f32).collect();
+    let y = run(&x, 1.0, 0.0625);
+    let slice = |n: usize| &y[3000 * n..3000 * (n + 1)];
+    for n in 0..5 {
+        assert_eq!(slice(n), &x[..3000], "slice {n}");
+    }
+    for n in 5..8 {
+        assert_eq!(slice(n), &x[15_000..18_000], "slice {n}");
+    }
+    assert_eq!(slice(8), &x[24_000..27_000]);
+    assert_eq!(slice(9), &x[24_000..27_000]);
+}
+
+/// Half way between the plain voice and the slices, as the recording's three Balance settings showed.
+#[test]
+fn balance_crossfades() {
+    let x: Vec<f32> = (0..12_000).map(|i| i as f32).collect();
+    let (wet, half) = (run(&x, 1.0, 0.0625), run(&x, 0.5, 0.0625));
+    assert!(half.iter().zip(&x).zip(&wet).all(|((h, d), w)| *h == d + (w - d) * 0.5));
+}
+
+/// The loop is cut hard: the join jumps from the end of the slice to its start.
+#[test]
+fn the_loop_is_not_faded() {
+    let x = sine(130.0, 12_000);
+    let y = run(&x, 1.0, 0.01);
+    assert_eq!((y[479], y[480]), (x[479], x[0]));
+    assert!((y[480] - y[479]).abs() > 0.3);
 }
 
 #[test]
-fn the_grain_repeats_after_the_sound_has_gone() {
-    // 10 ms of tone, then silence; a 10 ms grain keeps playing until the next recording at 125 ms.
+fn the_slice_repeats_after_the_sound_has_gone() {
+    // 10 ms of tone, then silence: the 10 ms slice plays five times, then the next recording is silent.
     let mut x = sine(440.0, 480);
     x.resize(12_000, 0.0);
-    let y = run(&x, 1.0, 0.125, 0.01);
-    let loud = |from: usize| y[from..from + 480].iter().map(|v| v.abs()).fold(0.0, f32::max);
-    assert!(loud(480) > 0.5 && loud(4800) > 0.5, "the grain stopped");
-    // Each pass is the same as the one before.
-    assert_eq!(y[960..1440], y[1440..1920]);
-    // The next recording caught silence.
-    assert!(y[6100..].iter().all(|v| *v == 0.0), "it rang past the next recording");
+    let y = run(&x, 1.0, 0.01);
+    assert_eq!(y[1920..2400], x[..480]);
+    assert!(y[2400..3840].iter().all(|v| *v == 0.0), "it rang past the next recording");
 }
 
 #[test]
-fn a_hit_restarts_the_recording() {
+fn a_hit_restarts_the_cycle() {
     let mut g = GrainShifter::new(SR);
     g.hit();
-    let quiet: Vec<f32> = (0..1000).map(|_| g.tick(0.0, 1.0, 10.0, 0.01)).collect();
-    assert!(quiet.iter().all(|v| *v == 0.0));
+    // Part way into a repeated slice of silence.
+    assert!((0..1000).all(|_| g.tick(0.0, 1.0, 0.01) == 0.0));
     g.hit();
     let x = sine(440.0, 480);
-    let mut y: Vec<f32> = x.iter().map(|&v| g.tick(v, 1.0, 10.0, 0.01)).collect();
-    y.extend((0..480).map(|_| g.tick(0.0, 1.0, 10.0, 0.01)));
-    assert!(y[480..].iter().any(|v| v.abs() > 0.5), "the hit's grain isn't playing");
+    let mut y: Vec<f32> = x.iter().map(|&v| g.tick(v, 1.0, 0.01)).collect();
+    y.extend((0..480).map(|_| g.tick(0.0, 1.0, 0.01)));
+    assert_eq!(y[480..], x[..]);
+}
+
+/// A change of Speed is taken up at the next slice, and no length (zero, huge, not a number) breaks it.
+#[test]
+fn any_slice_length_is_safe() {
+    let mut g = GrainShifter::new(SR);
+    g.hit();
+    for (i, grain) in [0.0, f64::NAN, -1.0, 1e9, f64::INFINITY, 0.001].into_iter().cycle().take(400_000).enumerate() {
+        assert!(g.tick((i % 7) as f32, 1.0, grain).is_finite());
+    }
 }
 
 #[test]
-fn the_loop_does_not_click() {
-    // A slow wave cut mid-swing: without the fades the loop point would jump by most of its height.
-    let x = sine(130.0, 12_000);
-    let y = run(&x, 1.0, 0.125, 0.01);
-    let jump = y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
-    assert!(jump < 0.1, "a jump of {jump}");
-}
-
-#[test]
-fn a_grain_never_outlasts_its_interval() {
-    // A 100 ms grain asked of a 5 ms interval: every 5 ms is a fresh recording, so silence stays silent.
-    let mut x = sine(440.0, 240);
-    x.resize(4800, 0.0);
-    let y = run(&x, 1.0, 0.005, 0.1);
-    assert!(y[480..].iter().all(|v| *v == 0.0));
-}
-
-#[test]
-fn reset_forgets_the_grain() {
+fn reset_forgets_the_slice() {
     let mut g = GrainShifter::new(SR);
     g.hit();
     for v in sine(440.0, 960) {
-        g.tick(v, 1.0, 10.0, 0.01);
+        g.tick(v, 1.0, 0.01);
     }
     g.reset();
-    assert!((0..960).all(|_| g.tick(0.0, 1.0, 10.0, 0.01) == 0.0));
+    g.hit();
+    // The first slice records the silence going in; the ones after it would replay anything kept.
+    assert!((0..4800).all(|_| g.tick(0.0, 1.0, 0.01) == 0.0));
 }

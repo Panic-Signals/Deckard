@@ -428,14 +428,15 @@ fn glides_settle_to_exactly_zero() {
     assert_eq!((t.gains[0].now, t.gains[1].now), (0.0, 0.0));
 }
 
-/// With Grain up, a short drum's first sliver keeps sounding after the drum itself has gone.
+/// With Grain up, a short drum's first slice (62.5 ms at the default Speed) keeps repeating after the
+/// drum itself has gone, until the sixth slice is recorded at 312.5 ms.
 #[test]
 fn grain_holds_a_decayed_drum() {
     let late = |balance: f64| {
-        let mut inst = tribe(&[(DECAY, 0.0), (GRAIN_SPEED, 0.0), (GRAIN_BALANCE, balance)]);
+        let mut inst = tribe(&[(DECAY, 0.0), (GRAIN_BALANCE, balance)]);
         inst.note_on(60, 127);
         let (l, _) = render(&mut inst, 48_000);
-        peak(&l[24_000..])
+        peak(&l[9600..14_400])
     };
     assert!(late(0.0) < 1e-4, "the plain drum should be gone");
     assert!(late(1.0) > 0.05, "the grain should still sound");
