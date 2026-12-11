@@ -72,12 +72,14 @@ The voice is one oscillator (sine, triangle, square or saw) at the Pitch knob's 
 pad's base note (C3; other notes transpose it), a pitch modulator, and a decay.
 Mod Speed sets the modulator's rate, up to audio rate, and Mod Depth its amount and
 direction (at 0 the type and speed do nothing). Depth adds to the frequency and does
-not multiply it: full depth is 7600 Hz at the base note. The knob is squared, so
-half depth is a quarter of that and depth 31 lifts a 48 Hz drum to about 780 Hz. Both
-are fitted to recordings of the hardware. A negative
-depth lowers the pitch toward 0 Hz without passing it, so a negative envelope starts
-low and rises to the pitch. That downward law is DECKARD's and is not measured. Noise
-and S&H swing both ways whatever the sign. The six mod types:
+not multiply it: full depth is 7600 Hz at the base note. The knob follows a steep
+curve (depth to the power 2.9), so half depth is about an eighth of that: on the
+hardware's scale of 63, depth 17 swings 168 Hz and depth 35 swings 1367 Hz. A negative
+depth subtracts, and where the swing is larger than the pitch the oscillator idles at
+17.6 Hz until the swing lets go, so a negative envelope on a low drum is a thump, a
+gap, then a quick rise to the pitch. All of this is fitted to recordings of the
+hardware. Noise and S&H swing both ways whatever the sign (not measured). The six mod
+types:
 
 - **Saw:** the pitch jumps up by the depth, then falls in repeating ramps.
 - **Square:** the pitch alternates between two values.
@@ -88,9 +90,10 @@ and S&H swing both ways whatever the sign. The six mod types:
   Speed and returns at the next: slow speeds give a burst per cycle, fast ones a
   steady hiss.
 - **Envelope:** one falling sweep from the depth to the base pitch, shaped as measured
-  on the hardware: it falls fast at first, then eases, and lands on the pitch after
-  0.75 cycles of Mod Speed (7.5 s at 0.1 Hz). Its rate is set by
-  Mod Speed (the kick and tom type).
+  on the hardware: it falls fast at first, then eases, and lands on the pitch (the
+  kick and tom type). Mod Speed sets how long that takes on the envelope's own scale,
+  not as the Hz the knob reads: 7.5 s at the bottom, 2.3 s at 29% of the knob, 0.4 s
+  at half, 62 ms at 74% and 8 ms at the top.
 
 The modulator restarts on each note.
 

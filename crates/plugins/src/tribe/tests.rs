@@ -141,7 +141,7 @@ fn texts() {
     assert_eq!(t(&inst, MOD_TYPE, 1.0), "Envelope");
     assert_eq!(t(&inst, MOD_TYPE, 0.6), "S&H");
     assert_eq!(t(&inst, MOD_SPEED, 0.0), "0.10 Hz");
-    assert_eq!(t(&inst, MOD_SPEED, default_of(MOD_SPEED)), "10 Hz");
+    assert_eq!(t(&inst, MOD_SPEED, default_of(MOD_SPEED)), "300 Hz");
     assert_eq!(t(&inst, MOD_SPEED, 1.0), "5.00 kHz");
     assert_eq!(t(&inst, MOD_DEPTH, 0.65), "+30");
     assert_eq!(t(&inst, MOD_DEPTH, 0.5), "0");

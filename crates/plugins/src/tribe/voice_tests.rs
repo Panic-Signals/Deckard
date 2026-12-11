@@ -119,21 +119,37 @@ fn depth_zero_ignores_type_and_speed() {
     }
 }
 
+/// The speed in Hz at step `s` of the hardware's 0..127.
+fn speed(s: f64) -> f64 {
+    0.1 * 50_000f64.powf(s / 127.0)
+}
+
+/// The speed in Hz whose envelope lands after `seconds`.
+fn speed_landing_in(seconds: f64) -> f64 {
+    let (mut lo, mut hi) = (0.1f64, 5000.0f64);
+    for _ in 0..60 {
+        let mid = (lo * hi).sqrt();
+        if 1.0 / env_rate(mid) > seconds { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
 #[test]
 fn envelope_sweeps_down_to_the_pitch() {
-    let x = run(SR, Patch { mod_depth: 0.4, mod_hz: 4.0, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { mod_depth: 0.5, mod_hz: speed(65.0), ..patch() }, 60, SR as usize);
     let start = hz_between(&x, SR, 0.0, 20.0);
-    let end = hz_between(&x, SR, 400.0, 500.0);
+    let end = hz_between(&x, SR, 500.0, 900.0);
     assert!(start > 2.0 * 440.0, "{start}");
     assert!((end - 440.0).abs() < 0.02 * 440.0, "{end}");
 }
 
-/// Depth adds Hz, so a low drum starts far above its pitch: 48 Hz at depth 31 starts near 750 Hz.
+/// Depth adds Hz, so a low drum starts far above its pitch: 48 Hz at depth 35 of 63 starts near
+/// 1430 Hz.
 #[test]
 fn a_low_drum_starts_high() {
-    let x = run(SR, Patch { hz: 48.0, mod_depth: 0.31, mod_hz: 1.75, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { hz: 48.0, mod_depth: 35.0 / 63.0, mod_hz: speed(11.0), ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
-    assert!((700.0..790.0).contains(&start), "{start}");
+    assert!((1380.0..1450.0).contains(&start), "{start}");
 }
 
 /// Pitch around `seconds` into `x`, from whole cycles in a window of `width` seconds.
@@ -143,11 +159,11 @@ fn hz_at(x: &[f32], seconds: f64, width: f64) -> f64 {
 }
 
 /// A sweep recorded from the hardware at its slowest speed: a 103.65 Hz pitch with Depth near the
-/// middle (0.417 is the depth that gives the recorded start). Its pitch was 1428 Hz at the start, then
+/// middle (0.547 is the depth that gives the recorded start). Its pitch was 1428 Hz at the start, then
 /// 1118, 846, 611 and 415 Hz after 1, 2, 3 and 4 seconds.
 #[test]
 fn the_envelope_follows_the_slow_recording() {
-    let p = Patch { hz: 103.65, mod_depth: 0.417, mod_hz: 0.1, decay_s: 8.6, ..patch() };
+    let p = Patch { hz: 103.65, mod_depth: 0.5474, mod_hz: 0.1, decay_s: 8.6, ..patch() };
     let x = run(SR, p, 60, 5 * SR as usize);
     for (seconds, hz) in [(0.03, 1425.0), (1.0, 1118.0), (2.0, 846.0), (3.0, 611.0), (4.0, 415.0)] {
         let got = hz_at(&x, seconds, 0.05);
@@ -159,7 +175,7 @@ fn the_envelope_follows_the_slow_recording() {
 /// start, then 6494, 4561, 2961 and 1704 Hz after 32, 92, 152 and 213 ms.
 #[test]
 fn the_envelope_follows_the_full_depth_recording() {
-    let p = Patch { hz: 54.2, mod_depth: 1.0, mod_hz: 0.75 / 0.39, decay_s: 8.6, ..patch() };
+    let p = Patch { hz: 54.2, mod_depth: 1.0, mod_hz: speed_landing_in(0.39), decay_s: 8.6, ..patch() };
     let x = run(SR, p, 60, SR as usize);
     for (seconds, hz) in [(0.004, 7555.0), (0.032, 6494.0), (0.092, 4561.0), (0.152, 2961.0), (0.213, 1704.0)] {
         let got = hz_at(&x, seconds, 0.006);
@@ -168,41 +184,54 @@ fn the_envelope_follows_the_full_depth_recording() {
     assert!((hz_at(&x, 0.7, 0.4) - 54.2).abs() < 0.5);
 }
 
-/// Depth is squared: half the knob gives a quarter of the swing.
+/// The depth curve passes through the three recorded swings: 168 Hz at 17 of 63, 1367 Hz at 35
+/// and 7623 Hz at 63.
 #[test]
-fn depth_is_squared() {
+fn depth_follows_the_recorded_swings() {
+    for (depth, hz) in [(17.0, 168.0), (35.0, 1367.0), (63.0, 7623.0)] {
+        let got = swing_hz(depth / 63.0);
+        assert!((got - hz).abs() < 0.04 * hz, "depth {depth}: {got} Hz, recorded {hz}");
+    }
+    assert!((swing_hz(-0.5) + swing_hz(0.5)).abs() < 1e-9);
     let start = |depth: f64| {
         let x = run(SR, Patch { hz: 2000.0, mod_depth: depth, mod_hz: 0.1, ..patch() }, 60, 4800);
         hz_at(&x, 0.05, 0.09) - 2000.0
     };
-    assert!((start(1.0) / start(0.5) - 4.0).abs() < 0.1, "{} vs {}", start(1.0), start(0.5));
+    assert!((start(1.0) / start(0.5) - 2f64.powf(2.9)).abs() < 0.2, "{} vs {}", start(1.0), start(0.5));
+    assert!((start(-17.0 / 63.0) + 168.0).abs() < 10.0, "{}", start(-17.0 / 63.0));
 }
 
-/// A negative depth goes the other way, even where the swing is far larger than the pitch: the
-/// envelope starts well below a low pitch and rises to it, where a positive one starts above.
+/// The envelope's length at six speeds, as recorded: 7.5 s at 0, then 5.8 s, 2.3 s, 0.40 s, 62 ms
+/// and 13 ms at 11, 37, 65, 94 and 119.
 #[test]
-fn a_negative_envelope_rises_to_a_low_pitch() {
-    let hit = |depth: f64| run(SR, Patch { hz: 100.0, mod_depth: depth, mod_hz: 2.0, decay_s: 8.6, ..patch() }, 60, SR as usize);
-    let (down, up) = (hit(0.3), hit(-0.3));
-    assert!(hz_at(&down, 0.1, 0.1) > 300.0, "{}", hz_at(&down, 0.1, 0.1));
-    assert!(hz_at(&up, 0.1, 0.19) < 40.0, "{}", hz_at(&up, 0.1, 0.19));
-    assert!((hz_at(&up, 0.7, 0.4) - 100.0).abs() < 1.0, "{}", hz_at(&up, 0.7, 0.4));
+fn the_envelope_takes_the_recorded_times() {
+    for (s, seconds) in [(0.0, 7.5), (11.0, 5.8), (37.0, 2.3), (65.0, 0.40), (94.0, 0.062), (119.0, 0.0127)] {
+        let got = 1.0 / env_rate(speed(s));
+        assert!((got - seconds).abs() < 0.08 * seconds, "speed {s}: {got} s, recorded {seconds}");
+    }
 }
 
-/// A small downward swing subtracts, and a large one nears zero without passing it.
+/// A downward swing larger than the pitch doesn't pass through zero or come back up: the oscillator
+/// idles at 17.6 Hz, as recorded, then rises to the pitch as the envelope lands (0.4 s at speed 65).
 #[test]
-fn a_downward_swing_never_crosses_zero() {
-    assert!((swung(2000.0, -20.0) - 1980.0).abs() < 0.5);
-    assert!((swung(2000.0, 500.0) - 2500.0).abs() < 1e-9);
-    let low = swung(50.0, -7600.0);
-    assert!(low > 0.0 && low < 1.0, "{low}");
+fn a_negative_envelope_idles_then_rises() {
+    let hit =
+        |depth: f64| run(SR, Patch { hz: 76.3, mod_depth: depth / 63.0, mod_hz: speed(65.0), decay_s: 8.6, ..patch() }, 60, SR as usize);
+    for depth in [-35.0, -62.0] {
+        let x = hit(depth);
+        let idle = hz_at(&x, 0.15, 0.25);
+        assert!((idle - 17.6).abs() < 1.0, "depth {depth}: idles at {idle}");
+        let landed = hz_at(&x, 0.7, 0.4);
+        assert!((landed - 76.3).abs() < 0.5, "depth {depth}: lands on {landed}");
+    }
+    assert!(hz_at(&hit(35.0), 0.02, 0.02) > 1300.0);
 }
 
 /// The sweep lands on the pitch and stays there: it doesn't creep toward it for ever.
 #[test]
 fn the_envelope_lands_on_the_pitch() {
-    let x = run(SR, Patch { mod_depth: 0.5, mod_hz: 10.0, ..patch() }, 60, SR as usize / 2);
-    // 0.75 cycles of 10 Hz is 75 ms.
+    let x = run(SR, Patch { mod_depth: 0.5, mod_hz: speed(94.0), ..patch() }, 60, SR as usize / 2);
+    // Speed 94 lands in 62 ms.
     let after = tuned_hz(&x[(0.08 * SR) as usize..(0.4 * SR) as usize], SR);
     assert!((after - 440.0).abs() < 0.2, "{after}");
 }
@@ -220,7 +249,7 @@ fn a_faster_envelope_changes_the_hit() {
 
 #[test]
 fn noise_is_broad_at_a_slow_speed() {
-    let x = run(SR, Patch { hz: 48.0, mod_type: ModType::Noise, mod_depth: 0.31, mod_hz: 1.75, ..patch() }, 60, 4800);
+    let x = run(SR, Patch { hz: 48.0, mod_type: ModType::Noise, mod_depth: 0.5, mod_hz: 1.75, ..patch() }, 60, 4800);
     let ups = (1..x.len()).filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0).count();
     assert!(ups > 30, "{ups} crossings in 100 ms: still a tone");
 }
@@ -236,23 +265,24 @@ fn noise_fades_through_each_cycle() {
 
 #[test]
 fn negative_depth_mirrors() {
-    let x = run(SR, Patch { mod_depth: -0.2, mod_hz: 2.0, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { mod_depth: -0.4, mod_hz: 2.0, ..patch() }, 60, SR as usize / 2);
     let start = hz_between(&x, SR, 0.0, 20.0);
     assert!(start < 0.7 * 440.0, "{start}");
 }
 
 #[test]
 fn square_alternates_two_pitches() {
-    let x = run(SR, Patch { mod_type: ModType::Square, mod_hz: 2.0, mod_depth: 0.2, ..patch() }, 60, SR as usize / 2);
+    let x = run(SR, Patch { mod_type: ModType::Square, mod_hz: 2.0, mod_depth: 0.35, ..patch() }, 60, SR as usize / 2);
     let high = hz_between(&x, SR, 50.0, 200.0);
     let low = hz_between(&x, SR, 300.0, 450.0);
-    assert!((high - 744.0).abs() < 0.03 * 744.0, "{high}");
+    // 440 Hz plus the swing at depth 0.35, 7600 * 0.35^2.9.
+    assert!((high - 802.0).abs() < 0.03 * 802.0, "{high}");
     assert!((low - 440.0).abs() < 0.03 * 440.0, "{low}");
 }
 
 #[test]
 fn saw_repeats() {
-    let x = run(SR, Patch { mod_type: ModType::Saw, mod_hz: 4.0, mod_depth: 0.2, ..patch() }, 60, SR as usize);
+    let x = run(SR, Patch { mod_type: ModType::Saw, mod_hz: 4.0, mod_depth: 0.4, ..patch() }, 60, SR as usize);
     for cycle in 0..3 {
         let t = cycle as f64 * 250.0;
         let first = hz_between(&x, SR, t, t + 30.0);

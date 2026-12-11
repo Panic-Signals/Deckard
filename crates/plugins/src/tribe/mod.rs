@@ -67,7 +67,7 @@ static PARAMS: &[Param] = &[
     p(WAVE, "Wave", "WAVE", 0.0, 3),
     p(PITCH, "Pitch", "PITCH", 0.2516, 0),
     p(MOD_TYPE, "Mod Type", "TYPE", 1.0, 5),
-    p(MOD_SPEED, "Mod Speed", "SPEED", 0.4256, 0),
+    p(MOD_SPEED, "Mod Speed", "SPEED", 0.74, 0),
     Param { centred: true, ..p(MOD_DEPTH, "Mod Depth", "DEPTH", 0.65, 0) },
     p(DECAY, "Decay", "DECAY", 0.5, 0),
     p(LEVEL, "Level", "LEVEL", 0.8, 0),

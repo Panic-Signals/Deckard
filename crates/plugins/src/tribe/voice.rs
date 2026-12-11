@@ -41,23 +41,33 @@ pub(super) struct Patch {
 /// Below this amplitude (-90 dB) a slot is finished.
 const FLOOR: f64 = 3.162_277_660_168_379_5e-5;
 /// Hz of pitch swing at full depth (at note 60): the modulator adds to the frequency, it doesn't
-/// multiply it, so a low drum can start far above its pitch and fall. The knob is squared, so the
-/// swing at half depth is a quarter of this. Fitted to two recordings of the hardware: 7623 Hz above
-/// a 54 Hz pitch at full depth, 1323 Hz above a 104 Hz pitch at about half.
+/// multiply it, so a low drum can start far above its pitch and fall. The knob follows a steep curve,
+/// `depth^DEPTH_CURVE`. Fitted to recordings of the hardware, whose depth runs to 63: a swing of
+/// 168 Hz at 17, 1367 Hz at 35 and 7623 Hz at 63.
 const DEPTH_HZ: f64 = 7600.0;
+const DEPTH_CURVE: f64 = 2.9;
+/// The lowest the modulator can push the pitch. A downward swing larger than the pitch doesn't pass
+/// through zero: the hardware's oscillator idles at 17.6 Hz until the swing lets go.
+const FLOOR_HZ: f64 = 17.6;
 
-/// `hz` moved by `swing` Hz. Upward it adds, as measured. Downward it can't simply subtract: a drum's
-/// pitch is far smaller than the swing, and a pitch below zero sounds the same as one above it. So a
-/// downward swing divides instead, `hz / (1 + swing / hz)`: the same as subtracting while the swing is
-/// small, and nearing zero without crossing it as the swing grows. Not measured.
-pub(super) fn swung(hz: f64, swing: f64) -> f64 {
-    if swing >= 0.0 { hz + swing } else { hz * hz / (hz - swing) }
+/// The pitch swing in Hz for a depth of -1..1.
+pub(super) fn swing_hz(depth: f64) -> f64 {
+    DEPTH_HZ * depth.signum() * depth.abs().powf(DEPTH_CURVE)
 }
-/// The envelope's sweep, fitted to the same recordings: it falls as `(1 - t / T)^ENV_CURVE` (close to
-/// a parabola) and lands on the pitch at `T = ENV_CYCLES / speed` seconds. `T` was 7.5 s at the
-/// slowest speed; that it shrinks in step with the speed is assumed.
-const ENV_CYCLES: f64 = 0.75;
+
+/// The envelope's sweep: it falls as `(1 - t / T)^ENV_CURVE` (close to a parabola) and lands on the
+/// pitch after `T` seconds.
 const ENV_CURVE: f64 = 1.9;
+
+/// How fast the envelope runs, as `1 / T` per second, for a speed in Hz. The envelope keeps its own
+/// time and not the speed's Hz. Fitted to recordings of the hardware, whose speed runs 0 to 127: `T`
+/// was 7.5 s at 0, 5.8 s at 11, 2.3 s at 37, 0.40 s at 65, 62 ms at 94 and 13 ms at 119. Above the
+/// low end each step is 6.6% faster; the bottom levels off.
+pub(super) fn env_rate(mod_hz: f64) -> f64 {
+    const BLEND: f64 = 1.4;
+    let fast = 0.039 * (mod_hz / 0.1).max(0.0).powf(0.751);
+    (0.1153f64.powf(BLEND) + fast.powf(BLEND)).powf(1.0 / BLEND)
+}
 /// New random values per second for the Noise modulator, the same at any sample rate.
 const NOISE_HZ: f64 = 32_000.0;
 /// Where in its cycle the oscillator starts: a quarter in, the top of a sine or triangle.
@@ -87,8 +97,10 @@ struct Slot {
     amp: f64,
     /// Oscillator phase, 0..1.
     phase: f64,
-    /// Modulator phase in cycles (for the envelope, total time times `mod_hz`).
+    /// Modulator phase in cycles.
     mod_phase: f64,
+    /// How far through its sweep the envelope is: 0 at the hit, 1 when it lands.
+    env: f64,
     /// The current random value, for sample-and-hold and for noise.
     held: f64,
     /// Noise only: progress toward the next random value, 0..1.
@@ -133,6 +145,7 @@ impl Voice {
             // starts from zero.)
             phase: START_PHASE,
             mod_phase: 0.0,
+            env: 0.0,
             held,
             noise_clock: 0.0,
         };
@@ -162,14 +175,14 @@ impl Voice {
             ModType::SampleHold => s.held,
             // Hiss whose amount falls away once per cycle of the speed.
             ModType::Noise => s.held * (1.0 - s.mod_phase.fract()),
-            ModType::Envelope => (1.0 - s.mod_phase / ENV_CYCLES).max(0.0).powf(ENV_CURVE),
+            ModType::Envelope => (1.0 - s.env).max(0.0).powf(ENV_CURVE),
         };
-        let swing = DEPTH_HZ * p.mod_depth * p.mod_depth.abs() * m;
+        let swing = swing_hz(p.mod_depth) * m;
         // The two random shapes swing both ways whatever the knob's sign, and their hiss comes from
-        // swinging through zero, so they keep the plain sum.
+        // swinging through zero, so they keep the plain sum. (Not measured.)
         let swept = match p.mod_type {
             ModType::Noise | ModType::SampleHold => p.hz + swing,
-            _ => swung(p.hz, swing),
+            _ => (p.hz + swing).max(FLOOR_HZ.min(p.hz)),
         };
         let hz = swept * 2f64.powf((s.note as f64 - 60.0) / 12.0) * (1.0 + 8.0 * fm);
         let hz = hz.abs().clamp(1.0, 0.45 * sr);
@@ -200,6 +213,9 @@ impl Voice {
         s.phase = (s.phase + hz / sr).fract();
         let before = s.mod_phase;
         s.mod_phase += p.mod_hz / sr;
+        if p.mod_type == ModType::Envelope && s.env < 1.0 {
+            s.env += env_rate(p.mod_hz) / sr;
+        }
         match p.mod_type {
             ModType::SampleHold if s.mod_phase.floor() > before.floor() => s.held = self.random(),
             ModType::Noise => {
