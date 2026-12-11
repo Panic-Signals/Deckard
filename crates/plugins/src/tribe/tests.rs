@@ -95,7 +95,7 @@ fn the_class_is_registered() {
     assert!(c.instrument && !c.scope);
     assert_eq!(CLASSES[0].name, "Replicant");
     let ids: Vec<u32> = PARAMS.iter().map(|p| p.id).collect();
-    assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 21, 30, 31, 32, 40, 41, 42, 50, 51]);
+    assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 20, 21, 30, 31, 32, 40, 41, 42, 50, 51]);
     let mut unique = ids.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -173,24 +173,35 @@ fn texts() {
     assert_eq!(t(&inst, DELAY_TIME, 1.0), "8");
 }
 
-/// The peak of one hit at `velocity` with Accent `accent` (pitch modulation off).
-fn hit_peak(accent: f64, velocity: i64) -> f32 {
-    let mut inst = tribe(&[(MOD_DEPTH, 0.5), (ACCENT, accent)]);
-    inst.note_on(60, velocity);
-    peak(&render(&mut inst, 4800).0)
+/// Every hit plays at the same level, whatever its velocity.
+#[test]
+fn velocity_does_not_change_the_level() {
+    let hit_peak = |velocity| {
+        let mut inst = tribe(&[(MOD_DEPTH, 0.5)]);
+        inst.note_on(60, velocity);
+        peak(&render(&mut inst, 4800).0)
+    };
+    assert!(hit_peak(100) > 0.1);
+    assert_eq!(hit_peak(1), hit_peak(100));
+    assert_eq!(hit_peak(127), hit_peak(100));
 }
 
+/// A project saved when Tribe had an Accent knob (id 9) still loads, and its other settings hold.
 #[test]
-fn accent_widens_the_gap() {
-    let ratio = |a| hit_peak(a, 127) / hit_peak(a, 100);
-    assert!((ratio(0.0) - 1.0).abs() < 0.01, "{}", ratio(0.0));
-    assert!((ratio(1.0) - 127.0 / 30.0).abs() < 0.1, "{}", ratio(1.0));
-    let mid = ratio(0.5);
-    assert!(mid > ratio(0.0) + 0.1 && mid < ratio(1.0) - 0.1, "{mid}");
-    assert!(hit_peak(1.0, 127) > hit_peak(0.0, 127) && hit_peak(1.0, 127) > hit_peak(0.0, 100));
-    assert!(hit_peak(1.0, 100) < hit_peak(0.0, 100) && hit_peak(1.0, 100) < hit_peak(0.0, 127));
-    assert_eq!(hit_peak(1.0, 109), hit_peak(1.0, 100), "109 is unaccented");
-    assert_eq!(hit_peak(1.0, 110), hit_peak(1.0, 127), "110 is accented");
+fn a_saved_accent_is_ignored() {
+    // The state's header: its magic, version 1, and three values.
+    let mut old = b"DKRD".to_vec();
+    old.extend_from_slice(&1u32.to_le_bytes());
+    old.extend_from_slice(&3u32.to_le_bytes());
+    for (id, v) in [(PITCH, 0.4f64), (9, 1.0), (DECAY, 0.25)] {
+        old.extend_from_slice(&id.to_le_bytes());
+        old.extend_from_slice(&v.to_le_bytes());
+    }
+    // No extra engine data follows.
+    old.extend_from_slice(&0u32.to_le_bytes());
+    let mut inst = tribe(&[]);
+    inst.load(&old).unwrap();
+    assert_eq!((inst.param_value(PITCH), inst.param_value(DECAY), inst.param_value(9)), (0.4, 0.25, 0.0));
 }
 
 #[test]
@@ -417,14 +428,15 @@ fn glides_settle_to_exactly_zero() {
     assert_eq!((t.gains[0].now, t.gains[1].now), (0.0, 0.0));
 }
 
-/// With Grain up, a short drum's first sliver keeps sounding after the drum itself has gone.
+/// With Grain up, a short drum's first slice (62.5 ms at the default Speed) keeps repeating after the
+/// drum itself has gone, until the sixth slice is recorded at 312.5 ms.
 #[test]
 fn grain_holds_a_decayed_drum() {
     let late = |balance: f64| {
-        let mut inst = tribe(&[(DECAY, 0.0), (GRAIN_SPEED, 0.0), (GRAIN_BALANCE, balance)]);
+        let mut inst = tribe(&[(DECAY, 0.0), (GRAIN_BALANCE, balance)]);
         inst.note_on(60, 127);
         let (l, _) = render(&mut inst, 48_000);
-        peak(&l[24_000..])
+        peak(&l[9600..14_400])
     };
     assert!(late(0.0) < 1e-4, "the plain drum should be gone");
     assert!(late(1.0) > 0.05, "the grain should still sound");

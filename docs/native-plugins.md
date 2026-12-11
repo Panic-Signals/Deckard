@@ -108,11 +108,8 @@ gap, then a quick rise to the pitch. The six mod types:
 
 The modulator restarts on each note.
 
-**Accent.** A hit at velocity 110 or more is accented (DECKARD's default step
-velocity is 100, so a step entered normally is not). The Accent knob sets the gap:
-at 0 every hit plays at the same level whatever its velocity. As it rises, accented
-hits play at (100 + 27a) / 127 and the others at (100 - 70a) / 127, with a the
-knob from 0 to 1. Like any knob it can be moved per step.
+**Level.** Every hit plays at the same level, whatever its velocity. To make some
+steps louder than others, move the Level knob per step.
 
 **Partner.** Tribe takes a side-chain. Ring Mod crossfades the voice toward the voice
 multiplied by the partner (at 100, nothing sounds unless both do). Cross Mod makes
@@ -135,15 +132,16 @@ other's partner. A partner that listens to nothing works from any pad.
 - **Low Boost** emphasises the lows and distorts near maximum.
 - **Decimator** has Freq (lowers the sample rate, no smoothing) and Bits (lowers the
   bit depth, from 16 bits just above 0 down to 2 at full). Both off at 0.
-- **Grain** records a very short piece of the voice and repeats it until it records the
-  next, which turns a drum into a buzz, a stutter or a held tone. A hit starts a
-  recording, so the grain is the start of the drum; after that a new one is taken at
-  the interval Speed sets, which follows the project tempo. Speed reads in 16th-note
-  steps: 128, 32, 16, 12, 8, 6, 4, 3, 2.67, 2, 1.33 and 1 through the middle of the
-  knob, then 0.90 down to 0.10 in steps of 0.04. Raising Speed also shortens the grain,
-  from 100 ms to 2 ms, and a grain is never longer than its interval. Balance mixes
-  from the plain voice (0, off) to grains only (100). Once the drum has decayed, a new
-  recording catches silence: at a slow Speed the grain rings until then.
+- **Grain** records a slice of the voice and repeats it with no fade at the join, which
+  turns a drum into a stutter, a buzz or a held tone. It is fitted to a recording of
+  the hardware. Slices run in cycles of eight: the first and the sixth are recorded
+  (and heard as they go by), and the others repeat the last one recorded. A hit starts
+  the cycle again, so the first slice is the start of the drum. Speed sets an interval
+  that follows the project tempo, and a slice is half of it, up to 4 s. Speed reads
+  that interval in 16th-note steps: 128, 32, 16, 12, 8, 6, 4, 3, 2.67, 2, 1.33 and 1
+  through the middle of the knob, then 0.90 down to 0.10 in steps of 0.04. Balance
+  crossfades from the plain voice (0, off) to slices only (100). Once the drum has
+  decayed, a new recording catches silence.
 - **Delay** is a stereo delay whose sides feed each other, so a panned voice bounces
   across. Depth sets level and feedback together (0 is off; the feedback is
   soft-limited, so it stays stable at 100). Time runs 5 ms to 2 s, and changing it
@@ -152,8 +150,8 @@ other's partner. A partner that listens to nothing works from any pad.
   2.5, 3, 4, 5, 6, 7 or 8, halved until it fits in 2 s. The tail rings on after the
   voice has decayed.
 
-Its pages are Voice, Partner (Ring Mod, Cross Mod, Low Boost, the Decimator and
-Accent), Delay (the delay and Grain), and Side-Chain Input.
+Its pages are Voice, Partner (Ring Mod, Cross Mod, Low Boost and the Decimator),
+Delay (the delay and Grain), and Side-Chain Input.
 
 ## A plug-in instrument can hear a side-chain
 

@@ -2,8 +2,7 @@
 //!
 //! One voice (sine, triangle, square or saw, a pitch modulator, a decay) that a partner on the side-chain can
 //! ring-modulate and frequency-modulate, then Low Boost, the Decimator, level and pan, and a delay whose
-//! two sides feed each other. Accent sets how far apart accented hits (velocity 110 and up) and the rest
-//! sit, as the drum part of an ER-1 does (its manual's levels: 127 and 30 at full Accent).
+//! two sides feed each other. Every hit plays at the same level, whatever its velocity.
 
 mod delay;
 #[cfg(test)]
@@ -24,7 +23,7 @@ use crate::Transport;
 use crate::native::{Class, Engine, Page, Param};
 use crate::replicant::{step, time_text};
 use delay::{CrossDelay, SYNC_STEPS, synced_seconds};
-use grain::{GrainShifter, grain_seconds, interval_seconds, interval_steps};
+use grain::{GrainShifter, grain_seconds, interval_steps};
 use tone::{Decimator, LowBoost, bit_depth, hold_hz};
 use voice::{ModType, Patch, Voice, Wave};
 
@@ -47,7 +46,7 @@ pub(crate) const MOD_DEPTH: u32 = 5;
 pub(crate) const DECAY: u32 = 6;
 pub(crate) const LEVEL: u32 = 7;
 pub(crate) const PAN: u32 = 8;
-pub(crate) const ACCENT: u32 = 9;
+// 9 was Accent, since removed: a project may still hold a value for it, so don't reuse the id.
 pub(crate) const RING: u32 = 20;
 pub(crate) const CROSS: u32 = 21;
 pub(crate) const LOW_BOOST: u32 = 30;
@@ -68,7 +67,6 @@ static PARAMS: &[Param] = &[
     Param::new(DECAY, "Decay", "DECAY", 0.5, 0),
     Param::new(LEVEL, "Level", "LEVEL", 0.8, 0),
     Param::new(PAN, "Pan", "PAN", 0.5, 0).centred(),
-    Param::new(ACCENT, "Accent", "ACCENT", 0.5, 0),
     Param::new(RING, "Ring Mod", "RING", 0.0, 0),
     Param::new(CROSS, "Cross Mod", "CROSS", 0.0, 0),
     Param::new(LOW_BOOST, "Low Boost", "LOW BOOST", 0.0, 0),
@@ -95,10 +93,7 @@ static PAGES: &[Page] = &[
             (PAN, ""),
         ],
     },
-    Page {
-        name: "Partner",
-        knobs: &[(RING, "Partner"), (CROSS, ""), (LOW_BOOST, "Tone"), (DECIM_FREQ, ""), (DECIM_BITS, ""), (ACCENT, "Amp")],
-    },
+    Page { name: "Partner", knobs: &[(RING, "Partner"), (CROSS, ""), (LOW_BOOST, "Tone"), (DECIM_FREQ, ""), (DECIM_BITS, "")] },
     Page {
         name: "Delay",
         knobs: &[(DELAY_DEPTH, "Delay"), (DELAY_TIME, ""), (DELAY_SYNC, ""), (GRAIN_SPEED, "Grain"), (GRAIN_BALANCE, "")],
@@ -116,8 +111,8 @@ const MOD_TYPES: [(ModType, &str); 6] = [
 ];
 /// How each of `SYNC_STEPS` reads, in 16th notes.
 const SYNC_TEXTS: [&str; 16] = ["1/4", "1/3", "1/2", "2/3", "3/4", "1", "1.33", "1.5", "2", "2.5", "3", "4", "5", "6", "7", "8"];
-/// Velocities from this up are accented (DECKARD's default step velocity is 100).
-const ACCENTED: u8 = 110;
+/// The level every hit plays at, before the Level knob.
+const HIT_LEVEL: f32 = 100.0 / 127.0;
 /// Time constant of the glide on Level, Pan, Ring, Cross and Grain Balance, in seconds.
 const SMOOTH_SECONDS: f64 = 0.005;
 
@@ -170,7 +165,6 @@ pub struct Tribe {
     patch: Patch,
     level: f64,
     pan: f64,
-    accent: f32,
     low_boost: f32,
     decim_freq: f32,
     decim_bits: f32,
@@ -208,7 +202,6 @@ impl Tribe {
             },
             level: 0.0,
             pan: 0.5,
-            accent: 0.5,
             low_boost: 0.0,
             decim_freq: 0.0,
             decim_bits: 0.0,
@@ -270,7 +263,6 @@ impl Engine for Tribe {
                 self.pan = v;
                 self.set_gains();
             }
-            ACCENT => self.accent = v as f32,
             RING => self.ring.target = v as f32,
             CROSS => self.cross.target = v as f32,
             LOW_BOOST => self.low_boost = v as f32,
@@ -320,10 +312,8 @@ impl Engine for Tribe {
         }
     }
 
-    fn note_on(&mut self, pitch: u8, velocity: u8) {
-        let a = self.accent;
-        let gain = if velocity >= ACCENTED { (100.0 + 27.0 * a) / 127.0 } else { (100.0 - 70.0 * a) / 127.0 };
-        self.voice.trigger(pitch, gain);
+    fn note_on(&mut self, pitch: u8, _velocity: u8) {
+        self.voice.trigger(pitch, HIT_LEVEL);
         self.grain.hit();
     }
 
@@ -354,8 +344,7 @@ impl Engine for Tribe {
         } else {
             free_seconds(self.delay_time)
         };
-        let grain_every = interval_seconds(self.grain_speed, transport.tempo);
-        let grain_len = grain_seconds(self.grain_speed);
+        let grain_len = grain_seconds(self.grain_speed, transport.tempo);
         let k = self.smooth;
         for (n, (out_l, out_r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             // The partner, in mono; a broken sample counts as silence.
@@ -370,7 +359,7 @@ impl Engine for Tribe {
             }
             x = self.boost.tick(x, self.low_boost);
             x = self.decimator.tick(x, self.decim_freq, self.decim_bits);
-            x = self.grain.tick(x, self.grain_balance.next(k), grain_every, grain_len);
+            x = self.grain.tick(x, self.grain_balance.next(k), grain_len);
             let (l, r) = (x * self.gains[0].next(k), x * self.gains[1].next(k));
             (*out_l, *out_r) = self.delay.tick(l, r, self.delay_depth, seconds);
         }
