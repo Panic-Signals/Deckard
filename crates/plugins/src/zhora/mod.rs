@@ -25,6 +25,7 @@ pub static CLASS: Class = Class {
     pages: PAGES,
     make: |sr| Box::new(Zhora::new(sr)),
     scope: false,
+    live_only: true,
 };
 
 /// Whether `id` (a saved `plugin_id`) is Zhora.

@@ -243,6 +243,9 @@ pub struct Class {
     pub make: fn(sample_rate: f64) -> Box<dyn Engine>,
     /// Whether this class renders a preview for its scope (built-in synths only).
     pub scope: bool,
+    /// Must render live on the audio thread rather than being rendered ahead (e.g. CV
+    /// outputs or live state).
+    pub live_only: bool,
 }
 
 impl Class {
@@ -260,6 +263,11 @@ pub static CLASSES: &[&Class] =
 /// The native plug-in with class id `cid`.
 pub fn find(cid: &[u8; 16]) -> Option<&'static Class> {
     CLASSES.iter().copied().find(|c| &c.cid == cid)
+}
+
+/// Whether `plugin_id` names a native plug-in that must render live (never rendered ahead).
+pub fn is_live_only(plugin_id: &str) -> bool {
+    CLASSES.iter().any(|c| c.live_only && c.plugin_id() == plugin_id)
 }
 
 const MAGIC: &[u8; 4] = b"DKRD";
@@ -824,10 +832,19 @@ mod tests {
         pages: &[],
         make: |_| Box::new(Multi { aux: (vec![0.25; crate::MAX_BLOCK], vec![0.5; crate::MAX_BLOCK]) }),
         scope: false,
+        live_only: false,
     };
 
-    static PLAIN: Class =
-        Class { cid: [8; 16], name: "Plain", instrument: true, params: &[], pages: &[], make: |_| Box::new(Plain), scope: false };
+    static PLAIN: Class = Class {
+        cid: [8; 16],
+        name: "Plain",
+        instrument: true,
+        params: &[],
+        pages: &[],
+        make: |_| Box::new(Plain),
+        scope: false,
+        live_only: false,
+    };
 
     /// A native plug-in says how many output buses it has and what they're called.
     #[test]
@@ -863,8 +880,16 @@ mod tests {
             fn reset(&mut self) {}
             fn process(&mut self, _: &mut [f32], _: &mut [f32], _: &Transport) {}
         }
-        static PRESSED: Class =
-            Class { cid: [9; 16], name: "Pressed", instrument: true, params: &[], pages: &[], make: |_| Box::new(Pressed), scope: false };
+        static PRESSED: Class = Class {
+            cid: [9; 16],
+            name: "Pressed",
+            instrument: true,
+            params: &[],
+            pages: &[],
+            make: |_| Box::new(Pressed),
+            scope: false,
+            live_only: false,
+        };
         let id = crate::PluginId::parse(&PRESSED.plugin_id(), PRESSED.name).unwrap();
         let mut p = crate::Plugin::native(&PRESSED, id, "Pressed", 48_000.0);
         p.channel_pressure(127);
@@ -1003,6 +1028,7 @@ mod tests {
             Box::new(Plain)
         },
         scope: true,
+        live_only: false,
     };
 
     /// The preview is never rendered with the plug-in locked, which the audio thread
@@ -1044,5 +1070,15 @@ mod tests {
         inst.set_param(id, 1.0);
         assert!(!inst.set_preview(job.render()));
         assert!(inst.scope(8).is_none() && inst.preview_job().is_some());
+    }
+
+    #[test]
+    fn live_only_identifies_live_native_plugins() {
+        assert!(is_live_only(&crate::zhora::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::replicant::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::plaits::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::tribe::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::tuner::CLASS.plugin_id()));
+        assert!(!is_live_only("Other:VST3:INSTR:00"));
     }
 }

@@ -411,6 +411,7 @@ fn a_side_chain_plugin_shows_its_side_chain_page_on_sound_and_group() {
         pages: &PAGES,
         make: |_| Box::new(Duck),
         scope: false,
+        live_only: false,
     };
 
     let mut app = crate::App::default();

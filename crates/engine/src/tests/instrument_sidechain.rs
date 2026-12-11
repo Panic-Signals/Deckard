@@ -31,8 +31,16 @@ impl deckard_plugins::native::Engine for Hear {
     }
 }
 
-static HEAR: Class =
-    Class { cid: *b"DKRDTESTHEARIN01", name: "Hear", instrument: true, params: &[], pages: &[], make: |_| Box::new(Hear), scope: false };
+static HEAR: Class = Class {
+    cid: *b"DKRDTESTHEARIN01",
+    name: "Hear",
+    instrument: true,
+    params: &[],
+    pages: &[],
+    make: |_| Box::new(Hear),
+    scope: false,
+    live_only: false,
+};
 
 /// An instrument that plays a steady 1.0 with no side-chain, and the side-chain when
 /// it has one.
@@ -61,8 +69,16 @@ impl deckard_plugins::native::Engine for Gate {
     }
 }
 
-static GATE: Class =
-    Class { cid: *b"DKRDTESTGATEIN01", name: "Gate", instrument: true, params: &[], pages: &[], make: |_| Box::new(Gate), scope: false };
+static GATE: Class = Class {
+    cid: *b"DKRDTESTGATEIN01",
+    name: "Gate",
+    instrument: true,
+    params: &[],
+    pages: &[],
+    make: |_| Box::new(Gate),
+    scope: false,
+    live_only: false,
+};
 
 /// The Side-Chain Input settings the effects' test (`sidechain_ducks_a_plugin_effect`)
 /// uses, at `gain`.
