@@ -24,7 +24,7 @@ impl PageSource for Controller {
 }
 
 fn param(id: u32, title: &str) -> ParamInfo {
-    ParamInfo { id, title: title.into(), short: String::new(), units: String::new(), steps: 4, default: 0. }
+    ParamInfo { id, title: title.into(), short: String::new(), units: String::new(), steps: 4, default: 0., centred: false }
 }
 
 fn knob_ids(page: &crate::ViewPage) -> Vec<Option<u32>> {

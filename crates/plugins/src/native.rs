@@ -44,6 +44,9 @@ pub struct Param {
     pub default: f64,
     /// 0 = continuous, else the number of steps (a choice of `steps + 1` values).
     pub steps: i32,
+    /// It rests at the middle and goes both ways (a pan, a signed depth): a knob shows its
+    /// value from the centre.
+    pub centred: bool,
 }
 
 /// A page of eight knobs: its name, and (parameter id, the section heading starting
@@ -251,7 +254,8 @@ impl Class {
 }
 
 /// Every native plug-in.
-pub static CLASSES: &[&Class] = &[&crate::replicant::CLASS, &crate::plaits::CLASS, &crate::zhora::CLASS, &crate::tuner::CLASS];
+pub static CLASSES: &[&Class] =
+    &[&crate::replicant::CLASS, &crate::plaits::CLASS, &crate::zhora::CLASS, &crate::tuner::CLASS, &crate::tribe::CLASS];
 
 /// The native plug-in with class id `cid`.
 pub fn find(cid: &[u8; 16]) -> Option<&'static Class> {
@@ -375,6 +379,7 @@ impl Instance {
                 units: String::new(),
                 steps: p.steps,
                 default: p.default,
+                centred: p.centred,
             })
             .collect()
     }

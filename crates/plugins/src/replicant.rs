@@ -59,7 +59,7 @@ const SUPER_DETUNE: u32 = 41;
 const SUPER_MIX: u32 = 42;
 
 const fn p(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Param {
-    Param { id, name, short, default, steps }
+    Param { id, name, short, default, steps, centred: false }
 }
 
 static PARAMS: &[Param] = &[

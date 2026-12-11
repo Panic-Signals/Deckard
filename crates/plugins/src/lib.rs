@@ -32,6 +32,7 @@ pub mod seh;
 mod shared;
 pub mod state;
 pub mod tap;
+mod tribe;
 pub use held::{Held, LongHold, Why, note_counts, take_long_holds};
 pub use seh::set_fault_logger;
 
@@ -1574,6 +1575,9 @@ pub struct ParamInfo {
     /// 0 = continuous, else the number of steps.
     pub steps: i32,
     pub default: f64,
+    /// It rests at the middle and goes both ways, so a knob shows its value from the
+    /// centre. Only DECKARD's own plug-ins say so: a hosted one has no way to.
+    pub centred: bool,
 }
 
 fn string128(s: &[u16]) -> String {
@@ -1620,6 +1624,7 @@ fn vst3_parameter_list(c: &ComPtr<IEditController>, automatable: bool) -> Vec<Pa
             units: string128(&info.units),
             steps: info.stepCount,
             default: info.defaultNormalizedValue,
+            centred: false,
         };
         if automatable && f & kCanAutomate == 0 {
             fallback.push(param);

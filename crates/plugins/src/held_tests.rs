@@ -32,7 +32,7 @@ impl Engine for Ear {
     fn process(&mut self, _: &mut [f32], _: &mut [f32], _: &Transport) {}
 }
 
-static PARAMS: [Param; 1] = [Param { id: 7, name: "Level", short: "LEVEL", default: 0.5, steps: 0 }];
+static PARAMS: [Param; 1] = [Param { id: 7, name: "Level", short: "LEVEL", default: 0.5, steps: 0, centred: false }];
 static EAR: Class =
     Class { cid: [0xEA; 16], name: "Ear", instrument: true, params: &PARAMS, pages: &[], make: |_| Box::new(Ear), scope: false };
 

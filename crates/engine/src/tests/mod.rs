@@ -8,6 +8,7 @@ mod cv;
 mod effects;
 mod expression;
 mod extra_outs;
+mod instrument_sidechain;
 mod midi_input_plugins;
 mod mixer;
 mod modulation;

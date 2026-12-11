@@ -401,7 +401,7 @@ fn a_side_chain_plugin_shows_its_side_chain_page_on_sound_and_group() {
         fn process(&mut self, _: &mut [f32], _: &mut [f32], _: &deckard_plugins::Transport) {}
     }
     static PARAMS: [deckard_plugins::native::Param; 1] =
-        [deckard_plugins::native::Param { id: 0, name: "Mix", short: "MIX", default: 1.0, steps: 0 }];
+        [deckard_plugins::native::Param { id: 0, name: "Mix", short: "MIX", default: 1.0, steps: 0, centred: false }];
     static PAGES: [deckard_plugins::native::Page; 1] = [deckard_plugins::native::Page { name: "Main", knobs: &[(0, "")] }];
     static DUCK_CLASS: deckard_plugins::native::Class = deckard_plugins::native::Class {
         cid: *b"DKRDVIEWERDUCK01",

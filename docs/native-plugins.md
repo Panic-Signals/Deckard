@@ -56,3 +56,121 @@ random phases on each note; Super Detune spreads them (the JP-8000's curve, as m
 by Adam Szabo: gentle for most of the knob, about ±1.8 semitones at full) and Super Mix
 sets the side copies against the centre one. Off by default, so older sounds are
 unchanged. Its pages are Oscillators, Filter, Amp, Modulation and Super.
+
+## Tribe
+
+Tribe is a drum-synth voice, designed from Korg's owner's manuals for the ER-1 and
+ER-1mkII (parts, accent, delay), the ES-1, EMX-1 and ESX-1 (Decimator) and the EMX-1 and ESX-1 (Grain Shifter). It ships
+no Korg samples or artwork and shows only the name Tribe. One voice per sound, and
+it is monophonic: a new note restarts it, cutting off the hit before it. A sine or
+triangle starts at the top of its wave, so the level steps straight to full and each hit opens with a small pop, as measured
+on the hardware. Decay runs from 10 ms to 8.6 s (time to fall 60 dB); the top is the
+hardware's, measured at 7 dB a second. Note-off is ignored.
+It has no scope picture yet.
+
+The voice is one oscillator (sine, triangle, square or saw) at the Pitch knob's frequency for the
+pad's base note (C3; other notes transpose it), a pitch modulator, and a decay.
+Mod Speed sets the modulator's rate, from 0.03 Hz to 5 kHz (fitted to recordings up to
+560 Hz at 74% of the knob; above that it is not measured and holds at 5 kHz from
+91%), and Mod Depth its amount and direction (at 0 the type and speed do nothing).
+
+Pitch and depth are fitted to recordings of the hardware, which works on the square
+root of the frequency. The Pitch knob at `v` (0 to 1) gives `(5.59 + 88.05 v^2)^2` Hz,
+31 Hz to 8.77 kHz, within 0.2% of seven recorded settings. Depth adds to that square
+root, by 94.3 times the knob squared: the same depth lifts a 76 Hz drum to 244 Hz and
+a 1945 Hz one to 2598 Hz, and full depth takes a 76 Hz drum to about 10.6 kHz. A
+negative depth subtracts, and where it would pass below 17.6 Hz the oscillator idles
+there until the swing lets go, so a negative envelope on a low drum is a thump, a
+gap, then a quick rise to the pitch. The six mod types:
+
+- **Saw:** the pitch jumps to the top of the swing, then falls through the pitch to
+  the bottom, in repeating ramps.
+- **Square:** the pitch alternates between the top and the bottom.
+- **Triangle:** the pitch falls from the top to the bottom and climbs back. These three
+  swing both ways about the pitch and start at the top. The triangle is as recorded on
+  the hardware; the saw and square are assumed to match it.
+- **S&H:** a new random pitch at each cycle of Mod Speed. As recorded, the sign of the
+  depth makes no difference: steps fall anywhere from the 17.6 Hz idle (a third or more
+  of them) up to the top of the swing, where about a fifth are held.
+- **Noise:** hiss laid over the tone (the snare type). The pitch stays where it is:
+  the oscillator is read a random distance off its phase at every sample, so the tone
+  keeps its pitch and gains a layer of white hiss. Mod Depth sets how much, in either
+  direction: at 27% the hiss is well under the tone, at 55% level with it, and near
+  full it replaces the tone. The hiss swells and fades as a triangle twice in each
+  cycle of Mod Speed, full at the hit and gone a quarter of a cycle later, which is
+  heard as a pulsing at slow speeds. All of this is fitted to recordings of the hardware.
+- **Envelope:** one falling sweep from the depth to the base pitch (the kick and tom
+  type): a straight ramp of the square root of the frequency, so it falls fast at
+  first, then eases, and lands on the pitch. Mod Speed sets how long that takes on the
+  envelope's own scale, and the knob reads that time when the type is Envelope: 6.35 s
+  at the bottom, 2 s at 29% of the knob, 0.35 s at half, 55 ms at 74% and 7 ms at the
+  top.
+
+The modulator restarts on each note.
+
+**Accent.** A hit at velocity 110 or more is accented (DECKARD's default step
+velocity is 100, so a step entered normally is not). The Accent knob sets the gap:
+at 0 every hit plays at the same level whatever its velocity. As it rises, accented
+hits play at (100 + 27a) / 127 and the others at (100 - 70a) / 127, with a the
+knob from 0 to 1. Like any knob it can be moved per step.
+
+**Partner.** Tribe takes a side-chain. Ring Mod crossfades the voice toward the voice
+multiplied by the partner (at 100, nothing sounds unless both do). Cross Mod makes
+the partner's audio modulate the oscillator's frequency. Both sum the partner to
+mono, both are 0 by default, and with no source chosen both do nothing. Any sound can
+be the partner: a second Tribe or anything else. Pick it on the **Side-Chain Input**
+page (Source, with gain and filter), the last of Tribe's pages. A partner whose fader
+is pulled down still feeds Tribe, which is how to have one that modulates but is not
+heard. A muted partner plays no notes, so it feeds nothing, and Ring Mod at 100 then
+silences Tribe.
+
+A partner that itself listens to a side-chain (another Tribe with a partner of its
+own, or a sound with a side-chained compressor) reaches Tribe only from an earlier pad.
+Sounds that listen are played in pad order, so from a later pad such a partner gives
+Tribe silence, and Ring Mod at 100 then silences Tribe too. Two Tribes can't be each
+other's partner. A partner that listens to nothing works from any pad.
+
+**Effects,** in this order after the voice: Low Boost, Decimator, Grain, Level and Pan, Delay.
+
+- **Low Boost** emphasises the lows and distorts near maximum.
+- **Decimator** has Freq (lowers the sample rate, no smoothing) and Bits (lowers the
+  bit depth, from 16 bits just above 0 down to 2 at full). Both off at 0.
+- **Grain** records a very short piece of the voice and repeats it until it records the
+  next, which turns a drum into a buzz, a stutter or a held tone. A hit starts a
+  recording, so the grain is the start of the drum; after that a new one is taken at
+  the interval Speed sets, which follows the project tempo. Speed reads in 16th-note
+  steps: 128, 32, 16, 12, 8, 6, 4, 3, 2.67, 2, 1.33 and 1 through the middle of the
+  knob, then 0.90 down to 0.10 in steps of 0.04. Raising Speed also shortens the grain,
+  from 100 ms to 2 ms, and a grain is never longer than its interval. Balance mixes
+  from the plain voice (0, off) to grains only (100). Once the drum has decayed, a new
+  recording catches silence: at a slow Speed the grain rings until then.
+- **Delay** is a stereo delay whose sides feed each other, so a panned voice bounces
+  across. Depth sets level and feedback together (0 is off; the feedback is
+  soft-limited, so it stays stable at 100). Time runs 5 ms to 2 s, and changing it
+  while the tail sounds shifts the tail's pitch. With Sync on, Time picks a multiple of
+  a 16th-note step at the project tempo: 1/4, 1/3, 1/2, 2/3, 3/4, 1, 1.33, 1.5, 2,
+  2.5, 3, 4, 5, 6, 7 or 8, halved until it fits in 2 s. The tail rings on after the
+  voice has decayed.
+
+Its pages are Voice, Partner (Ring Mod, Cross Mod, Low Boost, the Decimator and
+Accent), Delay (the delay and Grain), and Side-Chain Input.
+
+## A plug-in instrument can hear a side-chain
+
+A sound's instrument slot takes a side-chain source when its plug-in reports one
+(`Engine::has_sidechain`), as an effect does. The plug-in gets a **Side-Chain Input**
+page after its own pages, with Source, Gain and Filter, and the source is rendered
+before the sound in the same block. Where the signal is tapped is as for effects: a
+sound before its fader, a group after its sounds' faders. So a source with its fader
+down still feeds, and a muted source plays no notes, so it feeds nothing. A source
+that hears itself, or two that hear each other, behave as they do for effects.
+
+Sounds that listen to a side-chain are played one after another in pad order. A
+source that listens to a side-chain itself (a Tribe with a partner, a sound with a
+side-chained compressor) is heard only by a sound on a later pad: a sound on an
+earlier pad hears silence from it. A source that listens to nothing can be on any pad.
+
+This is not only for DECKARD's own plug-ins. A hosted VST3 or AU instrument with a
+side-chain input is fed the same way when a source is routed to its slot, and then
+plays live rather than being rendered ahead. That has not been tried with hosted
+plug-ins yet. Tribe is the first instrument made to use it.
