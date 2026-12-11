@@ -353,7 +353,7 @@ impl SharedPlugin {
     /// misses its step) costs far more than that wait. Whoever holds it longer (an
     /// editor being made) is not waited for.
     /// A parked instance isn't waited for at all.
-    fn try_briefly(&self) -> TryLockResult<MutexGuard<'_, Plugin>> {
+    fn try_briefly(&self, mut elapsed: impl FnMut(&Instant) -> Duration) -> TryLockResult<MutexGuard<'_, Plugin>> {
         if self.parks.load(Ordering::Acquire) > 0 {
             return Err(TryLockError::WouldBlock);
         }
@@ -368,7 +368,7 @@ impl SharedPlugin {
                 return Err(TryLockError::WouldBlock);
             }
             match self.plugin.try_lock() {
-                Err(TryLockError::WouldBlock) if started.elapsed() < BRIEFLY => {}
+                Err(TryLockError::WouldBlock) if elapsed(&started) < BRIEFLY => {}
                 r => return r,
             }
         }
@@ -377,7 +377,7 @@ impl SharedPlugin {
     /// The instance for the audio thread (see [`SharedPlugin::try_briefly`]), with what
     /// came for it while it was busy applied first, in order.
     pub fn try_audio(&self) -> TryLockResult<MutexGuard<'_, Plugin>> {
-        let mut p = self.try_briefly()?;
+        let mut p = self.try_briefly(Instant::elapsed)?;
         self.catch_up(&mut p);
         Ok(p)
     }
@@ -509,163 +509,5 @@ fn apply_control(p: &mut Plugin, number: usize, value: u16) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shared_plugin_exposes_lock_free_accessors_without_locking_instance() {
-        let class = &crate::tuner::CLASS;
-        let id = crate::PluginId::parse(&class.plugin_id(), class.name).unwrap();
-        let native = Plugin::native(class, id, class.name, 48_000.0).shared();
-        let _audio = native.peek_wait();
-        assert!(native.params().is_none());
-        assert!(native.controller().is_none());
-        assert!(native.is_dirty().is_none());
-    }
-
-    fn tuner() -> Shared {
-        let class = &crate::tuner::CLASS;
-        let id = crate::PluginId::parse(&class.plugin_id(), class.name).unwrap();
-        Plugin::native(class, id, class.name, 48_000.0).shared()
-    }
-
-    /// The screens hold one of DECKARD's own plug-ins for a few microseconds to read it:
-    /// the audio thread, arriving meanwhile, still gets it (and so plays its block).
-    #[test]
-    fn the_audio_thread_gets_an_instance_a_reader_lets_go_in_a_moment() {
-        let plugin = tuner();
-        let (rounds, mut got) = (200, 0);
-        for _ in 0..rounds {
-            let held = std::sync::Barrier::new(2);
-            std::thread::scope(|s| {
-                s.spawn(|| {
-                    let reading = plugin.peek_wait();
-                    held.wait();
-                    let started = Instant::now();
-                    while started.elapsed() < Duration::from_micros(20) {
-                        std::hint::spin_loop();
-                    }
-                    drop(reading);
-                });
-                held.wait();
-                got += usize::from(plugin.try_audio().is_ok());
-            });
-        }
-        // (A reader the system put to sleep mid-read is the rare round lost.)
-        let minimum = if cfg!(windows) { rounds * 4 / 5 } else { rounds * 9 / 10 };
-        assert!(got >= minimum, "the audio thread got it {got} times of {rounds}");
-    }
-
-    /// Whoever keeps an instance (an editor being made) isn't waited for.
-    #[test]
-    fn the_audio_thread_gives_up_on_an_instance_that_is_kept() {
-        let plugin = tuner();
-        let _kept = plugin.peek_wait();
-        let started = Instant::now();
-        assert!(plugin.try_audio().is_err());
-        assert!(started.elapsed() < Duration::from_millis(5), "waited {:?}", started.elapsed());
-    }
-
-    #[test]
-    fn shared_plugin_exposes_lock_free_metadata_for_native_and_vst3() {
-        let class = &crate::tuner::CLASS;
-        let id = crate::PluginId::parse(&class.plugin_id(), class.name).unwrap();
-        let native = Plugin::native(class, id, class.name, 48_000.0).shared();
-        let _audio = native.peek_wait();
-        assert!(native.is_native());
-        assert_eq!(native.name(), class.name);
-        assert_eq!(native.cid(), class.cid);
-        assert!(native.params().is_none());
-        assert!(native.controller().is_none());
-        assert!(native.is_dirty().is_none());
-    }
-
-    #[test]
-    fn vst3_ui_accessors_work_while_audio_mutex_is_held() {
-        let candidates = [r"C:\Program Files\Common Files\VST3\ValhallaSupermassive.vst3", r"C:\Program Files\Common Files\VST3\Raum.vst3"];
-        let Some(path) = candidates.iter().map(std::path::Path::new).find(|p| p.exists()) else {
-            return;
-        };
-        let Ok(module) = crate::module::Module::load(path).map(Arc::new) else { return };
-        let Some(info) = module.classes.iter().find(|c| c.category == "Audio Module Class") else { return };
-        let id = crate::PluginId { vendor: String::new(), format: crate::state::Format::Vst3, kind: "FX".into(), cid: info.cid };
-        let Ok(plugin) = Plugin::new(&module, id, &info.name, 48_000.0) else { return };
-        let shared = plugin.shared();
-        // Hold the audio mutex (as the audio thread does during `process`): every UI
-        // parameter/controller/dirty/list check must still succeed without contending.
-        let _audio = shared.peek_wait();
-        assert!(!shared.is_native());
-        assert_eq!(shared.cid(), info.cid);
-        assert!(shared.controller().is_some());
-        assert_eq!(shared.is_dirty(), Some(false));
-        let params = shared.params().expect("VST3 exposes lock-free UI params");
-        let list = params.parameter_list(false).expect("VST3 exposes lock-free parameter_list");
-        assert!(!list.is_empty());
-        let id0 = list[0].id;
-        let v = params.value(id0);
-        assert!(v.is_finite());
-        let _ = params.text(id0, v);
-        params.set(id0, v);
-        assert_eq!(shared.is_dirty(), Some(true));
-        drop(_audio);
-    }
-
-    /// Saving a VST3's state (closing its window, saving the project) reads it without
-    /// holding the instance, and gives what `save_chunk` under the lock gives; once saved
-    /// it isn't saved again until edited. A modulated knob is saved at its knob's value.
-    #[test]
-    fn a_vst3_saves_its_state_as_save_chunk_does() {
-        let candidates = [r"C:\Program Files\Common Files\VST3\ValhallaSupermassive.vst3", r"C:\Program Files\Common Files\VST3\Raum.vst3"];
-        let Some(path) = candidates.iter().map(std::path::Path::new).find(|p| p.exists()) else {
-            return;
-        };
-        let Ok(module) = crate::module::Module::load(path).map(Arc::new) else { return };
-        let Some(info) = module.classes.iter().find(|c| c.category == "Audio Module Class") else { return };
-        let id = crate::PluginId { vendor: String::new(), format: crate::state::Format::Vst3, kind: "FX".into(), cid: info.cid };
-        let Ok(plugin) = Plugin::new(&module, id, &info.name, 48_000.0) else { return };
-        let shared = plugin.shared();
-        assert_eq!(shared.save_if_dirty(), None, "nothing edited");
-        let params = shared.params().unwrap();
-        let list = params.parameter_list(false).unwrap();
-        let (a, b) = (list[0].id, list[1].id);
-        params.set(a, if params.value(a) > 0.5 { 0.2 } else { 0.8 });
-        let saved = shared.save_if_dirty().expect("edited: saved");
-        let mut p = shared.park(crate::Why::Test);
-        assert_eq!(saved, p.save_chunk(), "the state save_chunk gives");
-        assert_eq!(p.chunk(), saved.as_slice(), "marked saved");
-        drop(p);
-        assert_eq!(shared.save_if_dirty(), None, "not again until edited");
-        // Modulated: read under the lock, its knobs' bases set back first.
-        shared.park(crate::Why::Test).modulate(a, 0.5);
-        params.set(b, if params.value(b) > 0.5 { 0.2 } else { 0.8 });
-        let saved = shared.save_if_dirty().expect("edited: saved");
-        assert_eq!(shared.park(crate::Why::Test).chunk(), saved.as_slice());
-    }
-
-    /// A VST3's automatable parameters are told without the instance as with it (only
-    /// ones a host can automate count: a plug-in showing only others takes a default
-    /// preset on focus); and a modulation starting moves the mark a state read without
-    /// the instance is checked against, so one that began during the read isn't saved.
-    #[test]
-    fn a_vst3s_automatable_params_and_modulation_mark_without_the_instance() {
-        let candidates = [r"C:\Program Files\Common Files\VST3\ValhallaSupermassive.vst3", r"C:\Program Files\Common Files\VST3\Raum.vst3"];
-        let Some(path) = candidates.iter().map(std::path::Path::new).find(|p| p.exists()) else {
-            return;
-        };
-        let Ok(module) = crate::module::Module::load(path).map(Arc::new) else { return };
-        let Some(info) = module.classes.iter().find(|c| c.category == "Audio Module Class") else { return };
-        let id = crate::PluginId { vendor: String::new(), format: crate::state::Format::Vst3, kind: "FX".into(), cid: info.cid };
-        let Ok(plugin) = Plugin::new(&module, id, &info.name, 48_000.0) else { return };
-        let shared = plugin.shared();
-        let with = shared.park(crate::Why::Test).has_automatable_params();
-        assert!(with);
-        assert_eq!(shared.has_automatable_params(), with);
-        let a = shared.params().unwrap().parameter_list(true).unwrap()[0].id;
-        let before = shared.peek_wait().unmodulated_mark().expect("not modulated");
-        shared.park(crate::Why::Test).modulate(a, 0.5);
-        assert_eq!(shared.peek_wait().unmodulated_mark(), None, "modulated");
-        shared.park(crate::Why::Test).unmodulate(a);
-        let after = shared.peek_wait().unmodulated_mark().expect("not modulated again");
-        assert_ne!(after, before, "a modulation came and went");
-    }
-}
+#[path = "shared_tests.rs"]
+mod tests;
