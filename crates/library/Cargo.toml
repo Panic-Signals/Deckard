@@ -16,3 +16,6 @@ rusqlite = { version = "0.40.2", features = ["bundled"] }
 [dev-dependencies]
 rusqlite = { version = "0.40.2", features = ["trace"] }
 tempfile = "3.27.0"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

@@ -277,7 +277,13 @@ fn pending_directory_names_can_contain_non_utf8_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let ni = crate::testing::fixture(dir.path());
     let root = dir.path().join("Pending");
-    std::fs::create_dir_all(root.join(OsStr::from_bytes(b"bank-\xff"))).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    match std::fs::create_dir(root.join(OsStr::from_bytes(b"bank-\xff"))) {
+        Ok(()) => {}
+        // Some filesystems reject names that are not valid UTF-8.
+        Err(err) if matches!(err.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)) => return,
+        Err(err) => panic!("creating non-UTF-8 directory: {err}"),
+    }
     Connection::open(&ni).unwrap().execute("INSERT INTO k_content_path VALUES(3, ?1, 2, 'Synth', 2)", [root.to_str().unwrap()]).unwrap();
     let index = dir.path().join("library.db3");
     let mut lib = Library::new(Some(ni.clone()), &index).unwrap();

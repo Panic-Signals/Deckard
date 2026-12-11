@@ -1,4 +1,4 @@
-use deckard_ni_content::{macos::read_plist, windows::Registration, *};
+use deckard_ni_content::{windows::Registration, *};
 use std::path::PathBuf;
 #[test]
 fn native_registry_views_merge_and_missing_is_not_uninstalled() {
@@ -18,8 +18,10 @@ fn native_registry_views_merge_and_missing_is_not_uninstalled() {
     assert_eq!(report.installations[0].availability, Availability::Missing);
     assert_eq!(report.complete_sources, vec!["windows"]);
 }
+#[cfg(target_os = "macos")]
 #[test]
 fn binary_and_xml_plists_agree_and_external_hfs_is_not_startup() {
+    use deckard_ni_content::macos::read_plist;
     let mut d = plist::Dictionary::new();
     d.insert("ContentDir".into(), plist::Value::String("External:Libraries:Piano:".into()));
     let v = plist::Value::Dictionary(d);
@@ -34,7 +36,7 @@ fn binary_and_xml_plists_agree_and_external_hfs_is_not_startup() {
     assert!(read_plist("bad", b"broken").is_err());
     assert!(read_plist("catalog", b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>").unwrap().is_none());
 }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn wine_custom_mapping_precedence_and_case_resolution() {
     use std::os::unix::fs::symlink;
@@ -71,18 +73,16 @@ fn wine_custom_mapping_precedence_and_case_resolution() {
     assert!(wine_to_host(&p, "z:\\rhéthm library").is_err());
     assert_eq!(wine_to_host(&p, "z:\\Rhéthm Library").unwrap(), content.canonicalize().unwrap().join("Rhéthm Library"));
 }
+#[cfg(target_os = "linux")]
 #[test]
 fn missing_prefix_is_failed_not_complete() {
     let t = tempfile::tempdir().unwrap();
     let r =
         discover(&DiscoveryRequest { explicit_wine_prefixes: vec![t.path().join("absent")], home: t.path().into(), ..Default::default() });
-    #[cfg(target_os = "linux")]
-    {
-        assert!(r.complete_sources.is_empty());
-        assert!(!r.issues.is_empty());
-    }
+    assert!(r.complete_sources.is_empty());
+    assert!(!r.issues.is_empty());
 }
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn wine_prefix_precedence_yabridge_and_symlink_dedup() {
     let t = tempfile::tempdir().unwrap();
@@ -127,7 +127,7 @@ fn platform_host_artwork_paths_are_separate_fallbacks() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn wine_host_artwork_fallback_stays_inside_selected_prefix() {
     let t = tempfile::tempdir().unwrap();
@@ -155,6 +155,7 @@ fn wine_host_artwork_fallback_stays_inside_selected_prefix() {
     assert!(!i.image_roots.contains(&expected));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn macos_discovery_keeps_host_images_out_of_primary_roots() {
     let t = tempfile::tempdir().unwrap();
@@ -169,7 +170,7 @@ fn macos_discovery_keeps_host_images_out_of_primary_roots() {
     assert!(i.image_roots.iter().all(|p| !i.fallback_image_roots.contains(p)));
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn wine_preset_databases_use_the_prefix_local_appdata_and_mapped_drive() {
     use std::os::unix::fs::symlink;
