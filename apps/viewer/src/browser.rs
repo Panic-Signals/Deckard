@@ -3,10 +3,21 @@
 //! query (NI's index holds tens of thousands of items). The newest query wins; results
 //! of older ones are dropped.
 
+mod catalog_worker;
+#[cfg(test)]
+#[path = "browser/catalog_worker_tests.rs"]
+mod catalog_worker_tests;
+
+pub use crate::browser_filters::FilterEdit;
+use crate::browser_filters::{self, BrowserFilters, FilterChange};
 use deckard_library::user::Root;
-use deckard_library::{Item, Library, Query, Results};
+use deckard_library::{BrowserProjection, BrowserResults, EffectiveFilters, FacetChoice, Item, Library, Query, TypeFacet};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, mpsc};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 
 /// The browser's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -18,33 +29,33 @@ pub enum Tab {
 
 enum Job {
     Query(u64, Query),
+    Edit(u64, Query, FilterChange),
     Favorite(String, bool),
     Saved(PathBuf),
-    Scan(Vec<Root>),
     Forget(PathBuf),
     /// Find an item, then ask for the list it's in (see [`locate`]).
     Locate(u64, Query, Find),
+    NativeScan(deckard_library::ScanRequest),
+    CatalogChanged,
 }
 
 /// What Quick Browse looks for: an item's name (or file name without its extension), and
 /// the search that found it when it was loaded, if that's known.
 #[derive(Clone, Debug)]
-struct Find {
-    name: String,
-    recalled: Option<Query>,
+pub(crate) struct Find {
+    pub(crate) name: String,
+    pub(crate) recalled: Option<SavedSearch>,
 }
 
-/// A query's answer: its number, the results, why NI's index isn't there, when
-/// `query.product` wasn't in the new view's products (or matched with different casing)
-/// the reconciled product choice, and, for a locate, the query it settled on with that
-/// kind's top-level types.
-type Answer = (u64, Results, Option<String>, Option<Option<String>>, Option<(Query, Vec<String>)>);
+/// A query's answer, including the effective query labels and full facet view.
+type Answer = (u64, BrowserProjection, Option<String>, Option<Query>, Option<String>, u64);
 
 pub struct Browser {
     pub open: bool,
     pub tab: Tab,
     pub query: Query,
-    pub results: Results,
+    pub results: Arc<BrowserResults>,
+    pub projection: Option<BrowserProjection>,
     pub selected: Option<usize>,
     /// A name to focus once its results are in (the controller's "show me this one").
     pub locate: Option<String>,
@@ -59,15 +70,27 @@ pub struct Browser {
     pub patterns: bool,
     /// Why NI's index can't be read, if it can't.
     pub error: Option<String>,
-    /// The top-level types and the chosen type's sub-types, as last listed (the
-    /// controller's Type and Sub-type lists stay while one is chosen).
-    top_types: Vec<String>,
-    sub_types: Vec<String>,
+    /// The preferred parent for the controller's single row at each Type depth.
+    type_focus: Vec<String>,
+    requested_type_focus: Vec<String>,
+    filter_revision: u64,
     /// The FILES tab's folder, what's in it, and the file chosen.
     pub files_dir: PathBuf,
     pub files: Vec<Entry>,
     pub file_selected: Option<PathBuf>,
-    worker: Option<(mpsc::Sender<Job>, mpsc::Receiver<Answer>)>,
+    pub scan_status: String,
+    pub product_status: std::collections::BTreeMap<String, String>,
+    pub scanning: bool,
+    scan_progress: Option<mpsc::Receiver<deckard_library::ScanProgress>>,
+    scan_generation: u64,
+    discovery: deckard_ni_content::DiscoveryReport,
+    worker: Option<(Arc<mpsc::Sender<Job>>, mpsc::Receiver<Answer>)>,
+    visibility: Arc<AtomicU64>,
+    repaint: Option<eframe::egui::Context>,
+    shown_generation: u64,
+    /// Keep the last complete MK3 picture until the requested category is ready.
+    held_category_generation: Option<u64>,
+    revoked_focus: Option<(PathBuf, Option<String>)>,
     /// Moves on with every change (what the controller is shown follows it).
     rev: u64,
     asked: u64,
@@ -83,7 +106,8 @@ impl Default for Browser {
             open: false,
             tab: Tab::Library,
             query: Query::default(),
-            results: Results::default(),
+            results: Arc::default(),
+            projection: None,
             selected: None,
             locate: None,
             searches: Searches::default(),
@@ -92,12 +116,24 @@ impl Default for Browser {
             routing: true,
             patterns: true,
             error: None,
-            top_types: Vec::new(),
-            sub_types: Vec::new(),
+            type_focus: Vec::new(),
+            requested_type_focus: Vec::new(),
+            filter_revision: 1,
             files_dir: music_dir(),
             files: Vec::new(),
             file_selected: None,
             worker: None,
+            visibility: Arc::default(),
+            repaint: None,
+            shown_generation: 0,
+            held_category_generation: None,
+            revoked_focus: None,
+            scan_status: String::new(),
+            product_status: Default::default(),
+            scanning: false,
+            scan_progress: None,
+            scan_generation: 0,
+            discovery: Default::default(),
             rev: 1,
             asked: 0,
             shown: 0,
@@ -114,111 +150,125 @@ fn music_dir() -> PathBuf {
 }
 
 impl Browser {
+    /// Wake the native frame loop as soon as the worker has queued an answer.
+    pub(crate) fn set_repaint_context(&mut self, ctx: &eframe::egui::Context) {
+        self.repaint = Some(ctx.clone());
+    }
+
     /// Start the library: NI's index at `ni` (read-only), DECKARD's at `own`, the
     /// folders `roots` scanned into it; then the current query.
     pub fn start(&mut self, ni: Option<PathBuf>, own: PathBuf, roots: Vec<Root>) {
         self.searches = Searches::load(own.with_file_name("quick_browse.json"));
         let (jobs, rx) = mpsc::channel::<Job>();
         let (tx, answers) = mpsc::channel::<Answer>();
+        let (progress_tx, progress_rx) = mpsc::channel();
+        self.scan_progress = Some(progress_rx);
+        let repaint = self.repaint.clone();
+        let reply = move |answer| {
+            tx.send(answer)?;
+            if let Some(ctx) = &repaint {
+                ctx.request_repaint();
+            }
+            Ok::<_, mpsc::SendError<Answer>>(())
+        };
+        let jobs = Arc::new(jobs);
+        let notify = Arc::downgrade(&jobs);
+        let visibility = Arc::new(AtomicU64::default());
+        self.visibility = Arc::clone(&visibility);
+        self.shown_generation = 0;
+        #[cfg(test)]
+        let latency = crate::browser_latency_tests::worker_trace();
         std::thread::Builder::new()
             .name("library".into())
             .spawn(move || {
-                let mut lib = match Library::new(ni, &own) {
-                    Ok(mut l) => {
-                        l.set_reader(nks_item);
-                        l
-                    }
-                    Err(e) => {
-                        // Answer every query with the error.
-                        while let Ok(job) = rx.recv() {
-                            if let Job::Query(n, _) | Job::Locate(n, ..) = job
-                                && tx.send((n, Results::default(), Some(e.clone()), None, None)).is_err()
-                            {
-                                return;
-                            }
+                let mut deferred = Vec::new();
+                let (mut lib, first) = loop {
+                    let Ok(job) = rx.recv() else { return };
+                    let n = match &job {
+                        Job::Query(n, _) | Job::Locate(n, ..) | Job::Edit(n, ..) => *n,
+                        // Keep scans and writes in order while the index is unavailable.
+                        _ => {
+                            deferred.push(job);
+                            continue;
                         }
-                        return;
-                    }
-                };
-                let reply = |lib: &mut Library, n: u64, mut q: Query, find: Option<&Find>| -> bool {
-                    if let Some(find) = find {
-                        let (q, top, r) = locate(lib, &q, find);
-                        return tx.send((n, r, lib.ni_error.clone(), None, Some((q, top)))).is_ok();
-                    }
-                    let mut r = lib.query(&q);
-                    let product = if let Some(want) = &q.product
-                        && !r.products.contains(want)
-                    {
-                        let next = r.products.iter().find(|p| p.eq_ignore_ascii_case(want)).cloned();
-                        if next.is_none() {
-                            q.bank.clear();
-                        }
-                        q.product = next.clone();
-                        r = lib.query(&q);
-                        Some(next)
-                    } else {
-                        None
                     };
-                    tx.send((n, r, lib.ni_error.clone(), product, None)).is_ok()
-                };
-                // The last query answered. A folder walk that arrives on its own runs
-                // after it, then this query runs again so the new files show up.
-                let mut last: Option<(u64, Query, Option<Find>)> = None;
-                while let Ok(mut job) = rx.recv() {
-                    loop {
-                        let (current, first, later) = split_query(job, &rx);
-                        let query = match current {
-                            Job::Query(n, ref q) => Some((n, q.clone(), None)),
-                            Job::Locate(n, ref q, ref find) => Some((n, q.clone(), Some(find.clone()))),
-                            _ => None,
-                        };
-                        if let Some((n, q, name)) = query {
-                            for other in first {
-                                run(&mut lib, other);
-                            }
-                            last = Some((n, q.clone(), name.clone()));
-                            if !reply(&mut lib, n, q, name.as_ref()) {
+                    match Library::new(ni.clone(), &own) {
+                        Ok(lib) => break (lib, job),
+                        // A later search can reopen the database after a transient fault.
+                        Err(error) => {
+                            if reply((n, BrowserProjection::default(), Some(error), None, None, 0)).is_err() {
                                 return;
                             }
-                            let again = !later.is_empty();
-                            for other in later {
-                                run(&mut lib, other);
-                            }
-                            if again {
-                                match rx.try_recv() {
-                                    Ok(next) => {
-                                        job = next;
-                                        continue;
-                                    }
-                                    Err(_) => {
-                                        if let Some((n, q, name)) = last.clone()
-                                            && !reply(&mut lib, n, q, name.as_ref())
-                                        {
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            let scanned = matches!(current, Job::Scan(_));
-                            run(&mut lib, current);
-                            if scanned {
-                                match rx.try_recv() {
-                                    Ok(next) => {
-                                        job = next;
-                                        continue;
-                                    }
-                                    Err(_) => {
-                                        if let Some((n, q, name)) = last.clone()
-                                            && !reply(&mut lib, n, q, name.as_ref())
-                                        {
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
                         }
-                        break;
+                    }
+                };
+                lib.set_reader(nks_item);
+                let catalogs = catalog_worker::Catalogs::start(lib, notify, progress_tx, visibility);
+                let mut filters = BrowserFilters::default();
+                let snapshot = |ctx, retry| {
+                    #[cfg(test)]
+                    {
+                        crate::browser_latency_tests::prepare(|| catalogs.snapshot(ctx, retry))
+                    }
+                    #[cfg(not(test))]
+                    {
+                        catalogs.snapshot(ctx, retry)
+                    }
+                };
+                let mut last: Option<(u64, Query, Option<Find>)> = None;
+                for job in deferred.into_iter().chain([first]).chain(&rx) {
+                    let (job, first, later) = split_query(job, &rx);
+                    for write in first {
+                        catalogs.write(write);
+                    }
+                    for job in std::iter::once(job).chain(later) {
+                        let retry = matches!(job, Job::Query(..) | Job::Locate(..));
+                        #[cfg(test)]
+                        let explicit = matches!(job, Job::Edit(..) | Job::Query(..) | Job::Locate(..));
+                        let (n, q, find, edit) = match job {
+                            Job::Query(n, q) => (n, q, None, None),
+                            Job::Edit(n, q, change) => (n, q, None, Some(change)),
+                            Job::Locate(n, q, find) => (n, q, Some(find), None),
+                            Job::NativeScan(request) => {
+                                catalogs.scan(request);
+                                continue;
+                            }
+                            other => {
+                                if !matches!(other, Job::CatalogChanged) {
+                                    catalogs.write(other);
+                                }
+                                let Some((n, q, find)) = &last else { continue };
+                                (*n, q.clone(), find.clone(), None)
+                            }
+                        };
+                        #[cfg(test)]
+                        if explicit {
+                            latency.mark(n, crate::browser_latency_tests::Stage::Dequeued);
+                        }
+                        let answer = if let Some(find) = &find {
+                            filters
+                                .locate(|ctx| snapshot(ctx, retry), &q, find)
+                                .map(|(q, p, e, g)| (n, p, e, Some(q), Some(find.name.clone()), g))
+                        } else {
+                            snapshot(browser_filters::context(&q), retry).map(|source| {
+                                let p = match edit {
+                                    Some(change) => filters.apply(&source, &q, change),
+                                    None => filters.project(&source, &q),
+                                };
+                                let effective = browser_filters::labels(&q, &p);
+                                (n, p, source.error, Some(effective), None, source.generation)
+                            })
+                        };
+                        let answer =
+                            answer.unwrap_or_else(|e| (n, BrowserProjection::default(), Some(e.message), None, None, e.generation));
+                        #[cfg(test)]
+                        if explicit {
+                            latency.mark(n, crate::browser_latency_tests::Stage::Ready);
+                        }
+                        if reply(answer).is_err() {
+                            return;
+                        }
+                        last = Some((n, q, find));
                     }
                 }
             })
@@ -228,7 +278,7 @@ impl Browser {
         // walk. That walk is Maschine's user folders and any library folders, and it
         // is what used to hold the installed expansions off the screen.
         self.refresh();
-        self.send(Job::Scan(roots));
+        self.rescan(roots);
     }
 
     pub fn started(&self) -> bool {
@@ -241,10 +291,107 @@ impl Browser {
         }
     }
 
-    /// Ask for `q` (the results come in through [`Browser::poll`]).
+    /// Seed the browser from a legacy query in a fixture.
+    #[cfg(test)]
     pub fn set_query(&mut self, q: Query) {
         self.query = q;
-        self.refresh();
+        self.edit_filters(FilterChange::Reset);
+    }
+
+    fn clear_projection(&mut self) {
+        self.held_category_generation = None;
+        self.filter_revision += 1;
+        self.projection = None;
+        self.results = Arc::default();
+        self.error = None;
+        self.revoked_focus = None;
+        self.selected = None;
+        self.type_focus.clear();
+        self.requested_type_focus.clear();
+        self.query.product = None;
+        self.query.bank.clear();
+        self.query.browser_bank.clear();
+        self.query.types.clear();
+        self.query.characters.clear();
+    }
+
+    fn navigate(&mut self, kind: deckard_library::Kind, user: bool) {
+        if (self.query.kind, self.query.user) != (kind, user) {
+            let held_generation = self.held_category_generation.or_else(|| self.projection.as_ref().map(|_| self.shown_generation));
+            self.clear_projection();
+            self.held_category_generation = held_generation;
+            self.query.kind = kind;
+            self.query.user = user;
+            self.locate = None;
+            self.refresh();
+        }
+    }
+
+    pub(crate) fn hold_mk3_category_frame(&mut self, stays_in_browse: bool) -> bool {
+        if !stays_in_browse {
+            self.held_category_generation = None;
+        }
+        self.held_category_generation.is_some_and(|generation| generation >= self.visibility.load(Ordering::Acquire))
+    }
+
+    fn edit_filters(&mut self, change: FilterChange) {
+        self.revoked_focus = None;
+        self.selected = None;
+        self.locate = None;
+        self.asked += 1;
+        self.send(Job::Edit(self.asked, self.query.clone(), change));
+    }
+
+    /// Apply a Library filter action and report whether it belonged to this model.
+    pub fn filter_action(&mut self, action: &BrowseAct) -> bool {
+        use BrowseAct as B;
+        let change = match action {
+            B::Kind(kind) => {
+                self.navigate(*kind, self.query.user);
+                return true;
+            }
+            B::User(user) => {
+                self.navigate(self.query.kind, *user);
+                return true;
+            }
+            B::Favorites(on) => {
+                self.query.favorites = *on;
+                self.locate = None;
+                self.selected = None;
+                self.refresh();
+                return true;
+            }
+            B::Text(text) => {
+                self.query.text.clone_from(text);
+                self.locate = None;
+                self.selected = None;
+                self.refresh();
+                return true;
+            }
+            B::VendorKey(key) => FilterChange::Vendor(key.clone()),
+            B::ProductKey(key) => FilterChange::Product(key.clone()),
+            B::BankKey { level, key, product, parent } => {
+                FilterChange::Bank { level: *level, key: key.clone(), owner: Some((product.clone(), parent.clone())) }
+            }
+            B::TypeKeys { parent, keys, edit } => {
+                self.requested_type_focus = parent.iter().cloned().chain(keys.first().cloned()).collect();
+                FilterChange::Type(parent.clone(), keys.clone(), *edit)
+            }
+            B::CharacterKeys { keys, edit } => FilterChange::Character(keys.clone(), *edit),
+            #[cfg(test)]
+            B::Product(label) => FilterChange::Product(label.clone()),
+            #[cfg(test)]
+            B::Bank(level, label) => FilterChange::Bank { level: *level, key: label.clone(), owner: None },
+            #[cfg(test)]
+            B::Types(path) => FilterChange::LegacyPath(path.clone()),
+            #[cfg(test)]
+            B::Character(label, on) => FilterChange::Character(vec![label.clone()], if *on { FilterEdit::Add } else { FilterEdit::Remove }),
+            _ => return false,
+        };
+        if self.projection.is_some() {
+            self.edit_filters(change);
+        }
+        true
     }
 
     /// Run the current query again.
@@ -266,51 +413,112 @@ impl Browser {
         self.refresh();
     }
 
-    /// Scan `roots` again (Maschine's user folders, library folders).
+    /// Scan `roots` again. The worker replays the latest search when the scan finishes,
+    /// including a Quick Browse locate that was still pending.
     pub fn rescan(&mut self, roots: Vec<Root>) {
-        self.send(Job::Scan(roots));
-        self.refresh();
+        self.scan_generation += 1;
+        self.scanning = true;
+        self.scan_status = "Indexing libraries…".into();
+        self.send(Job::NativeScan(deckard_library::ScanRequest {
+            generation: self.scan_generation,
+            discovery: self.discovery.clone(),
+            manual: roots,
+        }));
+    }
+
+    pub fn set_content_catalog(&mut self, report: deckard_ni_content::DiscoveryReport, roots: Vec<Root>) {
+        self.discovery = report;
+        if self.started() {
+            self.rescan(roots);
+        }
     }
 
     /// Drop what's listed from under `dir` (a library folder taken out).
     pub fn forget(&mut self, dir: &Path) {
         self.send(Job::Forget(dir.to_path_buf()));
+        self.refresh();
     }
 
     /// Take up results that came in; true when they changed.
     pub fn poll(&mut self) -> bool {
+        if let Some(rx) = &self.scan_progress {
+            while let Ok(progress) = rx.try_recv() {
+                if progress.generation != self.scan_generation {
+                    continue;
+                }
+                self.scanning = !progress.finished;
+                self.product_status.extend(progress.product_status);
+                self.scan_status = if progress.finished {
+                    if progress.issues.is_empty() {
+                        format!("Library refreshed ({} files)", progress.processed)
+                    } else {
+                        format!("Library refresh finished with {} issues: {}", progress.issues.len(), progress.issues[0])
+                    }
+                } else {
+                    format!("Indexing libraries… {} files", progress.processed)
+                };
+            }
+        }
         let Some((_, answers)) = &self.worker else { return false };
-        let mut newest = None;
+        let mut newest: Option<Answer> = None;
         while let Ok(a) = answers.try_recv() {
-            if a.0 == self.asked {
+            if a.0 == self.asked
+                && (a.0 != self.shown || a.5 >= self.shown_generation)
+                && newest.as_ref().is_none_or(|current| a.5 >= current.5)
+            {
                 newest = Some(a);
             }
         }
-        let Some((n, results, error, product, located)) = newest else { return false };
-        self.rev += 1;
-        if let Some(product) = product {
-            if product.is_none() {
-                self.query.bank.clear();
+        let visibility = self.visibility.load(Ordering::Acquire);
+        let Some((n, projection, error, query, locate, generation)) = newest.filter(|a| a.5 >= visibility) else {
+            if self.clear_revoked_projection(visibility) {
+                self.rev += 1;
+                return true;
             }
-            self.query.product = product;
+            return false;
+        };
+        self.held_category_generation = None;
+        if query.is_none() && error.is_some() {
+            self.clear_revoked_projection(visibility);
+            self.shown = n;
+            self.error = error;
+            self.rev += 1;
+            return true;
         }
-        if let Some((q, top)) = located {
+        self.shown_generation = generation;
+        self.filter_revision += 1;
+        self.type_focus.clone_from(&self.requested_type_focus);
+        self.rev += 1;
+        if let Some(q) = query {
             self.query = q;
-            self.top_types = top;
         }
         // An old filter's results can omit the selected preset and send focus
         // back to the first row. Only the current query may replace the list.
         self.shown = n;
         let keep = self.selected.and_then(|i| self.results.items.get(i)).map(|i| (i.path.clone(), i.uuid.clone()));
-        match self.query.types.len() {
-            0 => self.top_types = results.types.iter().map(|t| t.0.clone()).collect(),
-            1 => self.sub_types = results.types.iter().map(|t| t.0.clone()).collect(),
-            _ => {}
-        }
-        self.results = results;
+        let keep = keep.or_else(|| self.revoked_focus.take());
+        self.results = Arc::clone(&projection.results);
+        self.projection = Some(projection);
         self.selected = keep.and_then(|(p, u)| self.results.items.iter().position(|i| i.path == p && i.uuid == u));
         self.error = error;
+        if locate.is_some() {
+            self.locate = locate;
+        }
         self.resolve_locate();
+        #[cfg(test)]
+        crate::browser_latency_tests::publish(n);
+        true
+    }
+
+    fn clear_revoked_projection(&mut self, visibility: u64) -> bool {
+        if self.shown_generation >= visibility || self.projection.is_none() {
+            return false;
+        }
+        self.revoked_focus = self.selected_item().map(|i| (i.path.clone(), i.uuid.clone()));
+        self.selected = None;
+        self.results = Arc::default();
+        self.projection = None;
+        self.filter_revision += 1;
         true
     }
 
@@ -323,9 +531,16 @@ impl Browser {
     pub fn locate_item(&mut self, kind: deckard_library::Kind, name: String) {
         self.asked += 1;
         let base = Query { kind, ..self.query.clone() };
+        self.clear_projection();
+        self.query.kind = kind;
         self.locate = Some(name.clone());
-        let recalled = self.searches.recall(kind, &name);
+        let recalled = self.searches.recall_search(kind, &name);
         self.send(Job::Locate(self.asked, base, Find { name, recalled }));
+    }
+
+    pub fn remember_item(&mut self, item: &Item) {
+        let filters = self.projection.as_ref().map(|p| p.effective.clone());
+        self.searches.remember_search(item, SavedSearch { query: self.query.clone(), filters });
     }
 
     /// Focus the result [`Browser::locate`] names, once the list is there.
@@ -356,7 +571,7 @@ impl Browser {
 
     /// Whether results are still to come.
     pub fn waiting(&self) -> bool {
-        self.worker.is_some() && self.shown < self.asked
+        self.worker.is_some() && (self.shown < self.asked || self.shown_generation < self.visibility.load(Ordering::Acquire))
     }
 
     /// Wait for the newest query's results (tests).
@@ -374,19 +589,49 @@ impl Browser {
     pub fn view(&self) -> deckard_lua_host::state::BrowserView {
         use deckard_library::Kind;
         let q = &self.query;
-        let pick = |list: &[String], chosen: Option<&String>| chosen.and_then(|c| list.iter().position(|x| x == c));
-        let subs = if q.types.is_empty() { Vec::new() } else { self.sub_types.clone() };
-        let characters: Vec<String> = self.results.characters.iter().map(|c| c.0.clone()).collect();
+        let single = |choices: &[FacetChoice], key: Option<&String>| {
+            let chosen = key.and_then(|key| choices.iter().position(|choice| &choice.key == key));
+            (choices.iter().map(|choice| choice.label.clone()).collect(), chosen)
+        };
+        let mut attributes = [(Vec::new(), None), (Vec::new(), None), (Vec::new(), None)];
+        let mut attribute_selected: [Vec<usize>; 3] = Default::default();
+        let (vendors, vendor) = self.projection.as_ref().map(|p| single(&p.vendors, p.effective.vendor.as_ref())).unwrap_or_default();
+        let (products, product, banks) = if let Some(p) = &self.projection {
+            for (depth, attribute) in attributes.iter_mut().enumerate() {
+                let (choices, parent) = self.attribute_choices(p, depth);
+                let selected = |choice: &FacetChoice| {
+                    if let Some(parent) = parent {
+                        p.effective.types.iter().any(|path| path.starts_with(parent) && path.get(depth) == Some(&choice.key))
+                    } else {
+                        p.effective.characters.contains(&choice.key)
+                    }
+                };
+                attribute.0 = choices.iter().map(|choice| choice.label.clone()).collect();
+                attribute_selected[depth] = choices.iter().enumerate().filter(|(_, c)| selected(c)).map(|(i, _)| i).collect();
+                attribute.1 = self
+                    .type_focus
+                    .get(depth)
+                    .and_then(|key| choices.iter().position(|choice| &choice.key == key))
+                    .filter(|i| parent.is_some() && attribute_selected[depth].contains(i))
+                    .or_else(|| attribute_selected[depth].first().copied());
+            }
+            let (products, product) = single(&p.products, p.effective.product.as_ref());
+            let banks = std::array::from_fn(|level| single(&p.banks[level], p.effective.bank.get(level)));
+            (products, product, banks)
+        } else {
+            (Vec::new(), None, Default::default())
+        };
         deckard_lua_host::state::BrowserView {
+            filter_revision: self.filter_revision,
             kind: Kind::ALL.iter().position(|k| *k == q.kind).unwrap_or(0),
             user: q.user,
-            product: q.product.as_ref().and_then(|p| self.results.products.iter().position(|x| x == p)),
-            products: self.results.products.clone(),
-            attributes: [
-                (self.top_types.clone(), pick(&self.top_types, q.types.first())),
-                (subs.clone(), pick(&subs, q.types.get(1))),
-                (characters.clone(), pick(&characters, q.characters.first())),
-            ],
+            vendor,
+            vendors,
+            product,
+            products,
+            banks,
+            attributes,
+            attribute_selected,
             results: self.results.items.iter().map(|i| (i.name.clone(), i.favorite)).collect(),
             focus: self.selected.unwrap_or(0),
             busy: self.waiting(),
@@ -396,7 +641,28 @@ impl Browser {
         }
     }
 
+    fn type_row<'a>(&self, projection: &'a BrowserProjection, depth: usize) -> Option<&'a TypeFacet> {
+        let mut rows = projection.types.iter().filter(|row| row.parent.len() == depth && !row.choices.is_empty());
+        let first = rows.next()?;
+        std::iter::once(first).chain(rows).find(|row| self.type_focus.starts_with(&row.parent)).or(Some(first))
+    }
+
+    fn attribute_choices<'a>(&self, p: &'a BrowserProjection, depth: usize) -> (&'a [FacetChoice], Option<&'a [String]>) {
+        use deckard_library::Kind;
+        if depth == 2 && !matches!(self.query.kind, Kind::Project | Kind::Group | Kind::Sound) {
+            (&p.characters, None)
+        } else if let Some(row) = self.type_row(p, depth) {
+            (&row.choices, Some(&row.parent))
+        } else {
+            (&[], None)
+        }
+    }
+
     /// What the controller's BROWSE asked for, as the panel would ask it.
+    pub fn accepts_filter_revision(&self, revision: u64) -> bool {
+        self.filter_revision == revision
+    }
+
     pub fn from_controller(&self, call: deckard_lua_host::state::BrowseCall) -> Option<BrowseAct> {
         use deckard_lua_host::state::BrowseCall as C;
         let q = &self.query;
@@ -404,17 +670,49 @@ impl Browser {
         Some(match call {
             C::Kind(k) => BrowseAct::Kind(*deckard_library::Kind::ALL.get(k)?),
             C::User(u) => BrowseAct::User(u),
-            C::Product(p) => BrowseAct::Product(p.and_then(|p| self.results.products.get(p).cloned())),
-            C::Attribute(0, i) => BrowseAct::Types(i.and_then(|i| self.top_types.get(i).cloned()).into_iter().collect()),
-            C::Attribute(1, i) => {
-                let mut t: Vec<String> = q.types.first().cloned().into_iter().collect();
-                t.extend(i.and_then(|i| self.sub_types.get(i).cloned()));
-                BrowseAct::Types(t)
+            C::Vendor(i) => {
+                let p = self.projection.as_ref().filter(|p| !p.vendors.is_empty())?;
+                BrowseAct::VendorKey(match i {
+                    Some(i) => Some(p.vendors.get(i)?.key.clone()),
+                    None => None,
+                })
             }
-            C::Attribute(_, i) => {
-                BrowseAct::Characters(i.and_then(|i| self.results.characters.get(i).map(|c| c.0.clone())).into_iter().collect())
+            C::Product(i) => {
+                let p = self.projection.as_ref()?;
+                BrowseAct::ProductKey(match i {
+                    Some(i) => Some(p.products.get(i)?.key.clone()),
+                    None => None,
+                })
             }
-            C::Focus(by) => BrowseAct::Focus(match self.selected {
+            C::Bank(level, i) => {
+                let p = self.projection.as_ref()?;
+                let choices = p.banks.get(level)?;
+                BrowseAct::BankKey {
+                    level,
+                    key: match i {
+                        Some(i) => Some(choices.get(i)?.key.clone()),
+                        None => None,
+                    },
+                    product: p.effective.product.clone()?,
+                    parent: p.effective.bank.get(..level)?.to_vec(),
+                }
+            }
+            C::Attribute(depth, i) => {
+                let p = self.projection.as_ref().filter(|_| depth < 3)?;
+                let (choices, parent) = self.attribute_choices(p, depth);
+                if choices.is_empty() {
+                    return None;
+                }
+                let (keys, edit) = match i {
+                    Some(i) => (vec![choices.get(i)?.key.clone()], FilterEdit::Replace),
+                    None => (Vec::new(), FilterEdit::Clear),
+                };
+                match parent {
+                    Some(parent) => BrowseAct::TypeKeys { parent: parent.to_vec(), keys, edit },
+                    None => BrowseAct::CharacterKeys { keys, edit },
+                }
+            }
+            C::Focus(by) if !self.waiting() => BrowseAct::Focus(match self.selected {
                 Some(i) => (i as i64 + by).max(0) as usize,
                 None => {
                     if by >= 0 {
@@ -424,11 +722,12 @@ impl Browser {
                     }
                 }
             }),
-            C::Load => BrowseAct::Load(focus, None),
+            C::Load if !self.waiting() => BrowseAct::Load(focus, None),
             C::ToggleFavorites => BrowseAct::Favorites(!q.favorites),
-            C::Prehear => BrowseAct::Prehear(focus),
+            C::Prehear if !self.waiting() => BrowseAct::Prehear(focus),
             C::Routing(on) => BrowseAct::Routing(on),
             C::Patterns(on) => BrowseAct::Patterns(on),
+            _ => return None,
         })
     }
 
@@ -462,10 +761,36 @@ impl Browser {
 fn split_query(mut job: Job, rx: &mpsc::Receiver<Job>) -> (Job, Vec<Job>, Vec<Job>) {
     let mut first = Vec::new();
     let mut later = Vec::new();
-    while matches!(job, Job::Query(..) | Job::Locate(..)) {
+    if matches!(job, Job::CatalogChanged) {
+        while let Ok(next) = rx.try_recv() {
+            match next {
+                Job::CatalogChanged => continue,
+                // This explicit action reprojects against the same committed data.
+                explicit @ (Job::Query(..) | Job::Edit(..) | Job::Locate(..)) => job = explicit,
+                other => {
+                    later.push(other);
+                    return (job, first, later);
+                }
+            }
+            break;
+        }
+    }
+    while matches!(job, Job::Query(..)) {
         match rx.try_recv() {
-            Ok(next @ (Job::Query(..) | Job::Locate(..))) => job = next,
-            Ok(scan @ Job::Scan(_)) => later.push(scan),
+            Ok(next @ Job::Query(..)) => job = next,
+            // These can amend session selections. Preserve the order of every edit
+            // and recall even when the front end no longer needs their replies.
+            Ok(edit @ (Job::Edit(..) | Job::Locate(..))) => {
+                later.push(edit);
+                break;
+            }
+            Ok(scan @ (Job::NativeScan(_) | Job::CatalogChanged)) => later.push(scan),
+            // Forget cancels an earlier scan. Dispatch them in that order so the
+            // deferred walk cannot reinsert rows from the removed folder.
+            Ok(forget @ Job::Forget(_)) if later.iter().any(|j| matches!(j, Job::NativeScan(_))) => {
+                later.push(forget);
+                break;
+            }
             Ok(other) => first.push(other),
             Err(_) => break,
         }
@@ -479,7 +804,13 @@ fn split_query(mut job: Job, rx: &mpsc::Receiver<Job>) -> (Job, Vec<Job>, Vec<Jo
 #[derive(Debug, Default)]
 pub struct Searches {
     file: Option<PathBuf>,
-    saved: Vec<(String, Query)>,
+    saved: Vec<(String, SavedSearch)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SavedSearch {
+    pub(crate) query: Query,
+    pub(crate) filters: Option<EffectiveFilters>,
 }
 
 /// How many searches are kept; the oldest go first.
@@ -493,18 +824,32 @@ impl Searches {
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
             .iter()
-            .filter_map(|e| Some((e.get("name")?.as_str()?.to_string(), query_from_json(e.get("query")?)?)))
+            .filter_map(|e| {
+                let mut query = query_from_json(e.get("query")?)?;
+                let snapshot = e.get("filters");
+                let filters = snapshot.and_then(browser_filters::snapshot_types).map(|mut filters| {
+                    if snapshot.and_then(|v| v.get("vendor")).is_none() && browser_filters::context(&query).has_vendor_filter() {
+                        filters.vendor = query.vendor.take();
+                    }
+                    filters
+                });
+                Some((e.get("name")?.as_str()?.to_string(), SavedSearch { query, filters }))
+            })
             .collect();
         Searches { file: Some(file), saved }
     }
 
-    /// `item` was loaded from what `query` listed.
+    #[cfg(test)]
     pub fn remember(&mut self, item: &Item, query: &Query) {
+        self.remember_search(item, SavedSearch { query: query.clone(), filters: None });
+    }
+
+    fn remember_search(&mut self, item: &Item, search: SavedSearch) {
         let stem = item.path.file_stem().map(|s| s.to_string_lossy().to_lowercase());
         let names = [Some(item.name.to_lowercase()), stem.filter(|s| !s.eq_ignore_ascii_case(&item.name))];
         for name in names.into_iter().flatten().filter(|n| !n.is_empty()) {
             self.saved.retain(|(n, _)| *n != name);
-            self.saved.push((name, query.clone()));
+            self.saved.push((name, search.clone()));
         }
         let over = self.saved.len().saturating_sub(SEARCHES_KEPT);
         self.saved.drain(..over);
@@ -513,17 +858,33 @@ impl Searches {
 
     /// The search that loaded `name`, a sample's (`kind` a loop or a one-shot) or a
     /// preset's, the newest.
+    #[cfg(test)]
     pub fn recall(&self, kind: deckard_library::Kind, name: &str) -> Option<Query> {
+        self.recall_search(kind, name).map(|search| search.query)
+    }
+
+    fn recall_search(&self, kind: deckard_library::Kind, name: &str) -> Option<SavedSearch> {
         use deckard_library::Kind;
         let sample = |k: Kind| matches!(k, Kind::Loop | Kind::OneShot);
         let name = name.to_lowercase();
-        self.saved.iter().rev().find(|(n, q)| *n == name && sample(q.kind) == sample(kind)).map(|(_, q)| q.clone())
+        self.saved.iter().rev().find(|(n, s)| *n == name && sample(s.query.kind) == sample(kind)).map(|(_, s)| s.clone())
     }
 
     fn save(&self) {
         let Some(file) = &self.file else { return };
-        let all: Vec<serde_json::Value> =
-            self.saved.iter().map(|(n, q)| serde_json::json!({ "name": n, "query": query_to_json(q) })).collect();
+        let all: Vec<_> = self
+            .saved
+            .iter()
+            .map(|(name, search)| {
+                let filters = search.filters.as_ref().map(|filters| {
+                    serde_json::json!({
+                        "vendor": filters.vendor, "product": filters.product, "bank": filters.bank,
+                        "types": filters.types, "characters": filters.characters,
+                    })
+                });
+                serde_json::json!({ "name": name, "query": query_to_json(&search.query), "filters": filters })
+            })
+            .collect();
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -607,61 +968,12 @@ pub fn locate_target(snd: &deckard_model::Sound, zone: usize) -> Option<(deckard
     (!name.is_empty()).then_some((kind, name))
 }
 
-/// The query that shows `find`'s item, its kind's top-level types, and its results: the
-/// recalled search when it still lists the item; else its kind (`base.kind`, or its
-/// companion kind: Loop/OneShot, Sound/Instrument) with the item's own user or factory
-/// side, product and top-level type, the item looked for whatever `base` filters, in the
-/// user's content and the factory's.
-fn locate(lib: &mut Library, base: &Query, find: &Find) -> (Query, Vec<String>, Results) {
-    use deckard_library::Kind;
-    let name = find.name.as_str();
-    let wanted = name.to_lowercase();
-    let is = |i: &Item| i.name.to_lowercase() == wanted || i.path.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == wanted);
-    if let Some(q) = &find.recalled {
-        let r = lib.query(q);
-        if r.items.iter().any(|i| is(i)) {
-            let top = if q.types.is_empty() { r.types.clone() } else { lib.query(&Query { types: Vec::new(), ..q.clone() }).types };
-            return (q.clone(), top.into_iter().map(|t| t.0).collect(), r);
-        }
-    }
-    let alt = match base.kind {
-        Kind::Loop => Some(Kind::OneShot),
-        Kind::OneShot => Some(Kind::Loop),
-        Kind::Sound => Some(Kind::Instrument),
-        Kind::Instrument => Some(Kind::Sound),
-        _ => None,
-    };
-    let found = std::iter::once(base.kind).chain(alt).find_map(|kind| {
-        [base.user, !base.user].into_iter().find_map(|user| {
-            let q = Query { kind, user, text: name.to_string(), ..Query::default() };
-            lib.query(&q).items.into_iter().find(|i| is(i))
-        })
-    });
-    let mut q = Query { kind: base.kind, user: base.user, ..Query::default() };
-    if let Some(item) = &found {
-        q.kind = item.kind;
-        q.user = item.user;
-        q.product = item.product.clone();
-    }
-    let all = lib.query(&q);
-    let top: Vec<String> = all.types.iter().map(|t| t.0.clone()).collect();
-    let Some(ty) = found.as_ref().and_then(|i| i.types.first()).and_then(|levels| levels.first()).filter(|t| top.contains(t)) else {
-        return (q, top, all);
-    };
-    q.types = vec![ty.clone()];
-    let r = lib.query(&q);
-    (q, top, r)
-}
-
 fn run(lib: &mut Library, job: Job) {
     match job {
         Job::Favorite(key, on) => lib.set_favorite_key(&key, on),
         Job::Saved(p) => lib.add_saved(&p),
-        Job::Scan(roots) => {
-            let _ = lib.scan(&roots);
-        }
         Job::Forget(dir) => lib.forget(&dir),
-        Job::Query(..) | Job::Locate(..) => {}
+        Job::Query(..) | Job::Edit(..) | Job::Locate(..) | Job::NativeScan(..) | Job::CatalogChanged => {}
     }
 }
 
@@ -674,14 +986,35 @@ pub enum BrowseAct {
     Kind(deckard_library::Kind),
     User(bool),
     Favorites(bool),
+    VendorKey(Option<String>),
+    ProductKey(Option<String>),
+    BankKey {
+        level: usize,
+        key: Option<String>,
+        product: String,
+        parent: Vec<String>,
+    },
+    TypeKeys {
+        parent: Vec<String>,
+        keys: Vec<String>,
+        edit: FilterEdit,
+    },
+    CharacterKeys {
+        keys: Vec<String>,
+        edit: FilterEdit,
+    },
+    #[cfg(test)]
     Product(Option<String>),
+    /// Bank (0) or Sub-bank (1). None selects all at that level.
+    #[cfg(test)]
+    Bank(usize, Option<String>),
     /// The chosen type's levels.
+    #[cfg(test)]
     Types(Vec<String>),
-    /// The characters chosen (all of them).
-    Characters(Vec<String>),
     /// Focus result `.0`, without prehearing it (the controller moves it).
     Focus(usize),
     /// A character chosen (true) or not.
+    #[cfg(test)]
     Character(String, bool),
     Text(String),
     Select(usize),
@@ -726,7 +1059,8 @@ pub fn can_prehear(item: &Item) -> bool {
 /// effect, the preview Maschine keeps beside it (`.previews/<file name>.ogg`, or a `.wav`
 /// preview in `.previews/`, as Save Sound writes: [`preview_path`]) when there is one.
 pub fn prehear_file(item: &Item) -> Option<PathBuf> {
-    prehear_file_with_nbpl(item, nbpl_samples_dir())
+    let roots = NBPL.get_or_init(Default::default).lock().expect("preview catalog").clone();
+    prehear_file_with_nbpl(item, None).or_else(|| roots.iter().find_map(|root| prehear_file_with_nbpl(item, Some(root))))
 }
 
 pub(crate) fn prehear_file_with_nbpl(item: &Item, nbpl_samples: Option<&Path>) -> Option<PathBuf> {
@@ -737,6 +1071,11 @@ pub(crate) fn prehear_file_with_nbpl(item: &Item, nbpl_samples: Option<&Path>) -
             let name = item.path.file_name()?.to_string_lossy();
             let stem = item.path.file_stem().map(|s| s.to_string_lossy());
             let uuid = item.uuid.as_deref();
+            if let Some(snapshot) = &item.reaktor_snapshot
+                && uuid != Some(snapshot.uuid().as_str())
+            {
+                return None;
+            }
             if let Some(parent) = item.path.parent()
                 && let Some(hit) = preview_in_dir(&parent.join(".previews"), &name, stem.as_deref(), uuid)
             {
@@ -758,6 +1097,9 @@ fn preview_in_dir(previews: &Path, name: &str, stem: Option<&str>, uuid: Option<
             }
         }
     }
+    if uuid.is_some() && Item::is_ensemble_container(Path::new(name)) {
+        return None;
+    }
     for ext in ["ogg", "wav"] {
         let p = previews.join(format!("{name}.{ext}"));
         if p.is_file() {
@@ -774,50 +1116,17 @@ fn preview_in_dir(previews: &Path, name: &str, stem: Option<&str>, uuid: Option<
     None
 }
 
-fn nbpl_samples_dir() -> Option<&'static Path> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(find_nbpl_samples_dir).as_deref()
-}
-
-#[cfg(windows)]
-fn find_nbpl_samples_dir() -> Option<PathBuf> {
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-    let val = wide("ContentDir");
-    for subkey in [
-        "SOFTWARE\\Native Instruments\\Native Browser Preview Library",
-        "SOFTWARE\\WOW6432Node\\Native Instruments\\Native Browser Preview Library",
-    ] {
-        let subkey_w = wide(subkey);
-        let mut buf = [0u16; 4096];
-        let mut size = (buf.len() * 2) as u32;
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                subkey_w.as_ptr(),
-                val.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut size,
-            )
-        };
-        if rc == 0 {
-            let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-            if len > 0 {
-                let samples = PathBuf::from(String::from_utf16_lossy(&buf[..len])).join("Samples");
-                if samples.is_dir() {
-                    return Some(samples);
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(not(windows))]
-fn find_nbpl_samples_dir() -> Option<PathBuf> {
-    None
+static NBPL: OnceLock<std::sync::Mutex<Vec<PathBuf>>> = OnceLock::new();
+/// Called by discovery on its worker; a new revision replaces cached misses too.
+pub fn set_content_catalog(_revision: u64, installations: &[deckard_ni_content::Installation]) {
+    let roots = installations
+        .iter()
+        .filter(|i| i.name.eq_ignore_ascii_case("Native Browser Preview Library"))
+        .filter_map(|i| i.root.as_ref())
+        .map(|p| p.join("Samples"))
+        .filter(|p| p.is_dir())
+        .collect();
+    *NBPL.get_or_init(Default::default).lock().expect("preview catalog") = roots;
 }
 
 /// Where the audio preview of the sound, group, instrument or effect file `file` goes:
@@ -873,7 +1182,7 @@ fn nks_item(path: &Path) -> Option<Item> {
         name: if p.info.name.is_empty() { stem } else { p.info.name },
         path: path.to_path_buf(),
         product: p.name,
-        bank: p.info.bankchain.into_iter().filter(|b| !b.is_empty()).collect(),
+        bank: deckard_ni_content::metadata::trim_bank_chain(p.info.bankchain),
         types: p.info.types,
         characters: p.info.characters,
         author: p.info.author,
@@ -1007,27 +1316,32 @@ impl crate::App {
 #[cfg(test)]
 mod query_order_tests {
     use super::*;
+
+    fn scan_job() -> Job {
+        Job::NativeScan(deckard_library::ScanRequest { generation: 1, discovery: Default::default(), manual: Vec::new() })
+    }
+
     /// A file saved (or a favourite set) just before a query is in that query's answer:
     /// only the folder walk waits until after it.
     #[test]
     fn a_save_queued_before_a_query_runs_before_its_answer() {
         let (tx, rx) = mpsc::channel();
         tx.send(Job::Query(1, Query::default())).unwrap();
-        tx.send(Job::Scan(Vec::new())).unwrap();
+        tx.send(scan_job()).unwrap();
         tx.send(Job::Saved("Hit.wav".into())).unwrap();
         tx.send(Job::Favorite("k".into(), true)).unwrap();
         tx.send(Job::Query(2, Query::default())).unwrap();
         let (job, first, later) = split_query(rx.recv().unwrap(), &rx);
         assert!(matches!(job, Job::Query(2, _)), "the newest query");
         assert!(matches!(first.as_slice(), [Job::Saved(_), Job::Favorite(..)]), "run before the answer, in order");
-        assert!(matches!(later.as_slice(), [Job::Scan(_)]), "the walk waits");
+        assert!(matches!(later.as_slice(), [Job::NativeScan(_)]), "the walk waits");
     }
 
     #[test]
     fn a_query_is_answered_before_a_scan_queued_behind_it() {
         let (tx, rx) = mpsc::channel();
         tx.send(Job::Query(1, Query::default())).unwrap();
-        tx.send(Job::Scan(Vec::new())).unwrap();
+        tx.send(scan_job()).unwrap();
         tx.send(Job::Query(2, Query { text: "snare".into(), ..Query::default() })).unwrap();
         let (job, first, later) = split_query(rx.recv().unwrap(), &rx);
         match job {
@@ -1035,7 +1349,7 @@ mod query_order_tests {
             _ => panic!("the newest query"),
         }
         assert!(first.is_empty());
-        assert!(matches!(later.as_slice(), [Job::Scan(_)]));
+        assert!(matches!(later.as_slice(), [Job::NativeScan(_)]));
         assert!(rx.try_recv().is_err());
     }
 
@@ -1053,17 +1367,38 @@ mod query_order_tests {
         let (jobs, _) = mpsc::channel();
         let (answers, received) = mpsc::channel();
         let mut browser = Browser {
-            worker: Some((jobs, received)),
+            worker: Some((Arc::new(jobs), received)),
             asked: 2,
             selected: Some(1),
-            results: Results { items: items.clone(), ..Default::default() },
+            results: BrowserResults { items: items.clone().into(), ..Default::default() }.into(),
             ..Default::default()
         };
-        answers.send((1, Results { items: vec![items[0].clone()], ..Default::default() }, None, None, None)).unwrap();
+        answers
+            .send((
+                1,
+                BrowserProjection {
+                    results: BrowserResults { items: vec![items[0].clone()].into(), ..Default::default() }.into(),
+                    ..Default::default()
+                },
+                None,
+                None,
+                None,
+                0,
+            ))
+            .unwrap();
         assert!(!browser.poll());
         assert_eq!(browser.selected_item().unwrap().name, "Second");
         assert!(browser.waiting());
-        answers.send((2, Results { items, ..Default::default() }, None, None, None)).unwrap();
+        answers
+            .send((
+                2,
+                BrowserProjection { results: BrowserResults { items: items.into(), ..Default::default() }.into(), ..Default::default() },
+                None,
+                None,
+                None,
+                0,
+            ))
+            .unwrap();
         assert!(browser.poll());
         assert_eq!(browser.selected_item().unwrap().name, "Second");
         assert!(!browser.waiting());
@@ -1077,15 +1412,43 @@ mod current_query_tests {
     fn stale_results_after_current_results_in_the_same_drain_are_ignored() {
         let (jobs, _) = mpsc::channel();
         let (answers, received) = mpsc::channel();
-        let mut browser = Browser { worker: Some((jobs, received)), asked: 2, ..Default::default() };
+        let mut browser = Browser { worker: Some((Arc::new(jobs), received)), asked: 2, ..Default::default() };
         let current =
             Item { path: "current.nksf".into(), name: "Current".into(), kind: deckard_library::Kind::Instrument, ..Default::default() };
-        answers.send((2, Results { items: vec![current], ..Default::default() }, None, None, None)).unwrap();
-        answers.send((1, Results::default(), Some("old failure".into()), None, None)).unwrap();
+        answers
+            .send((
+                2,
+                BrowserProjection {
+                    results: BrowserResults { items: vec![current].into(), ..Default::default() }.into(),
+                    ..Default::default()
+                },
+                None,
+                None,
+                None,
+                0,
+            ))
+            .unwrap();
+        answers.send((1, BrowserProjection::default(), Some("old failure".into()), None, None, 0)).unwrap();
         assert!(browser.poll());
         assert_eq!(browser.results.items[0].name, "Current");
         assert!(browser.error.is_none());
         assert!(!browser.waiting());
+    }
+
+    #[test]
+    fn a_replayed_locate_focuses_an_item_after_an_initial_miss() {
+        let (jobs, _) = mpsc::channel();
+        let (answers, received) = mpsc::channel();
+        let mut browser = Browser { worker: Some((Arc::new(jobs), received)), asked: 1, ..Default::default() };
+        answers.send((1, BrowserProjection::default(), None, None, Some("New hit".into()), 0)).unwrap();
+        assert!(browser.poll());
+        assert!(browser.selected_item().is_none());
+        let item = Item { name: "New hit".into(), path: "hit.wav".into(), ..Default::default() };
+        let projection =
+            BrowserProjection { results: BrowserResults { items: vec![item].into(), ..Default::default() }.into(), ..Default::default() };
+        answers.send((1, projection, None, None, Some("New hit".into()), 0)).unwrap();
+        assert!(browser.poll());
+        assert_eq!(browser.selected_item().unwrap().name, "New hit");
     }
 
     #[test]
@@ -1144,6 +1507,14 @@ mod current_query_tests {
 
         let mut app = crate::App::default();
         app.browser.start(Some(ni_path), d.join("library.db3"), roots);
+        // The first query can finish while the scanner is still reading the fixture.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.browser.scanning {
+            app.browser.poll();
+            assert!(std::time::Instant::now() < deadline, "fixture scan did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.browser.scan_status.starts_with("Library refreshed"), "{}", app.browser.scan_status);
         app.browser.wait();
 
         let item_names = |app: &crate::App| -> Vec<String> { app.browser.results.items.iter().map(|i| i.name.clone()).collect() };
@@ -1286,7 +1657,7 @@ mod locate_tests {
         assert_eq!((q.kind, q.user, q.favorites, q.text.as_str()), (Kind::Loop, false, false, ""));
         assert_eq!(q.product.as_deref(), Some("Deep Matter"));
         assert_eq!(q.types, ["Drums"]);
-        assert!(b.top_types.contains(&"Bass".to_string()), "{:?}", b.top_types);
+        assert!(b.view().attributes[0].0.contains(&"Bass".to_string()));
         assert_eq!(b.selected_item().map(|i| i.name.as_str()), Some("Snare[90] Dust"));
     }
 

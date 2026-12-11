@@ -180,11 +180,19 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     let parked = std::cell::Cell::new(false);
     d.set(
         "show_page",
-        lua.create_function(move |_, name: String| {
+        lua.create_function(move |lua, name: String| {
+            let from = sh.borrow().page.clone();
+            if from == "browse"
+                && name != from
+                && let Some(page) = crate::page_table(lua, &from)?
+                && let Some(leave) = page.get::<Option<Function>>("leave")?
+            {
+                leave.call::<()>(())?;
+            }
             // The mod matrix gone for good (not just under a held page): the slot being
             // made goes with it.
             const HELD: [&str; 6] = ["hold", "pattern", "scene", "grid", "events", "note_repeat"];
-            let from_matrix = sh.borrow().page == "mod_matrix";
+            let from_matrix = from == "mod_matrix";
             if name == "mod_matrix" {
                 parked.set(false);
             } else if from_matrix && HELD.contains(&name.as_str()) {
@@ -254,7 +262,17 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     )?;
 
     // Requests.
-    let act = |sh: &Rc<RefCell<Shared>>, a: Action| sh.borrow_mut().actions.push(a);
+    let act = |sh: &Rc<RefCell<Shared>>, a: Action| {
+        let mut sh = sh.borrow_mut();
+        let revision = sh.view.browser.filter_revision;
+        let a = match a {
+            Action::Browse(b @ (Browse::Vendor(_) | Browse::Product(_) | Browse::Bank(..) | Browse::Attribute(..))) if revision != 0 => {
+                Action::BrowseAt(b, revision)
+            }
+            other => other,
+        };
+        sh.actions.push(a);
+    };
     macro_rules! request {
         ($name:literal, ($($arg:ident : $t:ty),*) => $make:expr) => {{
             let sh = shared.clone();
@@ -620,16 +638,24 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         )?;
     }
     // The library (BROWSE): the content kind (1–7), user content (else factory), a
-    // product, an attribute (1 Type, 2 Sub-type, 3 Character; `nil` for all), the
+    // product, a filter row (`nil` clears it), the
     // result focus moved; the focused result loaded, preheard or made a favourite (or
     // not); favourites only.
     request!("browse_kind", (n: usize) => Action::Browse(Browse::Kind(index(n, "a content kind")?.min(6))));
     request!("browse_user", (on: bool) => Action::Browse(Browse::User(on)));
+    request!("browse_vendor", (n: Option<usize>) => Action::Browse(Browse::Vendor(n.map(|n| index(n, "a vendor")).transpose()?)));
     request!("browse_product", (n: Option<usize>) => Action::Browse(Browse::Product(n.map(|n| index(n, "a product")).transpose()?)));
+    request!("browse_bank", (which: usize, n: Option<usize>) => {
+        let which = index(which, "a bank level")?;
+        if which > 1 {
+            return Err(mlua::Error::runtime("a bank level is 1 (Bank) or 2 (Sub-bank)"));
+        }
+        Action::Browse(Browse::Bank(which, n.map(|n| index(n, "a value")).transpose()?))
+    });
     request!("browse_attribute", (which: usize, n: Option<usize>) => {
         let which = index(which, "an attribute")?;
         if which > 2 {
-            return Err(mlua::Error::runtime("an attribute is 1 (Type), 2 (Sub-type) or 3 (Character)"));
+            return Err(mlua::Error::runtime("an attribute is 1 (Type), 2 (Sub-Type) or 3 (third-level Type or Character)"));
         }
         Action::Browse(Browse::Attribute(which, n.map(|n| index(n, "a value")).transpose()?))
     });
@@ -1257,22 +1283,25 @@ fn mix(lua: &Lua, t: &Table, m: &crate::MixView) -> mlua::Result<()> {
 }
 
 /// The library as BROWSE shows it (counts from 1).
-fn browser(lua: &Lua, b: &crate::BrowserView) -> mlua::Result<Table> {
+fn browser(lua: &Lua, b: &crate::BrowserView, screen_rows: Option<usize>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    t.set("filter_revision", b.filter_revision)?;
     t.set("kind", b.kind + 1)?;
     t.set("user", b.user)?;
+    t.set("vendors", browser_choice(lua, &b.vendors, b.vendor, b.vendor.as_slice())?)?;
     t.set("products", lua.create_sequence_from(b.products.iter().map(String::as_str))?)?;
     t.set("product", b.product.map(|p| p + 1))?;
-    let attributes = lua.create_table()?;
-    for (i, (values, chosen)) in b.attributes.iter().enumerate() {
-        let a = lua.create_table()?;
-        a.set("values", lua.create_sequence_from(values.iter().map(String::as_str))?)?;
-        a.set("chosen", chosen.map(|c| c + 1))?;
-        attributes.set(i + 1, a)?;
+    t.set("banks", browser_choices(lua, &b.banks, &[])?)?;
+    t.set("attributes", browser_choices(lua, &b.attributes, &b.attribute_selected)?)?;
+    let count = b.results.len();
+    let first = screen_rows.map_or(0, |rows| b.focus.saturating_sub(rows / 2).min(count.saturating_sub(rows)));
+    let rows = screen_rows.unwrap_or(count).min(count);
+    if screen_rows.is_some() {
+        t.set("first_result", first + 1)?;
+        t.set("result_count", count)?;
     }
-    t.set("attributes", attributes)?;
-    let results = lua.create_table()?;
-    for (i, (name, favorite)) in b.results.iter().enumerate() {
+    let results = lua.create_table_with_capacity(rows, 0)?;
+    for (i, (name, favorite)) in b.results.iter().skip(first).take(rows).enumerate() {
         let r = lua.create_table()?;
         r.set("name", name.as_str())?;
         r.set("favorite", *favorite)?;
@@ -1285,6 +1314,23 @@ fn browser(lua: &Lua, b: &crate::BrowserView) -> mlua::Result<Table> {
     t.set("routing", b.routing)?;
     t.set("patterns", b.patterns)?;
     Ok(t)
+}
+
+fn browser_choices(lua: &Lua, choices: &[(Vec<String>, Option<usize>)], selections: &[Vec<usize>]) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    for (i, (values, chosen)) in choices.iter().enumerate() {
+        let selected = selections.get(i).map(Vec::as_slice).filter(|selected| !selected.is_empty()).unwrap_or(chosen.as_slice());
+        list.set(i + 1, browser_choice(lua, values, *chosen, selected)?)?;
+    }
+    Ok(list)
+}
+
+fn browser_choice(lua: &Lua, values: &[String], chosen: Option<usize>, selected: &[usize]) -> mlua::Result<Table> {
+    let entry = lua.create_table()?;
+    entry.set("values", lua.create_sequence_from(values.iter().map(String::as_str))?)?;
+    entry.set("chosen", chosen.or(selected.first().copied()).map(|index| index + 1))?;
+    entry.set("selected", lua.create_sequence_from(selected.iter().map(|index| index + 1))?)?;
+    Ok(entry)
 }
 
 /// `deckard.scales`: Keyboard and Chords mode's lists, as Maschine has them
@@ -1329,6 +1375,7 @@ const STATE_PARTS: &[&str] = &[
     "sections",
     "notes",
     "browser",
+    "browser_window",
     "recent",
     "settings",
     "lock",
@@ -1558,7 +1605,8 @@ fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
             }
             notes
         }
-        "browser" => browser(lua, &v.browser)?,
+        "browser" => browser(lua, &v.browser, None)?,
+        "browser_window" => browser(lua, &v.browser, Some(7))?,
         "recent" => lua.create_sequence_from(v.recent.iter().map(String::as_str))?,
         "settings" => {
             let settings = lua.create_table()?;
@@ -2153,7 +2201,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         (*sections != new.sections, bit("sections")),
         // (A note's loop tail is cut at the pattern's end.)
         (*notes != new.notes || *pattern_start != new.pattern_start || *pattern_length != new.pattern_length, bit("notes")),
-        (*browser != new.browser, bit("browser")),
+        (*browser != new.browser, bit("browser") | bit("browser_window")),
         (*recent != new.recent, bit("recent")),
         (*settings != new.settings, bit("settings")),
         (*lock != new.lock, bit("lock")),

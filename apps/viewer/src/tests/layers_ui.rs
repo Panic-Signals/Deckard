@@ -130,15 +130,20 @@ fn a_browser_sample_dropped_on_a_lane_lands_there() {
     h.run_steps(4);
     assert_eq!(names(&h), ["a.wav"], "{}", h.state().status);
     // A result.
-    h.state_mut().browser.results.items =
-        vec![deckard_library::Item { kind: deckard_library::Kind::OneShot, name: "b".into(), path: b.clone(), ..Default::default() }];
+    h.state_mut().browser.set_test_items(vec![deckard_library::Item {
+        kind: deckard_library::Kind::OneShot,
+        name: "b".into(),
+        path: b.clone(),
+        ..Default::default()
+    }]);
     let at = lanes(&h)[1].center();
     let_go(&mut h, at);
     egui::DragAndDrop::set_payload(&h.ctx, crate::layout::browser::Dragged(0));
     h.run_steps(4);
     assert_eq!(names(&h), ["a.wav", "b.wav"], "{}", h.state().status);
     // Not a sample (a group, say): no layer, and it says why.
-    h.state_mut().browser.results.items[0].kind = deckard_library::Kind::Group;
+    let item = h.state().browser.results.items[0].clone();
+    h.state_mut().browser.set_test_items(vec![deckard_library::Item { kind: deckard_library::Kind::Group, ..item }]);
     let at = lanes(&h)[2].center();
     let_go(&mut h, at);
     egui::DragAndDrop::set_payload(&h.ctx, crate::layout::browser::Dragged(0));

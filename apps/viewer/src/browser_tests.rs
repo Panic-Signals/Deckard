@@ -725,8 +725,16 @@ fn an_nks_preset_saved_before_browsing_is_listed() {
     save_as(&mut h, deckard_doc::FileItem::Slot(g, s, 0), false, "Early Lead");
     assert!(dir.join("User Content/Synth/Early Lead.nksf").is_file());
     let roots = h.state().library_roots();
-    h.state_mut().browser.start(None, dir.join("library.db3"), roots);
-    h.state_mut().browser.wait();
+    let browser = &mut h.state_mut().browser;
+    browser.start(None, dir.join("library.db3"), roots);
+    // The preset enters the index during the scan, after the initial query can answer.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while browser.scanning {
+        browser.poll();
+        assert!(std::time::Instant::now() < deadline, "initial library scan stalled: {}", browser.scan_status);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(browser.scan_status.starts_with("Library refreshed"), "{}", browser.scan_status);
     act(&mut h, BrowseAct::User(true));
     act(&mut h, BrowseAct::Kind(Kind::Instrument));
     assert_eq!(names(&h), ["Early Lead"]);
@@ -918,19 +926,26 @@ fn mk3_surface_browse_load_button_and_wheel_load_one_shots() {
 
 #[test]
 fn many_types_and_characters_keep_results_on_screen() {
+    use deckard_library::{BrowserProjection, BrowserResults, FacetChoice, Item, TypeFacet};
     use egui_kittest::kittest::Queryable;
     let mut app = App::default();
     app.browser.open = true;
-    app.browser.results.types = (0..60).map(|i| (format!("Type {i:02}"), 10)).collect();
-    app.browser.results.characters = (0..60).map(|i| (format!("Character {i:02}"), 5)).collect();
-    app.browser.results.items = (0..20)
-        .map(|i| deckard_library::Item {
+    let choices =
+        |name, count| (0..60).map(move |i| FacetChoice { key: format!("{i:02}"), label: format!("{name} {i:02}"), count }).collect();
+    let items: Vec<_> = (0..20)
+        .map(|i| Item {
             kind: Kind::Instrument,
             name: format!("Preset {i:02}"),
             path: PathBuf::from(format!("preset-{i:02}.mxinst")),
             ..Default::default()
         })
         .collect();
+    app.browser.projection = Some(BrowserProjection {
+        types: vec![TypeFacet { parent: Vec::new(), choices: choices("Type", 10) }],
+        characters: choices("Character", 5),
+        results: BrowserResults { items: items.into(), ..Default::default() }.into(),
+        ..Default::default()
+    });
     let height = 720.0;
     let mut h = Harness::builder()
         .with_size(egui::vec2(600.0, height))
@@ -1228,7 +1243,7 @@ fn prehear_is_looked_up_per_selection_not_per_frame() {
     let (_tmp, dir) = temp();
     let item = |file: &str| deckard_library::Item { kind: Kind::Instrument, path: dir.join(file), name: file.into(), ..Default::default() };
     let mut b = crate::browser::Browser::default();
-    b.results.items = vec![item("Lead.nksf"), item("Pad.nksf")];
+    b.set_test_items(vec![item("Lead.nksf"), item("Pad.nksf")]);
     std::fs::create_dir_all(dir.join(".previews")).unwrap();
     std::fs::write(dir.join(".previews").join("Pad.nksf.ogg"), b"ogg").unwrap();
     b.selected = Some(0);
@@ -1325,4 +1340,109 @@ fn stepping_through_a_list_doesnt_keep_the_ui_drawing() {
         layout::browser::scroll_to_selected(ui, id, selected, r)
     });
     assert!(jump <= 16, "the browser's way: {jump} of 200 frames, a few a step");
+}
+
+#[test]
+fn browser_bank_filters_sync_with_controller_and_quick_browse() {
+    use deckard_library::{Item, Library, Query};
+    use deckard_lua_host::state::BrowseCall;
+
+    let (_tmp, dir) = temp();
+    let path = dir.join("index");
+    let mut lib = Library::new(None, &path).unwrap();
+    for (name, bank) in
+        [("Bass", vec!["", "Expansion", "Basses"]), ("Lead", vec!["Massive", "Expansion", "Leads"]), ("Keys", vec!["Massive", "Factory"])]
+    {
+        lib.add_entry(Item {
+            kind: Kind::Instrument,
+            path: dir.join(if name == "Lead" { "Saved Lead.nmsv".into() } else { format!("{name}.nmsv") }),
+            name: name.into(),
+            product: Some("Massive".into()),
+            bank: bank.into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        });
+    }
+    lib.add_entry(Item {
+        kind: Kind::Instrument,
+        path: dir.join("User preset.nksf"),
+        name: "Saved Lead".into(),
+        product: Some("Another synth".into()),
+        user: true,
+        ..Default::default()
+    });
+    drop(lib);
+    let mut app = App::default();
+    app.browser.start(None, path, vec![]);
+    app.browse(BrowseAct::Kind(Kind::Instrument));
+    app.browser.wait();
+    app.browse(BrowseAct::Product(Some("Massive".into())));
+    app.browser.wait();
+    assert_eq!(app.browser.view().banks[0].0, ["Expansion", "Factory"]);
+    let bass = app.browser.results.items.iter().find(|i| i.name == "Bass").unwrap().clone();
+
+    let from_knob = app.browser.from_controller(BrowseCall::Bank(0, Some(0))).unwrap();
+    app.browse(from_knob);
+    app.browser.wait();
+    assert_eq!(app.browser.view().banks[1].0, ["Basses", "Leads"]);
+    app.browse(BrowseAct::Bank(1, Some("Leads".into())));
+    app.browser.wait();
+    assert_eq!(app.browser.view().banks[1].1, Some(1));
+    assert_eq!(app.browser.results.items[0].name, "Lead");
+
+    let item = app.browser.results.items[0].clone();
+    let old_search = Query { bank: item.bank.clone(), browser_bank: vec![], ..app.browser.query.clone() };
+    app.browser.searches.remember(&item, &old_search);
+    app.browse(BrowseAct::User(true));
+    assert!(app.browser.query.browser_bank.is_empty());
+    app.browser.wait();
+    app.browser.locate_item(Kind::Instrument, "Lead".into());
+    app.browser.wait();
+    assert_eq!(app.browser.query.browser_bank, ["Expansion", "Leads"]);
+    assert_eq!(app.browser.selected_item().unwrap().name, "Lead");
+
+    let compact = Query { bank: vec!["Expansion".into(), "Basses".into()], ..old_search.clone() };
+    app.browser.searches.remember(&bass, &compact);
+    app.browser.locate_item(Kind::Instrument, "Bass".into());
+    app.browser.wait();
+    assert_eq!(app.browser.query.browser_bank, ["Expansion", "Basses"]);
+
+    app.browse(BrowseAct::Bank(0, Some("Factory".into())));
+    app.browser.wait();
+    assert_eq!(app.browser.query.browser_bank, ["Factory"]);
+    assert_eq!(app.browser.results.items[0].name, "Keys");
+    app.browse(BrowseAct::Kind(Kind::Group));
+    assert!(app.browser.query.browser_bank.is_empty());
+    // An old search used the install owner's name. Quick Browse starts with
+    // Sound for plug-ins and must still look in the remembered Instrument kind.
+    let obsolete = Query { product: Some("Expansion".into()), ..old_search };
+    app.browser.searches.remember(&item, &obsolete);
+    app.browse(BrowseAct::User(true));
+    app.browser.wait();
+    app.browser.locate_item(Kind::Sound, "Saved Lead".into());
+    app.browser.wait();
+    assert_eq!(app.browser.query.kind, Kind::Instrument);
+    assert!(!app.browser.query.user);
+    assert_eq!(app.browser.query.product.as_deref(), Some("Massive"));
+    assert_eq!(app.browser.query.browser_bank, ["Expansion", "Leads"]);
+}
+
+impl crate::browser::Browser {
+    pub(crate) fn set_test_items(&mut self, items: Vec<deckard_library::Item>) {
+        self.results = deckard_library::BrowserResults { items: items.into(), ..Default::default() }.into();
+    }
+}
+
+#[test]
+fn factory_snapshot_without_matching_preview_never_plays_a_container_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let preview = dir.path().join(".previews");
+    std::fs::create_dir(&preview).unwrap();
+    std::fs::write(preview.join("Prism.rkplr.ogg"), b"generic preview").unwrap();
+    let item = deckard_library::Item {
+        kind: deckard_library::Kind::Instrument,
+        path: dir.path().join("Prism.rkplr"),
+        uuid: Some("31313131-3131-3131-3131-313131313131".into()),
+        ..Default::default()
+    };
+    assert!(crate::browser::prehear_file_with_nbpl(&item, None).is_none());
 }
