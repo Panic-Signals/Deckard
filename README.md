@@ -474,8 +474,6 @@ knobs.
 
 - **Modulator:** Saw, Square, Triangle, S&H, Noise or Envelope, with its speed and a
   depth that goes up or down.
-- **Accent:** hits at velocity 110 and up are accented; the Accent knob sets how far
-  apart they and the rest sit.
 - **Partner:** Ring Mod and Cross Mod use any other sound as the partner, chosen on
   the Side-Chain Input page. A partner with its fader down still feeds Tribe; a muted
   one plays nothing, so it feeds nothing. A partner that listens to a side-chain

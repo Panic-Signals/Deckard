@@ -108,11 +108,8 @@ gap, then a quick rise to the pitch. The six mod types:
 
 The modulator restarts on each note.
 
-**Accent.** A hit at velocity 110 or more is accented (DECKARD's default step
-velocity is 100, so a step entered normally is not). The Accent knob sets the gap:
-at 0 every hit plays at the same level whatever its velocity. As it rises, accented
-hits play at (100 + 27a) / 127 and the others at (100 - 70a) / 127, with a the
-knob from 0 to 1. Like any knob it can be moved per step.
+**Level.** Every hit plays at the same level, whatever its velocity. To make some
+steps louder than others, move the Level knob per step.
 
 **Partner.** Tribe takes a side-chain. Ring Mod crossfades the voice toward the voice
 multiplied by the partner (at 100, nothing sounds unless both do). Cross Mod makes
@@ -152,8 +149,8 @@ other's partner. A partner that listens to nothing works from any pad.
   2.5, 3, 4, 5, 6, 7 or 8, halved until it fits in 2 s. The tail rings on after the
   voice has decayed.
 
-Its pages are Voice, Partner (Ring Mod, Cross Mod, Low Boost, the Decimator and
-Accent), Delay (the delay and Grain), and Side-Chain Input.
+Its pages are Voice, Partner (Ring Mod, Cross Mod, Low Boost and the Decimator),
+Delay (the delay and Grain), and Side-Chain Input.
 
 ## A plug-in instrument can hear a side-chain
 
