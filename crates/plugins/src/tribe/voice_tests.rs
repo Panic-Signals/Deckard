@@ -302,13 +302,13 @@ fn the_hiss_pulses_at_the_speed() {
     assert!(hiss(0.385) > 0.8 * hiss(0.0), "the next cycle: {} vs {}", hiss(0.385), hiss(0.0));
 }
 
-/// The modulator's rate at four speeds, as recorded: 0.085 Hz at 11, 1.3 Hz at 37, 26.6 Hz at 65 and
+/// The modulator's rate at four speeds, as recorded: 0.10 Hz at 11, 1.43 Hz at 37, 27.4 Hz at 65 and
 /// 558 Hz at 94. It never passes 5 kHz.
 #[test]
 fn the_modulator_runs_at_the_recorded_rates() {
-    for (s, hz) in [(11.0, 0.085), (37.0, 1.3), (65.0, 26.6), (94.0, 558.0)] {
+    for (s, hz) in [(11.0, 0.10), (37.0, 1.43), (65.0, 27.4), (94.0, 558.0)] {
         let got = lfo_hz(s / 127.0);
-        assert!((got - hz).abs() < 0.12 * hz, "speed {s}: {got} Hz, recorded {hz}");
+        assert!((got - hz).abs() < 0.06 * hz, "speed {s}: {got} Hz, recorded {hz}");
     }
     assert_eq!(lfo_hz(1.0), 5000.0);
 }
@@ -327,7 +327,8 @@ fn square_alternates_two_pitches() {
     let low = hz_between(&x, SR, 300.0, 450.0);
     let top = swept_hz(440.0, 0.35, 1.0);
     assert!(top > 900.0 && (high - top).abs() < 0.03 * top, "{high} vs {top}");
-    assert!((low - 440.0).abs() < 0.03 * 440.0, "{low}");
+    let bottom = swept_hz(440.0, 0.35, -1.0);
+    assert!(bottom < 100.0 && (low - bottom).abs() < 0.05 * bottom + 2.0, "{low} vs {bottom}");
 }
 
 #[test]
@@ -427,7 +428,7 @@ fn sample_and_hold_steps_as_recorded() {
     for depth in [35.0, -35.0] {
         let p = at_speed(65.0, Patch { hz: 76.3, mod_type: ModType::SampleHold, mod_depth: depth / 63.0, decay_s: 60.0, ..patch() });
         let step = SR / p.mod_hz;
-        assert!((p.mod_hz - 26.6).abs() < 1.5, "{} steps a second", p.mod_hz);
+        assert!((p.mod_hz - 27.0).abs() < 1.5, "{} steps a second", p.mod_hz);
         let mut v = Voice::new(SR);
         let (mut top, mut floor, mut between) = (0, 0, 0);
         // Many hits, each read over its first step: the pitch from the phase the oscillator covers.
@@ -447,4 +448,23 @@ fn sample_and_hold_steps_as_recorded() {
         assert!((90..170).contains(&floor), "depth {depth}: {floor} of 300 at the floor");
         assert!(between > 100, "depth {depth}: {between} of 300 in between");
     }
+}
+
+/// The triangle, as recorded on a 76.29 Hz pitch at depth 17 of 63 with a 0.70 s cycle: it starts at
+/// the top of the swing (244 Hz), falls through the pitch to idle at the 17.6 Hz floor around the
+/// half cycle, and climbs back to the top at 0.70 s.
+#[test]
+fn the_triangle_follows_the_recording() {
+    let p = Patch { hz: 76.29, mod_type: ModType::Triangle, mod_depth: 17.0 / 63.0, mod_hz: 1.0 / 0.70, decay_s: 60.0, ..patch() };
+    let x = run(SR, p, 60, SR as usize);
+    for (seconds, hz) in [(0.03, 214.0), (0.06, 181.0), (0.1, 140.0), (0.6, 142.0), (0.65, 193.0), (0.75, 194.0)] {
+        let got = hz_at(&x, seconds, 0.03);
+        assert!((got - hz).abs() < 0.08 * hz, "{seconds} s: {got} Hz, recorded {hz}");
+    }
+    let idle = hz_at(&x, 0.35, 0.12);
+    assert!(idle < 25.0, "half way: {idle} Hz");
+    // A negative depth starts at the other end: down at the floor, up at the top by the half cycle.
+    let x = run(SR, Patch { mod_depth: -17.0 / 63.0, ..p }, 60, SR as usize);
+    let (start, half) = (hz_at(&x, 0.06, 0.12), hz_at(&x, 0.35, 0.03));
+    assert!(start < 35.0 && (half - 240.0).abs() < 12.0, "{start} {half}");
 }

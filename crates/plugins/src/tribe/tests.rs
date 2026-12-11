@@ -454,6 +454,6 @@ fn speed_reads_in_hz_for_a_repeating_type() {
     inst.set_param(MOD_TYPE, 0.0);
     let t = |v: f64| inst.param_text(MOD_SPEED, v);
     assert_eq!(t(0.0), "0.03 Hz");
-    assert_eq!(t(65.0 / 127.0), "26 Hz");
+    assert_eq!(t(65.0 / 127.0), "27 Hz");
     assert_eq!(t(1.0), "5.00 kHz");
 }

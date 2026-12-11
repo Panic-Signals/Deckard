@@ -72,7 +72,7 @@ The voice is one oscillator (sine, triangle, square or saw) at the Pitch knob's 
 pad's base note (C3; other notes transpose it), a pitch modulator, and a decay.
 Mod Speed sets the modulator's rate, from 0.03 Hz to 5 kHz (fitted to recordings up to
 560 Hz at 74% of the knob; above that it is not measured and holds at 5 kHz from
-90%), and Mod Depth its amount and direction (at 0 the type and speed do nothing).
+91%), and Mod Depth its amount and direction (at 0 the type and speed do nothing).
 
 Pitch and depth are fitted to recordings of the hardware, which works on the square
 root of the frequency. The Pitch knob at `v` (0 to 1) gives `(5.59 + 88.05 v^2)^2` Hz,
@@ -83,9 +83,12 @@ negative depth subtracts, and where it would pass below 17.6 Hz the oscillator i
 there until the swing lets go, so a negative envelope on a low drum is a thump, a
 gap, then a quick rise to the pitch. The six mod types:
 
-- **Saw:** the pitch jumps up by the depth, then falls in repeating ramps.
-- **Square:** the pitch alternates between two values.
-- **Triangle:** the pitch rises and falls.
+- **Saw:** the pitch jumps to the top of the swing, then falls through the pitch to
+  the bottom, in repeating ramps.
+- **Square:** the pitch alternates between the top and the bottom.
+- **Triangle:** the pitch falls from the top to the bottom and climbs back. These three
+  swing both ways about the pitch and start at the top. The triangle is as recorded on
+  the hardware; the saw and square are assumed to match it.
 - **S&H:** a new random pitch at each cycle of Mod Speed. As recorded, the sign of the
   depth makes no difference: steps fall anywhere from the 17.6 Hz idle (a third or more
   of them) up to the top of the swing, where about a fifth are held.

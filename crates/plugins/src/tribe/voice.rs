@@ -80,12 +80,11 @@ pub(super) fn env_rate(v: f64) -> f64 {
 }
 
 /// The modulator's rate in Hz for the Speed knob at `v` (0..1). Fitted to recordings of the hardware,
-/// whose speed runs 0 to 127: sample-and-hold stepped 1.4 times a second at 37 and 27 times at 65,
-/// and the noise pulsed twice a cycle at rates that give 0.085 Hz at 11, 1.25 Hz at 37, 26.5 Hz at 65
-/// and 558 Hz at 94. Each step is 11% faster. Nothing above 94 is measured, and the fit would pass
-/// 5 kHz at 114, so it is held there.
+/// whose speed runs 0 to 127: the triangle took 0.70 s a cycle at 37 and 36.5 ms at 65, and ran at
+/// 0.10 Hz at 11; the noise's pulsing gives 558 Hz at 94. Each step is 11% faster. Nothing above 94
+/// is measured, and the fit would pass 5 kHz at 115, so it is held there.
 pub(super) fn lfo_hz(v: f64) -> f64 {
-    (0.0271 * 10f64.powf(5.842 * v)).min(5000.0)
+    (0.0321 * 10f64.powf(5.728 * v)).min(5000.0)
 }
 
 /// How far past the swing sample-and-hold's random values reach, either way, before they are held at
@@ -188,15 +187,17 @@ impl Voice {
         let sr = self.sample_rate;
         let mut s = self.slot;
         let m = match p.mod_type {
-            ModType::Saw => 1.0 - s.mod_phase.fract(),
+            // The repeating shapes swing both ways about the pitch and start at the top. The triangle
+            // is as recorded on the hardware; the saw and square are assumed to match it.
+            ModType::Saw => 1.0 - 2.0 * s.mod_phase.fract(),
             ModType::Square => {
                 if s.mod_phase.fract() < 0.5 {
                     1.0
                 } else {
-                    0.0
+                    -1.0
                 }
             }
-            ModType::Triangle => 1.0 - (2.0 * s.mod_phase.fract() - 1.0).abs(),
+            ModType::Triangle => 4.0 * (s.mod_phase.fract() - 0.5).abs() - 1.0,
             // Noise doesn't move the pitch: see `jitter` below.
             ModType::Noise => 0.0,
             ModType::Envelope => (1.0 - s.env).max(0.0),
