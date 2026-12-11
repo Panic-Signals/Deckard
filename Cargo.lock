@@ -2322,6 +2322,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckard-ni-content"
+version = "0.1.0"
+dependencies = [
+ "plist",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "deckard-nwl"
 version = "0.1.0"
 dependencies = [
