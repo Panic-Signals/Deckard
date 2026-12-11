@@ -180,3 +180,34 @@ fn sampler_changed_to_audio_keeps_sound_and_zone_tune() {
     app.doc.as_ref().unwrap().borrow_mut().undo();
     assert!((sound(&app).sampler.unwrap().tune * 36.0 - 5.0).abs() < 1e-6);
 }
+
+/// A plug-in instrument changed to a fresh copy of itself (Change Instrument, the same
+/// plug-in) plays the fresh one. The focused slot's knobs are read in the frame before
+/// the engine takes the edit, which makes the new instance first; that instance holds
+/// what the document now holds (nothing yet), and the engine took it for the one
+/// playing and kept the old instance, with the old sound.
+#[test]
+fn an_instrument_changed_to_a_fresh_copy_of_itself_plays_the_fresh_one() {
+    use deckard_engine::{Engine, Mode};
+    let class = deckard_plugins::native::CLASSES[1];
+    let id = deckard_plugins::state::PluginId::parse(&class.plugin_id(), class.name).unwrap();
+    let preset = deckard_plugins::Plugin::native(class, id, class.name, 44_100.0).save_chunk();
+    let mut app = App::default();
+    app.new_project();
+    app.output = Some(Err("hardware-free".into()));
+    let doc = app.doc.clone().unwrap();
+    let new = deckard_doc::NewModule::Plugin { id: class.plugin_id(), name: class.name.into(), chunk: preset };
+    doc.borrow_mut().add_slot(0, 0, 0, &new).unwrap();
+    (app.group, app.sound, app.chain_tab, app.channel) = (0, 0, crate::layout::ChainTab::Sound, false);
+    let before = doc.borrow().project().clone();
+    let (_playing, built) = Engine::new(&before, None, 44_100, Mode::Arrangement, &mut app.samples);
+    assert_eq!(built.plugins.len(), 1, "{:?}", built.plugin_errors);
+
+    app.replace_slot(0, AddWhat::Plugin(crate::layout::native_entry(class)));
+    // As a frame goes on after the window's edits: the knobs, then the engine.
+    app.update_slot_view();
+    let after = doc.borrow().project().clone();
+    assert!(after.groups[0].sounds[0].plugin.as_ref().is_some_and(|p| p.chunk.is_empty()), "a fresh copy");
+    let (_fresh, rebuilt) = Engine::new_after(&after, Some((&before, &built.chains)), None, 44_100, Mode::Arrangement, &mut app.samples);
+    assert_eq!(rebuilt.plugins.len(), 1, "the fresh instance plays, not the old one kept");
+}
