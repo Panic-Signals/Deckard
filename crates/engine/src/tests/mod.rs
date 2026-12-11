@@ -436,6 +436,7 @@ pub(crate) static SPLIT: deckard_plugins::native::Class = deckard_plugins::nativ
     pages: &[],
     make: |_| Box::new(Split::default()),
     scope: false,
+    live_only: false,
 };
 
 pub(crate) fn split_plugin(class: &'static deckard_plugins::native::Class) -> Shared {

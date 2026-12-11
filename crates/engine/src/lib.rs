@@ -3555,8 +3555,9 @@ impl Engine {
                             || sound_has_strip(project, g, s)
                             // A sound bus (or a sound listening to one) waits for the channels that feed it.
                             || sound_buses[g][s]
-                            // Its CV leaves with the outputs.
-                            || zhora_rt::is_zhora(snd)
+                            // Native plug-ins that must render live (e.g. Zhora's CV outputs).
+                            || snd.plugin.as_ref().is_some_and(|p| deckard_plugins::native::is_live_only(&p.id))
+                            || snd.slots.iter().filter_map(|x| x.plugin.as_ref()).any(|p| deckard_plugins::native::is_live_only(&p.id))
                     })
                     .collect()
             })

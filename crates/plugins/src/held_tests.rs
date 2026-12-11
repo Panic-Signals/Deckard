@@ -33,8 +33,16 @@ impl Engine for Ear {
 }
 
 static PARAMS: [Param; 1] = [Param { id: 7, name: "Level", short: "LEVEL", default: 0.5, steps: 0, centred: false }];
-static EAR: Class =
-    Class { cid: [0xEA; 16], name: "Ear", instrument: true, params: &PARAMS, pages: &[], make: |_| Box::new(Ear), scope: false };
+static EAR: Class = Class {
+    cid: [0xEA; 16],
+    name: "Ear",
+    instrument: true,
+    params: &PARAMS,
+    pages: &[],
+    make: |_| Box::new(Ear),
+    scope: false,
+    live_only: false,
+};
 
 fn ear() -> Shared {
     let id = crate::PluginId::parse(&EAR.plugin_id(), EAR.name).unwrap();

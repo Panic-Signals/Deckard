@@ -297,6 +297,7 @@ mod tests {
         pages: &[],
         make: |_| Box::new(Ear),
         scope: false,
+        live_only: false,
     };
 
     /// An engine for `p` (its sound 0 a Zhora) with an [`Ear`] in Zhora's place, stopped,
@@ -364,6 +365,27 @@ mod tests {
         assert!(e.live_hint[0][0]);
         let e = engine(&project(), &mut cache, 0);
         assert!(!e.live_hint[0][0], "a Sampler sound may be");
+    }
+
+    #[test]
+    fn live_only_native_slot_sets_live_hint_while_ordinary_native_synth_does_not() {
+        let mut cache = SampleCache::default();
+        let mut p = project();
+        p.groups[0].sounds[0].sampler = None;
+        let replicant = deckard_plugins::native::CLASSES.iter().find(|c| c.name == "Replicant").unwrap();
+        p.groups[0].sounds[0].plugin = Some(PluginRef { id: replicant.plugin_id(), name: "Replicant".into(), ..Default::default() });
+        let e = engine(&p, &mut cache, 0);
+        assert!(!e.live_hint[0][0], "a non-live-only native synth may be rendered ahead");
+
+        p.groups[0].sounds[0].slots.push(SlotInfo {
+            module: "PluginHost".into(),
+            name: "Zhora".into(),
+            active: true,
+            params: Vec::new(),
+            plugin: Some(PluginRef { id: deckard_plugins::zhora::CLASS.plugin_id(), name: "Zhora".into(), ..Default::default() }),
+        });
+        let e = engine(&p, &mut cache, 0);
+        assert!(e.live_hint[0][0], "a live_only native plug-in in a slot forces live rendering");
     }
 
     #[test]
