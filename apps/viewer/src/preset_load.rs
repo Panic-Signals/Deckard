@@ -534,10 +534,11 @@ impl App {
         self.forget_group_presets(job.group);
         self.remember_preset_source(deckard_doc::FileItem::Group(job.group), &job.item, prepared.source_info);
         self.editors.retain(|&(c, ..)| !matches!(c, deckard_doc::Chain::Group(g) | deckard_doc::Chain::Sound(g, _) if g == job.group));
+        self.clear_group_plugin_params(job.group);
         if self.group == job.group {
             self.slot_of = None;
             self.plugin_page = 0;
-            self.plugin_views.clear();
+            self.clear_plugin_views();
         }
         if let Some(Ok(out)) = &self.output {
             let rate = out.rate as f64;
