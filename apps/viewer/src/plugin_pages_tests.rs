@@ -643,3 +643,66 @@ fn ui_right_click_dial_and_value_shows_remove_modulation_then_slot_menu() {
     h.run_steps(3);
     assert_eq!(saved_pages(h.state())[0].params[1].id, u32::MAX);
 }
+
+/// Swapping a preset of the same plug-in id (such as VCV Rack, Kontakt, or Reaktor),
+/// removing a slot, or opening a new project drops cached parameter lists so parameter
+/// names refresh rather than staying stale from the previous preset.
+#[test]
+fn swapping_same_plugin_id_preset_or_slot_clears_cached_plugin_params() {
+    let mut app = app_with_hosted_plugin();
+    assert!(app.plugin_params.borrow().contains_key(&(CHAIN, 0)));
+
+    // Loading a new preset with the exact same plug-in id clears the cache.
+    let preset =
+        deckard_plugins::nks::Resolved { id: PLUGIN_ID.into(), name: "TestSynth".into(), chunk: b"preset-2".to_vec(), pages: Vec::new() };
+    app.load_resolved_preset("Patch 2", (0, 0), preset, None).unwrap();
+    assert!(!app.plugin_params.borrow().contains_key(&(CHAIN, 0)), "preset swap must drop cached parameter names");
+
+    // Re-populate cache, then removing the slot clears it too.
+    app.plugin_params.borrow_mut().insert((CHAIN, 0), (PLUGIN_ID.into(), fake_params()));
+    layout::apply_acts(&mut app, vec![Act::RemoveSlotIn(CHAIN, 0)]);
+    assert!(!app.plugin_params.borrow().contains_key(&(CHAIN, 0)), "removing a slot must drop cached parameter names");
+
+    // Re-populate cache for two groups; clearing one group drops only that group's entries.
+    app.plugin_params.borrow_mut().insert((Chain::Sound(0, 0), 0), (PLUGIN_ID.into(), fake_params()));
+    app.plugin_params.borrow_mut().insert((Chain::Group(0), 0), (PLUGIN_ID.into(), fake_params()));
+    app.plugin_params.borrow_mut().insert((Chain::Sound(1, 0), 0), (PLUGIN_ID.into(), fake_params()));
+    app.clear_group_plugin_params(0);
+    assert!(!app.plugin_params.borrow().contains_key(&(Chain::Sound(0, 0), 0)));
+    assert!(!app.plugin_params.borrow().contains_key(&(Chain::Group(0), 0)));
+    assert!(app.plugin_params.borrow().contains_key(&(Chain::Sound(1, 0), 0)));
+
+    // Starting a new project clears the remaining cached parameter lists.
+    app.new_project();
+    assert!(app.plugin_params.borrow().is_empty());
+}
+
+/// Reloading a plug-in's state through `follow_plugin_chunk` (e.g. undo/redo) drops its
+/// cached parameter list; unrelated document edits leave the cache intact.
+#[test]
+fn follow_plugin_chunk_clears_cached_params_only_when_chunk_changes() {
+    use deckard_plugins::native::CLASSES;
+    let class = &CLASSES[0];
+    let mut app = App { settings: crate::settings::Settings::default(), model: "M3".into(), ..App::default() };
+    app.new_project();
+    let doc = app.doc.clone().unwrap();
+    let new = NewModule::Plugin { id: class.plugin_id(), name: class.name.into(), chunk: Vec::new() };
+    doc.borrow_mut().add_slot(0, 0, 0, &new).unwrap();
+    let instance = app.slot_plugin_in(CHAIN, 0).unwrap();
+
+    // Populate the parameter cache.
+    let params = app.all_plugin_params(CHAIN, 0);
+    assert!(!params.is_empty());
+    assert!(app.plugin_params.borrow().contains_key(&(CHAIN, 0)));
+
+    // Unrelated edit (same chunk): cache stays intact.
+    doc.borrow_mut().set_tempo(130.0).unwrap();
+    let rev = app.follow_plugin_chunk((CHAIN, 0), &instance, crate::plugin_chunk_sync::ChunkSync::NEVER).unwrap();
+    assert!(app.plugin_params.borrow().contains_key(&(CHAIN, 0)));
+
+    // A different chunk on the same slot reloads the instance and clears the cache.
+    let other_chunk = b"different-state".to_vec();
+    doc.borrow_mut().set_plugin_chunk(0, 0, other_chunk).unwrap();
+    let _ = app.follow_plugin_chunk((CHAIN, 0), &instance, rev).unwrap();
+    assert!(!app.plugin_params.borrow().contains_key(&(CHAIN, 0)));
+}

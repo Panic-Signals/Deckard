@@ -49,6 +49,7 @@ impl crate::App {
         if let Err(e) = g.load_chunk(&pr.chunk) {
             self.status = format!("{}: {e}", pr.name);
         }
+        self.plugin_params.borrow_mut().remove(&key);
         Some(ChunkSync { rev })
     }
 }

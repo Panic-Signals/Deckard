@@ -2058,7 +2058,7 @@ impl App {
         self.saved.clear();
         self.editors.clear();
         // (The plug-in views were the old project's instances.)
-        self.plugin_views.clear();
+        self.clear_plugin_views();
         self.plugin_focus = None;
         // (Where its chains were left was the old project's.)
         self.chain_pages.clear();
@@ -13085,7 +13085,7 @@ impl App {
                     }
                 }
                 self.plugin_page = 0;
-                self.plugin_views.clear();
+                self.clear_plugin_views();
                 if self.output.is_some() {
                     self.load_plugins();
                 }
@@ -13124,7 +13124,7 @@ impl App {
                 self.slot_of = Some(deckard_doc::Chain::Sound(g, s));
                 self.slot = Some(0);
                 self.plugin_page = 0;
-                self.plugin_views.clear();
+                self.clear_plugin_views();
                 self.zone = 0;
                 self.status = format!("{} into the Sampler on sound {}", item.name, s + 1);
             }
@@ -13196,7 +13196,7 @@ impl App {
         self.slot_of = Some(deckard_doc::Chain::Sound(g, s));
         self.slot = Some(slot);
         self.plugin_page = 0;
-        self.plugin_views.clear();
+        self.clear_plugin_views();
         self.status = format!("{name} loaded");
         Ok(())
     }
@@ -13923,6 +13923,7 @@ impl App {
         if !std::ptr::eq(v.instance.as_ptr(), std::sync::Arc::as_ptr(&p)) {
             let shown = v.shown;
             self.plugin_views.remove(&key);
+            self.plugin_params.borrow_mut().remove(&key);
             if let Some(mut v) = self.build_view(key, self.plugin_focus == Some(key), now) {
                 v.shown = shown.min(v.pages.len().saturating_sub(1));
                 self.plugin_views.insert(key, v);
@@ -14523,7 +14524,7 @@ impl App {
         match pasted {
             Ok(at) => {
                 self.editors.retain(|(c, ..)| *c != chain);
-                self.plugin_views.clear();
+                self.clear_plugin_views();
                 layout::apply_acts(self, vec![layout::Act::FocusChainSlot(chain, at)]);
             }
             Err(e) => self.status = format!("Can't paste plug-in: {e}"),
@@ -14555,7 +14556,7 @@ impl App {
                     self.slot_of = Some(to);
                     self.plugin_page = 0;
                 }
-                self.plugin_views.clear();
+                self.clear_plugin_views();
             }
             Err(e) => self.status = format!("can't move it: {e}"),
         }
@@ -14858,7 +14859,7 @@ impl App {
                 self.slot = Some(at);
                 self.slot_of = Some(c);
                 self.plugin_page = 0;
-                self.plugin_views.clear();
+                self.clear_plugin_views();
             }
             Err(e) => self.status = format!("can't add it: {e}"),
         }
