@@ -8,3 +8,9 @@ pub mod wine;
 pub use catalog::*;
 pub use paths::wine_to_host;
 pub use preset_databases::{PresetDatabase, PresetPathStyle};
+
+pub mod metadata;
+#[doc(hidden)]
+pub mod msgpack;
+
+pub mod resources;

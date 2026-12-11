@@ -2325,7 +2325,10 @@ dependencies = [
 name = "deckard-ni-content"
 version = "0.1.0"
 dependencies = [
+ "mxprj",
  "plist",
+ "quick-xml 0.41.0",
+ "serde",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "windows-sys 0.59.0",
@@ -2357,6 +2360,7 @@ dependencies = [
  "cc",
  "deckard-mi",
  "deckard-model",
+ "deckard-ni-content",
  "libc",
  "libloading 0.8.9",
  "mxprj",
