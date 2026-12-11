@@ -6,8 +6,7 @@
 //! scripts (`onDB3ModelChanged`), as Maschine does after a search.
 //!
 //! The scripts' model: the file type (section), user mode (User/Factory), the bank
-//! chain (slot 0 the products; DECKARD has no banks under them), three attributes
-//! (Type, Sub-type, Character) and the result list.
+//! chain (Product, Bank, Sub-bank), three attribute rows and the result list.
 
 use super::data::set_fn;
 use super::{methods, object, state};
@@ -64,8 +63,31 @@ fn opt(i: i64) -> Option<usize> {
     usize::try_from(i).ok()
 }
 
-fn attribute(st: &State, a: i64) -> Option<&(Vec<String>, Option<usize>)> {
-    st.browser.attributes.get(usize::try_from(a).ok()?)
+fn attribute(st: &State, a: i64) -> Option<(&[String], Option<usize>, &[usize])> {
+    let a = opt(a)?;
+    let (values, chosen) = st.browser.attributes.get(a)?;
+    let selected = &st.browser.attribute_selected[a];
+    let selected = if selected.is_empty() { chosen.as_slice() } else { selected.as_slice() };
+    Some((values, chosen.or(selected.first().copied()), selected))
+}
+
+fn bank_slot(st: &State, slot: i64) -> (&[String], Option<usize>) {
+    match slot {
+        0 => (&st.browser.products, st.browser.product),
+        1 | 2 => {
+            let (values, selected) = &st.browser.banks[slot as usize - 1];
+            (values, *selected)
+        }
+        _ => (&[], None),
+    }
+}
+
+fn vendor_group(st: &State, group: i64) -> Option<&str> {
+    match group {
+        0 => Some(ALL_PRODUCTS),
+        g if g > 0 => st.browser.vendors.get(g as usize - 1).map(String::as_str),
+        _ => None,
+    }
 }
 
 pub fn install(lua: &Lua, impl_t: &Table) -> mlua::Result<()> {
@@ -86,7 +108,9 @@ pub fn install(lua: &Lua, impl_t: &Table) -> mlua::Result<()> {
     set_fn(lua, &m, "hasNextVisibleFileType", |lua, _: MultiValue| Ok(with(lua, |st| st.browser.kind + 1 < FILE_TYPES.len())))?;
     set_fn(lua, &m, "hasPreviousVisibleFileType", |lua, _: MultiValue| Ok(with(lua, |st| st.browser.kind > 0)))?;
     set_fn(lua, &m, "getUserMode", |lua, _: MultiValue| Ok(with(lua, |st| st.browser.user)))?;
-    set_fn(lua, &m, "getProductGroupSelection", |_, _: MultiValue| Ok(ALL_PRODUCTS))?;
+    set_fn(lua, &m, "getProductGroupSelection", |lua, _: MultiValue| {
+        Ok(with(lua, |st| vendor_group(st, st.browser.vendor.map_or(0, |i| i as i64 + 1)).unwrap_or(ALL_PRODUCTS).to_owned()))
+    })?;
     set_fn(lua, &m, "getProductModel", |lua, _: MultiValue| object(lua, ObjRef::ProductModel))?;
     set_fn(lua, &m, "getBankChainModel", |lua, _: MultiValue| object(lua, ObjRef::BankChainModel))?;
     set_fn(lua, &m, "getAttributesModel", |lua, _: MultiValue| object(lua, ObjRef::AttributesModel))?;
@@ -96,30 +120,30 @@ pub fn install(lua: &Lua, impl_t: &Table) -> mlua::Result<()> {
     // "The file type was just set" (forces the info bar's redraw): it redraws anyway.
     set_fn(lua, &m, "isFileTypeSetStateFlag", |_, _: MultiValue| Ok(false))?;
 
-    // Products: one group of them all.
+    // Product groups are selectable vendors. Group zero shows every vendor.
     let p = methods(lua, impl_t, "ProductModel")?;
-    set_fn(lua, &p, "areProductsGrouped", |_, _: MultiValue| Ok(false))?;
-    set_fn(lua, &p, "getNumProductGroups", |_, _: MultiValue| Ok(1))?;
-    set_fn(lua, &p, "getProductGroupIndexFromName", |_, _: MultiValue| Ok(0))?;
-    set_fn(lua, &p, "getProductGroupNameFromIndex", |_, _: MultiValue| Ok(ALL_PRODUCTS))?;
+    set_fn(lua, &p, "areProductsGrouped", |lua, _: MultiValue| Ok(with(lua, |st| !st.browser.vendors.is_empty())))?;
+    set_fn(lua, &p, "getNumProductGroups", |lua, _: MultiValue| Ok(with(lua, |st| st.browser.vendors.len() + 1)))?;
+    set_fn(lua, &p, "getProductGroupIndexFromName", |lua, (_, name): (Value, String)| {
+        Ok(with(lua, |st| st.browser.vendors.iter().position(|vendor| vendor == &name).map_or(0, |i| i + 1)))
+    })?;
+    set_fn(lua, &p, "getProductGroupNameFromIndex", |lua, (_, i): (Value, i64)| {
+        Ok(with(lua, |st| vendor_group(st, i).unwrap_or(ALL_PRODUCTS).to_owned()))
+    })?;
     set_fn(lua, &p, "getProductGroupSize", |lua, _: MultiValue| Ok(with(lua, |st| st.browser.products.len() as i64)))?;
     set_fn(lua, &p, "getProductVendorizedNameByIndex", |lua, (_, i): (Value, i64)| {
         Ok(with(lua, |st| opt(i).and_then(|i| st.browser.products.get(i).cloned()).unwrap_or_default()))
     })?;
 
-    // The bank chain: slot 0 the products.
+    // The bank chain: Product, Bank, Sub-bank.
     let bc = methods(lua, impl_t, "BankChainModel")?;
-    set_fn(lua, &bc, "getSelectedSlotItem", |lua, (_, slot): (Value, i64)| {
-        Ok(with(lua, |st| if slot == 0 { index(st.browser.product) } else { NPOS }))
-    })?;
-    set_fn(lua, &bc, "getSlotItemCount", |lua, (_, slot): (Value, i64)| {
-        Ok(with(lua, |st| if slot == 0 { st.browser.products.len() as i64 } else { 0 }))
-    })?;
+    set_fn(lua, &bc, "getSelectedSlotItem", |lua, (_, slot): (Value, i64)| Ok(with(lua, |st| index(bank_slot(st, slot).1))))?;
+    set_fn(lua, &bc, "getSlotItemCount", |lua, (_, slot): (Value, i64)| Ok(with(lua, |st| bank_slot(st, slot).0.len() as i64)))?;
     set_fn(lua, &bc, "getSlotItemName", |lua, (_, slot, i): (Value, i64, i64)| {
-        Ok(with(lua, |st| if slot == 0 { opt(i).and_then(|i| st.browser.products.get(i).cloned()) } else { None }).unwrap_or_default())
+        Ok(with(lua, |st| opt(i).and_then(|i| bank_slot(st, slot).0.get(i).cloned())).unwrap_or_default())
     })?;
 
-    // Type, Sub-type, Character.
+    // Type, Sub-Type and either third-level Type or Character.
     let at = methods(lua, impl_t, "AttributesModel")?;
     set_fn(lua, &at, "getActiveAttributeCount", |lua, (_, a): (Value, i64)| {
         Ok(with(lua, |st| attribute(st, a).map_or(0, |x| x.0.len() as i64)))
@@ -131,7 +155,7 @@ pub fn install(lua: &Lua, impl_t: &Table) -> mlua::Result<()> {
         Ok(with(lua, |st| attribute(st, a).and_then(|x| opt(i).and_then(|i| x.0.get(i).cloned()))).unwrap_or_default())
     })?;
     set_fn(lua, &at, "getAttributeSelectionCount", |lua, (_, a): (Value, i64)| {
-        Ok(with(lua, |st| attribute(st, a).map_or(0, |x| i64::from(x.1.is_some()))))
+        Ok(with(lua, |st| attribute(st, a).map_or(0, |x| x.2.len() as i64)))
     })?;
 
     // Results.
@@ -179,8 +203,10 @@ pub fn install(lua: &Lua, impl_t: &Table) -> mlua::Result<()> {
         Ok(())
     })?;
     set_fn(lua, &s, "setBankChainSelection", |lua, (_, slot, i): (Value, i64, i64)| {
-        if slot == 0 {
-            call(lua, BrowseCall::Product(opt(i)));
+        match slot {
+            0 => call(lua, BrowseCall::Product(opt(i))),
+            1 | 2 => call(lua, BrowseCall::Bank(slot as usize - 1, opt(i))),
+            _ => {}
         }
         Ok(())
     })?;
@@ -190,7 +216,30 @@ pub fn install(lua: &Lua, impl_t: &Table) -> mlua::Result<()> {
         }
         Ok(())
     })?;
-    set_fn(lua, &s, "setProductGroupSelection", |_, _: MultiValue| Ok(()))?;
+    set_fn(lua, &s, "setProductGroupSelection", |lua, (_, group): (Value, Value)| {
+        let selection = with(lua, |st| {
+            if st.browser.vendors.is_empty() {
+                return None;
+            }
+            match group {
+                Value::Integer(0) => Some(None),
+                Value::Integer(i) if i > 0 => opt(i - 1).filter(|i| *i < st.browser.vendors.len()).map(Some),
+                Value::String(name) => {
+                    let name = name.to_str().ok()?;
+                    if name == ALL_PRODUCTS {
+                        Some(None)
+                    } else {
+                        st.browser.vendors.iter().position(|vendor| vendor.as_str() == name.as_ref()).map(Some)
+                    }
+                }
+                _ => None,
+            }
+        });
+        if let Some(vendor) = selection {
+            call(lua, BrowseCall::Vendor(vendor));
+        }
+        Ok(())
+    })?;
 
     let fts = methods(lua, impl_t, "NI.DB3.filetypes")?;
     set_fn(lua, &fts, "getFileTypeName", |_, (ft,): (i64,)| Ok(FILE_TYPES.iter().find(|f| f.0 == ft).map_or("", |f| f.1)))?;

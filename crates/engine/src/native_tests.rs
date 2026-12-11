@@ -181,3 +181,72 @@ fn preload_group_samples_decodes_all_sounds_in_parallel() {
     let preloaded2 = SampleCache::preload_group_samples(&group, None, &snap2);
     assert!(preloaded2.decoded.is_empty());
 }
+
+#[test]
+fn discovery_preserves_sample_search_precedence_in_playback_and_preload() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = ["project", "recorded", "manual", "installed"].map(|name| dir.path().join(name));
+    for root in &roots {
+        std::fs::create_dir(root).unwrap();
+    }
+    let project = roots[0].join("project.mxprj");
+    let mut group = Group::default();
+    let mut cache = SampleCache::default();
+    cache.library_dirs.push(roots[2].clone());
+    cache.set_installed_content(1, &roots[3..]);
+    for (index, root) in roots.iter().enumerate() {
+        let name = format!("discovery-{index}.wav");
+        let expected = root.join(&name);
+        for destination in [root, &roots[3]] {
+            edit::write_wav(&destination.join(&name), &Sample { rate: 48_000, frames: vec![[0.5; 2]; 8] }).unwrap();
+        }
+        let sample = deckard_model::SampleRef {
+            path: name,
+            library_root: if index == 1 { root.display().to_string() } else { String::new() },
+            ..Default::default()
+        };
+        assert_eq!(cache.path_of(&sample, Some(&project)), Some(expected.clone()));
+        let zone = deckard_model::Zone { sample, ..Default::default() };
+        group
+            .sounds
+            .push(Sound { sampler: Some(deckard_model::Sampler { zones: vec![zone], ..Default::default() }), ..Default::default() });
+    }
+    let loaded = SampleCache::preload_group_samples(&group, Some(&project), &cache.known_sample_state());
+    cache.ingest_preloaded(loaded);
+    for (index, root) in roots.iter().enumerate() {
+        assert!(cache.has_cached(&root.join(format!("discovery-{index}.wav"))));
+    }
+}
+
+#[test]
+fn discovery_refresh_reports_only_changed_project_sample_resolutions() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("before");
+    let moved = dir.path().join("after");
+    std::fs::create_dir(&source).unwrap();
+    let sample = deckard_model::SampleRef { path: "discovery-hit.wav".into(), ..Default::default() };
+    let zone = deckard_model::Zone { sample, ..Default::default() };
+    let sound = Sound { sampler: Some(deckard_model::Sampler { zones: vec![zone], ..Default::default() }), ..Default::default() };
+    let groups = [Group { sounds: vec![sound], ..Default::default() }];
+    let mut cache = SampleCache::default();
+    let refresh = |cache: &mut SampleCache, groups: &[Group]| {
+        let refs = SampleCache::project_sample_refs(groups);
+        let retry = SampleCache::refresh_project_samples(refs, None, &cache.known_sample_state());
+        cache.apply_sample_refresh(retry)
+    };
+    cache.set_installed_content(1, std::slice::from_ref(&source));
+    assert!(!refresh(&mut cache, &[]));
+    assert!(!refresh(&mut cache, &groups));
+    edit::write_wav(&source.join("discovery-hit.wav"), &Sample { rate: 48_000, frames: vec![[0.5; 2]; 8] }).unwrap();
+    assert!(refresh(&mut cache, &groups));
+    cache.set_installed_content(2, std::slice::from_ref(&source));
+    assert!(!refresh(&mut cache, &groups));
+    std::fs::rename(&source, &moved).unwrap();
+    cache.set_installed_content(3, std::slice::from_ref(&moved));
+    assert!(refresh(&mut cache, &groups));
+    assert!(cache.found.values().any(|path| path.starts_with(&moved)));
+    std::fs::remove_file(moved.join("discovery-hit.wav")).unwrap();
+    assert!(refresh(&mut cache, &groups));
+    assert!(cache.found.is_empty());
+    assert!(!refresh(&mut cache, &groups));
+}

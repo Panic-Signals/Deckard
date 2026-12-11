@@ -6,9 +6,13 @@
 
 use super::{Act, ContextMenu, apply, font, s00, s01, s02, s03, white};
 use crate::App;
-use crate::browser::{BrowseAct, Tab};
-use deckard_library::Kind;
+use crate::browser::{BrowseAct, FilterEdit, Tab};
+use deckard_library::{BrowserContext, BrowserProjection, BrowserRows, FacetChoice, Kind, TypeFacet};
 use eframe::egui::{self, Align2, Color32, ColorImage, Id, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, Vec2};
+
+#[cfg(test)]
+#[path = "browser_desktop_tests.rs"]
+mod browser_desktop_tests;
 
 pub const WIDTH: f32 = 300.0;
 const ACCENT: Color32 = Color32::from_rgb(0xF3, 0x9C, 0x12);
@@ -16,6 +20,7 @@ const RESULT_ROW: f32 = 20.0;
 /// A favorite's heart in the results.
 const FAVORITE: Color32 = Color32::from_rgb(0xE8, 0x5A, 0x6E);
 const CHIPS_MAX_HEIGHT: f32 = 88.0;
+const TYPE_ROWS_MAX_HEIGHT: f32 = 132.0;
 /// Splice's lockup (symbol and wordmark), black on transparent, 944 × 288.
 const SPLICE_LOGO: &[u8] = include_bytes!("../../assets/splice-logo.png");
 const SPLICE_BUTTON_HEIGHT: f32 = 36.0;
@@ -91,14 +96,15 @@ fn keyboard(app: &App, ui: &Ui, acts: &mut Vec<Act>) {
 
     match app.browser.tab {
         Tab::Library => {
+            let Some(projection) = &app.browser.projection else { return };
             let Some(selected) = app.browser.selected else {
-                if !app.browser.results.items.is_empty() {
+                if !projection.results.items.is_empty() {
                     acts.push(Act::Browse(BrowseAct::Select(0)));
                 }
                 return;
             };
             if up || down {
-                let last = app.browser.results.items.len().saturating_sub(1);
+                let last = projection.results.items.len().saturating_sub(1);
                 let next = if up { selected.saturating_sub(1) } else { (selected + 1).min(last) };
                 acts.push(Act::Browse(BrowseAct::Select(next)));
             } else if right {
@@ -168,67 +174,22 @@ fn library(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
             acts.push(Act::Browse(BrowseAct::Favorites(!q.favorites)));
         }
     });
-    if !b.results.products.is_empty() {
-        let shown = q.product.clone().unwrap_or_else(|| "All libraries".into());
-        crate::layout::combo("browser-product").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
-            if ui.selectable_label(q.product.is_none(), "All libraries").clicked() {
-                acts.push(Act::Browse(BrowseAct::Product(None)));
-            }
-            for p in &b.results.products {
-                if ui.selectable_label(q.product.as_ref() == Some(p), p).clicked() {
-                    acts.push(Act::Browse(BrowseAct::Product(Some(p.clone()))));
-                }
-            }
-        });
-    }
-    // Types: the chosen path (click a level to go back to it), then the next level.
-    label(ui, "TYPES");
-    chip_scroll(ui, "browser-types", |ui| {
-        if !q.types.is_empty() && chip(ui, "All", false, 11.0).clicked() {
-            acts.push(Act::Browse(BrowseAct::Types(Vec::new())));
-        }
-        for (i, t) in q.types.iter().enumerate() {
-            if chip(ui, &format!("{t} ›"), true, 11.0).clicked() {
-                acts.push(Act::Browse(BrowseAct::Types(q.types[..i].to_vec())));
-            }
-        }
-        if q.types.len() < 3 {
-            for (t, n) in &b.results.types {
-                if chip(ui, &format!("{t} {n}"), false, 11.0).clicked() {
-                    let mut path = q.types.clone();
-                    path.push(t.clone());
-                    acts.push(Act::Browse(BrowseAct::Types(path)));
-                }
-            }
-        }
-    });
-    label(ui, "CHARACTERS");
-    chip_scroll(ui, "browser-characters", |ui| {
-        let mut shown: Vec<(String, Option<usize>)> = b.results.characters.iter().map(|(c, n)| (c.clone(), Some(*n))).collect();
-        // A chosen character stays shown even when nothing left has it.
-        for c in &q.characters {
-            if !shown.iter().any(|(s, _)| s == c) {
-                shown.push((c.clone(), None));
-            }
-        }
-        for (c, n) in shown {
-            let on = q.characters.contains(&c);
-            let text = n.map_or(c.clone(), |n| format!("{c} {n}"));
-            if chip(ui, &text, on, 11.0).clicked() {
-                acts.push(Act::Browse(BrowseAct::Character(c, !on)));
-            }
-        }
-    });
+    let items = if let Some(projection) = &b.projection {
+        filters(ui, projection, BrowserContext { kind: q.kind, user: q.user }, acts);
+        &projection.results.items
+    } else {
+        &b.results.items
+    };
     let mut text = q.text.clone();
     let edit = ui.add(egui::TextEdit::singleline(&mut text).hint_text("🔍 search").desired_width(ui.available_width()));
     if edit.changed() {
         acts.push(Act::Browse(BrowseAct::Text(text)));
     }
-    let n = b.results.items.len();
-    let status = if b.waiting() {
-        "…".to_string()
-    } else if let Some(e) = &b.error {
-        format!("NI's library: {e}")
+    let n = items.len();
+    let status = if let Some(e) = &b.error {
+        format!("Library: {e}")
+    } else if b.waiting() {
+        "Loading…".to_string()
     } else {
         format!("{n} results")
     };
@@ -242,7 +203,140 @@ fn library(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     if n == 0 && !b.waiting() && !q.text.trim().is_empty() {
         splice_line(ui, &format!("Nothing here for \"{}\". Find it on Splice ↗", q.text.trim()), Some(&q.text));
     }
-    results(app, ui, acts);
+    results(app, items, ui, acts);
+}
+
+fn filters(ui: &mut Ui, projection: &BrowserProjection, context: BrowserContext, acts: &mut Vec<Act>) {
+    let id = Id::new(("browser-filters", context.kind, context.user));
+    let effective = &projection.effective;
+    if context.has_vendor_filter() {
+        ui.add_enabled_ui(!projection.vendors.is_empty(), |ui| {
+            filter_combo(ui, id.with("vendor"), "All Vendors", effective.vendor.as_deref(), &projection.vendors, |key| {
+                acts.push(Act::Browse(BrowseAct::VendorKey(key)));
+            });
+        });
+    }
+    if !projection.products.is_empty() {
+        filter_combo(ui, id.with("product"), "All libraries", effective.product.as_deref(), &projection.products, |key| {
+            acts.push(Act::Browse(BrowseAct::ProductKey(key)));
+        });
+    }
+    for (level, all) in ["All Banks", "All Sub-banks"].into_iter().enumerate() {
+        let parent = effective.bank.get(..level).unwrap_or_default();
+        let id = id.with(("bank", level, &effective.product, parent));
+        if let Some(product) = &effective.product
+            && !projection.banks[level].is_empty()
+        {
+            filter_combo(ui, id, all, effective.bank.get(level).map(String::as_str), &projection.banks[level], |key| {
+                acts.push(Act::Browse(BrowseAct::BankKey { level, key, product: product.clone(), parent: parent.to_vec() }));
+            });
+        }
+    }
+    if projection.types.iter().any(|row| !row.choices.is_empty()) {
+        label(ui, "TYPES");
+        egui::ScrollArea::vertical().id_salt(id.with("types")).max_height(TYPE_ROWS_MAX_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            for row in projection.types.iter().filter(|row| !row.choices.is_empty()) {
+                if !row.parent.is_empty() {
+                    label(ui, &type_parent_label(&projection.types, &row.parent));
+                }
+                let selected = |key: &String| {
+                    effective.types.iter().any(|path| path.starts_with(&row.parent) && path.get(row.parent.len()) == Some(key))
+                };
+                let all = if row.parent.is_empty() { "All Types" } else { "All" };
+                filter_chips(ui, id.with(("type", &row.parent)), all, &row.choices, selected, |keys, edit| {
+                    acts.push(Act::Browse(BrowseAct::TypeKeys { parent: row.parent.clone(), keys, edit }));
+                });
+            }
+        });
+    }
+    if !projection.characters.is_empty() {
+        label(ui, "CHARACTERS");
+        let id = id.with("characters");
+        egui::ScrollArea::vertical().id_salt(id).max_height(CHIPS_MAX_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            filter_chips(
+                ui,
+                id,
+                "All Characters",
+                &projection.characters,
+                |key| effective.characters.contains(key),
+                |keys, edit| {
+                    acts.push(Act::Browse(BrowseAct::CharacterKeys { keys, edit }));
+                },
+            );
+        });
+    }
+}
+
+fn type_parent_label(rows: &[TypeFacet], parent: &[String]) -> String {
+    parent
+        .iter()
+        .enumerate()
+        .filter_map(|(level, key)| {
+            let row = rows.iter().find(|row| row.parent == parent[..level])?;
+            row.choices.iter().find(|choice| &choice.key == key).map(|choice| choice.label.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" › ")
+}
+
+fn filter_combo(ui: &mut Ui, id: Id, all: &str, selected: Option<&str>, choices: &[FacetChoice], mut choose: impl FnMut(Option<String>)) {
+    let chosen = choices.iter().find(|choice| Some(choice.key.as_str()) == selected);
+    let title = chosen.map_or(all, |choice| choice.label.as_str());
+    crate::layout::combo(id).width(ui.available_width()).selected_text(title).show_ui(ui, |ui| {
+        if ui.selectable_label(chosen.is_none(), all).clicked() {
+            choose(None);
+        }
+        for choice in choices {
+            if ui.selectable_label(selected == Some(&choice.key), &choice.label).clicked() {
+                choose(Some(choice.key.clone()));
+            }
+        }
+    });
+}
+
+fn filter_chips(
+    ui: &mut Ui,
+    id: Id,
+    all: &str,
+    choices: &[FacetChoice],
+    selected: impl Fn(&String) -> bool,
+    mut choose: impl FnMut(Vec<String>, FilterEdit),
+) {
+    let anchor_id = id.with("range-anchor");
+    ui.horizontal_wrapped(|ui| {
+        let any_selected = choices.iter().any(|choice| selected(&choice.key));
+        if chip_with_id(ui, all, !any_selected, 11.0, Some(id.with("clear"))).clicked() {
+            ui.ctx().data_mut(|data| data.remove::<String>(anchor_id));
+            choose(Vec::new(), FilterEdit::Clear);
+        }
+        for (index, choice) in choices.iter().enumerate() {
+            let on = selected(&choice.key);
+            let text = format!("{} {}", choice.label, choice.count);
+            if !chip_with_id(ui, &text, on, 11.0, Some(id.with(("choice", &choice.key)))).clicked() {
+                continue;
+            }
+            let modifiers = ui.input(|input| input.modifiers);
+            if modifiers.shift {
+                let anchor: Option<String> = ui.ctx().data(|data| data.get_temp(anchor_id));
+                if let Some(from) = choices.iter().position(|choice| Some(&choice.key) == anchor.as_ref()) {
+                    let range = from.min(index)..=from.max(index);
+                    choose(choices[range].iter().map(|choice| choice.key.clone()).collect(), FilterEdit::Add);
+                    continue;
+                }
+            }
+            ui.ctx().data_mut(|data| data.insert_temp(anchor_id, choice.key.clone()));
+            let edit = if modifiers.shift {
+                FilterEdit::Add
+            } else if on {
+                FilterEdit::Remove
+            } else if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+                FilterEdit::Add
+            } else {
+                FilterEdit::Replace
+            };
+            choose(vec![choice.key.clone()], edit);
+        }
+    });
 }
 
 /// The Splice button: the same dark grey as the filter chips, the width of the
@@ -324,7 +418,7 @@ pub(crate) fn scroll_to_selected(ui: &mut Ui, list: Id, selection: impl std::has
     }
 }
 
-fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
+fn results(app: &App, items: &BrowserRows, ui: &mut Ui, acts: &mut Vec<Act>) {
     let b = &app.browser;
     let footer = if b.query.kind == Kind::Group { 58.0 } else { 34.0 };
     let height = (ui.available_height() - footer).max(60.0);
@@ -332,14 +426,14 @@ fn results(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
     let out = selection_list().id_salt("browser-results").max_height(height).auto_shrink([false, false]).show_rows(
         ui,
         RESULT_ROW,
-        b.results.items.len(),
+        items.len(),
         |ui, rows| {
             for i in rows {
-                let item = &b.results.items[i];
+                let item = &items[i];
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), RESULT_ROW), Sense::click_and_drag());
                 let selected = b.selected == Some(i);
                 if selected {
-                    scroll_to_selected(ui, Id::new("browser-results"), (i, b.results.items.len(), &item.path), r);
+                    scroll_to_selected(ui, Id::new("browser-results"), (i, items.len(), &item.path), r);
                 }
                 let fill = if selected {
                     Color32::from_rgb(0x33, 0x40, 0x5A)
@@ -583,8 +677,18 @@ pub(super) fn prehear_row(app: &App, ui: &mut Ui, acts: &mut Vec<Act>) {
 
 /// A small rounded toggle with `text`, lit when `on`.
 pub(super) fn chip(ui: &mut Ui, text: &str, on: bool, size: f32) -> egui::Response {
+    chip_with_id(ui, text, on, size, None)
+}
+
+fn chip_with_id(ui: &mut Ui, text: &str, on: bool, size: f32, id: Option<Id>) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), font(size), if on { Color32::BLACK } else { white(200) });
-    let (r, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(12.0, 6.0), Sense::click());
+    let size = galley.size() + Vec2::new(12.0, 6.0);
+    let (r, resp) = if let Some(id) = id {
+        let (_, rect) = ui.allocate_space(size);
+        (rect, ui.interact(rect, id, Sense::click()))
+    } else {
+        ui.allocate_exact_size(size, Sense::click())
+    };
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, text));
     let fill = if on {
         ACCENT
@@ -596,12 +700,6 @@ pub(super) fn chip(ui: &mut Ui, text: &str, on: bool, size: f32) -> egui::Respon
     ui.painter().rect_filled(r, 9.0, fill);
     ui.painter().galley(r.center() - galley.size() / 2.0, galley, crate::layout::ink());
     resp
-}
-
-fn chip_scroll(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
-    egui::ScrollArea::vertical().id_salt(id).max_height(CHIPS_MAX_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-        ui.horizontal_wrapped(add);
-    });
 }
 
 fn label(ui: &mut Ui, text: &str) {

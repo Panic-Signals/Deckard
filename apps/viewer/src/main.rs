@@ -31,6 +31,11 @@ mod boot;
 mod bounce;
 mod browser;
 #[cfg(test)]
+mod browser_filter_tests;
+mod browser_filters;
+#[cfg(test)]
+mod browser_latency_tests;
+#[cfg(test)]
 mod browser_tests;
 #[cfg(test)]
 mod chain_tests;
@@ -210,6 +215,10 @@ mod modulation;
 mod modulation_tests;
 mod module_ui;
 mod ni_agent;
+mod ni_library;
+mod ni_library_preferences;
+#[cfg(test)]
+mod ni_library_tests;
 mod ni_services;
 mod note_growth;
 #[cfg(test)]
@@ -513,6 +522,7 @@ fn main() {
                 boot: Some(boot::Boot::new(boot::all_steps(path))),
                 ..Default::default()
             };
+            app.browser.set_repaint_context(&cc.egui_ctx);
             if app_icon != icon::Style::default() {
                 // The Dock and the taskbar's big icon, which the window's icon doesn't set
                 // (on every launch, splash or not).
@@ -1355,6 +1365,7 @@ pub struct App {
     catalog: settings::Catalog,
     /// The browser (LIBRARY / FILES), and the library it shows.
     browser: browser::Browser,
+    ni_library: ni_library::NiLibrary,
     /// The browser preview being decoded, if any; the generation drops stale decodes.
     prehear_task: Option<(u64, std::sync::mpsc::Receiver<Result<deckard_engine::sample::Sample, String>>)>,
     prehear_generation: u64,
@@ -2063,7 +2074,7 @@ impl App {
         // (Where its chains were left was the old project's.)
         self.chain_pages.clear();
         (self.pages_of, self.page_key) = (None, None);
-        self.samples = SampleCache::default();
+        self.samples = self.samples.empty_with_libraries();
         self.preload_plugins = deckard_plugins::on_main_thread();
         self.frames_drawn = 0;
     }
@@ -3943,8 +3954,9 @@ impl App {
                     ui.end_row();
                 });
             } else if tab == 5 {
+                self.native_library_preferences(ui);
                 ui.label("Folders of sound packs to list in the browser under Factory (each folder's name is its library).");
-                ui.add(egui::Label::new(egui::RichText::new("Maschine's own library is listed when it's installed; add packs here when it isn't.").weak()).wrap());
+                ui.add(egui::Label::new(egui::RichText::new("Add other sample packs here. Native Access installations are listed above.").weak()).wrap());
                 let mut remove = None;
                 for d in &self.settings.library_folders {
                     ui.horizontal(|ui| {
@@ -7034,6 +7046,7 @@ impl App {
             self.browser.poll();
             self.refresh_surface_settings();
             let mut view = self.shared_surface_view();
+            let was_browsing = view.page == "browse";
             let mut actions = Vec::new();
             for e in &events {
                 actions.extend(self.surface.event(e, &view, now));
@@ -7061,7 +7074,11 @@ impl App {
             }
             let fixed =
                 self.doc.as_ref().and_then(|d| d.borrow().num(deckard_doc::Target::Song, "fixed_velocity")).map_or(100, |v| v as i64);
-            let (pads, leds, screens) = self.surface.outputs(&view);
+            let (pads, leds, screens) = if self.browser.hold_mk3_category_frame(was_browsing && view.page == "browse") {
+                (self.surface.pads(&view), self.surface.leds(&view), None)
+            } else {
+                self.surface.outputs(&view)
+            };
             let route = mk3_io::PadRoute {
                 play: pads.play,
                 group: self.group,
@@ -7302,11 +7319,16 @@ impl App {
                 plugin_pictures::ensure_browser_product(&self.surface, name);
             }
             v.browser = deckard_surface::BrowserView {
+                filter_revision: b.filter_revision,
                 kind: b.kind,
                 user: b.user,
+                vendors: b.vendors,
+                vendor: b.vendor,
                 products: b.products,
                 product: b.product,
+                banks: b.banks,
                 attributes: b.attributes,
+                attribute_selected: b.attribute_selected,
                 results: b.results,
                 focus: b.focus,
                 busy: b.busy,
@@ -7892,13 +7914,20 @@ impl App {
                 let Some(i) = project(self).as_ref().and_then(|p| self.focused_section(p)) else { return };
                 layout::apply_acts(self, vec![Act::SectionLength(i, Some(ticks))]);
             }
+            A::BrowseAt(b, revision) => {
+                if self.browser.accepts_filter_revision(revision) {
+                    self.surface_act(A::Browse(b));
+                }
+            }
             A::Browse(b) => {
                 use deckard_lua_host::state::BrowseCall as C;
                 use deckard_surface::Browse as B;
                 let call = match b {
                     B::Kind(k) => C::Kind(k),
                     B::User(u) => C::User(u),
+                    B::Vendor(v) => C::Vendor(v),
                     B::Product(p) => C::Product(p),
+                    B::Bank(level, value) => C::Bank(level, value),
                     B::Attribute(a, v) => C::Attribute(a, v),
                     B::Focus(by) => C::Focus(by),
                     B::Load => C::Load,
@@ -11330,12 +11359,21 @@ impl App {
     fn sync_browse_page(&mut self) {
         let Some(Ok(c)) = &self.controller else { return };
         let on_page = c.host.constant("NI.HW.PAGE_BROWSE").ok().is_some_and(|p| c.host.state.borrow().hw.page_stack.contains(&p));
-        let calls = std::mem::take(&mut c.host.state.borrow_mut().browse_calls);
+        let (calls, filter_revision) = {
+            let mut state = c.host.state.borrow_mut();
+            (std::mem::take(&mut state.browse_calls), state.browser.filter_revision)
+        };
         if on_page && !self.browser.started() {
             self.browse(browser::BrowseAct::Toggle);
             self.browse(browser::BrowseAct::Toggle);
         }
         for call in calls {
+            use deckard_lua_host::state::BrowseCall;
+            if matches!(call, BrowseCall::Vendor(_) | BrowseCall::Product(_) | BrowseCall::Bank(..) | BrowseCall::Attribute(..))
+                && !self.browser.accepts_filter_revision(filter_revision)
+            {
+                continue;
+            }
             if let Some(a) = self.browser.from_controller(call) {
                 self.browse(a);
             }
@@ -12631,7 +12669,7 @@ impl App {
         }
         let Some(doc) = self.doc.clone() else { return false };
         let user = self.user_dir();
-        let mut resolver = deckard_engine::library::Resolver::new(self.path.as_deref());
+        let mut resolver = self.samples.resolver(self.path.as_deref());
         let samples = if s.samples { deckard_doc::Samples::Copy } else { deckard_doc::Samples::Reference };
         let r = doc.borrow().save_file(what, &s.info, &s.path, samples, &user, &mut |r| resolver.resolve(r));
         match r {
@@ -12660,8 +12698,7 @@ impl App {
         self.store_plugin_states();
         let Some(doc) = &self.doc else { return };
         let (p, path, rate) = (doc.borrow().project().clone(), self.path.clone(), self.render_rate());
-        let mut cache = SampleCache::default();
-        cache.library_dirs = self.samples.library_dirs.clone();
+        let mut cache = self.samples.empty_with_libraries();
         let engine = deckard_engine::export::preview_engine(&p, path.as_deref(), (g, n), rate, &mut cache);
         let out = browser::preview_path(file);
         // Nobody waits for it: the file appearing is the result.
@@ -12734,10 +12771,12 @@ impl App {
     fn browse(&mut self, a: browser::BrowseAct) {
         use browser::BrowseAct as B;
         self.browser.touch();
+        if self.browser.filter_action(&a) {
+            return;
+        }
         if matches!(a, B::Rescan) {
-            let roots = self.library_roots();
-            self.browser.rescan(roots);
-            self.status = "Library refreshed".into();
+            self.refresh_native_libraries(true);
+            self.status = "Refreshing libraries…".into();
             return;
         }
         if let B::Folder(dir) = &a
@@ -12747,11 +12786,13 @@ impl App {
             return;
         }
         let b = &mut self.browser;
-        let mut q = b.query.clone();
         match a {
             B::Toggle => {
                 b.open = !b.open;
-                if b.open && !b.started() {
+                if b.open {
+                    self.refresh_native_libraries(false);
+                }
+                if self.browser.open && !self.browser.started() {
                     let own = menu::settings_dir().map(|d| d.join("library.db3"));
                     let roots = self.library_roots();
                     if let Some(own) = own {
@@ -12767,24 +12808,6 @@ impl App {
                 }
                 return;
             }
-            B::Kind(k) => {
-                q.kind = k;
-                q.types.clear();
-                q.characters.clear();
-                q.product = None;
-            }
-            B::User(u) => q.user = u,
-            B::Favorites(f) => q.favorites = f,
-            B::Product(p) => q.product = p,
-            B::Types(t) => q.types = t,
-            B::Character(c, on) => {
-                q.characters.retain(|x| *x != c);
-                if on {
-                    q.characters.push(c);
-                }
-            }
-            B::Characters(c) => q.characters = c,
-            B::Text(t) => q.text = t,
             B::Focus(i) => {
                 b.selected = (!b.results.items.is_empty()).then(|| i.min(b.results.items.len() - 1));
                 return;
@@ -12800,7 +12823,7 @@ impl App {
                 let Some(item) = b.results.items.get(i).cloned() else { return };
                 b.selected = Some(i);
                 // (For Quick Browse to recall.)
-                b.searches.remember(&item, &b.query);
+                b.remember_item(&item);
                 self.stop_prehear();
                 let result = if item.kind == deckard_library::Kind::Group {
                     self.queue_group_load(&item, target.map_or(self.group, |t| t.0))
@@ -12913,9 +12936,18 @@ impl App {
                 return;
             }
             B::RevealFile(path) => return self.reveal_browser_file(&path),
+            B::Kind(_)
+            | B::User(_)
+            | B::Favorites(_)
+            | B::VendorKey(_)
+            | B::ProductKey(_)
+            | B::BankKey { .. }
+            | B::TypeKeys { .. }
+            | B::CharacterKeys { .. }
+            | B::Text(_) => unreachable!("handled by Browser::filter_action"),
+            #[cfg(test)]
+            B::Product(_) | B::Bank(..) | B::Types(_) | B::Character(..) => unreachable!("handled by Browser::filter_action"),
         }
-        b.selected = None;
-        b.set_query(q);
     }
 
     /// Prehear result `i`: a sample, or a sound's or group's preview.
@@ -12978,8 +13010,7 @@ impl App {
             let doc = self.doc.as_ref()?.borrow();
             let bytes = std::fs::read(&item.path).ok()?;
             let refs = doc.sound_sample_refs(&bytes)?;
-            let mut r = deckard_engine::library::Resolver::new(Some(&item.path));
-            r.set_extra(&self.samples.library_dirs);
+            let mut r = self.samples.resolver(Some(&item.path));
             refs.iter().find_map(|sr| r.resolve(sr))
         });
         let Some(file) = file else {
@@ -13021,9 +13052,7 @@ impl App {
                 return self.load_nks_preset(item, (g, s), &bytes).map(|()| self.remember_slot_preset(item, (g, s), self.slot, &bytes));
             }
             if !matches!(ext.as_str(), "mxinst" | "mxfx") {
-                if let Some(res) =
-                    deckard_plugins::nks::native_preset_file(path, item.uuid.as_deref(), item.kind == Kind::Effect, &self.catalog.entries)
-                {
+                if let Some(res) = preset_load::native_preset(item, &self.catalog.entries) {
                     let plugin = res.map_err(|e| format!("{}: {e}", item.name))?;
                     return self.load_resolved_preset(&item.name, (g, s), plugin, Some(item));
                 }
@@ -15438,6 +15467,7 @@ impl eframe::App for App {
     /// controller (scripts, LEDs, screens) and MIDI going, as `frame` does when shown.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         repaint_log::pass(ctx);
+        self.poll_native_libraries(ctx);
         if self.finish_quit(ctx) {
             return;
         }
@@ -15515,6 +15545,7 @@ impl App {
     /// One frame of the whole window.
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
+        self.poll_native_libraries(ctx);
         if self.finish_quit(ctx) {
             return;
         }
@@ -15660,6 +15691,7 @@ impl App {
             ctx.request_repaint_after(BACKGROUND_PACE);
         }
         self.menu_frame(ctx);
+        self.poll_native_libraries(ctx);
         if self.finish_quit(ctx) {
             return;
         }

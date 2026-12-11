@@ -6,6 +6,11 @@ local B = {}
 B.KINDS = { "PROJECTS", "GROUPS", "SOUNDS", "INSTRUMENTS", "EFFECTS", "LOOPS", "ONE-SHOTS" }
 B.FIELDS = { "KIND", "PRODUCT", "TYPE", "SUB-TYPE", "CHAR", "RESULTS" }
 
+function B.field_label(b, f)
+  if f == 5 and b.kind and b.kind <= 3 then return "SUB-SUB-TYPE" end
+  return B.FIELDS[f] or "RESULTS"
+end
+
 local function field_available(b, f)
   if f == 1 or f == 6 then return true end
   if not b then return false end
@@ -102,6 +107,7 @@ function B.encoder(st, steps)
   ensure_valid_field(st, b)
 
   local f = st.browse_field
+  if b.busy and f >= 2 and f <= 5 then return true end
   if f == 1 then
     local to = st.clamp((b.kind or 1) + steps, 1, #B.KINDS)
     deckard.browse_kind(to)

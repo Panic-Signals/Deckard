@@ -651,8 +651,9 @@ fn ni_resources_pictures_resolve_slots_and_browser_products() {
     std::fs::write(guitar.join("MST_logo.png"), logo_png).unwrap();
 
     let prev = std::env::var_os("DECKARD_NI_IMAGE_DIR");
-    // SAFETY: scoped to this unit test; `with_ni_pictures` rescans when the path changes.
+    // SAFETY: scoped to this test; the catalog worker entry point is invoked explicitly.
     unsafe { std::env::set_var("DECKARD_NI_IMAGE_DIR", tmp.path()) };
+    plugin_pictures::set_content_catalog(1, &[]);
     let s = deckard_surface::Surface::new();
     assert_eq!(plugin_pictures::slot_key(&s, "Omnisphere", "").as_deref(), Some("omnisphere"));
     assert!(s.has_picture("omnisphere", true) && s.has_picture("omnisphere", false));
@@ -710,6 +711,14 @@ fn ni_resources_pictures_resolve_slots_and_browser_products() {
     // Undone, the tags go with the slot: one step.
     app.doc.as_ref().unwrap().borrow_mut().undo();
     assert_eq!(app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].slots[0].name, "Monark");
+    // Changing a resource revision invalidates existing surface keys, not only cached misses.
+    std::fs::remove_file(omni_art.join("MST_artwork.png")).unwrap();
+    std::fs::remove_file(omni_vendor.join("MST_plugin.png")).unwrap();
+    std::fs::remove_file(omni_vendor.join("MST_logo.png")).unwrap();
+    plugin_pictures::set_content_catalog(2, &[]);
+    plugin_pictures::ensure_browser_product(&s, "Omnisphere");
+    assert!(!s.has_picture("artwork:omnisphere", true));
+    assert!(include_str!("../plugin_pictures.rs").trim_end().ends_with(PICTURE_HELPERS.trim()));
     match prev {
         Some(v) => unsafe { std::env::set_var("DECKARD_NI_IMAGE_DIR", v) },
         None => unsafe { std::env::remove_var("DECKARD_NI_IMAGE_DIR") },
