@@ -11,32 +11,50 @@ const RUMBLE: u32 = 5;
 const AGE: u32 = 6;
 const DRIVE: u32 = 7;
 const MIX: u32 = 8;
-const OUTPUT: u32 = 9;
+const GAIN: u32 = 9;
+const PITCH: u32 = 10;
 
-static PARAMS: [Param; 9] = [
-    Param::new(HISS, "Hiss", "HISS", 0.2, 0),
-    Param::new(CRACKLE, "Crackle", "CRACKLE", 0.2, 0),
-    Param::new(DUST, "Dust", "DUST", 0.1, 0),
-    Param::new(DENSITY, "Density", "DENSITY", 0.35, 0),
+static PARAMS: [Param; 10] = [
+    Param::new(HISS, "Hiss", "HISS", 0.1, 0),
+    Param::new(CRACKLE, "Crackle", "CRACKLE", 0.1, 0),
+    Param::new(DUST, "Dust", "DUST", 0.5, 0),
+    Param::new(DENSITY, "Density", "DENSITY", 0.2, 0),
     Param::new(RUMBLE, "Rumble", "RUMBLE", 0.1, 0),
     Param::new(AGE, "Age", "AGE", 0.2, 0),
     Param::new(DRIVE, "Drive", "DRIVE", 0.1, 0),
     Param::new(MIX, "Mix", "MIX", 0.5, 0),
-    Param::new(OUTPUT, "Output", "OUTPUT", 0.5, 0),
+    Param::new(GAIN, "Gain", "GAIN", 0.5, 0),
+    Param::new(PITCH, "Pitch", "PITCH", 0.5, 0).centred(),
 ];
 
 static PAGES: [Page; 2] = [
     Page {
         name: "Surface",
-        knobs: &[(HISS, ""), (CRACKLE, ""), (DUST, ""), (DENSITY, ""), (RUMBLE, ""), (AGE, ""), (DRIVE, ""), (MIX, "")],
+        knobs: &[(HISS, ""), (CRACKLE, ""), (DUST, ""), (DENSITY, ""), (PITCH, ""), (RUMBLE, ""), (AGE, ""), (GAIN, "")],
     },
-    Page { name: "Output", knobs: &[(OUTPUT, "")] },
+    Page { name: "Character", knobs: &[(DRIVE, ""), (MIX, "")] },
 ];
+
+pub(crate) fn pitch_speed(normalized: f32) -> f32 {
+    let normalized = if normalized.is_finite() { normalized.clamp(0.0, 1.0) } else { 0.5 };
+    2.0_f32.powf((normalized * 24.0 - 12.0) / 12.0)
+}
+
+pub(crate) fn drive_curve(sample: f32, normalized: f32) -> f32 {
+    let amount = if normalized.is_finite() { normalized.clamp(0.0, 1.0) } else { 0.0 };
+    if amount == 0.0 {
+        return sample;
+    }
+    let strength = 1.0 + amount * 8.0;
+    let clipped = (sample * strength).tanh() / strength.tanh();
+    (sample * (1.0 - amount) + clipped * amount).clamp(-1.0, 1.0)
+}
 
 pub static CLASS: Class = Class {
     cid: *b"DECKARD:VinylEmu",
     name: "Vinyl Emulation",
     instrument: false,
+    live_only: false,
     params: &PARAMS,
     pages: &PAGES,
     make: |sample_rate| Box::new(VinylEmulation::new(sample_rate)),
@@ -158,9 +176,9 @@ impl EventEnvelope {
 
 pub struct VinylEmulation {
     sample_rate: f32,
-    params: [f32; 9],
-    configured: [f32; 9],
-    ramps: [ParameterRamp; 9],
+    params: [f32; 10],
+    configured: [f32; 10],
+    ramps: [ParameterRamp; 10],
     random: [Random; 4],
     hiss_filter: [OnePole; 2],
     rumble_filter: [OnePole; 2],
@@ -211,7 +229,8 @@ impl Engine for VinylEmulation {
 
     fn text(&self, id: u32, value: f64) -> String {
         match id {
-            OUTPUT => format!("{:.1} dB", (value as f32 * 24.0 - 12.0)),
+            GAIN => format!("{:.1} dB", (value as f32 * 24.0 - 12.0)),
+            PITCH => format!("{:.1} st", (value as f32 * 24.0 - 12.0)),
             _ => format!("{:.0} %", value * 100.0),
         }
     }
@@ -232,26 +251,28 @@ impl Engine for VinylEmulation {
             }
             let mix = self.params[7];
             let output_gain = 10.0_f32.powf((self.params[8] * 24.0 - 12.0) / 20.0);
+            let speed = pitch_speed(self.params[9]);
+            let crackle_decay = 0.985_f32.powf(speed).clamp(0.0, 1.0);
+            let dust_decay = 0.94_f32.powf(speed).clamp(0.0, 1.0);
             let age_cut = (18_000.0 * (1.0 - 0.8 * self.params[5])).clamp(1_000.0, 18_000.0);
             let age_coeff = 1.0 - (-std::f32::consts::TAU * age_cut / self.sample_rate.max(1.0)).exp();
             for (channel, sample) in [&mut *left_sample, &mut *right_sample].into_iter().enumerate() {
                 self.age_filter[channel].coefficient = age_coeff.clamp(0.0001, 1.0);
+                self.crackle[channel].decay = crackle_decay;
+                self.dust[channel].decay = dust_decay;
                 let dry = *sample;
                 let hiss = self.hiss_filter[channel].process(self.random[0].next_bipolar()) * self.params[0] * 0.025;
-                if self.random[1].next_unit() < (self.params[3] * 0.002) {
+                if self.random[1].next_unit() < (self.params[3] * 0.002 * speed).min(1.0) {
                     self.crackle[channel].trigger(self.random[1].next_unit() * 0.7 + 0.1);
                 }
-                if self.random[2].next_unit() < (self.params[3] * 0.00025) {
+                if self.random[2].next_unit() < (self.params[3] * 0.00025 * speed).min(1.0) {
                     self.dust[channel].trigger(self.random[2].next_unit() * 1.5 + 0.3);
                 }
                 let rumble = self.rumble_filter[channel].process(self.random[3].next_bipolar()) * self.params[4] * 0.08;
-                let texture = hiss
-                    + self.crackle[channel].next() * self.params[1] * 0.06
-                    + self.dust[channel].next() * self.params[2] * 0.04
-                    + rumble;
+                let texture =
+                    hiss + self.crackle[channel].next() * self.params[1] * 0.3 + self.dust[channel].next() * self.params[2] * 0.2 + rumble;
                 let mut wet = self.age_filter[channel].process(dry) + texture;
-                let drive = 1.0 + self.params[6] * 5.0;
-                wet = (wet * drive).atan() / drive.max(1.0);
+                wet = drive_curve(wet, self.params[6]);
                 *sample = (dry * (1.0 - mix) + wet * mix) * output_gain;
             }
         }

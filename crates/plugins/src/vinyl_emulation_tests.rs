@@ -1,9 +1,9 @@
 use super::native::{self, Engine, Instance};
-use super::vinyl_emulation::{EventEnvelope, OnePole, ParameterRamp, Random};
+use super::vinyl_emulation::{EventEnvelope, OnePole, ParameterRamp, Random, drive_curve, pitch_speed};
 use crate::Transport;
 
 const SAMPLE_RATE: f64 = 48_000.0;
-const PARAM_NAMES: [&str; 9] = ["HISS", "CRACKLE", "DUST", "DENSITY", "RUMBLE", "AGE", "DRIVE", "MIX", "OUTPUT"];
+const PARAM_NAMES: [&str; 10] = ["HISS", "CRACKLE", "DUST", "DENSITY", "RUMBLE", "AGE", "DRIVE", "MIX", "GAIN", "PITCH"];
 
 fn vinyl_class() -> &'static native::Class {
     native::CLASSES.iter().copied().find(|class| class.name == "Vinyl Emulation").expect("Vinyl Emulation is registered")
@@ -35,6 +35,101 @@ fn metadata_declares_vinyl_emulation_as_a_registered_effect() {
             assert!(class.params.iter().any(|param| param.id == *id));
         }
     }
+}
+
+#[test]
+fn metadata_keeps_two_switchable_pages_with_gain_and_pitch() {
+    let class = vinyl_class();
+    assert_eq!(class.pages.len(), 2);
+    assert_eq!(class.pages[0].name, "Surface");
+    assert_eq!(class.pages[0].knobs.len(), 8);
+    assert_eq!(class.pages[0].knobs, &[(1, ""), (2, ""), (3, ""), (4, ""), (10, ""), (5, ""), (6, ""), (9, "")]);
+    assert_eq!(class.pages[1].name, "Character");
+    assert_eq!(class.pages[1].knobs, &[(7, ""), (8, "")]);
+    let pitch = class.params.iter().find(|param| param.short == "PITCH").unwrap();
+    assert_eq!(pitch.id, 10);
+    assert_eq!(pitch.default, 0.5);
+    assert_eq!(pitch.steps, 0);
+    assert!(pitch.centred);
+}
+
+#[test]
+fn metadata_uses_the_requested_default_settings() {
+    let class = vinyl_class();
+    let defaults: Vec<(&str, f64)> = vec![
+        ("HISS", 0.10),
+        ("CRACKLE", 0.10),
+        ("DUST", 0.50),
+        ("DENSITY", 0.20),
+        ("PITCH", 0.50),
+        ("RUMBLE", 0.10),
+        ("AGE", 0.20),
+        ("GAIN", 0.50),
+        ("DRIVE", 0.10),
+        ("MIX", 0.50),
+    ];
+    for (short, expected) in defaults {
+        let param = class.params.iter().find(|param| param.short == short).unwrap();
+        assert_eq!(param.default, expected, "default for {short}");
+    }
+}
+
+#[test]
+fn pitch_slider_maps_continuously_to_turntable_speed() {
+    assert!((pitch_speed(0.0) - 0.5).abs() < 1.0e-6);
+    assert!((pitch_speed(0.5) - 1.0).abs() < 1.0e-6);
+    assert!((pitch_speed(1.0) - 2.0).abs() < 1.0e-6);
+    assert!(pitch_speed(0.75) > 1.0 && pitch_speed(0.75) < 2.0);
+}
+
+#[test]
+fn pitch_changes_generated_surface_event_decay_and_rate() {
+    let class = vinyl_class();
+    let pitch = class.params.iter().find(|param| param.short == "PITCH").unwrap().id;
+    let density = class.params.iter().find(|param| param.short == "DENSITY").unwrap().id;
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let crackle = class.params.iter().find(|param| param.short == "CRACKLE").unwrap().id;
+    let dust = class.params.iter().find(|param| param.short == "DUST").unwrap().id;
+    let hiss = class.params.iter().find(|param| param.short == "HISS").unwrap().id;
+    let rumble = class.params.iter().find(|param| param.short == "RUMBLE").unwrap().id;
+    let configure = |value| {
+        let mut engine = (class.make)(SAMPLE_RATE);
+        engine.set_param(pitch, value);
+        engine.set_param(density, 1.0);
+        engine.set_param(mix, 1.0);
+        engine.set_param(crackle, 1.0);
+        engine.set_param(dust, 1.0);
+        engine.set_param(hiss, 0.0);
+        engine.set_param(rumble, 0.0);
+        engine
+    };
+    let input = vec![0.0; 8192];
+    let slow = render(configure(0.0).as_mut(), &input);
+    let fast = render(configure(1.0).as_mut(), &input);
+    assert_ne!(slow, fast);
+}
+
+#[test]
+fn pitch_does_not_change_input_when_generated_layers_are_disabled() {
+    let class = vinyl_class();
+    let pitch = class.params.iter().find(|param| param.short == "PITCH").unwrap().id;
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let hiss = class.params.iter().find(|param| param.short == "HISS").unwrap().id;
+    let crackle = class.params.iter().find(|param| param.short == "CRACKLE").unwrap().id;
+    let dust = class.params.iter().find(|param| param.short == "DUST").unwrap().id;
+    let rumble = class.params.iter().find(|param| param.short == "RUMBLE").unwrap().id;
+    let input = (0..1024).map(|i| (i as f32 * 0.031).sin() * 0.3).collect::<Vec<_>>();
+    let configure = |value| {
+        let mut engine = (class.make)(SAMPLE_RATE);
+        engine.set_param(pitch, value);
+        engine.set_param(mix, 0.0);
+        engine.set_param(hiss, 0.0);
+        engine.set_param(crackle, 0.0);
+        engine.set_param(dust, 0.0);
+        engine.set_param(rumble, 0.0);
+        engine
+    };
+    assert_eq!(render(configure(0.0).as_mut(), &input), render(configure(1.0).as_mut(), &input));
 }
 
 #[test]
@@ -99,9 +194,9 @@ fn zero_mix_is_a_true_dry_bypass_with_output_trim_changed() {
     let class = vinyl_class();
     let mut engine = (class.make)(SAMPLE_RATE);
     let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
-    let output = class.params.iter().find(|param| param.short == "OUTPUT").unwrap().id;
+    let gain = class.params.iter().find(|param| param.short == "GAIN").unwrap().id;
     engine.set_param(mix, 0.0);
-    engine.set_param(output, 1.0);
+    engine.set_param(gain, 1.0);
     let input = vec![0.25, -0.5, 0.75, -1.0];
     let _ = render(engine.as_mut(), &vec![0.0; 1024]);
     assert_eq!(render(engine.as_mut(), &input), input);
@@ -194,6 +289,25 @@ fn event_envelope_decays_to_zero() {
 }
 
 #[test]
+fn crackle_and_dust_are_audible_at_maximum() {
+    let class = vinyl_class();
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let gain = class.params.iter().find(|param| param.short == "GAIN").unwrap().id;
+    let pitch = class.params.iter().find(|param| param.short == "PITCH").unwrap().id;
+    let input = vec![0.0; 32_768];
+    for (short, threshold) in [("CRACKLE", 0.1), ("DUST", 0.2)] {
+        let mut engine = (class.make)(SAMPLE_RATE);
+        engine.set_param(mix, 1.0);
+        engine.set_param(gain, 0.5);
+        engine.set_param(pitch, 0.5);
+        engine.set_param(class.params.iter().find(|param| param.short == short).unwrap().id, 1.0);
+        let output = render(engine.as_mut(), &input);
+        let max_abs = output.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+        assert!(max_abs > threshold, "{short} at maximum is too quiet: {max_abs}");
+    }
+}
+
+#[test]
 fn density_changes_crackle_activity() {
     let class = vinyl_class();
     let density = class.params.iter().find(|param| param.short == "DENSITY").unwrap().id;
@@ -244,6 +358,22 @@ fn drive_changes_midrange_waveform_without_excessive_gain() {
     let driven_output = render(driven.as_mut(), &input);
     assert_ne!(clean_output, driven_output);
     assert!(driven_output.iter().all(|sample| sample.abs() <= 1.0));
+}
+
+#[test]
+fn zero_drive_leaves_the_wet_signal_clean() {
+    for sample in [-1.0, -0.8, -0.25, 0.0, 0.25, 0.8, 1.0] {
+        assert_eq!(drive_curve(sample, 0.0), sample);
+    }
+}
+
+#[test]
+fn maximum_drive_has_measurable_soft_clipping() {
+    let input = (0..2048).map(|i| (std::f32::consts::TAU * 800.0 * i as f32 / SAMPLE_RATE as f32).sin() * 0.95).collect::<Vec<_>>();
+    let output = input.iter().map(|&sample| drive_curve(sample, 1.0)).collect::<Vec<_>>();
+    let error: f32 = output.iter().zip(&input).map(|(actual, original)| (actual - original).abs()).sum();
+    assert!(error > 10.0, "maximum DRIVE should audibly reshape a strong signal: {error}");
+    assert!(output.iter().all(|sample| sample.is_finite() && sample.abs() <= 1.0));
 }
 
 #[test]
