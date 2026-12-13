@@ -17,6 +17,7 @@ mod centred_knob;
 pub(crate) mod channel;
 pub(crate) mod expr_lane;
 mod group_badge;
+mod ideas_grid;
 pub(crate) mod mod_routes;
 mod plugin_pages;
 pub use channel::{GrooveButton, Level, RouteSet};
@@ -3519,6 +3520,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         if g == app.group {
             cell_painter.rect_filled(col_rect, 0.0, white(10));
         }
+        ideas_grid::column(&cell_painter, col_rect, gy, g == 0);
         let place =
             |slot: usize| Rect::from_min_size(Pos2::new(x, cells.top() + 4.0 + slot as f32 * ROW - gy), Vec2::new(IDEA_W - 1.0, ROW));
         for pi in 0..group.patterns.len() {
