@@ -1,0 +1,103 @@
+use super::native::{self, Engine};
+use crate::Transport;
+
+const SAMPLE_RATE: f64 = 48_000.0;
+const PARAM_NAMES: [&str; 9] = [
+    "HISS", "CRACKLE", "DUST", "DENSITY", "RUMBLE", "AGE", "DRIVE", "MIX", "OUTPUT",
+];
+
+fn vinyl_class() -> &'static native::Class {
+    native::CLASSES
+        .iter()
+        .copied()
+        .find(|class| class.name == "Vinyl Emulation")
+        .expect("Vinyl Emulation is registered")
+}
+
+fn render(engine: &mut dyn Engine, input: &[f32]) -> Vec<f32> {
+    let mut left = input.to_vec();
+    let mut right = input.to_vec();
+    engine.process(&mut left, &mut right, &Transport::default());
+    left
+}
+
+#[test]
+fn metadata_declares_vinyl_emulation_as_a_registered_effect() {
+    let class = vinyl_class();
+
+    assert!(!class.instrument);
+    assert_eq!(class.params.len(), PARAM_NAMES.len());
+    assert_eq!(
+        class.params.iter().map(|param| param.short).collect::<Vec<_>>(),
+        PARAM_NAMES,
+    );
+
+    let mut ids = class.params.iter().map(|param| param.id).collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), class.params.len());
+
+    for page in class.pages {
+        assert!(page.knobs.len() <= 8);
+        for (id, _) in page.knobs {
+            assert!(class.params.iter().any(|param| param.id == *id));
+        }
+    }
+}
+
+#[test]
+fn zero_mix_preserves_the_stereo_dry_signal() {
+    let class = vinyl_class();
+    let mut engine = (class.make)(SAMPLE_RATE);
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    engine.set_param(mix, 0.0);
+
+    let input = (0..257).map(|i| (i as f32 * 0.037).sin() * 0.4).collect::<Vec<_>>();
+    let output = render(engine.as_mut(), &input);
+
+    assert_eq!(output, input);
+}
+
+#[test]
+fn maximum_settings_produce_only_finite_bounded_audio() {
+    let class = vinyl_class();
+    let mut engine = (class.make)(SAMPLE_RATE);
+    for param in class.params {
+        engine.set_param(param.id, 1.0);
+    }
+
+    let output = render(engine.as_mut(), &vec![0.0; 4097]);
+    assert!(output.iter().all(|sample| sample.is_finite()));
+    assert!(output.iter().all(|sample| sample.abs() <= 4.0));
+}
+
+#[test]
+fn reset_restarts_the_deterministic_noise_sequence() {
+    let class = vinyl_class();
+    let mut first = (class.make)(SAMPLE_RATE);
+    let mut second = (class.make)(SAMPLE_RATE);
+    for param in class.params {
+        first.set_param(param.id, 0.7);
+        second.set_param(param.id, 0.7);
+    }
+
+    let input = vec![0.0; 1024];
+    let first_output = render(first.as_mut(), &input);
+    let second_output = render(second.as_mut(), &input);
+    assert_eq!(first_output, second_output);
+
+    first.reset();
+    assert_eq!(render(first.as_mut(), &input), first_output);
+}
+
+#[test]
+fn each_noise_control_can_change_silent_input() {
+    let class = vinyl_class();
+    for short in ["HISS", "CRACKLE", "DUST", "RUMBLE"] {
+        let mut engine = (class.make)(SAMPLE_RATE);
+        let id = class.params.iter().find(|param| param.short == short).unwrap().id;
+        engine.set_param(id, 1.0);
+        let output = render(engine.as_mut(), &vec![0.0; 4096]);
+        assert!(output.iter().any(|sample| sample.abs() > 1.0e-6), "{short} is silent");
+    }
+}

@@ -13,6 +13,9 @@ pub mod editor;
 pub mod kontakt;
 pub mod module;
 pub mod native;
+mod vinyl_emulation;
+#[cfg(test)]
+mod vinyl_emulation_tests;
 pub mod nks;
 mod reaktor_factory;
 #[cfg(windows)]
