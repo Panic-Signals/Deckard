@@ -266,6 +266,11 @@ Groups, sounds, knobs, pages and display buttons count from 1.
 | `busy` | A search is running. |
 | `favorites` | Only favourites are shown. |
 
+`state().browser_window` has the same filters and focus, with up to seven `results`
+around `focus`. `first_result` is the index of the first displayed row in the full
+list, and `result_count` is the full list’s length. Both `focus` and `first_result`
+count from 1.
+
 `color` is `{ r, g, b }`, each 0–255; `palette` is the project colour's index (0–15,
 16 white), which is what lights take.
 

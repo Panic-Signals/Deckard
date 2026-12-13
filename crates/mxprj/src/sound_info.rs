@@ -9,7 +9,7 @@
 //! u32 2, u32 1
 //! wstr ×6                 "", name, author, vendor, comment, ""
 //! u64 date                u64::MAX: none
-//! u32 ×6                  0, 0, 0, 0, 0, 1 in every file seen
+//! u32 ×6                  includes legacy device flags at index 4
 //! u32 n, wstr ×n          the bank chain: ["Expansions Selection", "Resonant Blaze"]
 //! u32 n, wstr ×n          attributes: a Type is "\:" before each level, every level
 //!                         listed ("\:Kits", "\:Kits\:Percussion"); a Character is
@@ -173,6 +173,16 @@ impl SoundInfo {
 
     pub fn prop(&self, key: &str) -> Option<&str> {
         self.props.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    /// Device flags in the 2.1 stream, before the `\@devicetypeflags` property was added.
+    pub fn legacy_device_flags(&self) -> Option<u32> {
+        (self.head == [2, 1]).then_some(self.fields[4])
+    }
+
+    /// Tempo in tenths of a BPM in the legacy 2.1 stream.
+    pub fn legacy_tempo(&self) -> Option<f64> {
+        (self.head == [2, 1] && self.fields[0] > 0).then_some(f64::from(self.fields[0]) / 10.0)
     }
 
     pub fn set_prop(&mut self, key: &str, value: &str) {

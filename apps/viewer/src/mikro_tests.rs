@@ -458,10 +458,10 @@ fn mikro_browse_screen_renders_live_deckard_results_and_kind_changes() {
     let mut app = app();
     app.browser.open = true;
     app.browser.query.kind = Kind::OneShot;
-    app.browser.results.items = vec![
+    app.browser.set_test_items(vec![
         Item { name: "ASURA kick 1".into(), kind: Kind::OneShot, ..Default::default() },
         Item { name: "Snare 02".into(), kind: Kind::OneShot, favorite: true, ..Default::default() },
-    ];
+    ]);
     app.browser.selected = Some(0);
 
     // Press BROWSE on Mikro -> screen returned from mikro_events MUST show live results, not (NO RESULTS)/PROJECTS!
@@ -626,7 +626,7 @@ fn mikro_browse_encoder_scrolls_past_16_wrap_and_prehears_sounds() {
     let mut app = app();
     app.browser.open = true;
     app.browser.query.kind = Kind::Sound;
-    app.browser.results.items = (1..=30).map(|i| Item { name: format!("Sound {i:02}"), kind: Kind::Sound, ..Default::default() }).collect();
+    app.browser.set_test_items((1..=30).map(|i| Item { name: format!("Sound {i:02}"), kind: Kind::Sound, ..Default::default() }).collect());
     app.browser.selected = None;
 
     press(&mut app, "BUTTON_BROWSE");
@@ -673,10 +673,10 @@ fn mikro_browse_encoder_scrolls_past_16_wrap_and_prehears_sounds() {
         assert!(!out.has_engine(), "fresh output starts with no engine");
         app.output = Some(Ok(out));
         app.browser.query.kind = Kind::OneShot;
-        app.browser.results.items = vec![
+        app.browser.set_test_items(vec![
             Item { name: "A".into(), kind: Kind::OneShot, path: wav_path.clone(), ..Default::default() },
             Item { name: "B".into(), kind: Kind::OneShot, path: wav_path, ..Default::default() },
-        ];
+        ]);
         app.browser.selected = Some(0);
         run(&mut app, vec![Event::EncoderTurn(1)]);
         assert!(app.output.as_ref().unwrap().as_ref().unwrap().has_engine(), "scrolling to prehear must start an idle engine");

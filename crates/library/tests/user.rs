@@ -248,6 +248,10 @@ fn ensemble_favorites_are_per_snapshot_without_smearing() {
     assert!(r.items[1].favorite, "Bello should retain NI favorite");
 
     // Toggle Bass Sting ON via its per-snapshot favorite key: Bello stays true, Bass Sting becomes true.
+    let context = deckard_library::BrowserContext { kind: Kind::Instrument, user: false };
+    let selection = deckard_library::FilterSelection::default();
+    let before = lib.resolve_browser(context, &selection, &q);
+    assert!(r.items.iter().eq(before.results.items.iter()));
     let key_sting = r.items[0].favorite_key();
     let key_bello = r.items[1].favorite_key();
     lib.set_favorite_key(&key_sting, true);
@@ -260,6 +264,10 @@ fn ensemble_favorites_are_per_snapshot_without_smearing() {
     let r = lib.query(&q);
     assert!(r.items[0].favorite);
     assert!(!r.items[1].favorite);
+    let after = lib.resolve_browser(context, &selection, &q);
+    assert!(r.items.iter().eq(after.results.items.iter()));
+    assert!(!before.results.items[0].favorite);
+    assert!(before.results.items[1].favorite);
 }
 
 #[test]
@@ -300,4 +308,28 @@ fn sample_folders_populate_type_and_subtype_and_strip_wrappers() {
     assert_eq!(loops.items[0].name, "Bass [120]");
     assert_eq!(loops.items[0].tempo, Some(120.0));
     assert_eq!(loops.items[0].types, vec![vec!["Bass".to_string()]]);
+}
+
+#[test]
+fn an_older_build_can_replace_a_row_with_vendor_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("library.db3");
+    let audio = dir.path().join("Sample.wav");
+    let mut index = UserIndex::open(&db).unwrap();
+    let item = deckard_library::Item {
+        path: audio.clone(),
+        name: "Sample".into(),
+        kind: Kind::OneShot,
+        user: true,
+        vendor: "Maker".into(),
+        ..Default::default()
+    };
+    index.add_entry(&item, 0).unwrap();
+    let query = Query { kind: Kind::OneShot, user: true, ..Default::default() };
+    assert_eq!(index.query(&query).unwrap().items[0].vendor, "Maker");
+    let previous_build = rusqlite::Connection::open(&db).unwrap();
+    previous_build.execute("INSERT OR REPLACE INTO items SELECT path,kind,user,'Replaced',product,bank,types,characters,tempo,author,mtime FROM items WHERE path=?1", [audio.to_string_lossy()]).unwrap();
+    let rows = index.query(&query).unwrap().items;
+    assert_eq!(rows[0].name, "Replaced");
+    assert!(rows[0].vendor.is_empty());
 }

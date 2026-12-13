@@ -4,6 +4,17 @@ use deckard_doc::FileItem;
 use deckard_library::Item;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+pub(super) fn native_preset(
+    item: &Item,
+    installed: &[deckard_plugins::scan::Entry],
+) -> Option<Result<deckard_plugins::nks::Resolved, String>> {
+    let effect = item.kind == deckard_library::Kind::Effect;
+    if let Some(snapshot) = &item.reaktor_snapshot {
+        return Some(deckard_plugins::nks::reaktor_factory_snapshot(&item.path, snapshot, effect, installed));
+    }
+    deckard_plugins::nks::native_preset_file(&item.path, item.uuid.as_deref(), effect, installed)
+}
+
 pub(crate) struct PreparedGroup {
     edit: deckard_doc::PreparedEdit,
     source_info: Option<mxprj::sound_info::SoundInfo>,

@@ -231,3 +231,27 @@ fn ensemble_rows_carry_uuid_and_preview_subpath() {
     );
     assert!(!r.items[0].favorite);
 }
+
+#[test]
+fn unindexed_maschine_roots_do_not_infer_ensemble_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = testing::fixture(dir.path());
+    let root = dir.path().join("Legacy Library");
+    std::fs::create_dir(&root).unwrap();
+    for name in ["Factory.ens", "Factory FX.rkplr", "Separate.nrkt"] {
+        std::fs::write(root.join(name), b"opaque").unwrap();
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO k_content_path (id,path,content_type,alias,state) VALUES (9,?1,2,'Legacy Library',2)",
+        [root.to_string_lossy()],
+    )
+    .unwrap();
+    drop(db);
+    let rows = NiIndex::open(&path)
+        .unwrap()
+        .query(&Query { kind: Kind::Instrument, product: Some("Legacy Library".into()), ..Default::default() })
+        .unwrap()
+        .items;
+    assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Separate"]);
+}
