@@ -1,4 +1,5 @@
 use super::native::{self, Engine};
+use super::vinyl_emulation::{EventEnvelope, OnePole, ParameterRamp, Random};
 use crate::Transport;
 
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -100,4 +101,49 @@ fn each_noise_control_can_change_silent_input() {
         let output = render(engine.as_mut(), &vec![0.0; 4096]);
         assert!(output.iter().any(|sample| sample.abs() > 1.0e-6), "{short} is silent");
     }
+}
+
+#[test]
+fn random_is_repeatable_and_bounded() {
+    let mut first = Random::new(0x1234_5678);
+    let mut second = Random::new(0x1234_5678);
+    for _ in 0..128 {
+        assert_eq!(first.next_u32(), second.next_u32());
+        let value = first.next_bipolar();
+        let _ = second.next_bipolar();
+        assert!((-1.0..=1.0).contains(&value));
+    }
+}
+
+#[test]
+fn one_pole_is_finite_and_resettable() {
+    let mut filter = OnePole::low_pass(48_000.0, 1_000.0);
+    let first = filter.process(1.0);
+    assert!(first.is_finite());
+    filter.process(-0.5);
+    filter.reset();
+    assert_eq!(filter.process(1.0), first);
+}
+
+#[test]
+fn parameter_ramp_reaches_a_bounded_target() {
+    let mut ramp = ParameterRamp::new(0.0, 1.0, 10);
+    for _ in 0..10 {
+        let value = ramp.next();
+        assert!((0.0..=1.0).contains(&value));
+    }
+    assert_eq!(ramp.next(), 1.0);
+}
+
+#[test]
+fn event_envelope_decays_to_zero() {
+    let mut envelope = EventEnvelope::new(1.0, 0.5);
+    let mut previous = envelope.next();
+    assert!(previous > 0.0);
+    for _ in 0..32 {
+        let current = envelope.next();
+        assert!(current <= previous);
+        previous = current;
+    }
+    assert_eq!(envelope.next(), 0.0);
 }
