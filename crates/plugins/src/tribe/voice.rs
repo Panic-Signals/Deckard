@@ -158,7 +158,7 @@ impl Voice {
         (self.rng >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
     }
 
-    /// Start (or restart) at `note`; `gain` is the hit's level (accent).
+    /// Start (or restart) at `note`; `gain` is the hit's level.
     pub fn trigger(&mut self, note: u8, gain: f32) {
         // A hit that is still ringing stops dead, as on the hardware: the new one's pop covers the join.
         let held = self.random();
