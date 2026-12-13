@@ -3,6 +3,51 @@
  "images": "https://panicsignals.tv/whats-new/",
  "releases": [
   {
+   "version": "0.11.0",
+   "date": "2026-12-13",
+   "pages": [
+    {
+     "title": "Tribe, a drum synth of its own",
+     "body": "Build kicks, toms, snares, zaps and bells from one oscillator and a pitch modulator that runs from slow sweeps up to audio rate. Then add Low Boost, a Decimator, a Grain effect that repeats slices of the drum in time with the tempo, and a delay.",
+     "image": "tribe.png",
+     "beyond": true
+    },
+    {
+     "title": "Tribe plays off another sound",
+     "body": "Pick any other sound on Tribe's Side-Chain Input page, then use Ring and Cross on the Side-Chain Effects page to ring-modulate or cross-modulate with it.",
+     "image": "tribe-side-chain.png",
+     "beyond": true
+    },
+    {
+     "title": "Your Native Access libraries, without Maschine",
+     "body": "DECKARD finds the Native Access libraries you have installed and lets you browse their presets and samples, even if Maschine was never installed. They're listed in Preferences, under Library. Playing a preset still needs its plug-in.",
+     "beyond": true
+    },
+    {
+     "title": "Bigger meters in the Mixer",
+     "body": "The three-bar button beside the Mixer makes the meters fill the strips, with a detailed dB scale. Meters now show RMS level as well as peaks; Show RMS meters in the Audio preferences turns that off.",
+     "image": "mixer-large-meters.png"
+    },
+    {
+     "title": "A grid in the Ideas view",
+     "body": "A faint grid shows every place a pattern can go, with a column for each group. Double-click an empty place to make a pattern there.",
+     "image": "ideas-grid.png"
+    },
+    {
+     "title": "The Maschine Mikro MK2",
+     "body": "DECKARD now works with the Maschine Mikro MK2: its pads, buttons, encoder, lights and display. Browse, play, sample, lock, and use Note Repeat from it."
+    },
+    {
+     "title": "Kicks closer to Maschine's",
+     "body": "The Kick engines Rasper, Snappy, Bold, Maple and Push now sound much closer to Maschine's, with the knock after the strike, the pitch movement and the decay."
+    },
+    {
+     "title": "And more",
+     "body": "If a project can't be saved, DECKARD says why and offers another folder. Session Guitarist and Session Bassist play their phrases through pattern loops. More Reaktor snapshots load. Small Screen Workarounds, in the General preferences, helps on small displays. The Mac app is now signed and notarized."
+    }
+   ]
+  },
+  {
    "version": "0.10.0",
    "date": "2026-12-07",
    "pages": [
@@ -406,6 +451,12 @@
    "title": "Sample another application",
    "body": "Sampling's SOURCE can be another application, or all of them: sample what a browser or a music player is playing, with no loopback driver.",
    "since": "0.10.0"
+  },
+  {
+   "title": "Tribe, a drum synth",
+   "body": "One oscillator, a pitch modulator up to audio rate, a tempo-synced Grain effect, and ring and cross modulation with any other sound.",
+   "image": "mk3-tribe.png",
+   "since": "0.11.0"
   }
  ]
 }

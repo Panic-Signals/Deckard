@@ -22,13 +22,16 @@ const BUNDLED_FEED: &str = include_str!("../assets/whats-new/whats-new.json");
 /// The pictures DECKARD ships with, by the file name the feed gives them.
 pub const BUNDLED_IMAGES: &[(&str, &[u8])] = &[
     ("expression.png", include_bytes!("../assets/whats-new/expression.png")),
+    ("ideas-grid.png", include_bytes!("../assets/whats-new/ideas-grid.png")),
     ("ideas.png", include_bytes!("../assets/whats-new/ideas.png")),
     ("lfo-glow.png", include_bytes!("../assets/whats-new/lfo-glow.png")),
+    ("mixer-large-meters.png", include_bytes!("../assets/whats-new/mixer-large-meters.png")),
     ("mk3-euclidean.png", include_bytes!("../assets/whats-new/mk3-euclidean.png")),
     ("mk3-levels.png", include_bytes!("../assets/whats-new/mk3-levels.png")),
     ("mk3-lfo.png", include_bytes!("../assets/whats-new/mk3-lfo.png")),
     ("mk3-mod-matrix.png", include_bytes!("../assets/whats-new/mk3-mod-matrix.png")),
     ("mk3-sampler-layers.png", include_bytes!("../assets/whats-new/mk3-sampler-layers.png")),
+    ("mk3-tribe.png", include_bytes!("../assets/whats-new/mk3-tribe.png")),
     ("mk3-zhora-outs.png", include_bytes!("../assets/whats-new/mk3-zhora-outs.png")),
     ("mod-matrix-page.png", include_bytes!("../assets/whats-new/mod-matrix-page.png")),
     ("outs-mixer.png", include_bytes!("../assets/whats-new/outs-mixer.png")),
@@ -41,6 +44,8 @@ pub const BUNDLED_IMAGES: &[(&str, &[u8])] = &[
     ("theme-deep-control.png", include_bytes!("../assets/whats-new/theme-deep-control.png")),
     ("theme-maschine-lfo.png", include_bytes!("../assets/whats-new/theme-maschine-lfo.png")),
     ("theme-palenight-lfo.png", include_bytes!("../assets/whats-new/theme-palenight-lfo.png")),
+    ("tribe-side-chain.png", include_bytes!("../assets/whats-new/tribe-side-chain.png")),
+    ("tribe.png", include_bytes!("../assets/whats-new/tribe.png")),
 ];
 
 /// The longest side a picture is decoded at: they show at about a thousand wide, and
