@@ -2,3 +2,4 @@
 # (scripts/check-file-sizes.sh; DEVELOPMENT.md, "Where code goes"). One path per line.
 crates/engine/src/lib.rs
 apps/viewer/src/main.rs
+crates/plugins/src/shared.rs
