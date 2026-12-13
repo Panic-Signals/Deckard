@@ -1,13 +1,22 @@
 use std::path::{Path, PathBuf};
-/// HFS paths retain their volume; only a verified startup volume maps to `/`.
+/// HFS paths retain their volume. The startup volume maps to `/`, also when it was renamed
+/// since: no volume has the saved name, and the path is there on the startup disk.
 pub fn hfs_to_posix(value: &str) -> PathBuf {
+    hfs_to_posix_in(value, Path::new("/Volumes"), Path::new("/"))
+}
+
+fn hfs_to_posix_in(value: &str, volumes: &Path, startup: &Path) -> PathBuf {
     if value.starts_with('/') {
         return PathBuf::from(value);
     }
     let Some((volume, tail)) = value.split_once(':') else { return PathBuf::from(value) };
-    let base = PathBuf::from("/Volumes").join(volume);
-    let base = if base.canonicalize().ok().as_deref() == Some(Path::new("/")) { PathBuf::from("/") } else { base };
-    base.join(tail.trim_matches(':').replace(':', "/"))
+    let tail = tail.trim_matches(':').replace(':', "/");
+    let named = volumes.join(volume);
+    let on_startup = match named.canonicalize() {
+        Ok(real) => real == startup,
+        Err(_) => startup.join(&tail).exists(),
+    };
+    if on_startup { startup.join(tail) } else { named.join(tail) }
 }
 pub fn wine_to_host(prefix: &Path, value: &str) -> Result<PathBuf, String> {
     let value = value.replace('\\', "/");
@@ -51,3 +60,7 @@ pub fn wine_to_host(prefix: &Path, value: &str) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
+
+#[cfg(test)]
+#[path = "paths_tests.rs"]
+mod paths_tests;

@@ -235,3 +235,27 @@ fn returning_to_a_safe_warm_context_after_a_newer_context_failed_clears_waiting(
     assert!(!browser.waiting());
     assert_eq!(browser.results.items[0].name, "Retained");
 }
+
+/// A scan finishing replays Quick Browse's search: the list is brought up to date, but
+/// what was chosen since stays chosen.
+#[test]
+fn a_replayed_locate_keeps_a_selection_made_since() {
+    let (jobs, _requests) = mpsc::channel();
+    let (answers, received) = mpsc::channel();
+    let mut browser = Browser { worker: Some((Arc::new(jobs), received)), asked: 1, ..Default::default() };
+    let send = |names: &[&str], generation| {
+        let items: Vec<_> =
+            names.iter().map(|name| Item { name: (*name).into(), path: format!("{name}.wav").into(), ..Default::default() }).collect();
+        let projection =
+            BrowserProjection { results: BrowserResults { items: items.into(), ..Default::default() }.into(), ..Default::default() };
+        answers.send((1, projection, None, None, Some("Located".into()), generation)).unwrap();
+    };
+    let selected = |browser: &Browser| browser.selected_item().map(|item| item.name.clone());
+    send(&["Chosen", "Located"], 1);
+    assert!(browser.poll());
+    assert_eq!(selected(&browser).as_deref(), Some("Located"));
+    browser.selected = Some(0);
+    send(&["Added", "Chosen", "Located"], 2);
+    assert!(browser.poll());
+    assert_eq!(selected(&browser).as_deref(), Some("Chosen"));
+}

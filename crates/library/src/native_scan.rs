@@ -36,10 +36,11 @@ impl Root {
 }
 struct Walk {
     root: Root,
-    stack: Vec<ReadDir>,
+    stack: Vec<(PathBuf, ReadDir)>,
     visited: HashSet<PathBuf>,
     seen: HashSet<String>,
-    failed: bool,
+    /// Files and folders that couldn't be read. What was indexed there before is kept.
+    unread: Vec<PathBuf>,
     started_count: usize,
 }
 pub(crate) struct Scanner {
@@ -49,6 +50,8 @@ pub(crate) struct Scanner {
     owned: Vec<PathBuf>,
     known: std::collections::HashMap<String, i64>,
     tags: NativeTagSources,
+    /// Files saved since the scan began, which its walk may have passed already.
+    saved: HashSet<String>,
     changed: bool,
     revoked: bool,
 }
@@ -75,6 +78,7 @@ impl Library {
             owned,
             known,
             tags: NativeTagSources::default(),
+            saved: HashSet::new(),
             progress: ScanProgress {
                 generation: request.generation,
                 issues: request.discovery.issues.iter().map(|e| format!("{}: {}", e.source, e.message)).collect(),
@@ -115,6 +119,11 @@ impl Library {
     }
 }
 impl Scanner {
+    /// `path` was saved and indexed while the scan runs.
+    pub(crate) fn note_saved(&mut self, path: &Path) {
+        self.saved.insert(path.to_string_lossy().into_owned());
+    }
+
     fn step(&mut self, lib: &mut Library, budget: usize) -> Result<(), String> {
         // Budget includes directory entries, not only supported files; empty trees yield too.
         let started = std::time::Instant::now();
@@ -134,11 +143,11 @@ impl Scanner {
                             self.progress.product_status.insert(i.id.clone(), "Indexing…".into());
                         }
                         self.walk = Some(Walk {
+                            stack: vec![(root.path().to_path_buf(), rd)],
                             root,
-                            stack: vec![rd],
                             visited: HashSet::from([canonical]),
                             seen: HashSet::new(),
-                            failed: false,
+                            unread: Vec::new(),
                             started_count: self.progress.processed,
                         });
                     }
@@ -158,14 +167,21 @@ impl Scanner {
                 }
             }
             let walk = self.walk.as_mut().unwrap();
-            let Some(rd) = walk.stack.last_mut() else {
+            let Some((dir, rd)) = walk.stack.last_mut() else {
                 let walk = self.walk.take().unwrap();
+                // Files that couldn't be read don't count against the rest, unless the
+                // whole folder went away under the walk (an unplugged disk).
+                let failed = !walk.unread.is_empty() && std::fs::read_dir(walk.root.path()).is_err();
                 if let Root::Native(i) = &walk.root {
-                    let status = if walk.failed {
+                    let status = if failed {
                         "Scan failed — cached index retained".into()
                     } else {
                         let n = self.progress.processed - walk.started_count;
-                        if n == 0 { "No supported content".into() } else { format!("Indexed ({n} files)") }
+                        match (n, walk.unread.len()) {
+                            (0, 0) => "No supported content".into(),
+                            (n, 0) => format!("Indexed ({n} files)"),
+                            (n, unread) => format!("Indexed ({n} files, {unread} unreadable)"),
+                        }
                     };
                     self.progress.product_status.insert(i.id.clone(), status.clone());
                     lib.own
@@ -175,7 +191,7 @@ impl Scanner {
                             rusqlite::params![i.product_id, status, (self.progress.processed - walk.started_count) as i64],
                         )
                         .map_err(|e| e.to_string())?;
-                    if walk.failed {
+                    if failed {
                         self.changed = true;
                         self.revoked = true;
                         lib.own
@@ -184,9 +200,10 @@ impl Scanner {
                             .map_err(|e| e.to_string())?;
                     }
                 }
-                if !walk.failed {
+                if !failed {
                     match walk.root {
                         Root::Native(i) => {
+                            index::stage_unread(&lib.own.db, &i.product_id, &walk.unread)?;
                             let (changed, revoked) = index::publish(&lib.own.db, &i.product_id)?;
                             self.changed |= changed;
                             self.revoked |= revoked;
@@ -200,6 +217,8 @@ impl Scanner {
                                 .filter(|p| {
                                     Path::new(p).starts_with(&root.path)
                                         && !walk.seen.contains(p)
+                                        && !self.saved.contains(p)
+                                        && !walk.unread.iter().any(|unread| Path::new(p).starts_with(unread))
                                         && !self
                                             .owned
                                             .iter()
@@ -226,7 +245,7 @@ impl Scanner {
             let entry = match entry {
                 Ok(e) => e,
                 Err(e) => {
-                    walk.failed = true;
+                    walk.unread.push(dir.clone());
                     self.progress.issues.push(e.to_string());
                     continue;
                 }
@@ -245,8 +264,8 @@ impl Scanner {
             let meta = match std::fs::metadata(&path) {
                 Ok(m) => m,
                 Err(e) => {
-                    walk.failed = true;
                     self.progress.issues.push(format!("{}: {e}", path.display()));
+                    walk.unread.push(path);
                     continue;
                 }
             };
@@ -254,17 +273,17 @@ impl Scanner {
                 let canonical = match path.canonicalize() {
                     Ok(p) => p,
                     Err(e) => {
-                        walk.failed = true;
+                        walk.unread.push(path);
                         self.progress.issues.push(e.to_string());
                         continue;
                     }
                 };
                 if walk.visited.insert(canonical) {
                     match std::fs::read_dir(&path) {
-                        Ok(rd) => walk.stack.push(rd),
+                        Ok(rd) => walk.stack.push((path, rd)),
                         Err(e) => {
-                            walk.failed = true;
                             self.progress.issues.push(format!("{}: {e}", path.display()));
+                            walk.unread.push(path);
                         }
                     }
                 }
@@ -436,7 +455,7 @@ impl Scanner {
                                 item.tempo = m.tempo.or_else(|| names::tempo_in_name(&item.name));
                             }
                             Err(e) => {
-                                walk.failed = true;
+                                walk.unread.push(path);
                                 self.progress.issues.push(e);
                                 continue;
                             }

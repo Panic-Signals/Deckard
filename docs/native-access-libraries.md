@@ -5,12 +5,12 @@ Deckard discovers **installed** Native Access content and builds its own browser
 Open **Preferences → Library** to see discovered products, their availability, and refresh status. **Refresh** discovers newly installed or moved products and indexes them in the background. Opening Browser also checks for changes (debounced for five seconds). There is no filesystem watcher.
 
 - **Windows:** read-only `HKLM\SOFTWARE\Native Instruments` registrations in both registry views, using `ContentDir` and optional `ContentVersion`. Executable-only `InstallDir` is not a content library.
-- **macOS:** system `/Library/Preferences/com.native-instruments.*.plist` registrations (XML or binary). HFS paths preserve the named volume; Deckard does not guess that an external volume is the startup disk.
+- **macOS:** system `/Library/Preferences/com.native-instruments.*.plist` registrations (XML or binary). HFS paths preserve the named volume. If no volume has that name and the same path exists on the startup disk, Deckard uses it there: the startup disk was renamed after the library was installed.
 - **Linux:** read-only Wine `system.reg`. Prefix priority is explicit paths in Preferences, `WINEPREFIX`, prefixes identified from yabridgectl's `plugin_dirs`, then `~/.wine`. Drive letters use that prefix's `dosdevices` mappings. Ambiguous case matches and unmapped drives are reported, not guessed. No recursive search of the home directory is performed.
 
 “Additional library folders” remains available for other sample packs. A parent folder overlapping an installed expansion does not create duplicate entries or replace its registered product name with “Libraries”. User-saved entries retain their User classification. Favorites use product-relative identities so a library can move without losing them.
 
-A missing disk or unreadable source does not erase cached native metadata or favorites. Successful per-product scans publish atomically. Queries run between bounded scan batches, and a newer refresh cancels unfinished work. Refresh completion and issues appear in Preferences; “refreshed” is not reported before scanning finishes.
+A missing disk or unreadable source does not erase cached native metadata or favorites. A file or folder that cannot be read is reported and keeps its earlier entries; the rest of its library is still indexed. Successful per-product scans publish atomically. Queries run between bounded scan batches, and a newer refresh cancels unfinished work. Refresh completion and issues appear in Preferences; “refreshed” is not reported before scanning finishes.
 
 ## Metadata and resources
 

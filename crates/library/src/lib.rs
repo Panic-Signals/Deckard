@@ -372,6 +372,9 @@ impl Library {
     /// A file DECKARD just saved, listed under User at once.
     pub fn add_saved(&mut self, path: &std::path::Path) {
         let root = user::Root { path: path.parent().map(|p| p.to_path_buf()).unwrap_or_default(), factory: false, product: None };
+        if let Some(scan) = &mut self.scan {
+            scan.note_saved(path);
+        }
         let before = self.own.db.total_changes();
         if self.own.add_file(path, &root).is_ok() && self.own.db.total_changes() != before {
             self.invalidate_browser(true);

@@ -504,6 +504,7 @@ impl Browser {
         }
         // An old filter's results can omit the selected preset and send focus
         // back to the first row. Only the current query may replace the list.
+        let replayed = self.shown == n;
         self.shown = n;
         let keep = self.selected.and_then(|i| self.results.items.get(i)).map(|i| (i.path.clone(), i.uuid.clone()));
         let keep = keep.or_else(|| self.revoked_focus.take());
@@ -511,7 +512,9 @@ impl Browser {
         self.projection = Some(projection);
         self.selected = keep.and_then(|(p, u)| self.results.items.iter().position(|i| i.path == p && i.uuid == u));
         self.error = error;
-        if locate.is_some() {
+        // The worker runs Quick Browse's search again when the library changes: that finds
+        // an item indexed since, but doesn't take the focus from what was chosen since.
+        if locate.is_some() && (!replayed || self.selected.is_none()) {
             self.locate = locate;
         }
         self.resolve_locate();

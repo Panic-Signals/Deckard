@@ -161,6 +161,25 @@ pub(crate) fn stage(db: &Connection, product: &str, fingerprint: &str, item: &It
     .map(|_| ())
     .map_err(|e| e.to_string())
 }
+/// Keep what was indexed at or under `unread`, which this scan couldn't look at: publishing
+/// drops every row that isn't staged.
+pub(crate) fn stage_unread(db: &Connection, product: &str, unread: &[std::path::PathBuf]) -> Result<(), String> {
+    if unread.is_empty() {
+        return Ok(());
+    }
+    let mut statement = db
+        .prepare("SELECT key,path FROM native_items n WHERE product=?1 AND NOT EXISTS(SELECT 1 FROM native_staging s WHERE s.key=n.key)")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([product], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    for (key, _) in rows.iter().filter(|(_, path)| unread.iter().any(|u| std::path::Path::new(path).starts_with(u))) {
+        db.execute("INSERT INTO native_staging SELECT * FROM native_items WHERE key=?1", [key]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 pub(crate) fn publish(db: &Connection, product: &str) -> Result<(bool, bool), String> {
     let changed = |sql| db.query_row(sql, [product], |r| r.get::<_, bool>(0)).map_err(|e| e.to_string());
     let removed = changed(
