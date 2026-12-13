@@ -252,6 +252,11 @@ to the crate's and is shown in About DECKARD.
   versioned from the release's name (else its tag; a leading `v` is dropped), and
   attaches them to the release. It can also be run by hand with a version, which keeps
   the builds as workflow artifacts.
+- **Signing the macOS release:** `release.yml` signs and notarizes the app with these
+  repository secrets: `MACOS_CERT_P12` (a Developer ID Application certificate and its
+  key, exported as a `.p12`, as base64), `MACOS_CERT_PASSWORD` (that file's password),
+  `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password).
+  Without the certificate, as in a fork, the app is signed ad hoc.
 - **Pull requests:** fill in `.github/pull_request_template.md`: the type, a one-to-two
   sentence summary, how a reviewer can check it works, and the platforms it's for. In
   Claude Code, the `pull-request` skill (`.claude/skills/pull-request/`) writes it. A
