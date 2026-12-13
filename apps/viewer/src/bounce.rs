@@ -49,19 +49,19 @@ fn render_takes(
     patterns: &[usize],
     dir: &Path,
     rate: u32,
+    cache: &mut SampleCache,
     report: &dyn Fn(f64),
     cancel: &AtomicBool,
 ) -> Result<Vec<(usize, TakeSpec)>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let q = ex::bounce_project(p, g, s);
     let fmt = Format { file_type: FileType::Wav, rate, depth: BitDepth::Float32, normalize: false, loop_optimize: true };
-    let mut cache = SampleCache::default();
     let mut takes: Vec<(usize, TakeSpec)> = Vec::new();
     let mut written: Vec<PathBuf> = Vec::new();
     let n = patterns.len().max(1) as f64;
     for (k, &pi) in patterns.iter().enumerate() {
         let (q, mode, offset) = ex::playing(&q, Range::Pattern(g, pi));
-        let Some(r) = ex::render(&q, path, mode, offset, &fmt, &mut cache, cancel, &mut |f| report((k as f64 + f) / n)) else {
+        let Some(r) = ex::render(&q, path, mode, offset, &fmt, cache, cancel, &mut |f| report((k as f64 + f) / n)) else {
             return Err("cancelled".into());
         };
         let file = ex::unique_path(dir, &ex::pattern_file_stem(p, g, pi, Some(s)), "wav", &written);
@@ -119,8 +119,9 @@ impl App {
             return;
         }
         let (path, dir, rate) = (self.path.clone(), self.sample_dir("Bounces"), self.render_rate());
+        let mut cache = self.samples.empty_with_libraries();
         let job = Offline::start("Bounce", move |report, cancel| {
-            render_takes(&p, path.as_deref(), (g, s), &patterns, &dir, rate, report, cancel)
+            render_takes(&p, path.as_deref(), (g, s), &patterns, &dir, rate, &mut cache, report, cancel)
         });
         self.bounce.running = Some(((g, s), job));
     }
@@ -183,8 +184,9 @@ impl App {
         let fmt = Format { file_type: FileType::Wav, ..self.export.settings.format };
         let dir = if to_sound { self.sample_dir("Bounces") } else { self.export_folder() };
         let path = self.path.clone();
+        let mut cache = self.samples.empty_with_libraries();
         let run = Offline::start("Pattern audio", move |report, cancel| {
-            ex::export(&p, path.as_deref(), &[job], &fmt, &dir, cancel, &mut |_, f| report(f))
+            ex::export(&p, path.as_deref(), &[job], &fmt, &dir, &mut cache, cancel, &mut |_, f| report(f))
         });
         self.bounce.pattern = Some((into.map(|k| (g, k)), run));
     }
@@ -401,3 +403,7 @@ mod tests {
         assert_eq!(snd.instrument, "AudioModule", "sound 2 was the first empty one: {}", app.status);
     }
 }
+
+#[cfg(test)]
+#[path = "render_library_tests.rs"]
+mod render_library_tests;

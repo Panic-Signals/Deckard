@@ -269,6 +269,7 @@ impl App {
                 self.user_chords = user_chords::UserChords::load();
                 self.recent = menu::load_recent();
                 self.settings = settings::Settings::load();
+                self.refresh_native_libraries(false);
                 // A flag belongs to this run: it turns the panel on without saving that as
                 // the preference, and without touching whether the device drives anything.
                 if self.mk3_panel {

@@ -14,6 +14,7 @@ pub mod kontakt;
 pub mod module;
 pub mod native;
 pub mod nks;
+mod reaktor_factory;
 #[cfg(windows)]
 mod reaktor_preset;
 pub mod spectrum;
@@ -1566,7 +1567,7 @@ impl Params {
 }
 
 /// A plug-in parameter, as [`Plugin::parameters`] lists it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParamInfo {
     pub id: u32,
     pub title: String,

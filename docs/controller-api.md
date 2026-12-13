@@ -36,6 +36,30 @@ page:
 
 DECKARD reloads a script when you save it. Delete your copy to get DECKARD's back.
 
+### Wrapping a built-in script
+
+Instead of copying a whole script, a replacement file can load DECKARD's shipped version
+with `require("builtin.<module>")` and override only the handlers it wants to change:
+
+```lua
+local base = require("builtin.pages.control")
+local M = setmetatable({}, { __index = base })
+
+function M.button(name, down)
+  if name == "AUTO" and down then
+    deckard.auto_write(not deckard.state().auto_write)
+    return true
+  end
+  return base.button and base.button(name, down)
+end
+
+return M
+```
+
+`builtin.` always reads from DECKARD's built-in scripts (skipping your folder, including
+device-specific overrides under `devices/`), so updates to DECKARD's built-in script keep
+working for every handler you didn't replace.
+
 ### Looking up a file
 
 For each script it needs, DECKARD takes the first of these that exists:
@@ -241,6 +265,11 @@ Groups, sounds, knobs, pages and display buttons count from 1.
 | `results[i]`, `focus` | The results (`{ name, favorite }`) and the focused one. |
 | `busy` | A search is running. |
 | `favorites` | Only favourites are shown. |
+
+`state().browser_window` has the same filters and focus, with up to seven `results`
+around `focus`. `first_result` is the index of the first displayed row in the full
+list, and `result_count` is the full list’s length. Both `focus` and `first_result`
+count from 1.
 
 `color` is `{ r, g, b }`, each 0–255; `palette` is the project colour's index (0–15,
 16 white), which is what lights take.

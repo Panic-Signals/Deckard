@@ -41,6 +41,7 @@ pub mod pad_scope;
 pub mod pads;
 #[cfg(test)]
 mod performance_regressions;
+mod played;
 pub mod pool;
 mod prehear;
 pub mod queue;
@@ -2810,7 +2811,7 @@ type FoundKey = (i64, String, String, String, Option<std::path::PathBuf>);
 /// so background group preparation can skip files already in memory.
 #[derive(Default, Clone)]
 pub struct SampleCacheSnapshot {
-    library_dirs: Vec<std::path::PathBuf>,
+    resolver: library::Resolver,
     found: HashMap<FoundKey, std::path::PathBuf>,
     cached: std::collections::HashSet<std::path::PathBuf>,
 }
@@ -2821,6 +2822,7 @@ pub struct SampleCacheSnapshot {
 pub struct PreloadedSamples {
     found: Vec<(FoundKey, std::path::PathBuf)>,
     decoded: Vec<(std::path::PathBuf, Arc<Sample>)>,
+    missing: Vec<FoundKey>,
 }
 
 fn collect_sound_sample_refs(s: &deckard_model::Sound, out: &mut Vec<deckard_model::SampleRef>) {
@@ -2842,7 +2844,7 @@ fn collect_sound_sample_refs(s: &deckard_model::Sound, out: &mut Vec<deckard_mod
 fn parallel_preload_samples<F>(
     refs: Vec<deckard_model::SampleRef>,
     project_path: Option<&Path>,
-    library_dirs: &[std::path::PathBuf],
+    resolver: &library::Resolver,
     known_found: &HashMap<FoundKey, std::path::PathBuf>,
     is_cached: F,
 ) -> PreloadedSamples
@@ -2887,8 +2889,7 @@ where
                 }
             }
             Work::ResolveAndDecode(key, r) => {
-                let mut resolver = library::Resolver::new(project_path);
-                resolver.set_extra(library_dirs);
+                let mut resolver = resolver.clone();
                 if let Some(p) = resolver.resolve(&r) {
                     if !is_cached(&p)
                         && let Some(s) = decode_valid(&p)
@@ -2896,6 +2897,8 @@ where
                         out.decoded.push((p.clone(), s));
                     }
                     out.found.push((key, p));
+                } else {
+                    out.missing.push(key);
                 }
             }
         }
@@ -2910,7 +2913,7 @@ where
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             handles.push(scope.spawn(|| {
-                let mut resolver: Option<library::Resolver> = None;
+                let mut resolver = resolver.clone();
                 let mut local = PreloadedSamples::default();
                 loop {
                     let i = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2922,17 +2925,14 @@ where
                             }
                         }
                         Work::ResolveAndDecode(key, r) => {
-                            let res = resolver.get_or_insert_with(|| {
-                                let mut res = library::Resolver::new(project_path);
-                                res.set_extra(library_dirs);
-                                res
-                            });
-                            if let Some(p) = res.resolve(r) {
+                            if let Some(p) = resolver.resolve(r) {
                                 let should_decode = !is_cached(&p) && claimed.lock().unwrap().insert(p.clone());
                                 if should_decode && let Some(s) = decode_valid(&p) {
                                     local.decoded.push((p.clone(), s));
                                 }
                                 local.found.push((key.clone(), p));
+                            } else {
+                                local.missing.push(key.clone());
                             }
                         }
                     }
@@ -2943,6 +2943,7 @@ where
         for h in handles {
             if let Ok(part) = h.join() {
                 out.found.extend(part.found);
+                out.missing.extend(part.missing);
                 out.decoded.extend(part.decoded);
             }
         }
@@ -2956,11 +2957,17 @@ pub struct SampleCache {
     by_path: HashMap<std::path::PathBuf, Option<Arc<Sample>>>,
     /// Library folders added in Preferences, searched with the installed ones.
     pub library_dirs: Vec<std::path::PathBuf>,
+    installed_dirs: Vec<std::path::PathBuf>,
+    content_revision: u64,
     /// Where samples were found (by how the project refers to them, and the project's
     /// folder): each edit doesn't search the disk again. Only files found are kept.
     found: HashMap<FoundKey, std::path::PathBuf>,
+    /// Last resolutions before discovery invalidated lookup hits. Compare these with the worker's fresh paths.
+    previous_found: HashMap<FoundKey, std::path::PathBuf>,
     /// Plug-in instances, kept across engines (they are slow to load and hold state).
     pub plugins: deckard_plugins::Host,
+    /// The instance each slot's engine was given (an edit keeps only that one playing).
+    played: played::Played,
     /// Where the engines made with it note plug-ins' extra pairs making sound (one board,
     /// so parts an edit keeps and parts it makes anew note on the same).
     heard: Arc<meters::HeardBoard>,
@@ -2998,7 +3005,9 @@ impl SampleCache {
         if let Some((_, p)) = self.test_plugins.iter().find(|(s, _)| *s == slot) {
             return Ok(p.clone());
         }
-        self.plugins.instance(slot, plugin_id, name, chunk, sample_rate)
+        let p = self.plugins.instance(slot, plugin_id, name, chunk, sample_rate)?;
+        self.played.note(slot, &p);
+        Ok(p)
     }
 
     /// The instance already playing `slot` (see [`deckard_plugins::Host::loaded`]).
@@ -3012,16 +3021,12 @@ impl SampleCache {
 
     /// Where the file `sample` (as a project refers to it) is, if it's found.
     pub fn path_of(&self, sample: &deckard_model::SampleRef, project_path: Option<&Path>) -> Option<std::path::PathBuf> {
-        let mut resolver = library::Resolver::new(project_path);
-        resolver.set_extra(&self.library_dirs);
-        resolver.resolve(sample)
+        self.resolver(project_path).resolve(sample)
     }
 
     /// The sample `sample` (as a project refers to it) decoded, loading it if needed.
     pub fn sample(&mut self, sample: &deckard_model::SampleRef, project_path: Option<&Path>) -> Option<Arc<Sample>> {
-        let mut resolver = library::Resolver::new(project_path);
-        resolver.set_extra(&self.library_dirs);
-        let path = resolver.resolve(sample)?;
+        let path = self.path_of(sample, project_path)?;
         self.by_path
             .entry(path.clone())
             .or_insert_with(|| Sample::load(&path).ok().filter(|s| !s.frames.is_empty() && s.rate > 0).map(Arc::new))
@@ -3036,11 +3041,7 @@ impl SampleCache {
     /// Snapshot known sample paths and cached entries so a background worker can resolve
     /// and decode uncached samples without holding [`SampleCache`].
     pub fn known_sample_state(&self) -> SampleCacheSnapshot {
-        SampleCacheSnapshot {
-            library_dirs: self.library_dirs.clone(),
-            found: self.found.clone(),
-            cached: self.by_path.keys().cloned().collect(),
-        }
+        SampleCacheSnapshot { resolver: self.resolver(None), found: self.found.clone(), cached: self.by_path.keys().cloned().collect() }
     }
 
     /// Resolve and decode every sample referenced by `group`'s sounds in parallel.
@@ -3053,7 +3054,8 @@ impl SampleCache {
         for s in &group.sounds {
             collect_sound_sample_refs(s, &mut refs);
         }
-        parallel_preload_samples(refs, project_path, &snapshot.library_dirs, &snapshot.found, |p| snapshot.cached.contains(p))
+        let resolver = snapshot.resolver.for_project(project_path);
+        parallel_preload_samples(refs, project_path, &resolver, &snapshot.found, |p| snapshot.cached.contains(p))
     }
 
     /// Merge samples resolved and decoded off-thread into this cache.
@@ -3106,8 +3108,7 @@ impl Engine {
         cache: &mut SampleCache,
     ) -> (Engine, LoadReport) {
         let mut report = LoadReport::default();
-        let mut resolver = library::Resolver::new(project_path);
-        resolver.set_extra(&cache.library_dirs);
+        let mut resolver = cache.resolver(project_path);
         let mut samples: Vec<Arc<Sample>> = Vec::new();
         let mut index: HashMap<*const Sample, usize> = HashMap::new();
         let sr_f = sr as f64;
@@ -3161,7 +3162,7 @@ impl Engine {
                 (0..grp.sounds.len())
                     .map(|s| {
                         let (p, _) = prev?;
-                        let mut r = reuse_of(p, project, g, s, sr_f, &cache.plugins);
+                        let mut r = reuse_of(p, project, g, s, sr_f, cache);
                         // A sound whose level feeds a side-chain (its group's sum)
                         // has that in its chain.
                         let (a, b) = (&p.groups[g].sounds[s], &grp.sounds[s]);
@@ -3267,8 +3268,7 @@ impl Engine {
                 }
             }
             if refs.len() >= 2 {
-                let preloaded =
-                    parallel_preload_samples(refs, project_path, &cache.library_dirs, &cache.found, |p| cache.by_path.contains_key(p));
+                let preloaded = parallel_preload_samples(refs, project_path, &resolver, &cache.found, |p| cache.by_path.contains_key(p));
                 cache.ingest_preloaded(preloaded);
             }
         }
@@ -7540,19 +7540,15 @@ fn chain_shape(s: &deckard_model::Sound) -> Vec<(usize, &str, bool, Option<(&str
 }
 
 /// Whether `slot`'s plug-in can be kept as it plays when `old` becomes `new`: either
-/// the saved chunk is unchanged, or the live instance already holds `new`'s chunk (a
-/// knob turn saved back into the document).
-fn plugin_kept(
-    plugins: &deckard_plugins::Host,
-    slot: Slot,
-    old: &Option<deckard_model::PluginRef>,
-    new: &Option<deckard_model::PluginRef>,
-) -> bool {
+/// the saved chunk is unchanged, or the playing instance already holds `new`'s chunk (a
+/// knob turn saved back into the document). A new instance put in the slot holding
+/// `new`'s chunk isn't the one playing: see [`played`].
+fn plugin_kept(cache: &SampleCache, slot: Slot, old: &Option<deckard_model::PluginRef>, new: &Option<deckard_model::PluginRef>) -> bool {
     if old == new {
         return true;
     }
     let (Some(a), Some(b)) = (old, new) else { return false };
-    a.id == b.id && a.name == b.name && plugins.existing(slot).is_some_and(|s| s.chunk_is(&b.chunk))
+    a.id == b.id && a.name == b.name && cache.plugins.existing(slot).is_some_and(|s| s.chunk_is(&b.chunk) && cache.played.is(slot, &s))
 }
 
 /// The synth a sound plays (its first slot's module, when on and one of
@@ -7564,7 +7560,7 @@ fn synth_of(s: &deckard_model::Sound) -> Option<(&str, &[(String, f64)])> {
 
 /// What a sound being edited can keep of what plays, comparing it as it was (`old`,
 /// in `prev`) with what it is (`new`).
-fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, plugins: &deckard_plugins::Host) -> Reuse {
+fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, cache: &SampleCache) -> Reuse {
     let (og, ng) = (&prev.groups[g], &project.groups[g]);
     let (old, new) = (&og.sounds[s], &ng.sounds[s]);
     let same_silence = muting(prev, g, s).silent == muting(project, g, s).silent;
@@ -7606,14 +7602,14 @@ fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, plug
         v.sort_by_key(|&(o, bus, id, _)| (heard_rank(&Heard { owner: o, bus }), id));
         v
     }
-    r.instrument = plugin_kept(plugins, Slot::Sound { group: g, sound: s }, &old.plugin, &new.plugin)
+    r.instrument = plugin_kept(cache, Slot::Sound { group: g, sound: s }, &old.plugin, &new.plugin)
         && strips(prev, g, s, false) == strips(project, g, s, false)
         && sidechain::instrument_routes(old) == sidechain::instrument_routes(new);
     // The chain: the same slots and side-chains (its effects' settings may differ).
     let same_fx_plugins = effect_slots(old)
         .into_iter()
         .zip(effect_slots(new))
-        .all(|((slot, a), (_, b))| plugin_kept(plugins, Slot::Chain { group: g, sound: s, slot }, &a.plugin, &b.plugin));
+        .all(|((slot, a), (_, b))| plugin_kept(cache, Slot::Chain { group: g, sound: s, slot }, &a.plugin, &b.plugin));
     if chain_shape(old) == chain_shape(new)
         && same_fx_plugins
         && old.channel.sidechain == new.channel.sidechain

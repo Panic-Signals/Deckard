@@ -604,9 +604,8 @@ mod tests {
             title: title.into(),
             short: "S".into(),
             units: "Hz".into(),
-            steps: 0,
             default: 0.25,
-            centred: false,
+            ..Default::default()
         };
         let all = [info(7, "Cutoff"), info(9, "Hidden")];
         let v = dump_json("Fake", "V:VST3:FX:AB", Some("1.2"), &all, &all[..1], &|id, x| format!("{id}:{x:.2}"));

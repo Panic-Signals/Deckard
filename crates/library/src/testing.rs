@@ -5,6 +5,71 @@
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
+/// A shareable large Native Access catalog for the opt-in Browser latency test.
+/// Only the SQLite metadata is needed. The referenced audio never has to exist.
+pub fn browser_latency_fixture(dir: &Path) -> PathBuf {
+    use crate::{Item, Kind, Library, native_index};
+    use rusqlite::params;
+
+    let path = dir.join("library.db3");
+    drop(Library::new(None, &path).expect("initialize the benchmark catalog"));
+    let mut db = Connection::open(&path).unwrap();
+    let tx = db.transaction().unwrap();
+    {
+        let mut insert = tx.prepare("INSERT INTO native_items VALUES(?1,?2,?3,'fixture',?4)").unwrap();
+        for (id, product, vendor, kind, count) in [
+            ("atlas", "Atlas Drums", "Example", Kind::OneShot, 38_000),
+            ("crate-a", "Crate", "Example", Kind::OneShot, 6_000),
+            ("crate-b", "Crate", "Other", Kind::OneShot, 6_000),
+            ("loops-a", "Atlas Loops", "Example", Kind::Loop, 8_000),
+            ("loops-b", "Breaks", "Other", Kind::Loop, 4_000),
+            ("synth-a", "Atlas Synth", "Example", Kind::Instrument, 6_000),
+            ("synth-b", "Synth", "Other", Kind::Instrument, 2_000),
+        ] {
+            let root = dir.join(id);
+            tx.execute("INSERT INTO native_products VALUES(?1,?2)", params![id, product]).unwrap();
+            tx.execute("INSERT INTO native_installations VALUES(?1,?1,'fixture',?2,NULL,1)", params![id, root.to_string_lossy()]).unwrap();
+            tx.execute("INSERT INTO native_selection VALUES(?1,?1)", [id]).unwrap();
+            for index in 0..count {
+                let name = format!("{id} {index:05}");
+                let ext = if kind == Kind::Instrument { "nksf" } else { "wav" };
+                let file = format!("{name}.{ext}");
+                let ty: &[&str] = match (kind, index % 4) {
+                    (_, 3) => &[],
+                    (Kind::Instrument, 0) => &["Bass", "Synth"],
+                    (Kind::Instrument, _) => &["Lead"],
+                    (_, 0) => &["Drums", "Kick"],
+                    (_, 1) => &["Drums", "Snare"],
+                    _ => &["Percussion"],
+                };
+                let item = Item {
+                    native_key: Some(native_index::key(id, &file)),
+                    vendor: vendor.into(),
+                    kind,
+                    name,
+                    path: root.join(file),
+                    product: Some(product.into()),
+                    bank: vec![
+                        product.into(),
+                        if index % 3 == 0 { "Expansion" } else { "Factory" }.into(),
+                        if index % 5 == 0 { "Vintage" } else { "Modern" }.into(),
+                    ],
+                    types: (!ty.is_empty()).then(|| ty.iter().map(|tag| (*tag).into()).collect()).into_iter().collect(),
+                    characters: match index % 5 {
+                        0 => vec!["Bright".into(), "Clean".into()],
+                        1 => vec!["Warm".into()],
+                        _ => vec![],
+                    },
+                    ..Default::default()
+                };
+                insert.execute(params![item.native_key, id, item.path.to_string_lossy(), serde_json::to_string(&item).unwrap()]).unwrap();
+            }
+        }
+    }
+    tx.commit().unwrap();
+    path
+}
+
 /// Write the fixture as `komplete.db3` in `dir`; returns its path.
 pub fn fixture(dir: &Path) -> PathBuf {
     let path = dir.join("komplete.db3");
@@ -67,4 +132,26 @@ pub fn tagged_file(path: &Path, name: &str, types: &[&[&str]], characters: &[&st
     let file = mxprj::Project::parse(&file).expect("a new file").with_sound_info(&info);
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("its folder");
     std::fs::write(path, file).expect("the file");
+}
+
+/// A synthetic WAV with an NI SoundInfo ID3 object. No library audio is required.
+pub fn tagged_wav(path: &Path, info: &mxprj::sound_info::SoundInfo) {
+    let mut object = b"\0\0\0com.native-instruments.nisound.soundinfo\0".to_vec();
+    object.extend(info.to_bytes());
+    let mut tag = b"ID3\x03\0\0".to_vec();
+    let tag_size = object.len() + 10;
+    tag.extend([((tag_size >> 21) & 127) as u8, ((tag_size >> 14) & 127) as u8, ((tag_size >> 7) & 127) as u8, (tag_size & 127) as u8]);
+    tag.extend(b"GEOB");
+    tag.extend((object.len() as u32).to_be_bytes());
+    tag.extend([0, 0]);
+    tag.extend(object);
+    let mut wave = b"RIFF".to_vec();
+    wave.extend((12 + tag.len() as u32 + (tag.len() % 2) as u32).to_le_bytes());
+    wave.extend(b"WAVEID3 ");
+    wave.extend((tag.len() as u32).to_le_bytes());
+    wave.extend(&tag);
+    if tag.len() % 2 != 0 {
+        wave.push(0);
+    }
+    std::fs::write(path, wave).unwrap();
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::browse_gesture_tests::turn_browse_knob;
 use crate::tests_support::view;
 
 fn press(s: &mut Surface, v: &View, name: &'static str) -> Vec<Action> {
@@ -831,6 +832,25 @@ fn browse_shows_and_hides_its_page() {
 }
 
 #[test]
+fn browse_tiles_keep_both_edges_around_full_width_artwork() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    let art = [38, 90, 153, 255];
+    s.add_picture("artwork:kit a", true, 134, 66, vec![art; 134 * 66]);
+    press(&mut s, &v, "BUTTON_BROWSE");
+
+    for selected in [None, Some(0)] {
+        v.browser.product = selected;
+        let pixels = s.picture(&v);
+        let at = |x: usize| &pixels[75 * 960 + x][..3];
+        assert_eq!(at(21), &art[..3]);
+        assert_eq!(at(154), &art[..3]);
+        assert_ne!(at(20), &art[..3]);
+        assert_eq!(at(20), at(155), "selected={selected:?}: both frame edges must surround the image");
+    }
+}
+
+#[test]
 fn browse_buttons() {
     let (mut s, mut v) = (Surface::new(), view());
     library(&mut v);
@@ -856,7 +876,9 @@ fn browse_buttons() {
     v.browser.results.clear();
     assert!(press(&mut s, &v, "BUTTON_SCREEN_8").is_empty(), "nothing to load");
     v.browser.busy = true;
-    assert!(press(&mut s, &v, "BUTTON_SCREEN_4").is_empty(), "not while searching");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_1"), [Action::Browse(Browse::Kind(5))], "navigate while searching");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::Browse(Browse::User(true))], "switch sides while searching");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_8").is_empty(), "load waits for the search");
     v.browser.busy = false;
     v.browser.kind = 1;
     hold(&mut s, &v, "BUTTON_SHIFT", true);
@@ -895,13 +917,13 @@ fn browse_knobs_gather_a_tenth_of_a_turn() {
         "and to the last"
     );
     v.browser.product = Some(0);
-    assert_eq!(s.event(&Event::Knob(1, 0.3), &v, now), [Action::Browse(Browse::Product(Some(2)))], "SHIFT + Knob 2 pages products");
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 1, 0.3), Browse::Product(Some(2)), "SHIFT + Knob 2 pages products");
     v.browser.product = None;
     hold(&mut s, &v, "BUTTON_SHIFT", false);
-    assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Browse(Browse::Product(Some(0)))], "from all: the first shown");
-    assert_eq!(s.event(&Event::Knob(4, 0.1), &v, now), [Action::Browse(Browse::Attribute(0, Some(0)))]);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 1, 0.1), Browse::Product(Some(0)), "from all: the first shown");
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 4, 0.1), Browse::Attribute(0, Some(0)));
     v.browser.attributes[0].1 = Some(0);
-    assert_eq!(s.event(&Event::Knob(4, -0.1), &v, now), [Action::Browse(Browse::Attribute(0, None))], "back to all");
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 4, -0.1), Browse::Attribute(0, None), "back to all");
 }
 
 #[test]
@@ -2951,8 +2973,7 @@ fn the_step_page_knobs_show_icons_while_touched() {
 }
 
 /// Browse: touching or turning knob 5, 6 or 7 shows all its values over the right
-/// screen, as Maschine's; it goes when let go, when the 4D wheel turns, or a moment
-/// after the last turn.
+/// screen. It lingers after release or a turn without touch. The wheel dismisses it.
 #[test]
 fn browse_attribute_knobs_show_their_values() {
     let (mut s, mut v) = (Surface::new(), view());
@@ -2981,11 +3002,76 @@ fn browse_attribute_knobs_show_their_values() {
     assert!(!shown(&s, &v), "turning the 4D wheel closes it");
     s.event(&Event::Knob(4, 0.01), &v, now);
     assert!(shown(&s, &v), "turned again: the Types");
-    s.tick(&v, now + std::time::Duration::from_millis(500));
-    assert!(shown(&s, &v), "still, half a second on");
-    s.tick(&v, now + std::time::Duration::from_secs(2));
+    s.tick(&v, now + std::time::Duration::from_millis(120));
+    assert!(shown(&s, &v), "still visible during the brief linger");
+    s.tick(&v, now + std::time::Duration::from_millis(160));
     assert!(!shown(&s, &v), "gone a moment after the last turn");
     assert_eq!(s.error(), None);
+}
+
+#[test]
+fn browse_knob_seven_switches_between_third_type_and_character() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    v.browser.kind = 2;
+    v.browser.attributes[2] = (vec!["Electric".into(), "Acoustic".into()], None);
+    press(&mut s, &v, "BUTTON_BROWSE");
+    hold(&mut s, &v, "BUTTON_CAP_7", true);
+    let text = s.screen_text(&v);
+    assert!(text.iter().any(|label| label == "SUB-SUB-TYPES"), "{text:?}");
+    assert!(text.iter().any(|label| label == "Electric"));
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 6, 0.1), Browse::Attribute(2, Some(0)));
+    v.browser.attributes[2].1 = Some(0);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 6, -0.1), Browse::Attribute(2, None));
+    hold(&mut s, &v, "BUTTON_CAP_7", true);
+
+    v.browser.kind = 3;
+    v.browser.attributes[2] = (vec!["Digital".into()], None);
+    assert!(!s.screen_text(&v).iter().any(|label| label == "Digital"), "old touch does not open the new row");
+    hold(&mut s, &v, "BUTTON_CAP_7", false);
+    hold(&mut s, &v, "BUTTON_CAP_7", true);
+    assert!(s.screen_text(&v).iter().any(|label| label == "CHARACTERS"));
+}
+
+#[test]
+fn browse_busy_filters_ignore_touches_and_turns() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    v.browser.banks[0] = (vec!["Expansion".into()], None);
+    press(&mut s, &v, "BUTTON_BROWSE");
+    press(&mut s, &v, "BUTTON_WHEEL_LEFT");
+    v.browser.busy = true;
+
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    assert!(!s.screen_text(&v).iter().any(|label| label == "Expansion"));
+    let now = Instant::now();
+    assert!(s.event(&Event::Knob(2, 0.1), &v, now).is_empty());
+    assert!(s.event(&Event::Wheel(1), &v, now).is_empty());
+    v.browser.busy = false;
+    assert!(!s.screen_text(&v).iter().any(|label| label == "Expansion"), "a busy touch does not open later");
+}
+
+#[test]
+fn browse_popup_fills_every_selected_chip() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    v.browser.attributes[0] = (vec!["Bass".into(), "Drums".into(), "Synth".into()], Some(0));
+    v.browser.attribute_selected[0] = vec![0, 2];
+    press(&mut s, &v, "BUTTON_BROWSE");
+    hold(&mut s, &v, "BUTTON_CAP_5", true);
+
+    let (_, picture) = s.screen_picture(&v).expect("Type popup");
+    let fills: Vec<_> = picture
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            crate::screen::DrawOp::Fill { x, y: 62, h: 20, c, .. } if *x >= 492 => Some(c.rgb),
+            _ => None,
+        })
+        .collect();
+    let [bass, drums, synth] = fills.as_slice() else { panic!("expected three chip backgrounds: {fills:?}") };
+    assert_eq!(bass, synth, "both selected chips have the same fill");
+    assert_ne!(bass, drums, "the unselected chip has a different fill");
 }
 
 /// With AUTO on, the Control page's knobs are only what can be modulated, each showing
@@ -4836,4 +4922,60 @@ fn reverting_is_asked_about_on_the_displays() {
     assert!(text.iter().any(|t| t == "REVERT") && !text.iter().any(|t| t == "SAVE"), "{text:?}");
     assert!(press(&mut s, &v, "BUTTON_SCREEN_5").is_empty());
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_6"), [Action::Ask("discard")]);
+}
+
+#[test]
+fn external_picture_revision_invalidates_only_external_assets() {
+    let s = Surface::new();
+    s.add_picture("builtin", true, 1, 1, vec![[1, 2, 3, 255]]);
+    s.add_picture("artwork:product", true, 1, 1, vec![[4, 5, 6, 255]]);
+    s.refresh_external_pictures(1, &["builtin"]);
+    assert!(s.has_picture("builtin", true));
+    assert!(!s.has_picture("artwork:product", true));
+    s.add_picture("artwork:product", true, 1, 1, vec![[4, 5, 6, 255]]);
+    s.refresh_external_pictures(1, &["builtin"]);
+    assert!(s.has_picture("artwork:product", true));
+    s.refresh_external_pictures(2, &["builtin"]);
+    assert!(!s.has_picture("artwork:product", true));
+}
+
+#[test]
+fn browse_bank_knobs_open_lists_and_choose_values() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    v.browser.kind = 3;
+    v.browser.product = Some(0);
+    v.browser.banks = [(vec!["Expansion".into(), "Factory".into()], None), (Vec::new(), None)];
+    press(&mut s, &v, "BUTTON_BROWSE");
+    let captions = |s: &Surface, v: &View, label: &str| s.screen_text(v).into_iter().filter(|text| text == label).count();
+    assert!(!s.screen_text(&v).contains(&"Expansion".to_owned()));
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    assert!(s.screen_text(&v).contains(&"Expansion".to_owned()));
+    assert!(s.screen_text(&v).contains(&"Factory".to_owned()));
+    assert_eq!(captions(&s, &v, "All Banks"), 1, "only the knob caption shows the cleared filter");
+    let release = Instant::now();
+    s.event(&Event::Button("BUTTON_CAP_3", false), &v, release);
+    assert!(s.screen_text(&v).contains(&"Expansion".to_owned()));
+    s.tick(&v, release + Duration::from_millis(151));
+    assert!(!s.screen_text(&v).contains(&"Expansion".to_owned()));
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 2, 1.0), Browse::Bank(0, Some(0)));
+    v.browser.banks[0].1 = Some(0);
+    assert_eq!(captions(&s, &v, "All Banks"), 0, "the list contains only bank names");
+    v.browser.banks[1].0 = vec!["Leads".into()];
+    hold(&mut s, &v, "BUTTON_CAP_4", true);
+    assert!(s.screen_text(&v).contains(&"Leads".to_owned()));
+    assert_eq!(captions(&s, &v, "All Sub-banks"), 1);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 3, 1.0), Browse::Bank(1, Some(0)));
+    v.browser.banks[1].1 = Some(0);
+    assert_eq!(captions(&s, &v, "All Sub-banks"), 0);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 3, -1.0), Browse::Bank(1, None));
+    v.browser.banks[1].1 = None;
+    assert_eq!(captions(&s, &v, "All Sub-banks"), 1);
+    hold(&mut s, &v, "BUTTON_CAP_4", false);
+
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 2, -1.0), Browse::Bank(0, None));
+    v.browser.banks[0].1 = None;
+    v.browser.banks[1].0.clear();
+    assert_eq!(captions(&s, &v, "All Banks"), 1);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 2, -1.0), Browse::Bank(0, None), "clear a remembered bank");
 }

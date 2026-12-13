@@ -6,6 +6,7 @@ description = "Read-only viewer for Maschine projects"
 
 [dependencies]
 tungstenite = { version = "0.30.0", features = ["handshake"] }
+deckard-ni-content = { path = "../../crates/ni-content" }
 serde_json = "1"
 fs4 = "1.1"
 eframe = "0.36"
@@ -58,6 +59,7 @@ asio-native = ["deckard-engine/asio-native"]
 default = ["asio-native"]
 
 [dev-dependencies]
+rusqlite = "0.40.2"
 tempfile = "3.27.0"
 hound = "3.5"
 vst3 = "0.3"

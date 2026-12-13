@@ -1562,7 +1562,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                         Err(e) => app.status = format!("can't remove it: {e}"),
                     }
                 }
-                app.plugin_views.clear();
+                app.clear_plugin_views();
             }
             Act::ReplaceSlotIn(c, i, what) => {
                 apply(app, vec![Act::FocusChainSlot(c, i)]);
@@ -4529,24 +4529,7 @@ fn plugin_macro_knob(app: &App, doc: &deckard_doc::Document, id: u64) -> Option<
 fn plugin_knob(app: &App, doc: &deckard_doc::Document, chain: deckard_doc::Chain, slot: usize, param: u32) -> Option<Knob> {
     let plugin_id = doc.chain_slots(chain)?.get(slot)?.plugin.as_ref()?.id.clone();
     let p = app.samples.plugins.existing(app.plugin_slot_key(chain, slot))?;
-    let info = {
-        let mut cache = app.plugin_params.borrow_mut();
-        if cache.get(&(chain, slot)).is_none_or(|(k, _)| *k != plugin_id) {
-            let list = if let Some(list) = p.params().and_then(|h| h.parameter_list(false)) {
-                list
-            } else {
-                let g = p.peek()?;
-                let mut list = g.parameter_list(false);
-                // (Named as its page names them: a plug-in's own pages by the short names.)
-                if !g.pages().is_empty() {
-                    list.iter_mut().filter(|i| !i.short.is_empty()).for_each(|i| i.title = i.short.clone());
-                }
-                list
-            };
-            cache.insert((chain, slot), (plugin_id, list));
-        }
-        cache.get(&(chain, slot))?.1.iter().find(|i| i.id == param)?.clone()
-    };
+    let info = app.cached_plugin_param(chain, slot, &plugin_id, &p, param)?;
     // (A VST3/AU's value from its controller, never locking the audio instance.)
     let (value, text) = if let Some(h) = p.params() {
         let v = h.value(param);
