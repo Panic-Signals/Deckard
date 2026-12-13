@@ -265,6 +265,9 @@ mod preferences_tests;
 mod preset_load;
 #[cfg(test)]
 mod print_tests;
+mod project_save;
+#[cfg(test)]
+mod project_save_tests;
 #[cfg(test)]
 mod rec_tests;
 mod record;
@@ -1633,8 +1636,8 @@ pub struct App {
     looping: bool,
     /// Click on the beats while playing (the header's metronome switch, SHIFT + TAP).
     metronome: bool,
-    /// The opened file was copied to `.bak` before the first save.
-    backed_up: bool,
+    /// How saving the open project goes: its backup, and a save that failed.
+    saving: project_save::Saving,
     /// The Sampler page shown in the SOUND tab, the focused zone, and its waveform.
     sampler_page: usize,
     zone: usize,
@@ -2059,7 +2062,7 @@ impl App {
         self.lock_plugins = Default::default();
         modulation::register();
         self.stop();
-        self.backed_up = false;
+        self.saving = project_save::Saving::default();
         self.lane_of = None;
         self.mod_takes.clear();
         // (The mod matrix page's slot being made was the old project's.)
@@ -2760,45 +2763,6 @@ impl App {
 
     fn project_dir(&self) -> Option<PathBuf> {
         self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf)
-    }
-
-    /// Save under a new name, which becomes the project's file.
-    fn save_as(&mut self) {
-        let Some(doc) = self.doc.clone() else { return };
-        let name = self.path.as_ref().and_then(|p| p.file_name()).map_or("Project.mxprj".into(), |n| n.to_string_lossy().into_owned());
-        let mut dialog = rfd::FileDialog::new().add_filter("Maschine project", &["mxprj"]).set_file_name(name);
-        if let Some(dir) = self.project_dir() {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(path) = dialog.save_file() else { return };
-        self.store_plugin_states();
-        self.store_screen();
-        let r = doc.borrow_mut().save_as(&path);
-        self.status = match r {
-            Ok(()) => {
-                self.path = Some(path.clone());
-                self.backed_up = true;
-                self.remember(&path);
-                format!("saved as {}", path.display())
-            }
-            Err(e) => format!("not saved: {e}"),
-        };
-    }
-
-    /// Write the project to another file, keeping this one open.
-    fn save_copy_as(&mut self) {
-        let Some(doc) = self.doc.clone() else { return };
-        let mut dialog = rfd::FileDialog::new().add_filter("Maschine project", &["mxprj"]).set_file_name("Copy.mxprj");
-        if let Some(dir) = self.project_dir() {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(path) = dialog.save_file() else { return };
-        self.store_plugin_states();
-        let r = doc.borrow().to_bytes().and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
-        self.status = match r {
-            Ok(()) => format!("saved a copy as {}", path.display()),
-            Err(e) => format!("copy not saved: {e}"),
-        };
     }
 
     /// Carry out a menu command (from either menu, or its shortcut).
@@ -15208,26 +15172,6 @@ impl App {
         }
     }
 
-    fn save(&mut self) {
-        self.store_plugin_states();
-        self.store_screen();
-        let Some(doc) = &self.doc else { return };
-        // A new project has no file yet.
-        let Some(path) = doc.borrow().path().map(Path::to_path_buf) else { return self.save_as() };
-        let backup = path.with_extension("mxprj.bak");
-        if !self.backed_up {
-            if let Err(e) = std::fs::copy(&path, &backup) {
-                self.status = format!("not saved: backup {}: {e}", backup.display());
-                return;
-            }
-            self.backed_up = true;
-        }
-        self.status = match doc.borrow_mut().save_as(&path) {
-            Ok(()) => format!("saved {} (previous version: {})", path.display(), backup.display()),
-            Err(e) => format!("not saved: {e}"),
-        };
-    }
-
     /// The pads blinking for the notes the sequencer started, (group, sound, pitch): see
     /// [`blink::Blinks`].
     fn notes_played(&mut self) -> std::collections::HashSet<(usize, usize, i64)> {
@@ -16018,6 +15962,7 @@ impl App {
                 self.drop_scrolling_sample(g, s, &dragged.0);
             }
         }
+        project_save::show(self, ctx);
         if self.save_dialog.is_some() {
             layout::save_dialog::show(self, ctx);
         }
