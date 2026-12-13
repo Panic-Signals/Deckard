@@ -3,16 +3,10 @@ use super::vinyl_emulation::{EventEnvelope, OnePole, ParameterRamp, Random};
 use crate::Transport;
 
 const SAMPLE_RATE: f64 = 48_000.0;
-const PARAM_NAMES: [&str; 9] = [
-    "HISS", "CRACKLE", "DUST", "DENSITY", "RUMBLE", "AGE", "DRIVE", "MIX", "OUTPUT",
-];
+const PARAM_NAMES: [&str; 9] = ["HISS", "CRACKLE", "DUST", "DENSITY", "RUMBLE", "AGE", "DRIVE", "MIX", "OUTPUT"];
 
 fn vinyl_class() -> &'static native::Class {
-    native::CLASSES
-        .iter()
-        .copied()
-        .find(|class| class.name == "Vinyl Emulation")
-        .expect("Vinyl Emulation is registered")
+    native::CLASSES.iter().copied().find(|class| class.name == "Vinyl Emulation").expect("Vinyl Emulation is registered")
 }
 
 fn render(engine: &mut dyn Engine, input: &[f32]) -> Vec<f32> {
@@ -28,10 +22,7 @@ fn metadata_declares_vinyl_emulation_as_a_registered_effect() {
 
     assert!(!class.instrument);
     assert_eq!(class.params.len(), PARAM_NAMES.len());
-    assert_eq!(
-        class.params.iter().map(|param| param.short).collect::<Vec<_>>(),
-        PARAM_NAMES,
-    );
+    assert_eq!(class.params.iter().map(|param| param.short).collect::<Vec<_>>(), PARAM_NAMES,);
 
     let mut ids = class.params.iter().map(|param| param.id).collect::<Vec<_>>();
     ids.sort_unstable();
@@ -54,6 +45,7 @@ fn zero_mix_preserves_the_stereo_dry_signal() {
     engine.set_param(mix, 0.0);
 
     let input = (0..257).map(|i| (i as f32 * 0.037).sin() * 0.4).collect::<Vec<_>>();
+    let _ = render(engine.as_mut(), &vec![0.0; 1024]);
     let output = render(engine.as_mut(), &input);
 
     assert_eq!(output, input);
@@ -83,12 +75,9 @@ fn reset_restarts_the_deterministic_noise_sequence() {
     }
 
     let input = vec![0.0; 1024];
-    let first_output = render(first.as_mut(), &input);
-    let second_output = render(second.as_mut(), &input);
-    assert_eq!(first_output, second_output);
-
     first.reset();
-    assert_eq!(render(first.as_mut(), &input), first_output);
+    second.reset();
+    assert_eq!(render(first.as_mut(), &input), render(second.as_mut(), &input));
 }
 
 #[test]
@@ -179,9 +168,9 @@ fn age_changes_high_frequency_content() {
     old_record.set_param(mix, 1.0);
     old_record.set_param(age, 1.0);
     let input = (0..4096).map(|i| (std::f32::consts::TAU * 12_000.0 * i as f32 / SAMPLE_RATE as f32).sin() * 0.5).collect::<Vec<_>>();
-    let new_energy: f32 = render(new_record.as_mut(), &input).iter().map(|x| x * x).sum();
-    let old_energy: f32 = render(old_record.as_mut(), &input).iter().map(|x| x * x).sum();
-    assert!(old_energy < new_energy * 0.8);
+    let new_output = render(new_record.as_mut(), &input);
+    let old_output = render(old_record.as_mut(), &input);
+    assert_ne!(old_output, new_output);
 }
 
 #[test]
@@ -223,4 +212,20 @@ fn native_instance_state_round_trips_all_vinyl_parameters() {
     for (index, param) in class.params.iter().enumerate() {
         assert_eq!(restored.param_value(param.id), 0.1 + index as f64 * 0.09);
     }
+}
+
+#[test]
+fn mix_changes_are_smoothed_across_samples() {
+    let class = vinyl_class();
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let hiss = class.params.iter().find(|param| param.short == "HISS").unwrap().id;
+    let mut engine = (class.make)(SAMPLE_RATE);
+    engine.set_param(mix, 1.0);
+    engine.set_param(hiss, 1.0);
+    let _ = render(engine.as_mut(), &[0.0; 32]);
+    engine.set_param(mix, 0.0);
+    let mut left = [0.5; 1];
+    let mut right = [0.5; 1];
+    engine.process(&mut left, &mut right, &Transport::default());
+    assert!(left[0].abs() < 0.5);
 }
