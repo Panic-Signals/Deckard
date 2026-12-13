@@ -1,4 +1,4 @@
-use super::native::{self, Engine};
+use super::native::{self, Engine, Instance};
 use super::vinyl_emulation::{EventEnvelope, OnePole, ParameterRamp, Random};
 use crate::Transport;
 
@@ -146,4 +146,81 @@ fn event_envelope_decays_to_zero() {
         previous = current;
     }
     assert_eq!(envelope.next(), 0.0);
+}
+
+#[test]
+fn density_changes_crackle_activity() {
+    let class = vinyl_class();
+    let density = class.params.iter().find(|param| param.short == "DENSITY").unwrap().id;
+    let crackle = class.params.iter().find(|param| param.short == "CRACKLE").unwrap().id;
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let mut sparse = (class.make)(SAMPLE_RATE);
+    let mut dense = (class.make)(SAMPLE_RATE);
+    for engine in [&mut sparse, &mut dense] {
+        engine.set_param(crackle, 1.0);
+        engine.set_param(mix, 1.0);
+    }
+    sparse.set_param(density, 0.1);
+    dense.set_param(density, 1.0);
+    let input = vec![0.0; 32_768];
+    let sparse_energy: f32 = render(sparse.as_mut(), &input).iter().map(|x| x.abs()).sum();
+    let dense_energy: f32 = render(dense.as_mut(), &input).iter().map(|x| x.abs()).sum();
+    assert!(dense_energy > sparse_energy);
+}
+
+#[test]
+fn age_changes_high_frequency_content() {
+    let class = vinyl_class();
+    let age = class.params.iter().find(|param| param.short == "AGE").unwrap().id;
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let mut new_record = (class.make)(SAMPLE_RATE);
+    let mut old_record = (class.make)(SAMPLE_RATE);
+    new_record.set_param(mix, 1.0);
+    old_record.set_param(mix, 1.0);
+    old_record.set_param(age, 1.0);
+    let input = (0..4096).map(|i| (std::f32::consts::TAU * 12_000.0 * i as f32 / SAMPLE_RATE as f32).sin() * 0.5).collect::<Vec<_>>();
+    let new_energy: f32 = render(new_record.as_mut(), &input).iter().map(|x| x * x).sum();
+    let old_energy: f32 = render(old_record.as_mut(), &input).iter().map(|x| x * x).sum();
+    assert!(old_energy < new_energy * 0.8);
+}
+
+#[test]
+fn drive_changes_midrange_waveform_without_excessive_gain() {
+    let class = vinyl_class();
+    let drive = class.params.iter().find(|param| param.short == "DRIVE").unwrap().id;
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let input = (0..2048).map(|i| (std::f32::consts::TAU * 800.0 * i as f32 / SAMPLE_RATE as f32).sin() * 0.8).collect::<Vec<_>>();
+    let mut clean = (class.make)(SAMPLE_RATE);
+    let mut driven = (class.make)(SAMPLE_RATE);
+    clean.set_param(mix, 1.0);
+    driven.set_param(mix, 1.0);
+    driven.set_param(drive, 1.0);
+    let clean_output = render(clean.as_mut(), &input);
+    let driven_output = render(driven.as_mut(), &input);
+    assert_ne!(clean_output, driven_output);
+    assert!(driven_output.iter().all(|sample| sample.abs() <= 1.0));
+}
+
+#[test]
+fn native_registration_uses_a_stable_fx_identity() {
+    let class = vinyl_class();
+    assert_eq!(native::find(&class.cid).map(|found| found.name), Some("Vinyl Emulation"));
+    assert_eq!(native::CLASSES.iter().filter(|candidate| candidate.name == "Vinyl Emulation").count(), 1);
+    assert!(class.plugin_id().starts_with("DECKARD:VST3:FX:"));
+}
+
+#[test]
+fn native_instance_state_round_trips_all_vinyl_parameters() {
+    let class = vinyl_class();
+    let mut saved = Instance::new(class, SAMPLE_RATE);
+    for (index, param) in class.params.iter().enumerate() {
+        saved.set_param(param.id, 0.1 + index as f64 * 0.09);
+    }
+    let state = saved.state();
+
+    let mut restored = Instance::new(class, SAMPLE_RATE);
+    restored.load(&state.component).unwrap();
+    for (index, param) in class.params.iter().enumerate() {
+        assert_eq!(restored.param_value(param.id), 0.1 + index as f64 * 0.09);
+    }
 }
