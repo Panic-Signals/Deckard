@@ -24,7 +24,11 @@ pub const PICTURES: &[(&str, &[u8], &[u8])] = &[
     ("legacyreverb", include_bytes!("../assets/plugins/legacyreverb_Thumb.png"), include_bytes!("../assets/plugins/legacyreverb_Logo.png")),
     ("limiter", include_bytes!("../assets/plugins/limiter_Thumb.png"), include_bytes!("../assets/plugins/limiter_Logo.png")),
     ("lo-fi", include_bytes!("../assets/plugins/lo-fi_Thumb.png"), include_bytes!("../assets/plugins/lo-fi_Logo.png")),
-    ("vinylemulation", include_bytes!("../assets/plugins/lo-fi_Thumb.png"), include_bytes!("../assets/plugins/lo-fi_Logo.png")),
+    (
+        "vinylemulation",
+        include_bytes!("../assets/plugins/vinylemulation_Thumb.png"),
+        include_bytes!("../assets/plugins/vinylemulation_Logo.png"),
+    ),
     ("maximizer", include_bytes!("../assets/plugins/maximizer_Thumb.png"), include_bytes!("../assets/plugins/maximizer_Logo.png")),
     ("metaverb", include_bytes!("../assets/plugins/metaverb_Thumb.png"), include_bytes!("../assets/plugins/metaverb_Logo.png")),
     (
