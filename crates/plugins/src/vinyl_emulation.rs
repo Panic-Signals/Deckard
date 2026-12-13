@@ -122,6 +122,13 @@ impl ParameterRamp {
         self.remaining = samples.max(1);
         self.step = (self.target - self.current) / self.remaining as f32;
     }
+
+    fn reset_to(&mut self, value: f32) {
+        self.current = value;
+        self.target = value;
+        self.remaining = 0;
+        self.step = 0.0;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -152,6 +159,7 @@ impl EventEnvelope {
 pub struct VinylEmulation {
     sample_rate: f32,
     params: [f32; 9],
+    configured: [f32; 9],
     ramps: [ParameterRamp; 9],
     random: [Random; 4],
     hiss_filter: [OnePole; 2],
@@ -167,6 +175,7 @@ impl VinylEmulation {
         Self {
             sample_rate: sr,
             params: PARAMS.map(|param| param.default as f32),
+            configured: PARAMS.map(|param| param.default as f32),
             ramps: PARAMS.map(|param| ParameterRamp::new(param.default as f32, param.default as f32, 1)),
             random: [Random::new(0x1234_5678), Random::new(0x8765_4321), Random::new(0x1357_9bdf), Random::new(0x2468_ace1)],
             hiss_filter: [OnePole::low_pass(sr, 8_000.0), OnePole::low_pass(sr, 8_000.0)],
@@ -178,6 +187,10 @@ impl VinylEmulation {
     }
 
     fn reset_state(&mut self) {
+        self.params = self.configured;
+        for (ramp, &value) in self.ramps.iter_mut().zip(&self.configured) {
+            ramp.reset_to(value);
+        }
         self.random = [Random::new(0x1234_5678), Random::new(0x8765_4321), Random::new(0x1357_9bdf), Random::new(0x2468_ace1)];
         for filter in self.hiss_filter.iter_mut().chain(self.rumble_filter.iter_mut()).chain(self.age_filter.iter_mut()) {
             filter.reset();
@@ -190,7 +203,8 @@ impl VinylEmulation {
 impl Engine for VinylEmulation {
     fn set_param(&mut self, id: u32, value: f64) {
         if let Some(slot) = PARAMS.iter().position(|param| param.id == id) {
-            let target = value.clamp(0.0, 1.0) as f32;
+            let target = if value.is_finite() { value.clamp(0.0, 1.0) as f32 } else { 0.0 };
+            self.configured[slot] = target;
             self.ramps[slot].set_target(target, (self.sample_rate * 0.02) as u32);
         }
     }

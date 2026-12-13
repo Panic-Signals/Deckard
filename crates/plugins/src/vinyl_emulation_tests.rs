@@ -81,6 +81,62 @@ fn reset_restarts_the_deterministic_noise_sequence() {
 }
 
 #[test]
+fn reset_restores_parameter_ramps_to_the_configured_values() {
+    let class = vinyl_class();
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let mut interrupted = (class.make)(SAMPLE_RATE);
+    let mut fresh = (class.make)(SAMPLE_RATE);
+    interrupted.set_param(mix, 1.0);
+    fresh.set_param(mix, 1.0);
+    let _ = render(interrupted.as_mut(), &vec![0.0; 128]);
+    interrupted.reset();
+    fresh.reset();
+    assert_eq!(render(interrupted.as_mut(), &vec![0.0; 512]), render(fresh.as_mut(), &vec![0.0; 512]));
+}
+
+#[test]
+fn zero_mix_is_a_true_dry_bypass_with_output_trim_changed() {
+    let class = vinyl_class();
+    let mut engine = (class.make)(SAMPLE_RATE);
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    let output = class.params.iter().find(|param| param.short == "OUTPUT").unwrap().id;
+    engine.set_param(mix, 0.0);
+    engine.set_param(output, 1.0);
+    let input = vec![0.25, -0.5, 0.75, -1.0];
+    let _ = render(engine.as_mut(), &vec![0.0; 1024]);
+    assert_eq!(render(engine.as_mut(), &input), input);
+}
+
+#[test]
+fn all_generated_layers_disabled_keep_silence_silent() {
+    let class = vinyl_class();
+    let mut engine = (class.make)(SAMPLE_RATE);
+    for short in ["HISS", "CRACKLE", "DUST", "RUMBLE"] {
+        let id = class.params.iter().find(|param| param.short == short).unwrap().id;
+        engine.set_param(id, 0.0);
+    }
+    let mix = class.params.iter().find(|param| param.short == "MIX").unwrap().id;
+    engine.set_param(mix, 1.0);
+    let _ = render(engine.as_mut(), &vec![0.0; 1024]);
+    let mut left = vec![0.0; 17];
+    let mut right = vec![0.0; 31];
+    engine.process(&mut left, &mut right, &Transport::default());
+    assert!(left.into_iter().chain(right).all(|sample| sample == 0.0));
+}
+
+#[test]
+fn non_finite_parameters_cannot_poison_audio() {
+    let class = vinyl_class();
+    let mut engine = (class.make)(SAMPLE_RATE);
+    for (value, param) in [(f64::NAN, "HISS"), (f64::INFINITY, "CRACKLE"), (f64::NEG_INFINITY, "DUST")] {
+        let id = class.params.iter().find(|candidate| candidate.short == param).unwrap().id;
+        engine.set_param(id, value);
+    }
+    let output = render(engine.as_mut(), &vec![0.0; 1024]);
+    assert!(output.iter().all(|sample| sample.is_finite()));
+}
+
+#[test]
 fn each_noise_control_can_change_silent_input() {
     let class = vinyl_class();
     for short in ["HISS", "CRACKLE", "DUST", "RUMBLE"] {
