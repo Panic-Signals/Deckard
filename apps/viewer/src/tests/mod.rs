@@ -10,6 +10,7 @@ mod audio_takes;
 mod controller_pages;
 mod dialogs_and_menus;
 mod ideas_and_panels;
+mod ideas_grid;
 mod key_scale;
 mod layers_ui;
 mod loop_handles;
