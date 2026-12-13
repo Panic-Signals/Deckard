@@ -47,12 +47,12 @@ fn tribe_is_added_from_the_menu() {
 fn tribe_shows_its_pages_and_a_side_chain_page() {
     let mut app = app_with_tribe();
     let c = app.control_snapshot([false; 8]);
-    assert_eq!(c.pages, ["Voice", "Partner", "Delay", "Side-Chain Input"]);
-    for _ in 0..3 {
+    assert_eq!(c.pages, ["Voice", "Tone", "Delay", "Side-Chain Effects", "Side-Chain Input"]);
+    for _ in 0..4 {
         app.control_request(R::Page(true));
     }
     let c = app.control_snapshot([false; 8]);
-    assert_eq!(c.page, 3, "RIGHT reaches the side-chain page");
+    assert_eq!(c.page, 4, "RIGHT reaches the side-chain page");
     let knob0 = c.knobs[0].as_ref().expect("a first knob");
     assert_eq!(knob0.name, "SOURCE");
     let p = app.doc.as_ref().unwrap().borrow().project().clone();
@@ -68,7 +68,7 @@ fn choosing_a_source_routes_it_to_the_instrument_slot() {
     let mut app = app_with_tribe();
     let doc = app.doc.clone().unwrap();
     let g = 0;
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.control_request(R::Page(true));
     }
     for _ in 0..8 {

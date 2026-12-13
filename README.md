@@ -474,8 +474,8 @@ knobs.
 
 - **Modulator:** Saw, Square, Triangle, S&H, Noise or Envelope, with its speed and a
   depth that goes up or down.
-- **Partner:** Ring Mod and Cross Mod use any other sound as the partner, chosen on
-  the Side-Chain Input page. A partner with its fader down still feeds Tribe; a muted
+- **Partner:** Ring Mod and Cross Mod, on the Side-Chain Effects page, use any other sound
+  as the partner, chosen on the Side-Chain Input page beside it. A partner with its fader down still feeds Tribe; a muted
   one plays nothing, so it feeds nothing. A partner that listens to a side-chain
   itself (another Tribe with a partner, a sound with a side-chained compressor) must be
   on an earlier pad than Tribe, or Tribe hears silence from it; two Tribes can't be
@@ -483,7 +483,7 @@ knobs.
 - **Effects:** Low Boost, a Decimator, a tempo-synced Grain effect that repeats a
   slice of the drum as a stutter, and a cross-feedback delay that can follow the tempo.
 
-Its pages are Voice, Partner, Delay and Side-Chain Input. Add it from **+ ▸ Internal ▸
+Its pages are Voice, Tone, Delay, Side-Chain Effects and Side-Chain Input. Add it from **+ ▸ Internal ▸
 Tribe**. See [native-plugins.md](docs/native-plugins.md) for the details.
 
 ### Plaits

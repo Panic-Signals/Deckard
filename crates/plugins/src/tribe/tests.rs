@@ -105,7 +105,7 @@ fn the_class_is_registered() {
             assert!(ids.contains(id), "{} knob {id} is a parameter", page.name);
         }
     }
-    assert_eq!(PAGES.iter().map(|p| p.name).collect::<Vec<_>>(), ["Voice", "Partner", "Delay"]);
+    assert_eq!(PAGES.iter().map(|p| p.name).collect::<Vec<_>>(), ["Voice", "Tone", "Delay", "Side-Chain Effects"]);
     assert!(Instance::new(&CLASS, SR).has_sidechain(), "takes a partner");
 }
 
@@ -134,10 +134,10 @@ fn texts() {
     assert_eq!(t(&inst, WAVE, 1.0 / 3.0), "Triangle");
     assert_eq!(t(&inst, WAVE, 2.0 / 3.0), "Square");
     assert_eq!(t(&inst, WAVE, 1.0), "Saw");
-    assert_eq!(t(&inst, GRAIN_SPEED, 0.0), "128");
-    assert_eq!(t(&inst, GRAIN_SPEED, default_of(GRAIN_SPEED)), "1");
-    assert_eq!(t(&inst, GRAIN_SPEED, 40.0 / 127.0), "2.67");
-    assert_eq!(t(&inst, GRAIN_SPEED, 1.0), "0.10");
+    assert_eq!(t(&inst, GRAIN_SPEED, 0.0), "0");
+    assert_eq!(t(&inst, GRAIN_SPEED, default_of(GRAIN_SPEED)), "64");
+    assert_eq!(t(&inst, GRAIN_SPEED, 40.0 / 127.0), "40");
+    assert_eq!(t(&inst, GRAIN_SPEED, 1.0), "127");
     assert_eq!(t(&inst, GRAIN_BALANCE, 0.0), "Off");
     assert_eq!(t(&inst, GRAIN_BALANCE, 0.5), "50 %");
     assert_eq!(t(&inst, MOD_TYPE, 1.0), "Envelope");
@@ -429,7 +429,7 @@ fn glides_settle_to_exactly_zero() {
 }
 
 /// With Grain up, a short drum's first slice (62.5 ms at the default Speed) keeps repeating after the
-/// drum itself has gone, until the sixth slice is recorded at 312.5 ms.
+/// drum itself has gone, until the next slice is recorded at 312.5 ms.
 #[test]
 fn grain_holds_a_decayed_drum() {
     let late = |balance: f64| {

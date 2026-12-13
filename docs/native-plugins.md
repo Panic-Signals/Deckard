@@ -132,14 +132,36 @@ other's partner. A partner that listens to nothing works from any pad.
 - **Low Boost** emphasises the lows and distorts near maximum.
 - **Decimator** has Freq (lowers the sample rate, no smoothing) and Bits (lowers the
   bit depth, from 16 bits just above 0 down to 2 at full). Both off at 0.
-- **Grain** records a slice of the voice and repeats it with no fade at the join, which
-  turns a drum into a stutter, a buzz or a held tone. It is fitted to a recording of
-  the hardware. Slices run in cycles of eight: the first and the sixth are recorded
-  (and heard as they go by), and the others repeat the last one recorded. A hit starts
-  the cycle again, so the first slice is the start of the drum. Speed sets an interval
-  that follows the project tempo, and a slice is half of it, up to 4 s. Speed reads
-  that interval in 16th-note steps: 128, 32, 16, 12, 8, 6, 4, 3, 2.67, 2, 1.33 and 1
-  through the middle of the knob, then 0.90 down to 0.10 in steps of 0.04. Balance
+- **Grain** records a slice of the voice and repeats it, which
+  turns a drum into a stutter, a buzz or a held tone, stepping down the drum's tail as
+  it decays. It is fitted to a recording of Korg's iElectribe. Speed reads 0 to 127, as
+  it does there, and picks one of 15 settings, each a slice length and an interval in
+  16th-note steps that follow the project tempo (a slice is at most 4 s):
+
+  | Speed | Slice | Interval |
+  |---|---|---|
+  | 0-9 | 4 | 16 |
+  | 10-17 | 4 | 6 |
+  | 18-29 | 2 | 8 |
+  | 30-39 | 1 1/2 | 8 |
+  | 40-49 | 1 | 4 |
+  | 50-59 | 3/4 | 4 |
+  | 60-69 | 1/2 | 2 |
+  | 70-79 | 3/8 | 2 |
+  | 80-89 | 5/16 | 3 |
+  | 90-99 | 1/4 | 2 |
+  | 100-103 | 1/4 | 1 |
+  | 104-107 | 1/6 | 1 |
+  | 108-119 | 1/8 | 1 |
+  | 120-123 | 1/16 | 1 |
+  | 124-127 | 1/32 | 1 |
+
+  The lengths are measured; where one setting gives way to the next is known to about 3
+  positions. A cycle lasts two intervals and records twice: at its start, and one slice
+  after its middle. A recording is heard as it goes by, then loops until the next. Slices
+  are cut on time, not at zero crossings, and each join glides over 5 ms (half the
+  slice if that is shorter) from the level the last pass ended on, so it doesn't click. A hit
+  starts the cycle again, so the first slice is the start of the drum. Balance
   crossfades from the plain voice (0, off) to slices only (100). Once the drum has
   decayed, a new recording catches silence.
 - **Delay** is a stereo delay whose sides feed each other, so a panned voice bounces
@@ -150,8 +172,9 @@ other's partner. A partner that listens to nothing works from any pad.
   2.5, 3, 4, 5, 6, 7 or 8, halved until it fits in 2 s. The tail rings on after the
   voice has decayed.
 
-Its pages are Voice, Partner (Ring Mod, Cross Mod, Low Boost and the Decimator),
-Delay (the delay and Grain), and Side-Chain Input.
+Its pages are Voice, Tone (Low Boost and the Decimator), Delay (the delay and Grain),
+Side-Chain Effects (Ring Mod and Cross Mod), and Side-Chain Input, where their partner
+is chosen.
 
 ## A plug-in instrument can hear a side-chain
 

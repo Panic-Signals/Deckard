@@ -23,7 +23,7 @@ use crate::Transport;
 use crate::native::{Class, Engine, Page, Param};
 use crate::replicant::{step, time_text};
 use delay::{CrossDelay, SYNC_STEPS, synced_seconds};
-use grain::{GrainShifter, grain_seconds, interval_steps};
+use grain::{GrainShifter, position, setting, step_seconds};
 use tone::{Decimator, LowBoost, bit_depth, hold_hz};
 use voice::{ModType, Patch, Voice, Wave};
 
@@ -93,11 +93,13 @@ static PAGES: &[Page] = &[
             (PAN, ""),
         ],
     },
-    Page { name: "Partner", knobs: &[(RING, "Partner"), (CROSS, ""), (LOW_BOOST, "Tone"), (DECIM_FREQ, ""), (DECIM_BITS, "")] },
+    Page { name: "Tone", knobs: &[(LOW_BOOST, "Tone"), (DECIM_FREQ, ""), (DECIM_BITS, "")] },
     Page {
         name: "Delay",
         knobs: &[(DELAY_DEPTH, "Delay"), (DELAY_TIME, ""), (DELAY_SYNC, ""), (GRAIN_SPEED, "Grain"), (GRAIN_BALANCE, "")],
     },
+    // Last, so it is beside the Side-Chain Input page the app adds, where their source is chosen.
+    Page { name: "Side-Chain Effects", knobs: &[(RING, "Side-Chain"), (CROSS, "")] },
 ];
 
 const WAVES: [(Wave, &str); 4] = [(Wave::Sine, "Sine"), (Wave::Triangle, "Triangle"), (Wave::Square, "Square"), (Wave::Saw, "Saw")];
@@ -136,11 +138,6 @@ fn hz_text(hz: f64) -> String {
     } else {
         format!("{hz:.2} Hz")
     }
-}
-
-/// A count of 16th-note steps: whole numbers plain, fractions to two decimals.
-fn steps_text(steps: f64) -> String {
-    if steps.fract() == 0.0 { format!("{steps:.0}") } else { format!("{steps:.2}") }
 }
 
 /// A value gliding toward its target, one sample at a time.
@@ -306,7 +303,7 @@ impl Engine for Tribe {
             DELAY_TIME if self.sync => SYNC_TEXTS[step(v, SYNC_STEPS.len() - 1)].into(),
             DELAY_TIME => time_text(free_seconds(v)),
             DELAY_SYNC => ["Off", "On"][step(v, 1)].into(),
-            GRAIN_SPEED => steps_text(interval_steps(v)),
+            GRAIN_SPEED => position(v).to_string(),
             GRAIN_BALANCE if v <= 0.0 => "Off".into(),
             _ => format!("{:.0} %", v * 100.0),
         }
@@ -344,7 +341,7 @@ impl Engine for Tribe {
         } else {
             free_seconds(self.delay_time)
         };
-        let grain_len = grain_seconds(self.grain_speed, transport.tempo);
+        let (grain, grain_step) = (setting(self.grain_speed), step_seconds(transport.tempo));
         let k = self.smooth;
         for (n, (out_l, out_r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             // The partner, in mono; a broken sample counts as silence.
@@ -359,7 +356,7 @@ impl Engine for Tribe {
             }
             x = self.boost.tick(x, self.low_boost);
             x = self.decimator.tick(x, self.decim_freq, self.decim_bits);
-            x = self.grain.tick(x, self.grain_balance.next(k), grain_len);
+            x = self.grain.tick(x, self.grain_balance.next(k), grain, grain_step);
             let (l, r) = (x * self.gains[0].next(k), x * self.gains[1].next(k));
             (*out_l, *out_r) = self.delay.tick(l, r, self.delay_depth, seconds);
         }
