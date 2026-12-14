@@ -34,6 +34,8 @@ mod small_screen;
 #[cfg(test)]
 pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
+#[cfg(test)]
+mod sampler_tune_tests;
 pub mod sampling;
 pub mod save_dialog;
 mod song;
@@ -4308,6 +4310,14 @@ pub enum SwingField {
 }
 
 impl Edit {
+    fn drag_act(self, amount: f32, fine: bool) -> Act {
+        let act = self.to_act(amount);
+        if !fine && let Act::SetParam(t @ Target::Sampler(..), "tune", value) = act {
+            return Act::SetParam(t, "tune", (value * 36.0).round() / 36.0);
+        }
+        act
+    }
+
     /// The action for knob position `amount` (0..1), using the knob's scale.
     pub(crate) fn to_act(self, amount: f32) -> Act {
         let a = amount as f64;
@@ -5398,7 +5408,7 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
                 } else {
                     amount = to;
                     if dy != 0.0 {
-                        acts.push(edit.to_act(amount));
+                        acts.push(edit.drag_act(amount, fine));
                     }
                 }
             }
