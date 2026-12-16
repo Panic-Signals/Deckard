@@ -111,6 +111,12 @@ fn pad_row(l: &Live) -> Option<crate::midi_monitor::Pad> {
         _ => None,
     }
 }
+
+/// The Maschine+'s own displays (framebuffers).
+#[cfg(target_os = "linux")]
+#[path = "mk3_fb.rs"]
+mod fb;
+
 #[derive(Default)]
 struct Shared {
     events: Vec<Event>,
@@ -611,6 +617,11 @@ fn set_agent_holding(s: &mut Shared, holding: bool) {
 /// Keep the displays showing the latest picture (the displays are their own USB
 /// interface, written apart from the buttons and LEDs).
 fn run_displays(shared: &Mutex<Shared>, wake: &std::sync::Condvar) {
+    // The Maschine+'s own Linux: its displays are framebuffers.
+    #[cfg(target_os = "linux")]
+    if let Ok(fb) = deckard_mk3::framebuffer::Framebuffers::open() {
+        return fb::run(fb, shared, wake);
+    }
     use deckard_mk3::display::{Displays, HEIGHT, WIDTH, rgb565_dithered, rgb565_rounded};
     // (A picture's pixels, marked by the surface, rounded rather than dithered.)
     let to565 = |x: usize, y: usize, [r, g, b, a]: [u8; 4]| {
