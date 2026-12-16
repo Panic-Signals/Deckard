@@ -199,6 +199,12 @@ the user's Maschine+ running release 2.4.0):
 - `hw:Plus` through the existing ALSA output: 4 outs (main + cue/extra pair), 2 ins for
   sampling. Default 44.1 kHz, 128-frame periods, a 256-frame buffer (what Maschine
   uses).
+- **USB class-compliant audio and MIDI interfaces work out of the box** (e.g. the user's
+  MOTU). The unit's kernel has `snd-usb-audio`, `snd-usbmidi-lib` and the ALSA sequencer.
+  An external audio interface is used in place of the built-in card when connected at
+  start; the device chosen in Settings ▸ Audio (step 2) wins, and switching while running
+  comes with that page. USB MIDI devices and the unit's own MIDI ports appear as on the
+  desktop. Bus-powered interfaces may need a powered hub.
 - The service gets real-time priority for the audio thread (`LimitRTPRIO`, the `audio`
   group) to make use of the PREEMPT_RT kernel.
 - The build targets plain x86-64 (no AVX); nothing may assume `target-cpu=native`.
