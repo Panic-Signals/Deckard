@@ -1,0 +1,93 @@
+# DECKARD on the Maschine+
+
+From system update 2.4.0, a Maschine+ can start from a USB drive. DECKARD publishes a drive
+image that does exactly that: switch the Maschine+ on with the drive plugged in and it starts
+DECKARD on its own pads, knobs, screens and audio, with no computer. Take the drive out and
+the Maschine+ starts Maschine as before: nothing on the device itself is changed.
+
+> **Early days.** The image is new and has only been tried on one unit. Expect rough edges, and
+> keep your projects backed up.
+
+## What you need
+
+- A **Maschine+ with system update 2.4.0** or later.
+- A **USB drive of at least 16 GB**. Writing the image erases everything on it.
+- An **SD card** in the Maschine+, as for Maschine: DECKARD keeps your projects there.
+- A computer to write the drive: Windows, macOS or Linux.
+
+## 1. Unlock the advanced features
+
+The Maschine+ starts from a USB drive only once its advanced features are unlocked. Native
+Instruments' instructions (Maschine Plus Lab, *Get Started*):
+
+1. Press **SETTINGS** and open the **SYSTEM** tab.
+2. Press button 2, **ADVANCED**.
+3. Read the warning and press **UNLOCK**.
+
+The warning is Native Instruments', and it applies here too: *"Modifications you make to the
+system are not supported by inMusic, may cause hardware, software or security issues and may
+void warranty."* Unlocking is permanent: the device keeps a record that it was unlocked.
+
+## 2. Write the drive
+
+Download `deckard-<version>-maschine-plus.wic.bz2` (and the `.wic.bmap` beside it) from the
+[latest release](https://github.com/Panic-Signals/Deckard/releases/latest).
+
+- **[balenaEtcher](https://etcher.balena.io/)** (Windows, macOS, Linux): choose the
+  `.wic.bz2`, the USB drive, and **Flash**.
+- **Linux:** `sudo bmaptool copy deckard-<version>-maschine-plus.wic.bz2 /dev/sdX`. It writes
+  only the parts of the image in use, so it's the fastest.
+- **macOS, from a DECKARD checkout:**
+  `sudo scripts/maschine-plus/write-stick-macos.sh deckard-<version>-maschine-plus.wic.bz2 diskN`
+  (`diskutil list` shows which `diskN` is the drive; the script refuses internal disks and
+  asks before it writes).
+
+Check twice that you chose the USB drive: whatever you pick is erased.
+
+## 3. Start it
+
+Switch the Maschine+ off, plug the drive into its USB port, and switch it on. The first start
+takes a little longer: the drive's storage grows to fill the drive. Then DECKARD comes up on
+the screens.
+
+To go back to Maschine, switch off, take the drive out, and switch on.
+
+## Where things are
+
+- **Projects:** the SD card's `Native Instruments/Maschine 3` folder, where Maschine+ keeps
+  its own, so DECKARD and Maschine see the same projects.
+- **Sounds and libraries:** the expansions on the SD card and the factory content inside the
+  Maschine+ (Maschine 2 Factory Library, Kontakt Factory Selection, Monark, Reaktor). DECKARD
+  reads the internal content but never writes to it.
+- **Plug-ins:** the instruments and effects Native Instruments installed on the Maschine+
+  (Massive, FM8, Kontakt, Reaktor, Phasis, Raum), and your own Linux VST3 plug-ins in the SD
+  card's `Native Instruments/VST` folder.
+- **Settings:** on the drive. Writing a new version to the drive resets them.
+- **Audio:** the Maschine+'s own outputs. A class-compliant USB audio or MIDI interface,
+  plugged in before you switch on, is used instead.
+
+## Logging in over SSH
+
+The drive has no passwords and SSH is off. To switch it on, put your SSH public key on the SD
+card as `DECKARD/authorized_keys` (one key per line, as in `~/.ssh/authorized_keys`). With the
+card in, the drive allows SSH for those keys only:
+
+```sh
+ssh root@deckard-plus.local
+```
+
+The Maschine+ needs a network for that. The drive doesn't set up Wi-Fi yet; Ethernet through a
+USB adapter should work, though it hasn't been tried. Remove the file from the card to switch SSH off again at the next start.
+
+## What's on the drive
+
+The image is Native Instruments' Maschine+ developer image (Maschine Plus Lab) with DECKARD
+added. Native Instruments' demo and text console are switched off, and so are network logins
+and services. The drive's `/usr/share/doc/deckard/NOTICE` names the base system, and its
+packages' licences are in `/usr/share/common-licenses/`.
+
+DECKARD isn't affiliated with or endorsed by Native Instruments or inMusic. Maschine is a
+trademark of inMusic NI GmbH.
+
+For building the image yourself, see
+[DEVELOPMENT.md, "Maschine+ image"](../DEVELOPMENT.md#maschine-image).
