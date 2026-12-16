@@ -2243,6 +2243,7 @@ dependencies = [
  "deckard-stretch",
  "hound",
  "lewton",
+ "libc",
  "plist",
  "realfft",
  "symphonia",

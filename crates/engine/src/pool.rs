@@ -498,7 +498,11 @@ mod rt {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+#[path = "rt_linux.rs"]
+mod rt;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod rt {
     pub fn promote(_frames: u32, _rate: u32) {}
     pub fn audio_workgroup() -> usize {
