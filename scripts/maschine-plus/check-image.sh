@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Checks a DECKARD Maschine+ stick image: what boots, who logs in, what stays off.
+# One line per failed check; exits non-zero if any failed.
+#
+#   scripts/maschine-plus/check-image.sh <image.wic>
+#
+# Needs Linux and root (loop devices); elsewhere it runs itself in Docker.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+IMG="${1:?usage: check-image.sh <image.wic>}"
+if [ "$(uname -s)" != Linux ] || [ "$(id -u)" != 0 ]; then
+    exec "$HERE/in-docker.sh" "$HERE/check-image.sh" "$IMG"
+fi
+# shellcheck source=SCRIPTDIR/base-image.env
+. "$HERE/base-image.env"
+
+# The root partition's first sector, by its GPT name.
+start="$(sfdisk -d "$IMG" | awk -v n="name=\"$ROOT_NAME\"" 'index($0, n) { sub(/.*start= */, ""); sub(/,.*/, ""); print }')"
+[ -n "$start" ] || { echo "check-image: no partition named $ROOT_NAME in $IMG" >&2; exit 1; }
+
+R="$(mktemp -d)"
+LOOP=""
+# shellcheck disable=SC2329 # the EXIT trap runs it
+cleanup() {
+    mountpoint -q "$R" && umount "$R"
+    [ -n "$LOOP" ] && losetup -d "$LOOP"
+    rmdir "$R"
+}
+trap cleanup EXIT
+LOOP="$(losetup --find --show --read-only --offset $((start * 512)) "$IMG")"
+mount -o ro,noload "$LOOP" "$R"
+
+failed=0
+bad() {
+    echo "check-image: $*" >&2
+    failed=1
+}
+state() { systemctl --root="$R" is-enabled "$1" 2>/dev/null || true; }
+member() { awk -F: -v g="$1" '$1 == g { print $4 }' "$R/etc/group" | tr , '\n' | grep -qx "$2"; }
+
+[ -x "$R/usr/lib/deckard/deckard" ] || bad "/usr/lib/deckard/deckard is missing or not executable"
+for unit in deckard.service ni.mount deckard-ssh-keys.path ni-system-tools-watchdog.service; do
+    [ "$(state "$unit")" = enabled ] || bad "$unit is not enabled ($(state "$unit"))"
+done
+for unit in ni-maschine-plus-demo.service ni-mh1071-console.service sshd.socket sshd.service \
+    rpcbind.socket rpcbind.service ni-mcp-proxy.socket; do
+    case "$(state "$unit")" in
+        masked | disabled | "") ;;
+        *) bad "$unit would start ($(state "$unit"))" ;;
+    esac
+done
+case "$(awk -F: '$1 == "root" { print $2 }' "$R/etc/shadow")" in
+    '!'* | '*'*) ;;
+    *) bad "root can log in with a password (or none)" ;;
+esac
+opts="$(sed -n 's/^Options=//p' "$R/etc/systemd/system/ni.mount" 2>/dev/null || true)"
+for o in ro noload nofail; do
+    tr , '\n' <<<"$opts" | grep -qx "$o" || bad "ni.mount lacks $o"
+done
+if grep -q '^deckard:' "$R/etc/passwd"; then
+    for g in audio video disk; do
+        member "$g" deckard || bad "deckard is not in group $g"
+    done
+else
+    bad "no user deckard"
+fi
+[ "$(cat "$R/etc/hostname" 2>/dev/null || true)" = deckard-plus ] || bad "hostname is not deckard-plus"
+[ -f "$R/usr/share/doc/deckard/NOTICE" ] || bad "no /usr/share/doc/deckard/NOTICE"
+grep -q 'ATTRS{type}=="MMC".*GROUP="root".*RUN=""' "$R/etc/udev/rules.d/deckard-emmc.rules" 2>/dev/null \
+    || bad "the eMMC is not kept from the disk group and NI's automount"
+
+[ "$failed" = 0 ] && echo "check-image: $IMG passes"
+exit "$failed"

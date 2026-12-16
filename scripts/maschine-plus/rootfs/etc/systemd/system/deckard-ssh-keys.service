@@ -1,0 +1,6 @@
+[Unit]
+Description=Allow SSH with the keys on the SD card
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/deckard/ssh-keys.sh

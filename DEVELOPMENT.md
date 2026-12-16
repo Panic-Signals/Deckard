@@ -265,6 +265,38 @@ to the crate's and is shown in About DECKARD.
   New and Enhanced Features, Bug Fixes, thanks to everyone who contributed, then
   first-time contributors.
 
+### Maschine+ image
+
+A Maschine+ with firmware 2.4.0, unlocked (Settings ▸ System ▸ Advanced), boots from a
+USB drive. `scripts/maschine-plus/` builds a drive image that starts DECKARD on the
+unit's pads, screens and audio, on top of NI's Maschine+ developer image (Maschine Plus
+Lab). Without the drive, the unit boots its own system as before.
+
+1. **DECKARD for the unit:** `scripts/maschine-plus/build-linux-docker.sh` builds it in
+   Ubuntu 22.04 (NativeOS's glibc), in Docker on a Mac, into `dist/maschine-plus/deckard`.
+   It links libstdc++ in and sets the loader to `/lib`, as NativeOS needs.
+   `build-linux-docker.sh test <cargo test args>` runs tests there.
+2. **The image:** `scripts/maschine-plus/build-image.sh dist/maschine-plus/deckard
+   [version]` (`mise run release:plus …`) downloads NI's image once
+   (`base-image.env` pins its address and SHA-256), adds DECKARD and `rootfs/`, and writes
+   `dist/deckard-<version>-maschine-plus.wic` with its `.wic.bmap` and `.wic.bz2`.
+   `check-image.sh` checks the result (it runs at the end of every build):
+   - DECKARD starts at boot as user `deckard` (`deckard.service`), with real-time
+     priority allowed; NI's demo and text console are masked.
+   - The unit's own NI content and plug-ins come from its internal storage, read-only, at
+     `/ni` (`ni.mount`). The rest of the internal storage is kept from DECKARD and from
+     NI's automount (`deckard-emmc.rules`).
+   - root is locked, and SSH, rpcbind and NI's MCP proxy are off. SSH comes on, key-only,
+     when the SD card holds `DECKARD/authorized_keys`.
+   Both need Linux and root (loop devices); on a Mac they run themselves in Docker
+   (`in-docker.sh`).
+3. **Writing a drive:** `sudo bmaptool copy <image>.wic.bz2 /dev/sdX` on Linux. On macOS,
+   `diskutil unmountDisk /dev/diskN`, then
+   `bzcat <image>.wic.bz2 | sudo dd of=/dev/rdiskN bs=4m` (it writes the whole 14.5 GB).
+4. **Trying a build without a drive:** `scripts/maschine-plus/try-on-unit.sh
+   dist/maschine-plus/deckard [host]` runs it on the unit's stock system over SSH (Maschine Plus
+   Lab's SSH Access), with Maschine stopped, and gives the unit back on exit.
+
 Plug-ins are hosted on all three systems; see [Plug-ins](#plug-ins-cratesplugins) for
 what each one needs. Windows hosting is type-checked by CI but hasn't been tried with a
 plug-in yet.
