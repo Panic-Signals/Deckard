@@ -4,9 +4,9 @@
 
 use std::path::PathBuf;
 
-use crate::display::WIDTH;
 #[cfg(unix)]
 use crate::display::HEIGHT;
+use crate::display::WIDTH;
 
 /// The driver's framebuffer names (`/sys/class/graphics/fb*/name`).
 const LEFT: &str = "ni_mh1071_dsp_l";
