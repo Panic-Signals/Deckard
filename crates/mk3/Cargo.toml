@@ -16,6 +16,10 @@ hidapi = { version = "2.6.7", default-features = false, features = ["macos-share
 [target.'cfg(target_os = "linux")'.dependencies]
 hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
 
+[target.'cfg(unix)'.dependencies]
+# The framebuffer ioctls (setting the displays' mode).
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 
