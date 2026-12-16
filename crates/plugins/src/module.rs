@@ -87,8 +87,23 @@ pub(crate) fn com_order(cid: &[u8; 16]) -> [u8; 16] {
 static SEARCH_PATHS: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
 
 /// The standard VST3 folders: the user's, then the system's (Steinberg's list for each
-/// system).
+/// system), then any in `DECKARD_VST3_PATH` (`:`-separated; the Maschine+ image's own
+/// and its SD card's plug-in folders).
 pub fn default_search_paths() -> Vec<PathBuf> {
+    with_env_paths(standard_search_paths(), std::env::var_os("DECKARD_VST3_PATH").as_deref())
+}
+
+/// `base`, then each folder of the `:`-separated `env` not already in it.
+pub fn with_env_paths(mut base: Vec<PathBuf>, env: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    for dir in env.map(std::env::split_paths).into_iter().flatten() {
+        if !dir.as_os_str().is_empty() && !base.contains(&dir) {
+            base.push(dir);
+        }
+    }
+    base
+}
+
+fn standard_search_paths() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let mut dirs = vec![PathBuf::from("/Library/Audio/Plug-Ins/VST3")];
@@ -119,6 +134,10 @@ pub fn default_search_paths() -> Vec<PathBuf> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     Vec::new()
 }
+
+#[cfg(test)]
+#[path = "module_paths_tests.rs"]
+mod paths_tests;
 
 /// Where VST3 plug-ins are looked for ([`set_search_paths`], else the standard folders).
 pub fn search_paths() -> Vec<PathBuf> {
