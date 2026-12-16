@@ -12,6 +12,7 @@
 //!   of a pad pressed slowly, starting light) and low 12 bits the pressure.
 
 pub mod display;
+pub mod framebuffer;
 pub mod leds;
 pub mod usb_hid;
 
