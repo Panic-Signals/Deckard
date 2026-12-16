@@ -35,7 +35,7 @@ enum Job {
     Forget(PathBuf),
     /// Find an item, then ask for the list it's in (see [`locate`]).
     Locate(u64, Query, Find),
-    NativeScan(deckard_library::ScanRequest),
+    NativeScan(deckard_library::ScanRequest, bool),
     CatalogChanged,
 }
 
@@ -155,19 +155,25 @@ impl Browser {
         self.repaint = Some(ctx.clone());
     }
 
-    /// Start the library: NI's index at `ni` (read-only), DECKARD's at `own`, the
-    /// folders `roots` scanned into it; then the current query.
+    #[cfg(test)]
     pub fn start(&mut self, ni: Option<PathBuf>, own: PathBuf, roots: Vec<Root>) {
         self.start_with_initial_busy_timeout(ni, own, roots, None);
     }
 
+    #[cfg(test)]
     pub(crate) fn start_with_initial_busy_timeout(
         &mut self,
         ni: Option<PathBuf>,
         own: PathBuf,
         roots: Vec<Root>,
-        mut initial_busy_timeout: Option<std::time::Duration>,
+        initial_busy_timeout: Option<std::time::Duration>,
     ) {
+        self.connect(ni, own, initial_busy_timeout);
+        self.check_libraries(roots, false);
+    }
+
+    /// Serve the existing index while installed library discovery runs.
+    pub(crate) fn connect(&mut self, ni: Option<PathBuf>, own: PathBuf, mut initial_busy_timeout: Option<std::time::Duration>) {
         self.searches = Searches::load(own.with_file_name("quick_browse.json"));
         let (jobs, rx) = mpsc::channel::<Job>();
         let (tx, answers) = mpsc::channel::<Answer>();
@@ -239,8 +245,8 @@ impl Browser {
                             Job::Query(n, q) => (n, q, None, None),
                             Job::Edit(n, q, change) => (n, q, None, Some(change)),
                             Job::Locate(n, q, find) => (n, q, Some(find), None),
-                            Job::NativeScan(request) => {
-                                catalogs.scan(request);
+                            Job::NativeScan(request, force) => {
+                                catalogs.scan(request, force);
                                 continue;
                             }
                             other => {
@@ -284,11 +290,7 @@ impl Browser {
             })
             .expect("a thread for the library");
         self.worker = Some((jobs, answers));
-        // The index DECKARD already has, including NI's, answers before the folder
-        // walk. That walk is Maschine's user folders and any library folders, and it
-        // is what used to hold the installed expansions off the screen.
         self.refresh();
-        self.rescan(roots);
     }
 
     pub fn started(&self) -> bool {
@@ -426,20 +428,23 @@ impl Browser {
     /// Scan `roots` again. The worker replays the latest search when the scan finishes,
     /// including a Quick Browse locate that was still pending.
     pub fn rescan(&mut self, roots: Vec<Root>) {
-        self.scan_generation += 1;
-        self.scanning = true;
-        self.scan_status = "Indexing libraries…".into();
-        self.send(Job::NativeScan(deckard_library::ScanRequest {
-            generation: self.scan_generation,
-            discovery: self.discovery.clone(),
-            manual: roots,
-        }));
+        self.check_libraries(roots, true);
     }
 
-    pub fn set_content_catalog(&mut self, report: deckard_ni_content::DiscoveryReport, roots: Vec<Root>) {
+    fn check_libraries(&mut self, roots: Vec<Root>, force: bool) {
+        self.scan_generation += 1;
+        self.scanning = true;
+        self.scan_status = if force { "Indexing libraries…" } else { "Checking libraries…" }.into();
+        self.send(Job::NativeScan(
+            deckard_library::ScanRequest { generation: self.scan_generation, discovery: self.discovery.clone(), manual: roots },
+            force,
+        ));
+    }
+
+    pub fn set_content_catalog(&mut self, report: deckard_ni_content::DiscoveryReport, roots: Vec<Root>, force: bool) {
         self.discovery = report;
         if self.started() {
-            self.rescan(roots);
+            self.check_libraries(roots, force);
         }
     }
 
@@ -459,7 +464,9 @@ impl Browser {
                 self.scanning = !progress.finished;
                 self.product_status.extend(progress.product_status);
                 self.scan_status = if progress.finished {
-                    if progress.issues.is_empty() {
+                    if progress.issues.is_empty() && progress.unchanged {
+                        "Libraries are up to date".into()
+                    } else if progress.issues.is_empty() {
                         format!("Library refreshed ({} files)", progress.processed)
                     } else {
                         format!("Library refresh finished with {} issues: {}", progress.issues.len(), progress.issues[0])
@@ -797,10 +804,10 @@ fn split_query(mut job: Job, rx: &mpsc::Receiver<Job>) -> (Job, Vec<Job>, Vec<Jo
                 later.push(edit);
                 break;
             }
-            Ok(scan @ (Job::NativeScan(_) | Job::CatalogChanged)) => later.push(scan),
+            Ok(scan @ (Job::NativeScan(..) | Job::CatalogChanged)) => later.push(scan),
             // Forget cancels an earlier scan. Dispatch them in that order so the
             // deferred walk cannot reinsert rows from the removed folder.
-            Ok(forget @ Job::Forget(_)) if later.iter().any(|j| matches!(j, Job::NativeScan(_))) => {
+            Ok(forget @ Job::Forget(_)) if later.iter().any(|j| matches!(j, Job::NativeScan(..))) => {
                 later.push(forget);
                 break;
             }
@@ -1331,7 +1338,7 @@ mod query_order_tests {
     use super::*;
 
     fn scan_job() -> Job {
-        Job::NativeScan(deckard_library::ScanRequest { generation: 1, discovery: Default::default(), manual: Vec::new() })
+        Job::NativeScan(deckard_library::ScanRequest { generation: 1, discovery: Default::default(), manual: Vec::new() }, false)
     }
 
     /// A file saved (or a favourite set) just before a query is in that query's answer:
@@ -1347,7 +1354,7 @@ mod query_order_tests {
         let (job, first, later) = split_query(rx.recv().unwrap(), &rx);
         assert!(matches!(job, Job::Query(2, _)), "the newest query");
         assert!(matches!(first.as_slice(), [Job::Saved(_), Job::Favorite(..)]), "run before the answer, in order");
-        assert!(matches!(later.as_slice(), [Job::NativeScan(_)]), "the walk waits");
+        assert!(matches!(later.as_slice(), [Job::NativeScan(..)]), "the walk waits");
     }
 
     #[test]
@@ -1362,7 +1369,7 @@ mod query_order_tests {
             _ => panic!("the newest query"),
         }
         assert!(first.is_empty());
-        assert!(matches!(later.as_slice(), [Job::NativeScan(_)]));
+        assert!(matches!(later.as_slice(), [Job::NativeScan(..)]));
         assert!(rx.try_recv().is_err());
     }
 

@@ -14,12 +14,13 @@ pub(crate) fn initialize(db: &Connection) -> Result<(), String> {
  CREATE TEMP TABLE IF NOT EXISTS native_staging(key TEXT PRIMARY KEY,product TEXT NOT NULL,path TEXT NOT NULL,fingerprint TEXT NOT NULL,item TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS native_selection(product TEXT PRIMARY KEY,installation TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS native_scan_status(product TEXT PRIMARY KEY,status TEXT NOT NULL,count INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS scan_manifest(id INTEGER PRIMARY KEY CHECK (id=1),revision INTEGER NOT NULL,payload BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS native_migrations(key TEXT PRIMARY KEY);
  CREATE INDEX IF NOT EXISTS native_items_product ON native_items(product);
  CREATE INDEX IF NOT EXISTS native_items_kind ON native_items(json_extract(item,'$.kind'),product);
  COMMIT;").map_err(|e|{let _=db.execute_batch("ROLLBACK");e.to_string()})
 }
-pub(crate) fn catalog(db: &Connection, report: &DiscoveryReport) -> Result<Vec<Installation>, String> {
+pub(crate) fn catalog(db: &Connection, report: &DiscoveryReport) -> Result<(Vec<Installation>, i64), String> {
     let chosen = select_installations(report);
     let active_ids = serde_json::to_string(&chosen.iter().map(|install| &install.id).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
@@ -78,8 +79,9 @@ pub(crate) fn catalog(db: &Connection, report: &DiscoveryReport) -> Result<Vec<I
         .map_err(|e| e.to_string())?;
     }
     tx.execute("DELETE FROM native_staging", []).map_err(|e| e.to_string())?;
+    let revision = crate::browser_index_store::source_revision(&tx).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(chosen)
+    Ok((chosen, revision))
 }
 // Includes retired Product labels (still used to disambiguate equal titles)
 // and the selected roots that control native/manual/Maschine ownership.
@@ -106,6 +108,17 @@ pub(crate) fn browser_installations(db: &Connection) -> Result<Vec<BrowserInstal
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())
+}
+
+pub(crate) fn scan_status(db: &Connection) -> Result<BTreeMap<String, String>, String> {
+    let mut statement = db
+        .prepare(
+            "SELECT i.id, status.status FROM native_scan_status status
+         JOIN native_selection s ON s.product=status.product
+         JOIN native_installations i ON i.id=s.installation WHERE i.available=1",
+        )
+        .map_err(|e| e.to_string())?;
+    statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
 /// A provider on an unplugged disk may have no registrations to report on startup.

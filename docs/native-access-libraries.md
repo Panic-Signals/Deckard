@@ -2,7 +2,7 @@
 
 Deckard discovers **installed** Native Access content and builds its own browser index. Maschine and `komplete.db3` are optional. There is no Native Access login, catalog download, Wine subprocess, or plug-in instantiation during discovery/indexing.
 
-Open **Preferences → Library** to see discovered products, their availability, and refresh status. **Refresh** discovers newly installed or moved products and indexes them in the background. Opening Browser also checks for changes (debounced for five seconds). There is no filesystem watcher.
+Open **Preferences → Library** to see discovered products, their availability, and refresh status. **Refresh** discovers newly installed or moved products and runs a background scan. Launching Deckard and opening Browser check for changes and reuse a completed index when the library is unchanged. Checks triggered by Browser opens are debounced for five seconds. There is no filesystem watcher.
 
 - **Windows:** read-only `HKLM\SOFTWARE\Native Instruments` registrations in both registry views, using `ContentDir` and optional `ContentVersion`. Executable-only `InstallDir` is not a content library.
 - **macOS:** system `/Library/Preferences/com.native-instruments.*.plist` registrations (XML or binary). HFS paths preserve the named volume. If no volume has that name and the same path exists on the startup disk, Deckard uses it there: the startup disk was renamed after the library was installed.

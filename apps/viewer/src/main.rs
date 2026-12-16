@@ -12752,17 +12752,7 @@ impl App {
         let b = &mut self.browser;
         match a {
             B::Toggle => {
-                b.open = !b.open;
-                if b.open {
-                    self.refresh_native_libraries(false);
-                }
-                if self.browser.open && !self.browser.started() {
-                    let own = menu::settings_dir().map(|d| d.join("library.db3"));
-                    let roots = self.library_roots();
-                    if let Some(own) = own {
-                        self.browser.start(deckard_library::ni::default_path(), own, roots);
-                    }
-                }
+                self.toggle_library_browser();
                 return;
             }
             B::Tab(t) => {

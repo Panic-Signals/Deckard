@@ -96,6 +96,10 @@ impl UserIndex {
         self.reader = Some(reader);
     }
 
+    pub(crate) fn has_reader(&self) -> bool {
+        self.reader.is_some()
+    }
+
     /// Bring the index up to date with `roots`: new and changed files read, files no
     /// longer there dropped. Returns how many items the roots hold.
     pub fn scan(&mut self, roots: &[Root]) -> Result<usize, String> {

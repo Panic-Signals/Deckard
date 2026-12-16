@@ -51,11 +51,10 @@ fn first_category_and_warm_edits_run_while_scan_reader_is_blocked_then_swap_to_c
     let old = catalogs.snapshot(context, false).unwrap();
     let mut filters = BrowserFilters::default();
     assert_eq!(filters.project(&old, &q).results.items.len(), 64);
-    catalogs.scan(ScanRequest {
-        generation: 1,
-        discovery: Default::default(),
-        manual: vec![Root { path: root, factory: false, product: None }],
-    });
+    catalogs.scan(
+        ScanRequest { generation: 1, discovery: Default::default(), manual: vec![Root { path: root, factory: false, product: None }] },
+        true,
+    );
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     let (edit, answer) = mpsc::channel();
     std::thread::scope(|scope| {
@@ -171,12 +170,12 @@ fn a_filter_edit_displaces_queued_catalog_notifications() {
 #[test]
 fn queued_forget_cancels_the_scan_that_preceded_it() {
     let (jobs, queued) = mpsc::channel();
-    jobs.send(Job::NativeScan(ScanRequest { generation: 1, discovery: Default::default(), manual: vec![] })).unwrap();
+    jobs.send(Job::NativeScan(ScanRequest { generation: 1, discovery: Default::default(), manual: vec![] }, true)).unwrap();
     jobs.send(Job::Forget("removed".into())).unwrap();
     jobs.send(Job::Query(2, Query::default())).unwrap();
     let (_, first, later) = split_query(Job::Query(1, Query::default()), &queued);
     assert!(first.is_empty());
-    assert!(matches!(later.as_slice(), [Job::NativeScan(_), Job::Forget(_)]));
+    assert!(matches!(later.as_slice(), [Job::NativeScan(..), Job::Forget(_)]));
 }
 
 #[test]
