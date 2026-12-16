@@ -14,7 +14,7 @@
 
 - Panel: USB `17cc:1820`, HID interface **5**, interrupt IN **0x84**, interrupt OUT **0x03**; reports as `deckard_mk3::Decoder` reads them (input `0x01`, pads `0x02`; LEDs `0x80`/`0x81`). On open send output report `0xF4` = `F4 01 40 02` then zeros to 33 bytes (standalone mode).
 - Screens: framebuffers named (in `/sys/class/graphics/fb*/name`) `ni_mh1071_dsp_l` / `ni_mh1071_dsp_r` (dual, 480×272 each) or `ni_mh1071_displ` (single, 960×272). Pixels XRGB8888, `0x00RRGGBB`, little-endian in memory (bytes B, G, R, 0).
-- Audio: ALSA card id `Plus`; buffer 128 frames. (DECKARD opens at 48 kHz today and has no rate setting: step 1 stays at 48 kHz, which the card supports.)
+- Audio: the built-in card is ALSA id `Plus`; buffer 128 frames. **USB class-compliant audio and MIDI interfaces work out of the box** (the unit's kernel has `snd-usb-audio`, `snd-usbmidi-lib` and the ALSA sequencer, checked 2026-12-16): at start the appliance uses a connected external USB audio interface for output and input, and the built-in `Plus` otherwise; a device the user saved in settings wins. USB MIDI devices reach DECKARD through midir/ALSA sequencer like on the desktop. (DECKARD opens at 48 kHz today and has no rate setting: step 1 stays at 48 kHz, which the card supports.)
 - Build target: x86-64 baseline, no `target-cpu`; glibc ≤ 2.35 (build on `ubuntu-22.04`).
 - Never write the unit's eMMC: `/dev/mmcblk1p6` (label `ni`) is mounted `ro,noload,nofail,nodev,nosuid` at `/ni`; nothing else on `mmcblk1` is touched.
 - Leave `ni-system-tools-watchdog` enabled. Don't run `ni-factory-reset`, `ni-boot-selector`, `ni-barebox-editenv`.
@@ -24,6 +24,8 @@
 
 ## Review Focus
 
+0. **An interface unplugged while running, or plugged in after start** — step 1 doesn't switch on the fly: unplugged, the engine's existing fallback must keep DECKARD running (record what happens in Task 6); plugged in later, it's used from the next start. Choosing and switching from the unit's Settings is step 2.
+
 1. **No SD card, or a card without NI folders** — DECKARD still starts on the panel with an empty library; nothing panics. (Task 5 test `content_folders_tolerates_missing_dirs`.)
 2. **Settings already present on a later boot** — appliance defaults are written only when `settings.txt` doesn't exist, never over the user's changes. (Task 5 test `defaults_are_only_seeded_once`.)
 3. **The unit's `ni` partition missing or unmountable** — the stick still boots and DECKARD runs. (Task 7 check `ni.mount has nofail`.)
@@ -32,9 +34,9 @@
 
 ---
 
-### Task 1: Pick an ALSA card by its id
+### Task 1: Pick an ALSA card by its id, and list cards with their ids
 
-`hw:Plus`'s display name is not known in advance; the id `Plus` is stable.
+`hw:Plus`'s display name is not known in advance; the id `Plus` is stable. The appliance (Task 5) also needs each card's id to tell the built-in card from an external interface.
 
 **Files:**
 - Modify: `crates/engine/src/devices.rs:252` (the Linux `open`'s card match)
@@ -42,6 +44,7 @@
 
 **Interfaces:**
 - Produces: `pub(crate) fn card_matches(wanted: &str, name: &str, id: &str) -> bool` in `devices.rs`, outside `mod linux` so it compiles and tests on every OS. Settings may then say `output_device = Plus`.
+- Produces: `pub fn card_ids(dir: Dir) -> Vec<(String /* name */, String /* id */, usize /* channels */)>` beside the existing name/channel listing (line ~241); empty off Linux. Cards with 0 channels in `dir` are left out.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -199,7 +202,8 @@ fn env_folders_are_added_after_the_defaults() {
 - Produces:
   - `pub struct ApplianceEnv { pub settings_dir: PathBuf, pub user_dir: PathBuf, pub content_roots: Vec<PathBuf> }` and `pub fn from_env() -> ApplianceEnv` — `DECKARD_SETTINGS` (as `menu::settings_dir`), `DECKARD_USER_DIR` (default `/run/media/mmcblk0p1/Native Instruments/Maschine 3`), `DECKARD_CONTENT` (`:`-separated; default `/run/media/mmcblk0p1/Native Instruments:/ni/content/Native Instruments`)
   - `pub fn content_folders(roots: &[PathBuf]) -> Vec<PathBuf>` — every directory directly under each root, except `Maschine 3`, `Maschine 2`, `Maschine Resources`, `NTKDaemon`, `VST`, `User Content`, `Downloads`; sorted; missing roots skipped
-  - `pub fn seed_settings(dir: &Path, folders: &[PathBuf]) -> std::io::Result<bool>` — if `dir/settings.txt` doesn't exist, writes one with `output_device = Plus`, `buffer_frames = 128` and a `library_folder = <path>` line per folder (the keys `settings.rs` reads); returns whether it wrote
+  - `pub fn choose_card(cards: &[(String, String, usize)], saved: Option<&str>) -> Option<String>` — the saved device if connected (by name or id, `card_matches`); else the first card whose id isn't `Plus` (an external interface); else `Plus`'s name; `None` with no cards. Used for output and input alike, applied to the in-memory settings at start (not saved), so a choice saved later in settings wins.
+  - `pub fn seed_settings(dir: &Path, folders: &[PathBuf]) -> std::io::Result<bool>` — if `dir/settings.txt` doesn't exist, writes one with `buffer_frames = 128` and a `library_folder = <path>` line per folder (the keys `settings.rs` reads); returns whether it wrote
   - `pub fn run() -> std::process::ExitCode` (or `main`'s error type) — seeds, builds `App { user_dir_override: Some(env.user_dir), ..Default::default() }` plus whatever `main`'s literal sets that isn't a desktop/window option (scripts, model `"M3"`), `boot_to_end()`, then loops `while step(&mut app, &ctx, &stop) {}` and shuts down
   - `fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool` — `ctx.run(egui::RawInput::default(), |ctx| app.background(ctx))`, sleeps to a 16 ms frame, returns `!stop.load(..)`
   - SIGTERM and SIGINT set `stop` (`libc::signal` with an `extern "C"` handler storing to a static `AtomicBool`)
@@ -226,7 +230,7 @@ fn defaults_are_only_seeded_once() {
     let dir = tempfile::tempdir().unwrap();
     assert!(seed_settings(dir.path(), &[PathBuf::from("/sd/24K Drums")]).unwrap());
     let text = std::fs::read_to_string(dir.path().join("settings.txt")).unwrap();
-    assert!(text.contains("output_device = Plus") && text.contains("buffer_frames = 128") && text.contains("/sd/24K Drums"));
+    assert!(text.contains("buffer_frames = 128") && text.contains("/sd/24K Drums") && !text.contains("output_device"));
     std::fs::write(dir.path().join("settings.txt"), "buffer_frames = 256\n").unwrap();
     assert!(!seed_settings(dir.path(), &[]).unwrap());
     assert_eq!(std::fs::read_to_string(dir.path().join("settings.txt")).unwrap(), "buffer_frames = 256\n");
@@ -236,8 +240,25 @@ fn seeded_settings_load_as_the_appliance_wants() {
     let dir = tempfile::tempdir().unwrap();
     seed_settings(dir.path(), &[PathBuf::from("/sd/24K Drums")]).unwrap();
     let s = crate::settings::Settings::parse(&std::fs::read_to_string(dir.path().join("settings.txt")).unwrap());
-    assert_eq!((s.output_device.as_deref(), s.buffer_frames), (Some("Plus"), 128));
+    assert_eq!((s.output_device.as_deref(), s.buffer_frames), (None, 128));
     assert_eq!(s.library_folders.len(), 1);
+}
+fn cards() -> Vec<(String, String, usize)> {
+    vec![("Maschine Plus, USB Audio".into(), "Plus".into(), 4), ("UltraLite-mk5, USB Audio".into(), "UltraLitemk5".into(), 22)]
+}
+#[test]
+fn an_external_interface_is_preferred_to_the_built_in_card() {
+    assert_eq!(choose_card(&cards(), None).as_deref(), Some("UltraLite-mk5, USB Audio"));
+}
+#[test]
+fn the_built_in_card_is_used_alone() {
+    assert_eq!(choose_card(&cards()[..1], None).as_deref(), Some("Maschine Plus, USB Audio"));
+}
+#[test]
+fn a_saved_device_wins_when_connected_and_is_skipped_when_not() {
+    assert_eq!(choose_card(&cards(), Some("Plus")).as_deref(), Some("Maschine Plus, USB Audio"));
+    assert_eq!(choose_card(&cards(), Some("Gone")).as_deref(), Some("UltraLite-mk5, USB Audio"));
+    assert_eq!(choose_card(&[], None), None);
 }
 #[test]
 fn the_loop_stops_on_the_stop_flag() {
@@ -275,6 +296,7 @@ The stock system can hand the screens to the framebuffer driver (`ni-mh1071-disp
   - pads sound through the main outputs with no audible delay; `chrt -p $(pidof deckard)` threads show SCHED_FIFO for audio
   - the browser lists the SD card's expansions and the unit's factory libraries; a project from `Native Instruments/Maschine 3/Projects` opens and plays
   - whether Kontakt / Massive load (record the result; unavailable is acceptable)
+  - with the user's MOTU (class-compliant) plugged into the unit's USB port before start: `cat /proc/asound/cards` lists it; DECKARD plays through it and records from its inputs; a USB MIDI keyboard plays the focused sound; a bus-powered interface that browns out is noted for the owners' doc (use a powered hub)
   - Ctrl-C returns the unit to stock Maschine
 - [ ] **Step 5: Fix what the run found** in the owning task's files, with a test where the fault is testable, and re-run Step 4
 - [ ] **Step 6: Commit** — `git commit -m "maschine-plus: try a Linux build on a unit's stock system"`
