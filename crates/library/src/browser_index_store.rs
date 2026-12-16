@@ -20,6 +20,11 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
              revision INTEGER NOT NULL
          );
          INSERT OR IGNORE INTO browser_source_revision VALUES (1, 0);
+         CREATE TABLE IF NOT EXISTS scan_source_revision (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             revision INTEGER NOT NULL
+         );
+         INSERT OR IGNORE INTO scan_source_revision VALUES (1, 0);
          CREATE TABLE IF NOT EXISTS browser_visibility_floor (
              id INTEGER PRIMARY KEY CHECK (id = 1),
              revision INTEGER NOT NULL
@@ -98,6 +103,14 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
                  BEGIN UPDATE browser_source_revision SET revision = revision + 1 WHERE id = 1; {revoke} END;"
             ))
             .map_err(|error| error.to_string())?;
+            // Favorites change the Browser projection without changing the indexed content.
+            if !matches!(table, "favorites" | "not_favorites") {
+                tx.execute_batch(&format!(
+                    "CREATE TRIGGER IF NOT EXISTS scan_revision_{table}_{operation} AFTER {operation} ON {table}
+                     BEGIN UPDATE scan_source_revision SET revision = revision + 1 WHERE id = 1; END;"
+                ))
+                .map_err(|error| error.to_string())?;
+            }
         }
     }
     // Older writers can use INSERT OR REPLACE. SQLite may omit the implicit
@@ -118,6 +131,10 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
 
 pub(super) fn source_revision(db: &Connection) -> rusqlite::Result<i64> {
     db.query_row("SELECT revision FROM browser_source_revision WHERE id = 1", [], |row| row.get(0))
+}
+
+pub(super) fn scan_revision(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("SELECT revision FROM scan_source_revision WHERE id = 1", [], |row| row.get(0))
 }
 
 impl Library {

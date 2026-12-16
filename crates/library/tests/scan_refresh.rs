@@ -49,6 +49,92 @@ fn unchanged_libraries_skip_scanning_after_reopen_but_explicit_refresh_walks() {
 }
 
 #[test]
+fn starring_a_preset_updates_the_browser_without_rescanning() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Expansion");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Preset.nki"), b"opaque").unwrap();
+    let mut lib = Library::new(None, &dir.path().join("library.db3")).unwrap();
+    assert_eq!(refresh(&mut lib, request(&root), false), 1);
+    lib.prepare_browser_catalogs().unwrap();
+
+    let query = Query { kind: Kind::Instrument, ..Default::default() };
+    let item = lib.query(&query).items.remove(0);
+    lib.set_favorite_item(&item, true);
+    assert!(lib.query(&query).items[0].favorite);
+    assert!(!lib.browser_catalogs_current());
+    assert_eq!(refresh(&mut lib, request(&root), false), 0);
+}
+
+#[test]
+fn unstarring_a_preset_keeps_the_completed_scan_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Expansion");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Preset.nki"), b"opaque").unwrap();
+    let index = dir.path().join("library.db3");
+    let query = Query { kind: Kind::Instrument, ..Default::default() };
+    let mut lib = Library::new(None, &index).unwrap();
+    assert_eq!(refresh(&mut lib, request(&root), false), 1);
+    let item = lib.query(&query).items.remove(0);
+    lib.set_favorite_item(&item, true);
+    assert!(lib.query(&query).items[0].favorite);
+    assert_eq!(refresh(&mut lib, request(&root), true), 1);
+
+    lib.set_favorite_item(&item, false);
+    drop(lib);
+    let mut lib = Library::new(None, &index).unwrap();
+    assert!(!lib.query(&query).items[0].favorite);
+    assert_eq!(refresh(&mut lib, request(&root), false), 0);
+}
+
+#[test]
+fn favorite_writes_between_batches_keep_the_completed_scan_reusable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Expansion");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Preset.nki"), b"opaque").unwrap();
+    let index = dir.path().join("library.db3");
+    let mut lib = Library::new(None, &index).unwrap();
+    assert_eq!(refresh(&mut lib, request(&root), false), 1);
+    let query = Query { kind: Kind::Instrument, ..Default::default() };
+    let item = lib.query(&query).items.remove(0);
+
+    lib.begin_scan(request(&root)).unwrap();
+    assert!(!lib.scan_step(1).unwrap().finished);
+    let mut writer = Library::new(None, &index).unwrap();
+    writer.set_favorite_item(&item, true);
+    loop {
+        let progress = lib.scan_step(64).unwrap();
+        assert!(progress.issues.is_empty(), "{:?}", progress.issues);
+        if progress.finished {
+            assert_eq!(progress.processed, 1);
+            break;
+        }
+    }
+
+    assert_eq!(refresh(&mut lib, request(&root), false), 0);
+    assert!(lib.query(&query).items[0].favorite);
+}
+
+#[test]
+fn removing_an_index_row_triggers_repair_even_when_files_are_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Expansion");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Preset.nki"), b"opaque").unwrap();
+    let index = dir.path().join("library.db3");
+    let mut lib = Library::new(None, &index).unwrap();
+    assert_eq!(refresh(&mut lib, request(&root), false), 1);
+
+    let writer = rusqlite::Connection::open(index).unwrap();
+    assert_eq!(writer.execute("DELETE FROM native_items", []).unwrap(), 1);
+    assert_eq!(refresh(&mut lib, request(&root), false), 1);
+    assert_eq!(lib.query(&Query { kind: Kind::Instrument, ..Default::default() }).items.len(), 1);
+    assert_eq!(refresh(&mut lib, request(&root), false), 0);
+}
+
+#[test]
 fn nested_additions_removals_and_in_place_edits_trigger_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Expansion");
@@ -79,14 +165,16 @@ fn canceled_walk_does_not_certify_an_incomplete_index() {
     let root = dir.path().join("Expansion");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("First.nki"), b"opaque").unwrap();
-    let mut lib = Library::new(None, &dir.path().join("library.db3")).unwrap();
+    let index = dir.path().join("library.db3");
+    let mut lib = Library::new(None, &index).unwrap();
     assert_eq!(refresh(&mut lib, request(&root), false), 1);
 
-    std::fs::write(root.join("Second.nki"), b"opaque").unwrap();
-    assert!(lib.begin_scan_if_changed(request(&root)).unwrap().is_none());
+    lib.begin_scan(request(&root)).unwrap();
     assert!(!lib.scan_step(1).unwrap().finished);
     lib.cancel_scan().unwrap();
-    assert_eq!(refresh(&mut lib, request(&root), false), 2);
+    drop(lib);
+    let mut lib = Library::new(None, &index).unwrap();
+    assert_eq!(refresh(&mut lib, request(&root), false), 1);
     assert_eq!(refresh(&mut lib, request(&root), false), 0);
 }
 

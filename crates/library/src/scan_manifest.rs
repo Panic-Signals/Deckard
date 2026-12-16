@@ -10,7 +10,8 @@ use std::{
 };
 
 // Bump when scan rules change independently of the NI metadata reader.
-const FORMAT: u32 = 1;
+// Version 2 uses the scan revision instead of the Browser revision.
+const FORMAT: u32 = 2;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

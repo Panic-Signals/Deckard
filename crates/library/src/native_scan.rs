@@ -1,5 +1,5 @@
 use crate::{
-    browser_index_store::source_revision, native_index as index, native_tag_sources::NativeTagSources, scan_manifest::ScanManifest, *,
+    browser_index_store::scan_revision, native_index as index, native_tag_sources::NativeTagSources, scan_manifest::ScanManifest, *,
 };
 use deckard_ni_content::{
     Availability, DiscoveryReport, Installation,
@@ -83,7 +83,7 @@ impl Library {
         let scope = ScanManifest::scope(&installations, &request.manual, self.own.has_reader());
         if !force
             && ScanManifest::matches(&self.own.db, revision, &scope)?
-            && source_revision(&self.own.db).map_err(|e| e.to_string())? == revision
+            && scan_revision(&self.own.db).map_err(|e| e.to_string())? == revision
         {
             return Ok(Some(ScanProgress {
                 generation: request.generation,
@@ -160,13 +160,13 @@ impl Scanner {
     }
 
     fn step_and_record(&mut self, lib: &mut Library, budget: usize) -> Result<(), String> {
-        if self.manifest.is_some() && self.revision != source_revision(&lib.own.db).map_err(|e| e.to_string())? {
+        if self.manifest.is_some() && self.revision != scan_revision(&lib.own.db).map_err(|e| e.to_string())? {
             // Another writer may have replaced already indexed rows between batches.
             self.manifest = None;
         }
         self.step(lib, budget)?;
         if let Some(manifest) = &self.manifest {
-            self.revision = source_revision(&lib.own.db).map_err(|e| e.to_string())?;
+            self.revision = scan_revision(&lib.own.db).map_err(|e| e.to_string())?;
             if self.progress.finished && self.progress.issues.len() == self.discovery_issues {
                 manifest.store(&lib.own.db, self.revision)?;
             }

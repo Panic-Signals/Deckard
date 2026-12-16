@@ -79,7 +79,7 @@ pub(crate) fn catalog(db: &Connection, report: &DiscoveryReport) -> Result<(Vec<
         .map_err(|e| e.to_string())?;
     }
     tx.execute("DELETE FROM native_staging", []).map_err(|e| e.to_string())?;
-    let revision = crate::browser_index_store::source_revision(&tx).map_err(|e| e.to_string())?;
+    let revision = crate::browser_index_store::scan_revision(&tx).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((chosen, revision))
 }
