@@ -687,13 +687,13 @@ impl Output {
             let mut applied = 0u64;
             // The master's level the monitor was last heard at.
             let mut monitor_gain = 1.0f32;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let mut promoted = false;
             move |out: &mut [f32], ahead: Duration| {
                 let started = Instant::now();
                 let frames = out.len() / channels;
                 // The audio thread is cpal's, so this is the first chance to raise it.
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 if !promoted {
                     promoted = true;
                     crate::pool::promote_current(frames as u32, rate);
