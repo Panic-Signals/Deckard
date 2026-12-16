@@ -33,3 +33,16 @@ fn other_framebuffers_are_ignored() {
 fn pixels_are_little_endian_xrgb() {
     assert_eq!(xrgb([0x11, 0x22, 0x33, 0xff]), [0x33, 0x22, 0x11, 0x00]);
 }
+
+/// Setting the mode goes through the framebuffer ioctls: on a file that is no
+/// framebuffer it fails with an error, never a panic, and leaves the file as it was.
+#[cfg(unix)]
+#[test]
+fn switching_on_a_file_that_is_no_framebuffer_fails_cleanly() {
+    let path = std::env::temp_dir().join(format!("deckard-fb-test-{}", std::process::id()));
+    std::fs::write(&path, [7u8; 64]).unwrap();
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    assert!(switch_on(&file).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), vec![7u8; 64]);
+    std::fs::remove_file(&path).unwrap();
+}

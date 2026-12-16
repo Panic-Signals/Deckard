@@ -68,8 +68,11 @@ impl Framebuffers {
             Layout::Dual { left, right } => vec![left.clone(), right.clone()],
             Layout::Single(p) => vec![p.clone()],
         };
-        let open = |p: &PathBuf| std::fs::OpenOptions::new().write(true).open(p).map_err(|e| format!("{}: {e}", p.display()));
+        let open = |p: &PathBuf| std::fs::OpenOptions::new().read(true).write(true).open(p).map_err(|e| format!("{}: {e}", p.display()));
         let files = paths.iter().map(open).collect::<Result<Vec<_>, _>>()?;
+        for (file, path) in files.iter().zip(&paths) {
+            switch_on(file).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
         Ok(Framebuffers { layout, files, shown: [None, None] })
     }
 
@@ -95,6 +98,34 @@ impl Framebuffers {
         self.shown[display] = Some(half[..WIDTH * HEIGHT].to_vec());
         Ok(())
     }
+}
+
+/// Switch a display on: set its framebuffer's mode to the one it already has. The driver
+/// lights a display only once a mode is set, which the kernel's text console does for the
+/// framebuffer it is on and nothing does for the others (the right display, in the dual
+/// layout). Then unblank it.
+#[cfg(unix)]
+pub fn switch_on(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
+    const FBIOPUT_VSCREENINFO: libc::c_ulong = 0x4601;
+    const FBIOBLANK: libc::c_ulong = 0x4611;
+    const FB_BLANK_UNBLANK: libc::c_ulong = 0;
+    const FB_ACTIVATE_FORCE: u32 = 128;
+    // struct fb_var_screeninfo: 40 u32s; `activate` follows xres..grayscale (8), the four
+    // colour bitfields (12) and nonstd: index 21. Without FORCE an unchanged mode is skipped.
+    let mut var = [0u32; 40];
+    let fd = file.as_raw_fd();
+    let check = |r: libc::c_int| if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) };
+    // SAFETY: `var` is as large as struct fb_var_screeninfo and lives across both calls.
+    unsafe {
+        check(libc::ioctl(fd, FBIOGET_VSCREENINFO as _, var.as_mut_ptr()))?;
+        var[21] |= FB_ACTIVATE_FORCE;
+        check(libc::ioctl(fd, FBIOPUT_VSCREENINFO as _, var.as_ptr()))?;
+        // Unblanking a display that isn't blanked can fail on some drivers; the mode is set.
+        libc::ioctl(fd, FBIOBLANK as _, FB_BLANK_UNBLANK);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
