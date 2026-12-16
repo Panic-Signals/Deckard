@@ -291,8 +291,8 @@ Lab). Without the drive, the unit boots its own system as before.
    Both need Linux and root (loop devices); on a Mac they run themselves in Docker
    (`in-docker.sh`).
 3. **Writing a drive:** `sudo bmaptool copy <image>.wic.bz2 /dev/sdX` on Linux. On macOS,
-   `diskutil unmountDisk /dev/diskN`, then
-   `bzcat <image>.wic.bz2 | sudo dd of=/dev/rdiskN bs=4m` (it writes the whole 14.5 GB).
+   `sudo scripts/maschine-plus/write-stick-macos.sh <image>.wic.bz2 diskN` (external
+   physical disks only; it asks first, and writes the whole 14.5 GB with `dd`).
 4. **Trying a build without a drive:** `scripts/maschine-plus/try-on-unit.sh
    dist/maschine-plus/deckard [host]` runs it on the unit's stock system over SSH (Maschine Plus
    Lab's SSH Access), with Maschine stopped, and gives the unit back on exit.
