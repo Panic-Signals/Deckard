@@ -41,6 +41,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # mise's setup unpacks with unzip, which the windows-2025-vs2026 image lacks.
+      - name: unzip
+        if: runner.os == 'Windows'
+        run: choco install unzip --no-progress -y
       # The pinned Rust and tools (mise.toml).
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
