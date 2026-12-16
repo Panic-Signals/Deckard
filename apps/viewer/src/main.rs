@@ -7286,6 +7286,7 @@ impl App {
         v.swing = p.swing.amount;
         v.master_volume = p.master_level;
         v.master_db = deckard_model::level_db(p.master_level);
+        v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
         v.master_meter = self.master_meter;
         v.cue_meter = self.cue_meter;
         v.input_meters = self.input_meters;

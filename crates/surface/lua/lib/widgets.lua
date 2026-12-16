@@ -220,9 +220,33 @@ widgets.COLOUR_NAMES = {
   "Turquoise", "Cyan", "Blue", "Plum", "Violet", "Purple", "Magenta", "Fuchsia",
 }
 
+-- The CPU meter's width, at the info bar's right end.
+widgets.CPU_W = 58
+
+-- The audio thread's load (0..1, nil with no audio out) as the meter writes it.
+function widgets.cpu_text(load)
+  if not load then return "--" end
+  return string.format("%d%%", math.floor(load * 100 + 0.5))
+end
+
+-- The CPU meter in the CPU_W by 24 at x, y: "CPU" and the load, over a thin bar that
+-- fills with it, orange from 70 % and red from 90 % (the window's header meter's steps).
+function widgets.cpu_meter(screen, theme, x, y)
+  local load = deckard.state().cpu
+  local hot = load and (load > 0.9 and widgets.colour(theme, 0, false, true) or load > 0.7 and widgets.colour(theme, 1, false, true))
+  local title, value = style(theme, "info_title"), style(theme, "default", hot or nil)
+  screen:label(x, y + 1, widgets.CPU_W, 14, "CPU", title, "left", "bottom")
+  screen:label(x, y, widgets.CPU_W, 16, widgets.cpu_text(load), value, "right", "bottom")
+  screen:rect(x, y + 19, widgets.CPU_W, 3, "weak")
+  if load and load > 0 then
+    screen:rect(x, y + 19, math.max(1, math.floor(widgets.CPU_W * math.min(load, 1) + 0.5)), 3, hot or "text")
+  end
+end
+
 -- The bar under the left screen's buttons: the focused sound's number (in its colour)
 -- and name, and on the right `values`, laid out from the right edge, each
--- { text, title = true (small and faint) | palette = n (in that colour) }.
+-- { text, title = true (small and faint) | palette = n (in that colour) }, then the CPU
+-- meter at the end.
 function widgets.info_bar(screen, theme, info)
   -- (What the jog wheel just changed shows instead for a moment.)
   local quick = quick_edit.values(deckard.state())
@@ -230,7 +254,8 @@ function widgets.info_bar(screen, theme, info)
   screen:rect(0, 35, 480, 24, "bar")
   screen:rect(0, 35, 24, 24, widgets.colour(theme, info.palette))
   screen:label(0, 35, 24, 24, tostring(info.number or ""), style(theme, "info_number"))
-  local right = 470
+  widgets.cpu_meter(screen, theme, 472 - widgets.CPU_W, 36)
+  local right = 472 - widgets.CPU_W - 12
   for i = #(info.values or {}), 1, -1 do
     local v = info.values[i]
     local st = v.title and style(theme, "info_title") or style(theme, "default", v.palette and widgets.colour(theme, v.palette, false, true))

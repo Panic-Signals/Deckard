@@ -1471,6 +1471,7 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     t.raw_set("volume", v.master_volume)?;
     t.raw_set("volume_db", v.master_db)?;
     t.raw_set("master_meter", lua.create_sequence_from([db(v.master_meter.0), db(v.master_meter.1)])?)?;
+    t.raw_set("cpu", v.cpu_load)?;
     t.raw_set("cue_meter", lua.create_sequence_from([db(v.cue_meter.0), db(v.cue_meter.1)])?)?;
     t.raw_set("cue_level", v.cue_level)?;
     let inputs = lua.create_table()?;
@@ -2151,6 +2152,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         groups,
         pad_pictures: _,
         master_meter: _,
+        cpu_load: _,
         cue_meter: _,
         input_meters: _,
         position: _,
@@ -2341,6 +2343,9 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>, st
     }
     if old.master_meter != new.master_meter {
         patch_meter_pair(t, "master_meter", new.master_meter)?;
+    }
+    if old.cpu_load != new.cpu_load {
+        t.raw_set("cpu", new.cpu_load)?;
     }
     if old.cue_meter != new.cue_meter {
         patch_meter_pair(t, "cue_meter", new.cue_meter)?;

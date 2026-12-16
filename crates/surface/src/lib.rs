@@ -55,6 +55,9 @@ pub struct View {
     pub master_volume: f64,
     /// The master level in dB (−∞ silent).
     pub master_db: f64,
+    /// The audio thread's load (0..1, whole percents) for the CPU meter; `None` with no
+    /// audio out.
+    pub cpu_load: Option<f32>,
     pub playing: bool,
     pub recording: bool,
     pub looping: bool,
@@ -2338,6 +2341,8 @@ mod browse_gesture_tests;
 mod chain_strip_tests;
 #[cfg(test)]
 mod chord_tests;
+#[cfg(test)]
+mod cpu_meter_tests;
 #[cfg(test)]
 mod device_tests;
 #[cfg(test)]

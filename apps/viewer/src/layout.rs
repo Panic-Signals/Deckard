@@ -2276,6 +2276,12 @@ pub(crate) fn cpu_load(prev: (u64, u64), now: (u64, u64)) -> Option<f32> {
     (audio > 0).then(|| (now.0.saturating_sub(prev.0) as f32 / audio as f32).min(1.0))
 }
 
+/// The load the controller's info bar shows: whole percents (its screens redraw only for
+/// a change it shows), `None` with no audio out.
+pub(crate) fn cpu_for_controller(load: f32, audio: bool) -> Option<f32> {
+    audio.then(|| (load * 100.0).round() / 100.0)
+}
+
 /// The id under which the header keeps where it drew `name` (tests find it there).
 /// A note with expression (per-note pressure, slide or pitch) is marked in the grid.
 pub(crate) fn has_expression_mark(n: &Note) -> bool {
