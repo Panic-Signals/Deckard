@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build DECKARD's Linux x86-64 binary for the Maschine+ in an Ubuntu 22.04 container
-# (glibc 2.35, the unit's), from any machine with Docker (on Apple silicon it runs
-# emulated). The Rust is the one mise.toml pins.
+# Build DECKARD's Linux x86-64 binary for the Maschine+ (build-deckard.sh) in an Ubuntu
+# 22.04 container (glibc 2.35, the unit's), from any machine with Docker (on Apple silicon
+# it runs emulated). The Rust is the one mise.toml pins.
 #
 #   scripts/maschine-plus/build-linux-docker.sh                 # the binary
 #   scripts/maschine-plus/build-linux-docker.sh test <args>     # cargo test <args> there
@@ -34,18 +34,6 @@ docker run --rm --platform linux/amd64 --cap-add sys_nice \
         fi
         rustup toolchain install "$RUST" --profile minimal >/dev/null
         cd /src
-        # The C++ runtime linked in: Ubuntu 22.04 links GCC 12 libstdc++ (GLIBCXX_3.4.30),
-        # newer than the GCC 11 one NativeOS ships (3.4.29).
-        export CXXSTDLIB="static:-bundle=stdc++"
-        if [ "${1:-}" = test ]; then
-            shift
-            exec cargo +"$RUST" test --locked "$@"
-        fi
-        # NativeOS keeps the loader in /lib (it has no /lib64). With --target the flag
-        # reaches DECKARD only, not the build scripts, which run here.
-        T=x86_64-unknown-linux-gnu
-        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2"
-        cargo +"$RUST" build --release --locked --target "$T" -p deckard
-        install -m 755 "/target/$T/release/deckard" /out/deckard
+        RUSTUP_TOOLCHAIN="$RUST" scripts/maschine-plus/build-deckard.sh "${@:-/out/deckard}"
     ' deckard-build "$@"
 [ "${1:-}" = test ] || echo "dist/maschine-plus/deckard"

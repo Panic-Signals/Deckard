@@ -248,7 +248,8 @@ to the crate's and is shown in About DECKARD.
   held to the 70%, since a moved line counts as a new one; a maintainer adds the label
   after checking that nothing but the code's place changed, then re-runs the Patch
   coverage job if it had already failed.
-- **Release builds:** `release.yml` builds all three when a release is published,
+- **Release builds:** `release.yml` builds all three, and the Maschine+ drive image
+  ([Maschine+ image](#maschine-image)), when a release is published,
   versioned from the release's name (else its tag; a leading `v` is dropped), and
   attaches them to the release. It can also be run by hand with a version, which keeps
   the builds as workflow artifacts.
@@ -272,10 +273,11 @@ USB drive. `scripts/maschine-plus/` builds a drive image that starts DECKARD on 
 unit's pads, screens and audio, on top of NI's Maschine+ developer image (Maschine Plus
 Lab). Without the drive, the unit boots its own system as before.
 
-1. **DECKARD for the unit:** `scripts/maschine-plus/build-linux-docker.sh` builds it in
-   Ubuntu 22.04 (NativeOS's glibc), in Docker on a Mac, into `dist/maschine-plus/deckard`.
-   It links libstdc++ in and sets the loader to `/lib`, as NativeOS needs.
-   `build-linux-docker.sh test <cargo test args>` runs tests there.
+1. **DECKARD for the unit:** `scripts/maschine-plus/build-deckard.sh` builds it on Linux
+   x86-64 with glibc 2.35 or older (Ubuntu 22.04, as NativeOS has) into
+   `dist/maschine-plus/deckard`, linking libstdc++ in and setting the loader to `/lib`, as
+   NativeOS needs. Elsewhere, `build-linux-docker.sh` runs it in Docker (`… test <cargo
+   test args>` runs tests there).
 2. **The image:** `scripts/maschine-plus/build-image.sh dist/maschine-plus/deckard
    [version]` (`mise run release:plus …`) downloads NI's image once
    (`base-image.env` pins its address and SHA-256), adds DECKARD and `rootfs/`, and writes
