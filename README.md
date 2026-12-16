@@ -39,6 +39,8 @@ this in depth. In the app, **Help ▸ DECKARD Manual** opens it.
 - **Optional: a Maschine MK3, or a Maschine+ in controller mode.** DECKARD drives its
   pads, buttons, knobs, lights and both screens directly. Maschine+ support hasn't been
   tested on the hardware yet.
+- **Or a Maschine+ on its own:** a USB drive with DECKARD starts it on the Maschine+
+  itself, without a computer ([DECKARD on the Maschine+](docs/maschine-plus.md)).
 - **Optional: a Novation Launchpad Pro MK3**, connected over USB.
 - **Optional: Maschine and its libraries.** Maschine projects use samples, kits and
   expansions from NI's libraries. DECKARD finds the ones you have installed and plays
