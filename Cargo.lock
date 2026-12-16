@@ -2175,6 +2175,7 @@ dependencies = [
  "fs4",
  "hound",
  "image",
+ "libc",
  "mdns-sd",
  "midir",
  "midly",

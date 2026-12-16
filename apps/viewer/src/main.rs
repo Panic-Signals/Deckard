@@ -23,6 +23,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod about;
+mod appliance;
 mod arp_ui;
 mod audio_settings;
 mod audio_ui;
@@ -433,6 +434,9 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if args.iter().any(|a| a == "--appliance") {
+        return appliance::run();
     }
     let num = |name: &str| flag(name).and_then(|v| v.parse::<usize>().ok());
     let path = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from);

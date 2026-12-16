@@ -42,6 +42,9 @@ image = { version = "0.25", default-features = false, features = ["png", "gif", 
 qrcode = { version = "0.15.0", default-features = false }
 mdns-sd = { version = "0.22.0", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = "0.3"

@@ -1,0 +1,77 @@
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use super::*;
+
+#[test]
+fn content_folders_skip_maschines_own_and_system_folders() {
+    let sd = tempfile::tempdir().unwrap();
+    for d in ["24K Drums", "Maschine 3", "Maschine 2", "Maschine Resources", "NTKDaemon", "VST", "User Content", "Downloads", "Molten Veil"]
+    {
+        std::fs::create_dir(sd.path().join(d)).unwrap();
+    }
+    std::fs::write(sd.path().join("nipkg.db"), b"").unwrap();
+    let got = content_folders(&[sd.path().to_path_buf()]);
+    assert_eq!(got, vec![sd.path().join("24K Drums"), sd.path().join("Molten Veil")]);
+}
+
+#[test]
+fn content_folders_tolerates_missing_dirs() {
+    assert!(content_folders(&[PathBuf::from("/nonexistent/Native Instruments")]).is_empty());
+}
+
+#[test]
+fn defaults_are_only_seeded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(seed_settings(dir.path(), &[PathBuf::from("/sd/24K Drums")]).unwrap());
+    let text = std::fs::read_to_string(dir.path().join("settings.txt")).unwrap();
+    assert!(text.contains("buffer_frames = 128") && text.contains("/sd/24K Drums") && !text.contains("output_device"));
+    std::fs::write(dir.path().join("settings.txt"), "buffer_frames = 256\n").unwrap();
+    assert!(!seed_settings(dir.path(), &[]).unwrap());
+    assert_eq!(std::fs::read_to_string(dir.path().join("settings.txt")).unwrap(), "buffer_frames = 256\n");
+}
+
+#[test]
+fn seeded_settings_load_as_the_appliance_wants() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_settings(dir.path(), &[PathBuf::from("/sd/24K Drums")]).unwrap();
+    let s = crate::settings::Settings::parse(&std::fs::read_to_string(dir.path().join("settings.txt")).unwrap());
+    assert_eq!((s.output_device.as_deref(), s.buffer_frames), (None, 128));
+    assert_eq!(s.library_folders.len(), 1);
+}
+
+fn cards() -> Vec<(String, String, usize)> {
+    vec![("Maschine Plus, USB Audio".into(), "Plus".into(), 4), ("UltraLite-mk5, USB Audio".into(), "UltraLitemk5".into(), 22)]
+}
+
+#[test]
+fn an_external_interface_is_preferred_to_the_built_in_card() {
+    assert_eq!(choose_card(&cards(), None).as_deref(), Some("UltraLite-mk5, USB Audio"));
+}
+
+#[test]
+fn the_built_in_card_is_used_alone() {
+    assert_eq!(choose_card(&cards()[..1], None).as_deref(), Some("Maschine Plus, USB Audio"));
+}
+
+#[test]
+fn a_saved_device_wins_when_connected_and_is_skipped_when_not() {
+    assert_eq!(choose_card(&cards(), Some("Plus")).as_deref(), Some("Maschine Plus, USB Audio"));
+    assert_eq!(choose_card(&cards(), Some("Gone")).as_deref(), Some("UltraLite-mk5, USB Audio"));
+    assert_eq!(choose_card(&[], None), None);
+}
+
+#[test]
+fn the_units_usb_gadget_card_is_not_an_external_interface() {
+    let mut c = cards()[..1].to_vec();
+    c.push(("USB MASCHINE+, USB MAS+".into(), "MAS".into(), 2));
+    assert_eq!(choose_card(&c, None).as_deref(), Some("Maschine Plus, USB Audio"));
+}
+
+#[test]
+fn the_loop_stops_on_the_stop_flag() {
+    let mut app = App::default();
+    let ctx = egui::Context::default();
+    let stop = AtomicBool::new(true);
+    assert!(!step(&mut app, &ctx, &stop));
+}
