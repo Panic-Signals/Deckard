@@ -249,6 +249,41 @@ mod first_usable_tests {
     }
 }
 
+/// Whether a card is the one `wanted` names: by the name settings keep, or by ALSA's id
+/// for it (`Plus`, the Maschine+'s own interface), exactly.
+pub fn card_matches(wanted: &str, name: &str, id: &str) -> bool {
+    wanted == name || wanted == id
+}
+
+/// The sound cards that play, with ALSA's id for each and their channels; none off Linux.
+pub fn output_card_ids() -> Vec<(String, String, usize)> {
+    card_ids(Dir::Out)
+}
+
+/// The sound cards that capture, as [`output_card_ids`].
+pub fn input_card_ids() -> Vec<(String, String, usize)> {
+    card_ids(Dir::In)
+}
+
+fn card_ids(dir: Dir) -> Vec<(String, String, usize)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::cards(dir)
+            .into_iter()
+            .map(|c| {
+                let ch = linux::hw_caps(&c.hw, dir).map_or(0, |(_, ch)| ch as usize);
+                (c.name, c.id, ch)
+            })
+            .filter(|(_, _, ch)| *ch > 0)
+            .collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        Vec::new()
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn devices(dir: Dir) -> Vec<(String, usize)> {
     linux::cards(dir).into_iter().map(|c| (c.name, linux::hw_caps(&c.hw, dir).map_or(0, |(_, ch)| ch as usize))).collect()
@@ -262,7 +297,8 @@ fn open(name: Option<&str>, dir: Dir) -> Result<Opened, String> {
         let config = default_config(&device, dir)?;
         return Ok((device, config));
     };
-    let card = linux::cards(dir).into_iter().find(|c| c.name == name).ok_or_else(|| format!("\"{name}\" isn't connected"))?;
+    let card =
+        linux::cards(dir).into_iter().find(|c| card_matches(name, &c.name, &c.id)).ok_or_else(|| format!("\"{name}\" isn't connected"))?;
     let (rate, channels) = linux::hw_caps(&card.hw, dir).map_err(|e| format!("\"{name}\": {e}"))?;
     let device = host
         .device_by_id(&cpal::DeviceId::new(cpal::HostId::Alsa, &card.pcm))
