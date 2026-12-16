@@ -290,6 +290,9 @@ Lab). Without the drive, the unit boots its own system as before.
      NI's automount (`deckard-emmc.rules`).
    - root is locked, and SSH, rpcbind and NI's MCP proxy are off. SSH comes on, key-only,
      when the SD card holds `DECKARD/authorized_keys`.
+   - Wi-Fi comes from `DECKARD/wifi.txt` on the SD card (`deckard-wifi.service`,
+     `rootfs/usr/lib/deckard/wifi.sh`, tested by `wifi.test.sh` in `mise run lint`).
+     Both card services start when NI's automount mounts the card.
    Both need Linux and root (loop devices); on a Mac they run themselves in Docker
    (`in-docker.sh`).
 3. **Writing a drive:** `sudo bmaptool copy <image>.wic.bz2 /dev/sdX` on Linux. On macOS,

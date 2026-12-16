@@ -67,6 +67,24 @@ To go back to Maschine, switch off, take the drive out, and switch on.
   at any time, and DECKARD switches to it; pull it out and it goes back to the Maschine+'s
   own (or to the one chosen in Settings ▸ Audio).
 
+## Wi-Fi
+
+Write the network on the SD card, in a text file `DECKARD/wifi.txt` (make the `DECKARD`
+folder at the top of the card):
+
+```
+network = My Wi-Fi
+password = the password
+```
+
+Leave out the `password` line for an open network, and add `hidden = yes` for one that
+hides its name. Put the card in the Maschine+ and switch it on, or put the card in while
+DECKARD runs. The Maschine+ keeps the network and joins it at every start from then on.
+
+DECKARD deletes `wifi.txt` once it has read it, so the password doesn't stay on the card,
+and writes `DECKARD/wifi-result.txt`: whether it connected, and the Maschine+'s address on
+your network. To change networks, write a new `wifi.txt`: it replaces the old one.
+
 ## Logging in over SSH
 
 The drive has no passwords and SSH is off. To switch it on, put your SSH public key on the SD
@@ -77,8 +95,8 @@ card in, the drive allows SSH for those keys only:
 ssh root@deckard-plus.local
 ```
 
-The Maschine+ needs a network for that. The drive doesn't set up Wi-Fi yet; Ethernet through a
-USB adapter should work, though it hasn't been tried. Remove the file from the card to switch SSH off again at the next start.
+The Maschine+ needs a network for that ([Wi-Fi](#wi-fi), or Ethernet through a USB adapter).
+Remove the file from the card to switch SSH off again at the next start.
 
 ## What's on the drive
 

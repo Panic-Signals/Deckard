@@ -38,8 +38,10 @@ bad() {
 state() { systemctl --root="$R" is-enabled "$1" 2>/dev/null || true; }
 member() { awk -F: -v g="$1" '$1 == g { print $4 }' "$R/etc/group" | tr , '\n' | grep -qx "$2"; }
 
-[ -x "$R/usr/lib/deckard/deckard" ] || bad "/usr/lib/deckard/deckard is missing or not executable"
-for unit in deckard.service ni.mount deckard-ssh-keys.path ni-system-tools-watchdog.service; do
+for f in deckard ssh-keys.sh wifi.sh; do
+    [ -x "$R/usr/lib/deckard/$f" ] || bad "/usr/lib/deckard/$f is missing or not executable"
+done
+for unit in deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service ni-system-tools-watchdog.service; do
     [ "$(state "$unit")" = enabled ] || bad "$unit is not enabled ($(state "$unit"))"
 done
 for unit in ni-maschine-plus-demo.service ni-mh1071-console.service sshd.socket sshd.service \
