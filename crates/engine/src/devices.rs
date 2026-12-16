@@ -252,6 +252,29 @@ pub fn input_card_ids() -> Vec<(String, String, usize)> {
     card_ids(Dir::In)
 }
 
+/// The sound cards that play, by name and ALSA id, without opening them (so the one in
+/// use is listed too): for noticing one plugged in or pulled out. None off Linux.
+pub fn output_cards_present() -> Vec<(String, String)> {
+    cards_present(Dir::Out)
+}
+
+/// The sound cards that capture, as [`output_cards_present`].
+pub fn input_cards_present() -> Vec<(String, String)> {
+    cards_present(Dir::In)
+}
+
+fn cards_present(dir: Dir) -> Vec<(String, String)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::cards(dir).into_iter().map(|c| (c.name, c.id)).collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        Vec::new()
+    }
+}
+
 fn card_ids(dir: Dir) -> Vec<(String, String, usize)> {
     #[cfg(target_os = "linux")]
     {

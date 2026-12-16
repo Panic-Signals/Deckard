@@ -68,6 +68,40 @@ fn the_units_usb_gadget_card_is_not_an_external_interface() {
     assert_eq!(choose_card(&c, None).as_deref(), Some("Maschine Plus, USB Audio"));
 }
 
+const PLUS: &str = "Maschine Plus, USB Audio";
+const MOTU: &str = "UltraLite-mk5, USB Audio";
+
+#[test]
+fn plugging_an_interface_in_switches_to_it() {
+    assert_eq!(after_change(&cards()[..1], &cards(), Some(PLUS), None).as_deref(), Some(MOTU));
+    // Even over a device chosen in Settings: plugging it in is asking for it.
+    assert_eq!(after_change(&cards()[..1], &cards(), Some(PLUS), Some("Plus")).as_deref(), Some(MOTU));
+}
+
+#[test]
+fn pulling_out_the_interface_in_use_goes_back_to_the_saved_or_built_in_one() {
+    assert_eq!(after_change(&cards(), &cards()[..1], Some(MOTU), None).as_deref(), Some(PLUS));
+    let mut three = cards();
+    three.push(("Scarlett 2i2, USB Audio".into(), "USB".into(), 2));
+    let mut left = cards()[..1].to_vec();
+    left.push(three[2].clone());
+    assert_eq!(after_change(&three, &left, Some(MOTU), Some("USB")).as_deref(), Some("Scarlett 2i2, USB Audio"));
+}
+
+#[test]
+fn other_changes_leave_the_audio_alone() {
+    // Nothing changed.
+    assert_eq!(after_change(&cards(), &cards(), Some(MOTU), None), None);
+    // An interface that isn't in use went.
+    assert_eq!(after_change(&cards(), &cards()[..1], Some(PLUS), Some("Plus")), None);
+    // The unit's USB gadget card came: it's no interface.
+    let mut gadget = cards()[..1].to_vec();
+    gadget.push(("USB MASCHINE+, USB MAS+".into(), "MAS".into(), 2));
+    assert_eq!(after_change(&cards()[..1], &gadget, Some(PLUS), None), None);
+    // The device in use is named by its ALSA id.
+    assert_eq!(after_change(&cards(), &cards(), Some("Plus"), None), None);
+}
+
 #[test]
 fn the_loop_stops_on_the_stop_flag() {
     let mut app = App::default();

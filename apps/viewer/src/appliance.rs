@@ -88,6 +88,76 @@ pub fn choose_card(cards: &[(String, String, usize)], saved: Option<&str>) -> Op
         .map(|(name, _, _)| name.clone())
 }
 
+/// A sound card: (name, ALSA id, channels).
+type Card = (String, String, usize);
+
+/// How often the sound cards are looked at, for an interface plugged in or pulled out.
+const CARD_CHECK: Duration = Duration::from_secs(1);
+
+/// The device to switch to after the cards went from `before` to `now`, as Maschine does:
+/// an interface just plugged in; else, when the one in use (`current`, a name or ALSA
+/// id) was pulled out, what [`choose_card`] picks with `saved`. `None`: stay.
+pub fn after_change(before: &[Card], now: &[Card], current: Option<&str>, saved: Option<&str>) -> Option<String> {
+    let matches = |list: &[Card], want: &str| list.iter().any(|(n, id, _)| deckard_engine::devices::card_matches(want, n, id));
+    let arrived = now.iter().find(|(n, id, _)| !BUILT_IN.contains(&id.as_str()) && !before.iter().any(|(b, _, _)| b == n));
+    let pick = match arrived {
+        Some((n, _, _)) => Some(n.clone()),
+        None if current.is_none_or(|c| !matches(now, c)) => choose_card(now, saved),
+        None => None,
+    };
+    let in_use =
+        |p: &String| current.is_some_and(|c| now.iter().any(|(n, id, _)| n == p && deckard_engine::devices::card_matches(c, n, id)));
+    pick.filter(|p| !in_use(p))
+}
+
+/// Follows the sound cards while DECKARD runs: switches the output and input to an
+/// interface plugged in, and back when the one in use is pulled out.
+struct CardWatch {
+    outs: Vec<Card>,
+    ins: Vec<Card>,
+    /// The devices the settings named at start-up, to go back to.
+    saved_out: Option<String>,
+    saved_in: Option<String>,
+    at: Instant,
+}
+
+/// The cards present (not opened: channels unknown, 0).
+fn present(cards: Vec<(String, String)>) -> Vec<Card> {
+    cards.into_iter().map(|(n, id)| (n, id, 0)).collect()
+}
+
+impl CardWatch {
+    fn new(saved_out: Option<String>, saved_in: Option<String>) -> CardWatch {
+        use deckard_engine::devices::{input_cards_present, output_cards_present};
+        CardWatch { outs: present(output_cards_present()), ins: present(input_cards_present()), saved_out, saved_in, at: Instant::now() }
+    }
+
+    fn check(&mut self, app: &mut App) {
+        use deckard_engine::devices::{input_cards_present, output_cards_present};
+        if self.at.elapsed() < CARD_CHECK {
+            return;
+        }
+        self.at = Instant::now();
+        let (outs, ins) = (present(output_cards_present()), present(input_cards_present()));
+        if outs == self.outs && ins == self.ins {
+            return;
+        }
+        if let Some(d) = after_change(&self.outs, &outs, app.settings.output_device.as_deref(), self.saved_out.as_deref()) {
+            app.settings.set_output_device(Some(d.clone()));
+            app.restart_output();
+            app.status = format!("audio: {d}");
+        }
+        if let Some(d) = after_change(&self.ins, &ins, app.settings.input_device.as_deref(), self.saved_in.as_deref()) {
+            app.settings.set_input_device(Some(d));
+            app.recorder.release_input();
+        }
+        // The Settings page lists them again.
+        (app.outputs, app.inputs) = (None, None);
+        app.channel_names.clear();
+        (self.outs, self.ins) = (outs, ins);
+    }
+}
+
 static STOP: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -145,6 +215,7 @@ pub fn run() {
     // chosen in Settings wins), then the rest of startup.
     app.boot = Some(Boot::new(vec![Step::Settings]));
     app.boot_to_end();
+    let mut cards = CardWatch::new(app.settings.output_device.clone(), app.settings.input_device.clone());
     app.settings.output_device = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());
     app.settings.input_device = choose_card(&deckard_engine::devices::input_card_ids(), app.settings.input_device.as_deref());
     app.boot =
@@ -152,7 +223,9 @@ pub fn run() {
     app.boot_to_end();
     app.boot = None;
     let ctx = egui::Context::default();
-    while step(&mut app, &ctx, &STOP) {}
+    while step(&mut app, &ctx, &STOP) {
+        cards.check(&mut app);
+    }
     eframe::App::on_exit(&mut app);
 }
 
