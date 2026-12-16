@@ -63,8 +63,9 @@ To go back to Maschine, switch off, take the drive out, and switch on.
   (Massive, FM8, Kontakt, Reaktor, Phasis, Raum), and your own Linux VST3 plug-ins in the SD
   card's `Native Instruments/VST` folder.
 - **Settings:** on the drive. Writing a new version to the drive resets them.
-- **Audio:** the Maschine+'s own outputs. A class-compliant USB audio or MIDI interface,
-  plugged in before you switch on, is used instead.
+- **Audio:** the Maschine+'s own outputs. Plug in a class-compliant USB audio interface,
+  at any time, and DECKARD switches to it; pull it out and it goes back to the Maschine+'s
+  own (or to the one chosen in Settings ▸ Audio).
 
 ## Logging in over SSH
 
