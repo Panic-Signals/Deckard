@@ -69,6 +69,10 @@ description = "DECKARD for Linux: a tarball, a .deb and an .rpm in dist/ (option
 tools = { nfpm = "2.48.0" }
 run = "scripts/build-linux.sh"
 
+[tasks."release:plus"]
+description = "The Maschine+ stick image in dist/ (args: a Linux x86-64 deckard from scripts/maschine-plus/build-linux-docker.sh, optional version)"
+run = "scripts/maschine-plus/build-image.sh"
+
 [tasks."release:windows"]
 description = "DECKARD.exe for Windows, zipped, and an installer, in dist/ (optional arg: version)"
 run = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1"
@@ -85,6 +89,7 @@ run = [
     "cargo fmt --all --check",
     "actionlint .github/workflows/*.yml",
     "shellcheck scripts/*.sh",
+    "shellcheck -x scripts/maschine-plus/*.sh scripts/maschine-plus/rootfs/usr/lib/deckard/*.sh",
     "scripts/check-file-sizes.test.sh",
     "scripts/check-file-sizes.sh",
 ]

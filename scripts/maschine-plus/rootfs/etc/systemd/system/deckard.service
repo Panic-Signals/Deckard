@@ -1,0 +1,27 @@
+[Unit]
+Description=DECKARD on the Maschine+ panel, screens and audio
+After=ni.mount sound.target systemd-tmpfiles-setup.service
+Wants=ni.mount
+# They would draw on the same screens. Start only once they have stopped.
+After=ni-maschine-plus-demo.service ni-mh1071-console.service
+Conflicts=ni-maschine-plus-demo.service ni-mh1071-console.service
+
+[Service]
+User=deckard
+SupplementaryGroups=audio video disk
+Environment=DECKARD_SETTINGS=/data/deckard/settings
+Environment="DECKARD_USER_DIR=/run/media/mmcblk0p1/Native Instruments/Maschine 3"
+Environment="DECKARD_CONTENT=/run/media/mmcblk0p1/Native Instruments:/ni/content/Native Instruments"
+Environment="DECKARD_VST3_PATH=/ni/plugins/vst:/run/media/mmcblk0p1/Native Instruments/VST"
+Environment="VST_PATH=/ni/plugins/vst:/run/media/mmcblk0p1/Native Instruments/VST"
+Environment=HOME=/data/deckard
+# The kernel's text console would draw over the screens: detach it, as root (the "+").
+ExecStartPre=+/bin/sh -c 'for vt in /sys/class/vtconsole/vtcon*; do grep -q "frame buffer" $vt/name && echo 0 > $vt/bind; done; true'
+ExecStart=/usr/lib/deckard/deckard --appliance
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
