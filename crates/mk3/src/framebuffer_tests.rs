@@ -46,3 +46,77 @@ fn switching_on_a_file_that_is_no_framebuffer_fails_cleanly() {
     assert_eq!(std::fs::read(&path).unwrap(), vec![7u8; 64]);
     std::fs::remove_file(&path).unwrap();
 }
+
+/// A framebuffer in memory that keeps each write's place and length.
+#[cfg(unix)]
+#[derive(Default)]
+struct Mem {
+    bytes: Vec<u8>,
+    writes: Vec<(u64, usize)>,
+}
+
+#[cfg(unix)]
+impl Target for Mem {
+    fn write_at(&mut self, buf: &[u8], at: u64) -> std::io::Result<()> {
+        let at_us = at as usize;
+        if self.bytes.len() < at_us + buf.len() {
+            self.bytes.resize(at_us + buf.len(), 0);
+        }
+        self.bytes[at_us..at_us + buf.len()].copy_from_slice(buf);
+        self.writes.push((at, buf.len()));
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn blank() -> Vec<[u8; 4]> {
+    vec![[0, 0, 0, 255]; crate::display::WIDTH * crate::display::HEIGHT]
+}
+
+/// A playhead: a column lit from row `top` to `bottom` (not included).
+#[cfg(unix)]
+fn line(mut px: Vec<[u8; 4]>, x: usize, top: usize, bottom: usize) -> Vec<[u8; 4]> {
+    for y in top..bottom {
+        px[y * crate::display::WIDTH + x] = [255, 255, 255, 255];
+    }
+    px
+}
+
+/// The kernel's framebuffer (5.15) sends the whole screen to the displays after every
+/// write: a frame is one write per framebuffer, of the rows that changed, not one a row.
+#[cfg(unix)]
+#[test]
+fn a_frame_is_one_write_of_the_changed_rows() {
+    let (w, h) = (crate::display::WIDTH, crate::display::HEIGHT);
+    let stride = w * 2 * 4;
+    let mut fb = Framebuffers::over(Layout::Single("fb0".into()), vec![Mem::default()]);
+    fb.show_both(&blank(), &blank()).unwrap();
+    assert_eq!(fb.files[0].writes, [(0, stride * h)], "the first frame whole");
+    fb.files[0].writes.clear();
+    fb.show_both(&line(blank(), 100, 20, 200), &line(blank(), 10, 30, 40)).unwrap();
+    assert_eq!(fb.files[0].writes, [((20 * stride) as u64, 180 * stride)], "rows 20 to 199, at once");
+    fb.files[0].writes.clear();
+    fb.show_both(&line(blank(), 100, 20, 200), &line(blank(), 10, 30, 40)).unwrap();
+    assert!(fb.files[0].writes.is_empty(), "nothing changed: nothing written");
+    // What the displays show: both halves, in place.
+    let at = |x: usize, y: usize| &fb.files[0].bytes[(y * w * 2 + x) * 4..][..4];
+    assert_eq!(at(100, 20), xrgb([255, 255, 255, 255]));
+    assert_eq!(at(480 + 10, 39), xrgb([255, 255, 255, 255]));
+    assert_eq!(at(480 + 10, 40), xrgb([0, 0, 0, 255]));
+}
+
+#[cfg(unix)]
+#[test]
+fn in_the_dual_layout_each_display_is_one_write_when_it_changes() {
+    let stride = crate::display::WIDTH * 4;
+    let layout = Layout::Dual { left: "fb0".into(), right: "fb1".into() };
+    let mut fb = Framebuffers::over(layout, vec![Mem::default(), Mem::default()]);
+    fb.show_both(&blank(), &blank()).unwrap();
+    fb.files.iter_mut().for_each(|f| f.writes.clear());
+    fb.show_both(&blank(), &line(blank(), 5, 7, 9)).unwrap();
+    assert!(fb.files[0].writes.is_empty());
+    assert_eq!(fb.files[1].writes, [((7 * stride) as u64, 2 * stride)]);
+    fb.files[1].writes.clear();
+    fb.show(0, &line(blank(), 1, 0, 1)).unwrap();
+    assert_eq!(fb.files[0].writes, [(0, stride)], "one display alone");
+}

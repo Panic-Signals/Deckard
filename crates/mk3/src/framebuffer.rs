@@ -44,12 +44,32 @@ pub fn offset(layout: &Layout, display: usize, x: usize, y: usize) -> (usize, us
     }
 }
 
-/// The displays' framebuffers, open.
+/// Where a framebuffer's bytes go: its device file (a test's memory).
 #[cfg(unix)]
-pub struct Framebuffers {
+pub trait Target {
+    fn write_at(&mut self, buf: &[u8], at: u64) -> std::io::Result<()>;
+}
+
+#[cfg(unix)]
+impl Target for std::fs::File {
+    fn write_at(&mut self, buf: &[u8], at: u64) -> std::io::Result<()> {
+        std::os::unix::fs::FileExt::write_all_at(self, buf, at)
+    }
+}
+
+/// The displays' framebuffers, open.
+///
+/// On the Maschine+'s kernel (5.15) every write to a framebuffer marks the whole screen
+/// changed and starts sending it to the displays, so a picture goes as one write of the
+/// rows that changed, never a write a row: a moving playhead (a line down many rows) sent
+/// a row at a time went to the displays as a run of whole screens, torn and late.
+#[cfg(unix)]
+pub struct Framebuffers<T: Target = std::fs::File> {
     layout: Layout,
-    files: Vec<std::fs::File>,
-    shown: [Option<Vec<[u8; 4]>>; 2],
+    files: Vec<T>,
+    /// Each framebuffer's picture (XRGB, its own rows), and as it was last written.
+    image: Vec<Vec<u8>>,
+    written: Vec<Option<Vec<u8>>>,
 }
 
 #[cfg(unix)]
@@ -73,30 +93,67 @@ impl Framebuffers {
         for (file, path) in files.iter().zip(&paths) {
             switch_on(file).map_err(|e| format!("{}: {e}", path.display()))?;
         }
-        Ok(Framebuffers { layout, files, shown: [None, None] })
+        Ok(Framebuffers::over(layout, files))
+    }
+}
+
+#[cfg(unix)]
+impl<T: Target> Framebuffers<T> {
+    /// The framebuffers of `layout` (one file per display in dual, one in single).
+    pub fn over(layout: Layout, files: Vec<T>) -> Framebuffers<T> {
+        let size = Self::stride(&layout) * HEIGHT;
+        let n = files.len();
+        Framebuffers { layout, files, image: vec![vec![0; size]; n], written: vec![None; n] }
     }
 
-    /// Show `half` (WIDTH × HEIGHT RGBA, row by row) on display 0 (left) or 1, writing
-    /// only the rows that changed since the last call.
-    pub fn show(&mut self, display: usize, half: &[[u8; 4]]) -> Result<(), String> {
-        use std::os::unix::fs::FileExt;
+    fn stride(layout: &Layout) -> usize {
+        match layout {
+            Layout::Dual { .. } => WIDTH * 4,
+            Layout::Single(_) => WIDTH * 2 * 4,
+        }
+    }
+
+    /// Put `half` (WIDTH × HEIGHT RGBA, row by row) in display 0's (left) or 1's place.
+    fn place(&mut self, display: usize, half: &[[u8; 4]]) -> Result<(), String> {
         if half.len() < WIDTH * HEIGHT || display > 1 {
             return Err("a display picture is 480×272".into());
         }
-        let mut row = vec![0u8; WIDTH * 4];
         for y in 0..HEIGHT {
-            let src = &half[y * WIDTH..(y + 1) * WIDTH];
-            if self.shown[display].as_ref().is_some_and(|old| old[y * WIDTH..(y + 1) * WIDTH] == *src) {
-                continue;
-            }
-            for (dst, &p) in row.chunks_exact_mut(4).zip(src) {
+            let (file, at) = offset(&self.layout, display, 0, y);
+            let row = &mut self.image[file][at..at + WIDTH * 4];
+            for (dst, &p) in row.chunks_exact_mut(4).zip(&half[y * WIDTH..(y + 1) * WIDTH]) {
                 dst.copy_from_slice(&xrgb(p));
             }
-            let (file, at) = offset(&self.layout, display, 0, y);
-            self.files[file].write_all_at(&row, at as u64).map_err(|e| e.to_string())?;
         }
-        self.shown[display] = Some(half[..WIDTH * HEIGHT].to_vec());
         Ok(())
+    }
+
+    /// Write framebuffer `file`'s rows that changed since its last write, in one write.
+    fn flush(&mut self, file: usize) -> Result<(), String> {
+        let stride = Self::stride(&self.layout);
+        let image = &self.image[file];
+        let changed = |y: &usize| {
+            self.written[file].as_ref().is_none_or(|old| old[y * stride..(y + 1) * stride] != image[y * stride..(y + 1) * stride])
+        };
+        let Some(first) = (0..HEIGHT).find(changed) else { return Ok(()) };
+        let last = (0..HEIGHT).rev().find(changed).unwrap_or(first);
+        let band = &image[first * stride..(last + 1) * stride];
+        self.files[file].write_at(band, (first * stride) as u64).map_err(|e| e.to_string())?;
+        self.written[file] = Some(image.clone());
+        Ok(())
+    }
+
+    /// Show `half` on display 0 (left) or 1: one write of the rows that changed.
+    pub fn show(&mut self, display: usize, half: &[[u8; 4]]) -> Result<(), String> {
+        self.place(display, half)?;
+        self.flush(offset(&self.layout, display, 0, 0).0)
+    }
+
+    /// Show both displays: one write a framebuffer (one in all, in the single layout).
+    pub fn show_both(&mut self, left: &[[u8; 4]], right: &[[u8; 4]]) -> Result<(), String> {
+        self.place(0, left)?;
+        self.place(1, right)?;
+        (0..self.files.len()).try_for_each(|f| self.flush(f))
     }
 }
 

@@ -39,7 +39,7 @@ pub fn run(mut fb: Framebuffers, shared: &Mutex<Shared>, wake: &Condvar) {
         };
         if let Some(goodbye) = closing {
             split(goodbye.as_deref().map_or(&[][..], Vec::as_slice), &mut halves);
-            let _ = fb.show(0, &halves[0]).and_then(|_| fb.show(1, &halves[1]));
+            let _ = fb.show_both(&halves[0], &halves[1]);
             shared.lock().unwrap().displays_closed = true;
             return;
         }
@@ -50,7 +50,7 @@ pub fn run(mut fb: Framebuffers, shared: &Mutex<Shared>, wake: &Condvar) {
         if let Some((n, frame)) = next {
             frame.write_pixels(&mut px);
             split(&px, &mut halves);
-            let res = fb.show(0, &halves[0]).and_then(|_| fb.show(1, &halves[1]));
+            let res = fb.show_both(&halves[0], &halves[1]);
             let mut s = shared.lock().unwrap();
             match res {
                 Ok(()) => s.display_status.clear(),
