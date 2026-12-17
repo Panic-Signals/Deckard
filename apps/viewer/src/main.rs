@@ -270,6 +270,9 @@ mod preferences_tests;
 mod preset_load;
 #[cfg(test)]
 mod print_tests;
+mod project_name;
+#[cfg(test)]
+mod project_name_tests;
 mod project_save;
 #[cfg(test)]
 mod project_save_tests;
@@ -7286,6 +7289,8 @@ impl App {
         v.swing = p.swing.amount;
         v.master_volume = p.master_level;
         v.master_db = deckard_model::level_db(p.master_level);
+        v.project_file = self.doc.as_ref().is_some_and(|d| d.borrow().path().is_some());
+        v.naming = self.saving.named.clone();
         v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
         v.master_meter = self.master_meter;
         v.cue_meter = self.cue_meter;
@@ -8110,6 +8115,7 @@ impl App {
                 "bank" => self.lock_bank(n == 1),
                 setting => self.lock_setting(setting, n as f64),
             },
+            A::SaveNamed { copy, replace } => self.save_typed_name(copy, replace),
             A::Ask(what) => {
                 self.confirm_choice = match what {
                     "save" => Some(0),

@@ -33,6 +33,18 @@ pub mod widget;
 pub use screen::{FONTS, PICTURE_ALPHA, Picture};
 pub use sources::SHIPPED;
 
+/// How the last save under a typed name went (the naming page, FILE ▸ SAVE AS and SAVE
+/// COPY on the displays).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NamingView {
+    /// The name asked for is a project already there: replace it?
+    pub taken: String,
+    /// Counts the saves made: the page closes when it goes up.
+    pub saved: u32,
+    /// Why the last one wasn't saved.
+    pub error: String,
+}
+
 /// The app's question about unsaved changes (before New, Open, Revert or Quit).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AskView {
@@ -106,6 +118,9 @@ pub struct View {
     pub recent: Vec<String>,
     /// The question about unsaved changes that waits for its answer, if one does.
     pub ask: Option<AskView>,
+    /// The project has a file: SAVE saves it there (else it's named first).
+    pub project_file: bool,
+    pub naming: NamingView,
     /// What the Settings page (SETTINGS) shows.
     pub settings: SettingsView,
     /// Lock's snapshots and settings.
@@ -1004,6 +1019,13 @@ pub enum Action {
     /// The answer to [`View::ask`]: `save` (then go on), `discard` (go on without
     /// saving) or `cancel`.
     Ask(&'static str),
+    /// Save the project under the name typed on the naming page ([`Surface::take_name`]),
+    /// in the user folder's Projects: as a copy, or as its file; `replace`: over a
+    /// project of that name.
+    SaveNamed {
+        copy: bool,
+        replace: bool,
+    },
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),
@@ -1362,6 +1384,8 @@ pub(crate) struct Shared {
     pub shown_pin: Option<(String, String)>,
     /// The Jam script's focused OSO page, as `deckard.oso` last published it.
     pub oso: Option<OsoPage>,
+    /// The name typed for [`Action::SaveNamed`], until the app takes it.
+    pub name: Option<String>,
 }
 
 impl Shared {
@@ -1515,6 +1539,11 @@ impl Surface {
     }
 
     /// The page shown.
+    /// The name typed for the last [`Action::SaveNamed`] (once).
+    pub fn take_name(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().name.take())
+    }
+
     pub fn page(&self) -> String {
         self.run.as_ref().map_or(FIRST_PAGE.to_string(), |r| r.shared.borrow().page.clone())
     }
@@ -1723,7 +1752,8 @@ impl Surface {
         // (A question about unsaved changes shows over the page until it's answered.)
         let page = {
             let sh = run.shared.borrow();
-            if sh.view.ask.is_some() { "ask".to_string() } else { sh.page.clone() }
+            // (Saving a new project from the question names it first, over the question.)
+            if sh.view.ask.is_some() && sh.page != "name" { "ask".to_string() } else { sh.page.clone() }
         };
         let mut out = Vec::new();
         match page_table(&run.lua, &page) {
@@ -2265,6 +2295,7 @@ fn start(
         pinned,
         shown_pin,
         oso: None,
+        name: None,
     }));
     api::install(&lua, &shared)?;
     sources::install_require(&lua, sources.clone())?;
@@ -2351,6 +2382,8 @@ mod jam_tests;
 mod launchpad_tests;
 #[cfg(test)]
 mod mikro_tests;
+#[cfg(test)]
+mod naming_tests;
 #[cfg(test)]
 mod pad_pictures_tests;
 #[cfg(test)]

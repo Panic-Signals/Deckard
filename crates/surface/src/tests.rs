@@ -1726,8 +1726,10 @@ fn file_shows_the_file_page() {
     assert_eq!((leds.get("LED_FILE"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
     assert_eq!(leds.get("LED_SCREEN_BUTTON_8"), Some(deckard_mk3::leds::BACKLIGHT), "no recent projects");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::File("new", 0)]);
-    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::File("save_copy", 0)]);
-    assert_eq!(s.page(), "control", "back");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_4").is_empty(), "SAVE COPY names the copy first");
+    assert_eq!(s.page(), "name");
+    press(&mut s, &v, "BUTTON_SCREEN_7");
+    assert_eq!(s.page(), "control", "cancelled: back");
     press(&mut s, &v, "BUTTON_FILE");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_5"), [Action::File("export_audio", 0)]);
     assert_eq!(s.page(), "control");
@@ -1752,7 +1754,8 @@ fn the_file_page_loads_a_recent_project() {
 
 #[test]
 fn the_save_page_saves_the_project_a_group_or_a_sound() {
-    let (mut s, v) = (Surface::new(), view());
+    let (mut s, mut v) = (Surface::new(), view());
+    v.project_file = true;
     let now = Instant::now();
     press(&mut s, &v, "BUTTON_FILE");
     press(&mut s, &v, "BUTTON_SCREEN_3");
@@ -4913,6 +4916,7 @@ fn render_browse_and_chain() {
 #[test]
 fn unsaved_changes_are_asked_about_on_the_displays() {
     let (mut s, mut v) = (Surface::new(), view());
+    v.project_file = true;
     press(&mut s, &v, "BUTTON_FILE");
     v.ask = Some(AskView { question: "Save changes to \"Song\"?".into(), revert: false });
     let text = s.screen_text(&v);

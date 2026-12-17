@@ -67,6 +67,23 @@ To go back to Maschine, switch off, take the drive out, and switch on.
   at any time, and DECKARD switches to it; pull it out and it goes back to the Maschine+'s
   own (or to the one chosen in Settings ▸ Audio).
 
+## Saving and opening projects
+
+Press **FILE**. **SAVE** saves the project. A new project gets a name first, as **SAVE AS**
+on the Save page and **SAVE COPY** do. On the naming page:
+
+- turn the jog wheel to pick a character and press it to type it; push it up or down for
+  capitals, small letters, digits or symbols
+- **SPACE** (button 5), **BACKSPACE** (6; with SHIFT it clears the name), **CANCEL** (7),
+  **SAVE** (8)
+
+Projects go in `Native Instruments/Maschine 3/Projects` on the SD card. If one already has
+the name, the page asks before it replaces it.
+
+**FILE ▸ PROJECTS** opens the browser on your projects: the ones you saved and the ones
+copied to the card's Maschine 3 or Maschine 2 folder. Turn to one and press the jog wheel
+to open it. **RECENT** on the File page lists the ones you opened lately.
+
 ## Wi-Fi
 
 Write the network on the SD card, in a text file `DECKARD/wifi.txt` (make the `DECKARD`

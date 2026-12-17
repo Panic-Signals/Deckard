@@ -29,6 +29,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("pages/file.lua", include_str!("../lua/pages/file.lua")),
     ("pages/ask.lua", include_str!("../lua/pages/ask.lua")),
     ("pages/save.lua", include_str!("../lua/pages/save.lua")),
+    ("pages/name.lua", include_str!("../lua/pages/name.lua")),
     ("pages/sampling.lua", include_str!("../lua/pages/sampling.lua")),
     ("pages/settings.lua", include_str!("../lua/pages/settings.lua")),
     ("pages/macro_set.lua", include_str!("../lua/pages/macro_set.lua")),

@@ -499,6 +499,17 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "save_named",
+            lua.create_function(move |_, (name, copy, replace): (String, bool, bool)| {
+                sh.borrow_mut().name = Some(name);
+                act(&sh, Action::SaveNamed { copy, replace });
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "setting",
             lua.create_function(move |_, (name, step, index): (String, i64, Option<usize>)| {
                 const NAMES: [&str; 40] = [
@@ -1416,6 +1427,12 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
 /// `deckard.state()`'s values (not its parts) from `v`, written over what `t` had.
 fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     t.raw_set("project", v.project.as_str())?;
+    t.raw_set("project_file", v.project_file)?;
+    let naming = lua.create_table()?;
+    naming.set("taken", v.naming.taken.as_str())?;
+    naming.set("saved", v.naming.saved)?;
+    naming.set("error", v.naming.error.as_str())?;
+    t.raw_set("naming", naming)?;
     match &v.ask {
         Some(a) => {
             let at = lua.create_table()?;
@@ -2119,6 +2136,8 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         grid,
         recent,
         ask,
+        project_file,
+        naming,
         settings,
         lock,
         lfos,
@@ -2192,6 +2211,8 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         || *follow != new.follow
         || *grid != new.grid
         || *ask != new.ask
+        || *project_file != new.project_file
+        || *naming != new.naming
         || *lfo_focus != new.lfo_focus
         || *numerator != new.numerator
         || *denominator != new.denominator

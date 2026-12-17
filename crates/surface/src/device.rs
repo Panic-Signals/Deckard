@@ -421,6 +421,7 @@ fn start(sources: &Sources, id: &str) -> mlua::Result<Run> {
         pinned: Default::default(),
         shown_pin: None,
         oso: None,
+        name: None,
     }));
     api::install(&lua, &shared)?;
     let outs = Rc::new(RefCell::new(Vec::new()));
