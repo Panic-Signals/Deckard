@@ -3643,11 +3643,19 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         } else if resp.hovered() {
             tp.rect_filled(tile, 2.0, white(20));
         }
-        let ink = if focused { lcd_readable(gcol).unwrap_or(black(245)) } else { gcol };
         let letter = Pos2::new(tile.center().x, tile.top() + 12.0);
+        let area = group_badge::on_tile(letter);
+        let badge = group_badge::input(ui, g, area, tiles, acts);
+        let ink = if badge.hovered {
+            tp.rect_filled(area, 4.0, Color32::BLACK);
+            group_color(p, g)
+        } else if focused {
+            lcd_readable(gcol).unwrap_or(black(245))
+        } else {
+            gcol
+        };
         let id = group_tab(g);
         tp.text(letter, Align2::CENTER_CENTER, &id, bold_font(ui.ctx(), 16.0), ink);
-        let badge = group_badge::input(ui, g, group_badge::on_tile(letter), tiles, acts);
         let name_rect = Rect::from_min_size(Pos2::new(tile.left() + 6.0, tile.top() + 20.0), Vec2::new(86.0, 20.0));
         let name_ink = if focused {
             lcd_readable(gcol).unwrap_or(black(245))
@@ -3679,7 +3687,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             }
         }
         // (Its badge mutes and solos it; renaming is in its menu.)
-        if !badge && (resp.clicked() || resp.secondary_clicked()) {
+        if !badge.clicked && (resp.clicked() || resp.secondary_clicked()) {
             acts.push(Act::FocusGroup(g));
         }
         resp.menu_on_right_click(|ui| group_menu(ui, app, p, g, acts));
@@ -3923,7 +3931,7 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         return;
     }
     if let Target::Group(g) = target
-        && group_badge::input(ui, g, group_badge::in_row(row), clip, acts)
+        && group_badge::input(ui, g, group_badge::in_row(row), clip, acts).clicked
     {
         return;
     }
