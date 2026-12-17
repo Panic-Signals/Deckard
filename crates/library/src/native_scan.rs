@@ -79,12 +79,13 @@ impl Library {
         if index::browser_installations(&self.own.db)? != before {
             self.invalidate_browser(true);
         }
-        let issues: Vec<_> = request.discovery.issues.iter().map(|e| format!("{}: {}", e.source, e.message)).collect();
+        let mut issues: Vec<_> = request.discovery.issues.iter().map(|e| format!("{}: {}", e.source, e.message)).collect();
         let scope = ScanManifest::scope(&installations, &request.manual, self.own.has_reader());
         if !force
-            && ScanManifest::matches(&self.own.db, revision, &scope)?
+            && let Some(warnings) = ScanManifest::matching_warnings(&self.own.db, revision, &scope)?
             && scan_revision(&self.own.db).map_err(|e| e.to_string())? == revision
         {
+            issues.extend(warnings);
             return Ok(Some(ScanProgress {
                 generation: request.generation,
                 finished: true,
@@ -167,7 +168,8 @@ impl Scanner {
         self.step(lib, budget)?;
         if let Some(manifest) = &self.manifest {
             self.revision = scan_revision(&lib.own.db).map_err(|e| e.to_string())?;
-            if self.progress.finished && self.progress.issues.len() == self.discovery_issues {
+            // Only observations from a completed walk without scan failures are reusable.
+            if self.progress.finished && self.progress.issues.len() == self.discovery_issues + manifest.warnings.len() {
                 manifest.store(&lib.own.db, self.revision)?;
             }
         }
@@ -401,10 +403,17 @@ impl Scanner {
                             i.version.as_deref().unwrap_or("")
                         );
                         if !index::stage_cached_ensemble(&lib.own.db, &i.product_id, &path, &key, &fingerprint)? {
-                            let snapshots = match metadata::read_reaktor_ensemble(&path) {
+                            let snapshots = match metadata::inspect_reaktor_ensemble(&path) {
                                 Ok(snapshots) => snapshots,
                                 Err(e) => {
-                                    self.progress.issues.push(format!("{}: {e}", path.display()));
+                                    let issue = format!("{}: {e}", path.display());
+                                    if matches!(e, metadata::ReaktorEnsembleError::NoSupportedSnapshotBank)
+                                        && let Some(manifest) = &mut self.manifest
+                                    {
+                                        // The file was read and its stamp will detect later edits.
+                                        manifest.warnings.push(issue.clone());
+                                    }
+                                    self.progress.issues.push(issue);
                                     continue;
                                 }
                             };

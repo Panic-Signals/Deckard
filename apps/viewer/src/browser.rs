@@ -464,12 +464,11 @@ impl Browser {
                 self.scanning = !progress.finished;
                 self.product_status.extend(progress.product_status);
                 self.scan_status = if progress.finished {
-                    if progress.issues.is_empty() && progress.unchanged {
-                        "Libraries are up to date".into()
-                    } else if progress.issues.is_empty() {
-                        format!("Library refreshed ({} files)", progress.processed)
-                    } else {
-                        format!("Library refresh finished with {} issues: {}", progress.issues.len(), progress.issues[0])
+                    match (progress.unchanged, progress.issues.first()) {
+                        (true, None) => "Libraries are up to date".into(),
+                        (true, Some(issue)) => format!("Library index reused ({} issues): {issue}", progress.issues.len()),
+                        (false, None) => format!("Library refreshed ({} files)", progress.processed),
+                        (false, Some(issue)) => format!("Library refresh finished with {} issues: {issue}", progress.issues.len()),
                     }
                 } else {
                     format!("Indexing libraries… {} files", progress.processed)

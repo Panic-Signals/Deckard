@@ -12,7 +12,9 @@ mod xml_fields;
 use crate::msgpack::{Mp, Reader};
 pub use nks::{NksSoundInfo, read_nks_description};
 pub use reaktor::reaktor_snapshot_reference;
-pub use reaktor_ensemble::{ReaktorSnapshot, ReaktorSnapshotRef, read_reaktor_ensemble, reaktor_saved_selector};
+pub use reaktor_ensemble::{
+    ReaktorEnsembleError, ReaktorSnapshot, ReaktorSnapshotRef, inspect_reaktor_ensemble, read_reaktor_ensemble, reaktor_saved_selector,
+};
 use std::path::Path;
 pub const READER_VERSION: u32 = 4;
 pub(crate) const BLOCK: usize = 4 * 1024 * 1024;

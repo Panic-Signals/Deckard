@@ -1,4 +1,4 @@
-use deckard_library::{Kind, Library, Query, ScanRequest};
+use deckard_library::{Kind, Library, Query, ScanProgress, ScanRequest};
 use deckard_ni_content::{DiscoveryReport, Installation};
 use std::path::Path;
 
@@ -46,6 +46,77 @@ fn unchanged_libraries_skip_scanning_after_reopen_but_explicit_refresh_walks() {
     assert_eq!(refresh(&mut lib, request(&root), false), 0);
     assert_eq!(lib.query(&Query { kind: Kind::Instrument, ..Default::default() }).items.len(), 1);
     assert_eq!(refresh(&mut lib, request(&root), true), 1);
+}
+
+fn write_empty_ensemble(path: &Path) {
+    // A readable NISound v1 root with an empty child list.
+    let mut bytes = [0; 68];
+    bytes[..8].copy_from_slice(&68u64.to_le_bytes());
+    bytes[8..24].copy_from_slice(b"\x01\0\0\0hsin\x01\0\0\0\0\0\0\0");
+    bytes[40..48].copy_from_slice(&20u64.to_le_bytes());
+    bytes[48..56].copy_from_slice(b"DSINv\0\0\0");
+    bytes[56..64].copy_from_slice(&1u32.to_le_bytes().repeat(2));
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn finish_scan(lib: &mut Library) -> ScanProgress {
+    loop {
+        let progress = lib.scan_step(64).unwrap();
+        if progress.finished {
+            return progress;
+        }
+    }
+}
+
+#[test]
+fn an_ensemble_without_snapshots_keeps_its_warning_without_repeating_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Expansion");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Preset.nki"), b"opaque").unwrap();
+    let ensemble = root.join("Empty.ens");
+    write_empty_ensemble(&ensemble);
+    let index = dir.path().join("library.db3");
+    let mut lib = Library::new(None, &index).unwrap();
+
+    assert!(lib.begin_scan_if_changed(request(&root)).unwrap().is_none());
+    let scanned = finish_scan(&mut lib);
+    assert_eq!(scanned.processed, 1);
+    assert_eq!(scanned.issues.len(), 1);
+    assert!(scanned.issues[0].contains("ensemble has no supported snapshot bank"));
+    let cached = lib.begin_scan_if_changed(request(&root)).unwrap().expect("unchanged ensemble should not trigger another scan");
+    assert!(cached.finished && cached.unchanged);
+    assert_eq!(cached.processed, 0);
+    assert_eq!(cached.issues, scanned.issues);
+    drop(lib);
+
+    let mut lib = Library::new(None, &index).unwrap();
+    let cached = lib.begin_scan_if_changed(request(&root)).unwrap().expect("the warning should survive a restart");
+    assert!(cached.finished && cached.unchanged);
+    assert_eq!(cached.issues, scanned.issues);
+    std::fs::remove_file(ensemble).unwrap();
+    assert_eq!(refresh(&mut lib, request(&root), false), 1);
+    let cached = lib.begin_scan_if_changed(request(&root)).unwrap().unwrap();
+    assert!(cached.unchanged && cached.issues.is_empty());
+}
+
+#[test]
+fn a_failed_ensemble_read_still_requires_a_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Expansion");
+    std::fs::create_dir(&root).unwrap();
+    write_empty_ensemble(&root.join("Empty.ens"));
+    let incomplete = root.join("Incomplete.ens");
+    std::fs::write(&incomplete, []).unwrap();
+    let mut lib = Library::new(None, &dir.path().join("library.db3")).unwrap();
+
+    assert!(lib.begin_scan_if_changed(request(&root)).unwrap().is_none());
+    let scanned = finish_scan(&mut lib);
+    assert_eq!(scanned.issues.len(), 2);
+    assert!(scanned.issues.iter().any(|issue| issue.contains("Incomplete.ens")));
+    assert!(lib.begin_scan_if_changed(request(&root)).unwrap().is_none());
+    std::fs::remove_file(incomplete).unwrap();
+    assert_eq!(finish_scan(&mut lib).issues.len(), 1);
 }
 
 #[test]

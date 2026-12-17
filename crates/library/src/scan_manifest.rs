@@ -10,14 +10,15 @@ use std::{
 };
 
 // Bump when scan rules change independently of the NI metadata reader.
-// Version 2 uses the scan revision instead of the Browser revision.
-const FORMAT: u32 = 2;
+// Version 3 also stores warnings from inspected content.
+const FORMAT: u32 = 3;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct ScanManifest {
     scope: String,
     entries: Vec<Observation>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,7 +73,7 @@ impl ScanManifest {
     }
 
     pub fn new(scope: String, installations: &[Installation], owned_roots: &[PathBuf]) -> io::Result<Self> {
-        let mut manifest = Self { scope, entries: Vec::new() };
+        let mut manifest = Self { scope, entries: Vec::new(), warnings: Vec::new() };
         for path in owned_roots {
             manifest.watch(path.clone())?;
         }
@@ -102,7 +103,7 @@ impl ScanManifest {
         Ok(())
     }
 
-    pub fn matches(db: &Connection, revision: i64, scope: &str) -> Result<bool, String> {
+    pub fn matching_warnings(db: &Connection, revision: i64, scope: &str) -> Result<Option<Vec<String>>, String> {
         let cached: Option<Vec<u8>> = db
             .query_row(
                 "SELECT payload FROM scan_manifest WHERE id=1 AND revision=?1 AND length(payload)<=?2",
@@ -111,16 +112,17 @@ impl ScanManifest {
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some(payload) = cached else { return Ok(false) };
+        let Some(payload) = cached else { return Ok(None) };
         let codec = bincode::config::standard().with_limit::<MAX_BYTES>();
-        let Ok((manifest, _)) = bincode::serde::decode_from_slice::<Self, _>(&payload, codec) else { return Ok(false) };
+        let Ok((manifest, _)) = bincode::serde::decode_from_slice::<Self, _>(&payload, codec) else { return Ok(None) };
         // Directory stamps detect changes to listings, including in nested folders.
         // File stamps catch in-place edits, which need not change the parent directory.
-        Ok(manifest.scope == scope
+        let unchanged = manifest.scope == scope
             && manifest.entries.iter().all(|entry| {
                 Stamp::read(&entry.path).is_ok_and(|stamp| stamp == entry.stamp)
                     && entry.canonical.as_ref().is_none_or(|target| entry.path.canonicalize().is_ok_and(|path| &path == target))
-            }))
+            });
+        Ok(unchanged.then_some(manifest.warnings))
     }
 
     pub fn store(&self, db: &Connection, revision: i64) -> Result<(), String> {
