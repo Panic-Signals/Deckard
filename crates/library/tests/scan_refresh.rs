@@ -1,4 +1,4 @@
-use deckard_library::{Kind, Library, Query, ScanProgress, ScanRequest};
+use deckard_library::{Item, Kind, Library, Query, ScanProgress, ScanRequest, user::Root};
 use deckard_ni_content::{DiscoveryReport, Installation};
 use std::path::Path;
 
@@ -66,6 +66,59 @@ fn finish_scan(lib: &mut Library) -> ScanProgress {
             return progress;
         }
     }
+}
+
+#[test]
+fn a_user_preset_read_failure_retries_automatically_after_reopen() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FAIL_ONCE: AtomicBool = AtomicBool::new(true);
+    fn read(path: &Path) -> std::io::Result<Option<Item>> {
+        if path.file_stem().unwrap() == "Lead" && FAIL_ONCE.swap(false, Ordering::Relaxed) {
+            return Err(std::io::Error::other("transient read failure"));
+        }
+        let name = std::fs::read_to_string(path)?;
+        Ok((!name.is_empty()).then_some(Item { name, kind: Kind::Instrument, ..Default::default() }))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("User");
+    std::fs::create_dir(&root).unwrap();
+    for (file, content) in [("Lead.nksf", "Lead"), ("Bass.nksf", "Bass"), ("Unsupported.nksf", "")] {
+        std::fs::write(root.join(file), content).unwrap();
+    }
+    let index = dir.path().join("library.db3");
+    let open = || {
+        let mut lib = Library::new(None, &index).unwrap();
+        lib.set_reader(read);
+        lib
+    };
+    let request = || ScanRequest {
+        generation: 1,
+        discovery: DiscoveryReport::default(),
+        manual: vec![Root { path: root.clone(), factory: false, product: None }],
+    };
+    let query = Query { kind: Kind::Instrument, user: true, ..Default::default() };
+    let mut lib = open();
+    assert!(lib.begin_scan_if_changed(request()).unwrap().is_none());
+    let first = finish_scan(&mut lib);
+    let items = lib.query(&query).items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "Bass");
+    drop(lib);
+
+    let mut lib = open();
+    assert!(lib.begin_scan_if_changed(request()).unwrap().is_none(), "must retry the failed read");
+    assert_eq!(first.issues.len(), 1);
+    assert!(first.issues[0].contains("Lead.nksf"));
+    let retried = finish_scan(&mut lib);
+    assert!(retried.issues.is_empty());
+    let items = lib.query(&query).items;
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().any(|item| item.name == "Lead"));
+    let cached = lib.begin_scan_if_changed(request()).unwrap().expect("unsupported preset should not prevent reuse");
+    assert!(cached.unchanged && cached.issues.is_empty());
+    assert_eq!(cached.processed, 0);
 }
 
 #[test]

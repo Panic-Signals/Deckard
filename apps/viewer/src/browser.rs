@@ -1189,16 +1189,16 @@ pub fn list_folder(dir: &Path) -> Vec<Entry> {
 }
 
 /// An NKS preset as the library lists it: its tags, and its plug-in as product.
-fn nks_item(path: &Path) -> Option<Item> {
+fn nks_item(path: &Path) -> std::io::Result<Option<Item>> {
     use deckard_plugins::nks;
-    let p = nks::parse(&std::fs::read(path).ok()?).ok()?;
+    let bytes = std::fs::read(path)?;
+    let (Ok(p), Some(stem)) = (nks::parse(&bytes), path.file_stem()) else { return Ok(None) };
     let fx = p.info.device_type == "FX" || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("nksfx"));
-    let stem = path.file_stem()?.to_string_lossy().into_owned();
-    Some(Item {
+    Ok(Some(Item {
         vendor: if p.info.vendor.is_empty() { p.vendor.unwrap_or_default() } else { p.info.vendor },
         kind: if fx { deckard_library::Kind::Effect } else { deckard_library::Kind::Instrument },
         user: true,
-        name: if p.info.name.is_empty() { stem } else { p.info.name },
+        name: if p.info.name.is_empty() { stem.to_string_lossy().into_owned() } else { p.info.name },
         path: path.to_path_buf(),
         product: p.name,
         bank: deckard_ni_content::metadata::trim_bank_chain(p.info.bankchain),
@@ -1206,7 +1206,7 @@ fn nks_item(path: &Path) -> Option<Item> {
         characters: p.info.characters,
         author: p.info.author,
         ..Item::default()
-    })
+    }))
 }
 
 /// A file as a library item (its kind from its extension or name).

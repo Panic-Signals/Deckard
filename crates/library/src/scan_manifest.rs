@@ -10,8 +10,8 @@ use std::{
 };
 
 // Bump when scan rules change independently of the NI metadata reader.
-// Version 3 also stores warnings from inspected content.
-const FORMAT: u32 = 3;
+// Version 4 invalidates records that may have omitted unreadable user presets.
+const FORMAT: u32 = 4;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

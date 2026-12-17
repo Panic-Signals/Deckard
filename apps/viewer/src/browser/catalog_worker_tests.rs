@@ -32,14 +32,14 @@ fn first_category_and_warm_edits_run_while_scan_reader_is_blocked_then_swap_to_c
         let (entered, release) = READER.get().unwrap();
         entered.send(()).unwrap();
         release.wait();
-        Some(Item {
+        Ok(Some(Item {
             kind: Kind::Instrument,
             product: Some("Synth".into()),
             path: path.into(),
             name: "Scanned".into(),
             user: true,
             ..Default::default()
-        })
+        }))
     });
     let root = tmp.path().join("User");
     std::fs::create_dir(&root).unwrap();
