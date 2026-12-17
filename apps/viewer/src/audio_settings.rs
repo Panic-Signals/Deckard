@@ -55,6 +55,21 @@ impl App {
         names.clone()
     }
 
+    /// The name the controller typed for one of DECKARD's input (or output) channels.
+    pub(crate) fn channel_name_from_controller(&mut self, input: bool, channel: usize) {
+        let name = self.surface.take_channel_name().unwrap_or_default();
+        self.channel_name_typed(input, channel, name);
+    }
+
+    /// Name a channel (from 0, In 1 L), as Preferences ▸ Audio ▸ Routing's Alias does
+    /// (empty: its own name again); saved.
+    pub(crate) fn channel_name_typed(&mut self, input: bool, channel: usize, name: String) {
+        let aliases = if input { &mut self.settings.input_aliases } else { &mut self.settings.output_aliases };
+        let Some(alias) = aliases.get_mut(channel) else { return };
+        *alias = name.trim().chars().take(32).collect();
+        self.settings.save();
+    }
+
     /// A change from the Audio tab, into the settings (saved); the output opens again
     /// with it if it was open.
     pub fn audio_edit(&mut self, e: AudioEdit) {

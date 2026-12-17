@@ -1089,6 +1089,12 @@ pub enum Action {
     Ssh(bool),
     /// The file server on or off.
     Files(bool),
+    /// Name one of DECKARD's input (or output) channels, from 0 (In 1 L), as the page
+    /// typed it ([`Surface::take_channel_name`]; empty: its own name again).
+    ChannelName {
+        input: bool,
+        channel: usize,
+    },
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),
@@ -1453,6 +1459,8 @@ pub(crate) struct Shared {
     pub wifi: Option<(String, Option<String>)>,
     /// Root's password for [`Action::Ssh`], until the app takes it.
     pub ssh_password: Option<String>,
+    /// The name for [`Action::ChannelName`], until the app takes it.
+    pub channel_name: Option<String>,
     /// What the scripts keep across a reload (`deckard.remember`, `deckard.recall`): a
     /// new theme reloads them, and a page stays as it was.
     pub memo: Rc<RefCell<HashMap<String, String>>>,
@@ -1615,6 +1623,11 @@ impl Surface {
     /// The name typed for the last [`Action::SaveNamed`] (once).
     pub fn take_name(&self) -> Option<String> {
         self.run.as_ref().and_then(|r| r.shared.borrow_mut().name.take())
+    }
+
+    /// The name for the last [`Action::ChannelName`] (once).
+    pub fn take_channel_name(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().channel_name.take())
     }
 
     /// The password for the last [`Action::Ssh`] (once).
@@ -2390,6 +2403,7 @@ fn start(
         name: None,
         wifi: None,
         ssh_password: None,
+        channel_name: None,
         memo,
     }));
     api::install(&lua, &shared)?;

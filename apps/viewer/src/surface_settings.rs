@@ -98,6 +98,12 @@ impl App {
             .collect();
         set("sample_rate", audio.rate.to_string());
         set("buffer_size", audio.buffer.to_string());
+        // (Each channel's name, as Routing's Alias gives it.)
+        for (key, aliases) in [("in_alias", &s.input_aliases), ("out_alias", &s.output_aliases)] {
+            for (ch, a) in aliases.iter().enumerate().filter(|(_, a)| !a.trim().is_empty()) {
+                set(&format!("{key}_{}", ch + 1), a.clone());
+            }
+        }
         for (key, map, names) in [("in_route", &audio.input_map, &audio.inputs), ("out_route", &audio.output_map, &audio.outputs)] {
             for ch in 0..crate::settings::CHANNELS {
                 let to = map.get(ch).copied().flatten().and_then(|c| names.get(c).cloned());

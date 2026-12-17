@@ -8140,6 +8140,7 @@ impl App {
             }
             A::Ssh(on) => self.ssh_set(on),
             A::Files(on) => self.files_set(on),
+            A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),
             A::WifiConnect => self.wifi_connect_typed(),
             A::WifiHotspot(on) => self.wifi.hotspot(on),
             A::Ask(what) => {

@@ -527,6 +527,20 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "channel_name",
+            lua.create_function(move |_, (input, channel, name): (bool, usize, String)| {
+                if channel < 1 {
+                    return Err(mlua::Error::runtime("channel_name(input, channel, name): channel from 1"));
+                }
+                sh.borrow_mut().channel_name = Some(name);
+                act(&sh, Action::ChannelName { input, channel: channel - 1 });
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "ssh",
             lua.create_function(move |_, (on, password): (bool, Option<String>)| {
                 sh.borrow_mut().ssh_password = password;

@@ -1121,3 +1121,21 @@ fn the_device_list_has_each_interfaces_channels_and_chooses_one() {
     app.surface_act(A::Setting("device_at", 1, 0));
     assert_eq!(app.settings.output_device.as_deref(), Some("UltraLite-mk5"));
 }
+
+/// Settings ▸ AUDIO's routing pages name an input as Preferences ▸ Audio ▸ Routing does:
+/// the name is the setting's, shown wherever the input is offered.
+#[test]
+fn an_input_named_on_the_controller_is_the_settings_alias() {
+    use deckard_surface::Action as A;
+    let Some(mut h) = harness(false, true) else { return };
+    let app = h.state_mut();
+    app.settings.input_aliases[2] = "Old".into();
+    assert_eq!(app.settings_view().values.get("in_alias_3").map(String::as_str), Some("Old"));
+    // (What the page typed; the app takes it with the action.)
+    app.channel_name_typed(true, 2, "  Moog  ".into());
+    assert_eq!(app.settings.input_aliases[2], "Moog", "trimmed");
+    app.channel_name_typed(false, 0, "Monitors".into());
+    assert_eq!(app.settings.output_aliases[0], "Monitors");
+    app.surface_act(A::ChannelName { input: true, channel: 40 });
+    assert_eq!(app.settings.input_aliases.len(), crate::settings::CHANNELS, "a channel past the last is passed over");
+}

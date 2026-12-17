@@ -86,4 +86,56 @@ fn render_device_list() {
     e.set_color(png::ColorType::Rgba);
     e.set_depth(png::BitDepth::Eight);
     e.write_header().unwrap().write_image_data(&s.picture(&v).concat()).unwrap();
+    let (mut s, v) = on_input_routing();
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    hold(&mut s, &v, "BUTTON_CAP_3", false);
+    let f = std::fs::File::create(dir.join("audio-routing.png")).unwrap();
+    let mut e = png::Encoder::new(f, 960, 272);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header().unwrap().write_image_data(&s.picture(&v).concat()).unwrap();
+}
+
+/// The AUDIO tab's first input routing page (IN 1 … IN 2: knob 3 is IN 2L).
+fn on_input_routing() -> (Surface, View) {
+    let (mut s, mut v) = on_audio_tab();
+    v.settings.values.insert("in_alias_3".into(), "Moog".into());
+    press(&mut s, &v, "BUTTON_RIGHT");
+    (s, v)
+}
+
+#[test]
+fn a_named_input_shows_its_name() {
+    let (s, v) = on_input_routing();
+    assert!(shows(&s, &v, "MOOG"), "{:?}", s.screen_text(&v));
+    assert!(shows(&s, &v, "IN 1L"));
+}
+
+#[test]
+fn the_touched_input_is_named_on_the_keyboard() {
+    let (mut s, v) = on_input_routing();
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    hold(&mut s, &v, "BUTTON_CAP_3", false);
+    assert!(shows(&s, &v, "NAME IN 2L"), "{:?}", s.screen_text(&v));
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_8").is_empty());
+    assert_eq!(s.page(), "name");
+    assert!(shows(&s, &v, "Moog"), "its name to begin with: {:?}", s.screen_text(&v));
+    press(&mut s, &v, "BUTTON_SCREEN_5");
+    press(&mut s, &v, "BUTTON_WHEEL");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::ChannelName { input: true, channel: 2 }]);
+    assert_eq!(s.take_channel_name().as_deref(), Some("Moog A"));
+    assert_eq!(s.page(), "settings");
+}
+
+#[test]
+fn a_name_cleared_is_the_inputs_own_again() {
+    let (mut s, v) = on_input_routing();
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    hold(&mut s, &v, "BUTTON_CAP_3", false);
+    press(&mut s, &v, "BUTTON_SCREEN_8");
+    for _ in 0.."Moog".len() {
+        press(&mut s, &v, "BUTTON_SCREEN_6");
+    }
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::ChannelName { input: true, channel: 2 }]);
+    assert_eq!(s.take_channel_name().as_deref(), Some(""));
 }

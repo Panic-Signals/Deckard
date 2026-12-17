@@ -124,6 +124,14 @@ DECKARD deletes `wifi.txt` once it has read it, so the password doesn't stay on 
 and writes `DECKARD/wifi-result.txt`: whether it connected, and the Maschine+'s address on
 your network. To change networks, write a new `wifi.txt`: it replaces the old one.
 
+## Naming inputs and outputs
+
+SETTINGS ▸ AUDIO, then RIGHT to the routing pages. Touch (or turn) the knob of an input,
+say IN 1L, then press NAME IN 1L (display button 8) and type a name, such as *Moog*: the
+knob shows it, and it's the name wherever the input is offered, as a name given in
+Preferences ▸ Audio ▸ Routing is. Save an empty name to go back to IN 1L. Outputs are
+named the same way on their routing pages.
+
 ## The controller's theme
 
 The colours of the displays, pads and groups: SETTINGS ▸ HARDWARE, knob 8 (THEME), a theme

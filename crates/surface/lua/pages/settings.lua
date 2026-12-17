@@ -56,8 +56,15 @@ local function routings(dir, first)
     local n = first + (k - 1) // 2
     local ch = (n - 1) * 2 + (k - 1) % 2 + 1
     local key = dir .. "_route"
+    local own = dir:upper() .. " " .. n .. (k % 2 == 1 and "L" or "R")
     page.knobs[k] = {
-      name = dir:upper() .. " " .. n .. (k % 2 == 1 and "L" or "R"),
+      -- (Its name where it has one, as Preferences ▸ Audio ▸ Routing gives it.)
+      name = function()
+        local alias = value(dir .. "_alias_" .. ch)
+        return (alias ~= "-" and alias ~= "") and alias:upper() or own
+      end,
+      own = own,
+      dir = dir,
       value = function() return value(key .. "_" .. ch) end,
       key = key,
       index = ch,
@@ -304,6 +311,32 @@ end
 
 -- DEVICE held: { knob = n, at = the highlighted interface }.
 local picking = nil
+-- The knob last touched or turned: a routing page's NAME names its channel.
+local last_knob = 1
+
+-- The routing knob NAME would name, if this page is a routing page.
+local function naming_knob()
+  local k = page().knobs[last_knob] or page().knobs[1]
+  return k and k.dir and k or nil
+end
+
+local function name_channel()
+  local k = naming_knob()
+  if not k then return end
+  local alias = value(k.dir .. "_alias_" .. k.index)
+  local input = k.dir == "in"
+  name.text({
+    title = "NAME",
+    field = "NAME FOR " .. k.own,
+    text = alias ~= "-" and alias or "",
+    ok = "SAVE",
+    info = input and "Name an input" or "Name an output",
+    note = "Shown wherever it's offered; none: " .. k.own,
+    min = 0,
+    after = "settings",
+    done = function(text) deckard.channel_name(input, k.index, text) end,
+  })
+end
 
 local function audio_devices()
   return deckard.state().settings.audio_devices
@@ -319,6 +352,7 @@ end
 
 -- A touch on a knob: DEVICE's lists the interfaces, and letting go chooses.
 local function touched(n, down)
+  if down then last_knob = n end
   local k = page().knobs[n]
   if not (k and k.key == "device") then return end
   if down then
@@ -362,6 +396,7 @@ function settings.button(name, down)
   if down and (n == 5 or n == 6) then select(tab + (n == 6 and 1 or -1)) end
   if down and on_wifi and n == 7 and wifi().available then deckard.wifi_scan() end
   if down and on_wifi and n == 8 then connect() end
+  if down and not on_wifi and n == 8 then name_channel() end
   if down and on_wifi and n == 2 then ssh() end
   if down and on_wifi and n == 3 and wifi().files_available then deckard.files(not wifi().files) end
   if down and on_wifi and n == 4 and wifi().available then deckard.wifi_hotspot(not wifi().hotspot) end
@@ -381,6 +416,7 @@ function settings.wheel(steps)
 end
 
 function settings.knob(n, amount)
+  last_knob = n
   if picking and picking.knob == n then
     local step = knobs.gather(n, amount)
     picking.at = math.max(1, math.min(#audio_devices(), picking.at + step))
@@ -624,6 +660,8 @@ function settings.draw(screen, theme)
     [1] = { text = "SETTINGS", selected = true },
     [5] = { arrows = true, text = t.name, left = tab > 1, right = tab < #TABS },
   }
+  local k = naming_knob()
+  if k then buttons[8] = { text = "NAME " .. k.own } end
   if t.wifi and s.wifi.available then
     buttons[4] = { text = "HOTSPOT", selected = s.wifi.hotspot }
     if s.wifi.ssh_available then buttons[2] = { text = "SSH", selected = s.wifi.ssh } end
@@ -644,7 +682,8 @@ function settings.draw(screen, theme)
   for k = 1, 8 do
     local knob = p.knobs[k]
     if knob and (not knob.shown or knob.shown()) then
-      sides[(k - 1) // 4 + 1][(k - 1) % 4 + 1] = { name = knob.name, value = knob.value() }
+      local label = type(knob.name) == "function" and knob.name() or knob.name
+      sides[(k - 1) // 4 + 1][(k - 1) % 4 + 1] = { name = label, value = knob.value() }
     end
   end
   local groups = { {}, {} }
