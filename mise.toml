@@ -92,5 +92,6 @@ run = [
     "shellcheck -x scripts/maschine-plus/*.sh scripts/maschine-plus/rootfs/usr/lib/deckard/*.sh",
     "scripts/check-file-sizes.test.sh",
     "scripts/maschine-plus/wifi.test.sh",
+    "scripts/maschine-plus/bmap-write.test.sh",
     "scripts/check-file-sizes.sh",
 ]

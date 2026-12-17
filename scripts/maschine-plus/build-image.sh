@@ -19,8 +19,14 @@ fi
 . "$HERE/base-image.env"
 
 CACHE="$REPO/dist/maschine-plus/cache"
-WORK="$REPO/dist/maschine-plus/build/work"
-OUT="$REPO/dist/deckard-$VERSION-maschine-plus.wic"
+# The images are sparse: most of their 13.5 GB is empty space, which the bmap leaves out
+# so a drive is written in a fraction of the time. A folder shared from a Mac into Docker
+# loses the holes (the bmap maps all of it), so there in-docker.sh gives a Docker volume
+# (DECKARD_PLUS_WORK) and only the .bmap and .bz2 are copied out.
+WORK="${DECKARD_PLUS_WORK:-$REPO/dist/maschine-plus/build/work}"
+FINAL="$REPO/dist/deckard-$VERSION-maschine-plus.wic"
+OUT="$FINAL"
+[ -n "${DECKARD_PLUS_WORK:-}" ] && OUT="$WORK/$(basename "$FINAL")"
 mkdir -p "$CACHE" "$WORK"
 
 # NI's image, downloaded once and checked.
@@ -74,6 +80,13 @@ trap - EXIT
 "$HERE/check-image.sh" "$OUT"
 
 bmaptool create -o "$OUT.bmap" "$OUT"
+grep -E "MappedBlocksCount|BlocksCount" "$OUT.bmap"
 lbzip2 -9 -k -f "$OUT"
 chmod 644 "$OUT.bz2"
-ls -lsh "$OUT" "$OUT.bmap" "$OUT.bz2"
+if [ "$OUT" != "$FINAL" ]; then
+    mkdir -p "$(dirname "$FINAL")"
+    cp "$OUT.bmap" "$FINAL.bmap"
+    cp "$OUT.bz2" "$FINAL.bz2"
+    rm -f "$OUT" "$OUT.bmap" "$OUT.bz2"
+fi
+ls -lsh "$FINAL"*

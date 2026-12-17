@@ -297,7 +297,12 @@ Lab). Without the drive, the unit boots its own system as before.
    (`in-docker.sh`).
 3. **Writing a drive:** `sudo bmaptool copy <image>.wic.bz2 /dev/sdX` on Linux. On macOS,
    `sudo scripts/maschine-plus/write-stick-macos.sh <image>.wic.bz2 diskN` (external
-   physical disks only; it asks first, and writes the whole 14.5 GB with `dd`).
+   physical disks only; it asks first). With the `.wic.bmap` beside the image it writes
+   only the image's data, about 2.6 GB of 14.5, each part checked against the bmap
+   (`bmap-write.py`, tested by `bmap-write.test.sh`); `brew install lbzip2` unpacks on
+   every core. On a Mac, `build-image.sh` works in the Docker volume `deckard-plus-work`,
+   since a folder shared into Docker loses the image's empty space and its bmap would map
+   all of it.
 4. **Trying a build without a drive:** `scripts/maschine-plus/try-on-unit.sh
    dist/maschine-plus/deckard [host]` runs it on the unit's stock system over SSH (Maschine Plus
    Lab's SSH Access), with Maschine stopped, and gives the unit back on exit.
