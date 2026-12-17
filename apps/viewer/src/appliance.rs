@@ -183,6 +183,7 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
     // the unsaved-changes question are the window's to run: here, the loop's.)
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         app.wifi.poll();
+        app.ssh.poll();
         app.background(ui.ctx());
         app.menu_frame(ui.ctx());
     });
@@ -210,6 +211,7 @@ pub fn run() {
         user_dir_override: Some(env.user_dir),
         // (Settings ▸ WI-FI: the Maschine+'s own network, which only the appliance sets.)
         wifi: crate::wifi::Wifi::from_system(),
+        ssh: crate::ssh::Ssh::from_system(std::env::var_os("HOME").map(PathBuf::from)),
         show_controller: false,
         meter_inputs: true,
         follow: true,

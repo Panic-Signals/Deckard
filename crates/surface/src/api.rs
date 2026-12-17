@@ -527,6 +527,17 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "ssh",
+            lua.create_function(move |_, (on, password): (bool, Option<String>)| {
+                sh.borrow_mut().ssh_password = password;
+                act(&sh, Action::Ssh(on));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "wifi_hotspot",
             lua.create_function(move |_, on: bool| {
                 act(&sh, Action::WifiHotspot(on));
@@ -1486,6 +1497,10 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     wifi.set("hotspot", v.wifi.hotspot)?;
     wifi.set("hotspot_name", v.wifi.hotspot_name.as_str())?;
     wifi.set("hotspot_password", v.wifi.hotspot_password.as_str())?;
+    wifi.set("address", v.wifi.address.as_str())?;
+    wifi.set("ssh_available", v.wifi.ssh_available)?;
+    wifi.set("ssh", v.wifi.ssh)?;
+    wifi.set("ssh_password", v.wifi.ssh_password.as_str())?;
     let nets = lua.create_table()?;
     for n in &v.wifi.networks {
         let nt = lua.create_table()?;

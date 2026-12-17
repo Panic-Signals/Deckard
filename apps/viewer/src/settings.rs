@@ -611,6 +611,26 @@ fn file(name: &str) -> Option<PathBuf> {
     Some(crate::menu::settings_dir()?.join(name))
 }
 
+/// Write `text` to `f` so a power cut can't leave it empty or half written (the
+/// Maschine+ can be switched off at any time): a new file beside it, flushed to the
+/// disk, then put in its place.
+pub(crate) fn write_safely(f: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut new = f.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut out = std::fs::File::create(&new)?;
+    out.write_all(text.as_bytes())?;
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&new, f)?;
+    // (The rename itself, on the disk.)
+    if let Some(dir) = f.parent().and_then(|d| std::fs::File::open(d).ok()) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 impl Settings {
     /// The saved settings (lines of `key = value`), or the defaults.
     pub fn load() -> Settings {
@@ -1043,7 +1063,9 @@ impl Settings {
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(f, out);
+        if let Err(e) = write_safely(&f, &out) {
+            eprintln!("settings: {}: {e}", f.display());
+        }
     }
 
     /// The settings as saved: lines of `key = value`.

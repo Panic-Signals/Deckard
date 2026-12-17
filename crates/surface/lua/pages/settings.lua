@@ -13,6 +13,8 @@
 -- WI-FI (the Maschine+; elsewhere the computer sets its own): the networks around,
 -- searched for on opening the tab.
 --   jog wheel         turn: the network; press: connect to it (as display 8)
+--   display 2         SSH: on with root's password (one made up, kept or typed over),
+--                     the login on the left display; again, off
 --   display 4         HOTSPOT: the Maschine+ makes its own network for others to join
 --                     (no router needed), its name and password on the left display
 --   display 7         SEARCH again
@@ -242,6 +244,37 @@ local function networks()
   return nets, 1
 end
 
+-- A password to keep: ten letters and digits, none to mistake for another.
+local function made_up()
+  local chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+  local out = {}
+  for i = 1, 10 do
+    local n = math.random(#chars)
+    out[i] = chars:sub(n, n)
+  end
+  return table.concat(out)
+end
+
+local function ssh()
+  local w = wifi()
+  if not w.ssh_available then return end
+  if w.ssh then
+    deckard.ssh(false)
+    return
+  end
+  name.text({
+    title = "SSH",
+    field = "ROOT PASSWORD",
+    text = made_up(),
+    ok = "TURN ON",
+    info = "SSH: log in as root",
+    note = "Keep this password, or type your own",
+    min = 8,
+    after = "settings",
+    done = function(password) deckard.ssh(true, password) end,
+  })
+end
+
 local function connect()
   local nets, i = networks()
   local n = nets[i]
@@ -327,6 +360,7 @@ function settings.button(name, down)
   if down and (n == 5 or n == 6) then select(tab + (n == 6 and 1 or -1)) end
   if down and on_wifi and n == 7 and wifi().available then deckard.wifi_scan() end
   if down and on_wifi and n == 8 then connect() end
+  if down and on_wifi and n == 2 then ssh() end
   if down and on_wifi and n == 4 and wifi().available then deckard.wifi_hotspot(not wifi().hotspot) end
   return true
 end
@@ -372,6 +406,7 @@ function settings.leds()
   deckard.led("WHEEL_DOWN", (tab - 1) // ROW < (#TABS - 1) // ROW and 16 or "off")
   if TABS[tab].wifi and wifi().available then
     deckard.led("SCREEN_4", wifi().hotspot and "on" or "dim")
+    if wifi().ssh_available then deckard.led("SCREEN_2", wifi().ssh and "on" or "dim") end
     deckard.led("SCREEN_7", "dim")
     deckard.led("SCREEN_8", #wifi().networks > 0 and "dim" or "off")
   end
@@ -535,12 +570,21 @@ local function draw_wifi(screen, theme)
     return
   end
   screen:label(12, 176, 456, 24, w.status, style, "left", "center")
+  local y = 204
   if w.hotspot then
     -- (What another device joins with.)
-    screen:label(12, 204, 100, 20, "NETWORK", small, "left", "center")
-    screen:label(112, 204, 356, 20, w.hotspot_name, style, "left", "center")
-    screen:label(12, 228, 100, 20, "PASSWORD", small, "left", "center")
-    screen:label(112, 228, 356, 20, w.hotspot_password, style, "left", "center")
+    screen:label(12, y, 100, 20, "NETWORK", small, "left", "center")
+    screen:label(112, y, 356, 20, w.hotspot_name, style, "left", "center")
+    screen:label(12, y + 24, 100, 20, "PASSWORD", small, "left", "center")
+    screen:label(112, y + 24, 356, 20, w.hotspot_password, style, "left", "center")
+    y = y + 48
+  end
+  if w.ssh then
+    -- (How to log in: the command, and root's password.)
+    screen:label(12, y, 100, 20, "SSH", small, "left", "center")
+    local at = w.address ~= "" and w.address or "deckard-plus.local"
+    screen:label(112, y, 230, 20, "ssh root@" .. at, style, "left", "center")
+    screen:label(342, y, 126, 20, w.ssh_password, style, "left", "center")
   end
   local nets, at = networks()
   if #nets == 0 then
@@ -572,6 +616,7 @@ function settings.draw(screen, theme)
   }
   if t.wifi and s.wifi.available then
     buttons[4] = { text = "HOTSPOT", selected = s.wifi.hotspot }
+    if s.wifi.ssh_available then buttons[2] = { text = "SSH", selected = s.wifi.ssh } end
     buttons[7] = { text = s.wifi.busy and "SEARCHING" or "SEARCH" }
     buttons[8] = { text = "CONNECT", disabled = #s.wifi.networks == 0 }
   end

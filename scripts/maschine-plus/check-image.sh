@@ -38,7 +38,7 @@ bad() {
 state() { systemctl --root="$R" is-enabled "$1" 2>/dev/null || true; }
 member() { awk -F: -v g="$1" '$1 == g { print $4 }' "$R/etc/group" | tr , '\n' | grep -qx "$2"; }
 
-for f in deckard ssh-keys.sh wifi.sh; do
+for f in deckard ssh-keys.sh wifi.sh ssh.sh; do
     [ -x "$R/usr/lib/deckard/$f" ] || bad "/usr/lib/deckard/$f is missing or not executable"
 done
 # (Settings ▸ WI-FI: polkit lets DECKARD's user ask NetworkManager.)

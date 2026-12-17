@@ -310,11 +310,16 @@ mod session_record;
 mod session_tests;
 mod session_window;
 mod settings;
+#[cfg(test)]
+mod settings_save_tests;
 mod song_ui;
 #[cfg(test)]
 mod song_ui_tests;
 mod splash;
 mod splice;
+mod ssh;
+#[cfg(test)]
+mod ssh_tests;
 mod stems;
 #[cfg(test)]
 mod surface_edit_tests;
@@ -1780,6 +1785,8 @@ pub struct App {
     menu_commands: Vec<menu::Command>,
     /// Settings ▸ WI-FI on the controller: the Maschine+'s Wi-Fi.
     wifi: wifi::Wifi,
+    /// Settings ▸ WI-FI ▸ SSH on the controller: the Maschine+'s.
+    ssh: ssh::Ssh,
     /// Projects opened recently (File > Open Recent), most recent first.
     recent: Vec<PathBuf>,
     /// What to do once the user has said what happens to unsaved changes.
@@ -7296,7 +7303,7 @@ impl App {
         v.master_db = deckard_model::level_db(p.master_level);
         v.project_file = self.doc.as_ref().is_some_and(|d| d.borrow().path().is_some());
         v.naming = self.saving.named.clone();
-        v.wifi = self.wifi.view();
+        v.wifi = self.network_view();
         v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
         v.master_meter = self.master_meter;
         v.cue_meter = self.cue_meter;
@@ -8122,7 +8129,11 @@ impl App {
                 setting => self.lock_setting(setting, n as f64),
             },
             A::SaveNamed { copy, replace } => self.save_typed_name(copy, replace),
-            A::WifiScan => self.wifi.scan(),
+            A::WifiScan => {
+                self.wifi.scan();
+                self.ssh.refresh();
+            }
+            A::Ssh(on) => self.ssh_set(on),
             A::WifiConnect => self.wifi_connect_typed(),
             A::WifiHotspot(on) => self.wifi.hotspot(on),
             A::Ask(what) => {

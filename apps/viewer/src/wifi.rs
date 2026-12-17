@@ -19,8 +19,8 @@ const HOTSPOT: &str = "DECKARD Hotspot";
 pub(crate) const HOTSPOT_SSID: &str = "DECKARD Plus";
 
 enum Done {
-    /// The networks, and the hotspot's password if it is on.
-    Scanned(Result<(Vec<Network>, Option<String>), String>),
+    /// The networks, the hotspot's password if it is on, and the address.
+    Scanned(Result<(Vec<Network>, Option<String>, String), String>),
     /// The hotspot on (its password and address) or off.
     Hotspot(Result<Option<(String, String)>, String>),
     /// The network, and its address once connected (or why it didn't), then the list.
@@ -36,6 +36,8 @@ pub(crate) struct Wifi {
     job: Option<Receiver<Done>>,
     /// The hotspot's password while it is on.
     hotspot: Option<String>,
+    /// The Maschine+'s address on the network it's on.
+    address: String,
 }
 
 /// A hotspot password: ten letters and digits, none to mistake for another.
@@ -231,7 +233,7 @@ impl Wifi {
         self.start(|nmcli| {
             // (A hotspot can't search: the networks it saw last.)
             let on = connections(nmcli, true).iter().any(|c| c == HOTSPOT);
-            Done::Scanned(list(nmcli, !on).map(|nets| (nets, on.then(|| hotspot_password(nmcli)))))
+            Done::Scanned(list(nmcli, !on).map(|nets| (nets, on.then(|| hotspot_password(nmcli)), address(nmcli).unwrap_or_default())))
         });
     }
 
@@ -264,8 +266,9 @@ impl Wifi {
         let Some(done) = self.job.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
         self.job = None;
         match done {
-            Done::Scanned(Ok((nets, hotspot))) => {
+            Done::Scanned(Ok((nets, hotspot, address))) => {
                 self.networks = nets;
+                self.address = address;
                 self.hotspot = hotspot;
                 self.status = if self.hotspot.is_some() {
                     "Hotspot on".into()
@@ -275,6 +278,7 @@ impl Wifi {
             }
             Done::Hotspot(Ok(Some((password, address)))) => {
                 self.hotspot = Some(password);
+                self.address = address.clone();
                 self.status = if address.is_empty() { "Hotspot on".into() } else { format!("Hotspot on ({address})") };
             }
             Done::Hotspot(Ok(None)) => {
@@ -287,8 +291,9 @@ impl Wifi {
                 if !nets.is_empty() {
                     self.networks = nets;
                 }
-                if res.is_ok() {
+                if let Ok(a) = &res {
                     self.hotspot = None;
+                    self.address = a.clone();
                 }
                 self.status = match res {
                     Ok(a) if a.is_empty() => format!("Connected to {ssid}"),
@@ -309,6 +314,8 @@ impl Wifi {
             hotspot: self.hotspot.is_some(),
             hotspot_name: HOTSPOT_SSID.into(),
             hotspot_password: self.hotspot.clone().unwrap_or_default(),
+            address: self.address.clone(),
+            ..Default::default()
         }
     }
 }

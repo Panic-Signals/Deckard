@@ -59,7 +59,7 @@ mount "$LOOP" "$R"
 # DECKARD, its units and the rest of the overlay, owned by root.
 install -D -o 0 -g 0 -m 755 "$BIN" "$R/usr/lib/deckard/deckard"
 tar -C "$HERE/rootfs" --owner=0 --group=0 -cf - . | tar -C "$R" -xpf - --no-overwrite-dir
-chmod 755 "$R/usr/lib/deckard/ssh-keys.sh" "$R/usr/lib/deckard/wifi.sh"
+chmod 755 "$R/usr/lib/deckard/ssh-keys.sh" "$R/usr/lib/deckard/wifi.sh" "$R/usr/lib/deckard/ssh.sh"
 
 # Its user: the panel and screens (video), sound (audio), the SD card (disk).
 useradd --root "$R" --system --home-dir /data/deckard --no-create-home --shell /sbin/nologin \

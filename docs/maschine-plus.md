@@ -131,6 +131,14 @@ a step.
 
 ## Logging in over SSH
 
+On the Maschine+: SETTINGS ▸ WI-FI, then SSH (display button 2). DECKARD makes up a
+password for root and shows it on the keyboard: keep it, or change it (8 characters at
+least), then TURN ON. The left display shows how to log in (`ssh root@` and the
+Maschine+'s address) and the password. SSH stays on, with that password, until you press
+SSH again to turn it off.
+
+### With a key, from the SD card
+
 The drive has no passwords and SSH is off. To switch it on, put your SSH public key on the SD
 card as `DECKARD/authorized_keys` (one key per line, as in `~/.ssh/authorized_keys`). With the
 card in, the drive allows SSH for those keys only:

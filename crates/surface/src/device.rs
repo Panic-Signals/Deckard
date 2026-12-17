@@ -423,6 +423,7 @@ fn start(sources: &Sources, id: &str) -> mlua::Result<Run> {
         oso: None,
         name: None,
         wifi: None,
+        ssh_password: None,
         memo: Default::default(),
     }));
     api::install(&lua, &shared)?;

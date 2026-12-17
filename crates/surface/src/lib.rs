@@ -74,6 +74,12 @@ pub struct WifiView {
     pub hotspot: bool,
     pub hotspot_name: String,
     pub hotspot_password: String,
+    /// The Maschine+'s address on the network it's on (or its hotspot's).
+    pub address: String,
+    /// SSH can be switched here; it's on, with root's password `ssh_password`.
+    pub ssh_available: bool,
+    pub ssh: bool,
+    pub ssh_password: String,
 }
 
 /// The app's question about unsaved changes (before New, Open, Revert or Quit).
@@ -1075,6 +1081,8 @@ pub enum Action {
     WifiConnect,
     /// Turn the Maschine+'s hotspot on or off.
     WifiHotspot(bool),
+    /// SSH on (with the password the page typed: [`Surface::take_ssh_password`]) or off.
+    Ssh(bool),
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),
@@ -1437,6 +1445,8 @@ pub(crate) struct Shared {
     pub name: Option<String>,
     /// The network and password for [`Action::WifiConnect`], until the app takes them.
     pub wifi: Option<(String, Option<String>)>,
+    /// Root's password for [`Action::Ssh`], until the app takes it.
+    pub ssh_password: Option<String>,
     /// What the scripts keep across a reload (`deckard.remember`, `deckard.recall`): a
     /// new theme reloads them, and a page stays as it was.
     pub memo: Rc<RefCell<HashMap<String, String>>>,
@@ -1599,6 +1609,11 @@ impl Surface {
     /// The name typed for the last [`Action::SaveNamed`] (once).
     pub fn take_name(&self) -> Option<String> {
         self.run.as_ref().and_then(|r| r.shared.borrow_mut().name.take())
+    }
+
+    /// The password for the last [`Action::Ssh`] (once).
+    pub fn take_ssh_password(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().ssh_password.take())
     }
 
     /// The network (and password) for the last [`Action::WifiConnect`] (once).
@@ -2368,6 +2383,7 @@ fn start(
         oso: None,
         name: None,
         wifi: None,
+        ssh_password: None,
         memo,
     }));
     api::install(&lua, &shared)?;
