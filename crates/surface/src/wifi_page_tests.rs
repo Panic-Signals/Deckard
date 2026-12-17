@@ -173,6 +173,15 @@ fn render_wifi() {
     }
     press(&mut s, &v, "BUTTON_SETTINGS");
     write(&s.picture(&v), "settings-general.png");
+    let mut hw = v.clone();
+    hw.settings.values.insert("theme".into(), "Palenight".into());
+    for _ in 0..3 {
+        press(&mut s, &hw, "BUTTON_SCREEN_6");
+    }
+    write(&s.picture(&hw), "settings-hardware.png");
+    for _ in 0..3 {
+        press(&mut s, &hw, "BUTTON_SCREEN_5");
+    }
     press(&mut s, &v, "BUTTON_WHEEL_DOWN");
     turn(&mut s, &v, 2);
     write(&s.picture(&v), "settings-wifi.png");
@@ -190,4 +199,30 @@ fn render_wifi() {
     let (mut s, v) = (Surface::new(), view());
     on_wifi_tab(&mut s, &v);
     write(&s.picture(&v), "settings-wifi-desktop.png");
+}
+
+#[test]
+fn hardware_has_a_theme_knob() {
+    let (mut s, v) = (Surface::new(), view());
+    press(&mut s, &v, "BUTTON_SETTINGS");
+    for _ in 0..3 {
+        press(&mut s, &v, "BUTTON_SCREEN_6");
+    }
+    assert!(shows(&s, &v, "THEME"), "{:?}", s.screen_text(&v));
+    let now = Instant::now();
+    assert_eq!(s.event(&Event::Knob(7, 0.1), &v, now), [Action::Setting("theme", 0, 1)]);
+}
+
+/// A new theme reloads the scripts: Settings stays on its tab.
+#[test]
+fn a_new_theme_keeps_the_settings_tab() {
+    let (mut s, v) = (Surface::new(), view());
+    press(&mut s, &v, "BUTTON_SETTINGS");
+    for _ in 0..3 {
+        press(&mut s, &v, "BUTTON_SCREEN_6");
+    }
+    let other = s.themes().into_iter().find(|t| t != s.theme()).unwrap();
+    s.set_theme(&other);
+    assert_eq!(s.page(), "settings");
+    assert!(shows(&s, &v, "THEME"), "HARDWARE still: {:?}", s.screen_text(&v));
 }

@@ -124,6 +124,11 @@ DECKARD deletes `wifi.txt` once it has read it, so the password doesn't stay on 
 and writes `DECKARD/wifi-result.txt`: whether it connected, and the Maschine+'s address on
 your network. To change networks, write a new `wifi.txt`: it replaces the old one.
 
+## The controller's theme
+
+The colours of the displays, pads and groups: SETTINGS ▸ HARDWARE, knob 8 (THEME), a theme
+a step.
+
 ## Logging in over SSH
 
 The drive has no passwords and SSH is off. To switch it on, put your SSH public key on the SD

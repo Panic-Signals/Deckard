@@ -8,7 +8,7 @@
 //! Nothing here is from NI's controller scripts.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -1427,6 +1427,9 @@ pub(crate) struct Shared {
     pub name: Option<String>,
     /// The network and password for [`Action::WifiConnect`], until the app takes them.
     pub wifi: Option<(String, Option<String>)>,
+    /// What the scripts keep across a reload (`deckard.remember`, `deckard.recall`): a
+    /// new theme reloads them, and a page stays as it was.
+    pub memo: Rc<RefCell<HashMap<String, String>>>,
 }
 
 impl Shared {
@@ -1469,6 +1472,8 @@ pub struct Surface {
     /// reloads and saved in preferences.
     pinned: BTreeSet<String>,
     shown_pin: Option<(String, String)>,
+    /// [`Shared::memo`], kept here across reloads.
+    memo: Rc<RefCell<HashMap<String, String>>>,
     /// How often [`outputs`](Surface::outputs) draws the screens.
     pace: screen_pace::ScreenPace,
 }
@@ -1504,6 +1509,7 @@ impl Surface {
             external_picture_revision: std::cell::Cell::new(0),
             pinned: BTreeSet::new(),
             shown_pin: None,
+            memo: Rc::default(),
             pace: Default::default(),
         };
         s.load();
@@ -1606,7 +1612,15 @@ impl Surface {
             self.shown_pin = sh.shown_pin.clone();
         }
         let page = self.run.as_ref().map_or(FIRST_PAGE.to_string(), |r| r.shared.borrow().page.clone());
-        match start(&self.sources, page, &self.theme, lcd::look(&self.lcd_mode), self.pinned.clone(), self.shown_pin.clone()) {
+        match start(
+            &self.sources,
+            page,
+            &self.theme,
+            lcd::look(&self.lcd_mode),
+            self.pinned.clone(),
+            self.shown_pin.clone(),
+            self.memo.clone(),
+        ) {
             Ok(run) => {
                 run.lua.set_app_data(self.pictures.clone());
                 let mapping_error = run.lua.app_data_ref::<MappingErrors>().and_then(|e| e.0.first().cloned());
@@ -2325,6 +2339,7 @@ fn start(
     look: lcd::Look,
     pinned: BTreeSet<String>,
     shown_pin: Option<(String, String)>,
+    memo: Rc<RefCell<HashMap<String, String>>>,
 ) -> mlua::Result<Run> {
     // No file, process or OS access: the scripts only get the `deckard` API.
     let lua = Lua::new_with(StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH, LuaOptions::default())?;
@@ -2343,6 +2358,7 @@ fn start(
         oso: None,
         name: None,
         wifi: None,
+        memo,
     }));
     api::install(&lua, &shared)?;
     sources::install_require(&lua, sources.clone())?;

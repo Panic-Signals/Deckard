@@ -509,6 +509,24 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "remember",
+            lua.create_function(move |_, (key, value): (String, Option<String>)| {
+                let memo = sh.borrow().memo.clone();
+                match value {
+                    Some(v) => memo.borrow_mut().insert(key, v),
+                    None => memo.borrow_mut().remove(&key),
+                };
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set("recall", lua.create_function(move |_, key: String| Ok(sh.borrow().memo.borrow().get(&key).cloned()))?)?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "wifi_hotspot",
             lua.create_function(move |_, on: bool| {
                 act(&sh, Action::WifiHotspot(on));
@@ -543,7 +561,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         d.set(
             "setting",
             lua.create_function(move |_, (name, step, index): (String, i64, Option<usize>)| {
-                const NAMES: [&str; 40] = [
+                const NAMES: [&str; 41] = [
                     "count_in",
                     "numerator",
                     "denominator",
@@ -584,6 +602,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "jam_iso_layout",
                     "jam_iso_type",
                     "jam_iso_dir",
+                    "theme",
                 ];
                 let Some(&name) = NAMES.iter().find(|n| **n == name) else {
                     return Err(mlua::Error::runtime(format!("no setting \"{name}\" ({})", NAMES.join(", "))));

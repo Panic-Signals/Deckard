@@ -1086,3 +1086,22 @@ fn controller_scene_button_and_pads_pick_sections_in_the_song_view() {
     press(&mut h, "SCENE");
     h.state_mut().stop();
 }
+
+/// Settings ▸ HARDWARE ▸ THEME: the controller's theme, as Preferences' Hardware theme,
+/// a theme a step, kept in the settings.
+#[test]
+fn the_theme_knob_changes_the_controllers_theme() {
+    use deckard_surface::Action as A;
+    let Some(mut h) = harness(false, true) else { return };
+    let app = h.state_mut();
+    let themes = app.surface.themes();
+    let at = themes.iter().position(|t| *t == app.settings.controller_theme).unwrap();
+    app.surface_act(A::Setting("theme", 0, 1));
+    let next = &themes[(at + 1).min(themes.len() - 1)];
+    assert_eq!((&app.settings.controller_theme, app.surface.theme()), (next, next.as_str()));
+    assert_eq!(app.settings_view().values.get("theme"), Some(&crate::theme_name(next)));
+    for _ in 0..themes.len() + 1 {
+        app.surface_act(A::Setting("theme", 0, -1));
+    }
+    assert_eq!(app.settings.controller_theme, themes[0], "the first: no further");
+}

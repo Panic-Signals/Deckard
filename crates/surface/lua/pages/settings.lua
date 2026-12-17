@@ -192,6 +192,8 @@ local TABS = {
           -- (DECKARD keeps the headphones to their own output.)
           { name = "MAIN", value = function() return "Line Out" end },
           setting("AUTO-WRITE", "touch_auto_write"),
+          -- (The screens', pads' and groups' colours, as Preferences' Hardware theme.)
+          setting("THEME", "theme"),
         },
       },
       {
@@ -209,10 +211,12 @@ local TABS = {
 table.insert(TABS, { name = "WI-FI", wifi = true, pages = { { groups = {}, knobs = {} } } })
 local ROW = 4
 
-local tab = 1
-local pages = paged.new(#TABS[1].pages)
+-- (The tab and the network chosen are kept across a reload: a new theme reloads the
+-- scripts while this page shows.)
+local tab = math.min(tonumber(deckard.recall("settings.tab") or "") or 1, #TABS)
+local pages = paged.new(#TABS[tab].pages)
 -- The network chosen on the WI-FI tab, by name (the list changes under it).
-local chosen_ssid = nil
+local chosen_ssid = deckard.recall("settings.wifi")
 
 local function wifi()
   return deckard.state().wifi
@@ -221,6 +225,7 @@ end
 local function select(n)
   if n < 1 or n > #TABS or n == tab then return end
   tab = n
+  deckard.remember("settings.tab", tostring(n))
   pages = paged.new(#TABS[n].pages)
   if TABS[n].wifi and wifi().available then deckard.wifi_scan() end
 end
@@ -295,7 +300,10 @@ function settings.wheel(steps)
   if TABS[tab].wifi then
     local nets, i = networks()
     local n = nets[math.max(1, math.min(#nets, i + steps))]
-    if n then chosen_ssid = n.ssid end
+    if n then
+      chosen_ssid = n.ssid
+      deckard.remember("settings.wifi", n.ssid)
+    end
   end
   return true
 end
