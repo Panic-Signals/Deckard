@@ -499,6 +499,37 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "wifi_scan",
+            lua.create_function(move |_, ()| {
+                act(&sh, Action::WifiScan);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "wifi_hotspot",
+            lua.create_function(move |_, on: bool| {
+                act(&sh, Action::WifiHotspot(on));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "wifi_connect",
+            lua.create_function(move |_, (ssid, password): (String, Option<String>)| {
+                sh.borrow_mut().wifi = Some((ssid, password));
+                act(&sh, Action::WifiConnect);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "save_named",
             lua.create_function(move |_, (name, copy, replace): (String, bool, bool)| {
                 sh.borrow_mut().name = Some(name);
@@ -1428,6 +1459,25 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
 fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     t.raw_set("project", v.project.as_str())?;
     t.raw_set("project_file", v.project_file)?;
+    let wifi = lua.create_table()?;
+    wifi.set("available", v.wifi.available)?;
+    wifi.set("busy", v.wifi.busy)?;
+    wifi.set("status", v.wifi.status.as_str())?;
+    wifi.set("hotspot", v.wifi.hotspot)?;
+    wifi.set("hotspot_name", v.wifi.hotspot_name.as_str())?;
+    wifi.set("hotspot_password", v.wifi.hotspot_password.as_str())?;
+    let nets = lua.create_table()?;
+    for n in &v.wifi.networks {
+        let nt = lua.create_table()?;
+        nt.set("ssid", n.ssid.as_str())?;
+        nt.set("signal", n.signal)?;
+        nt.set("secure", n.secure)?;
+        nt.set("in_use", n.in_use)?;
+        nt.set("saved", n.saved)?;
+        nets.push(nt)?;
+    }
+    wifi.set("networks", nets)?;
+    t.raw_set("wifi", wifi)?;
     let naming = lua.create_table()?;
     naming.set("taken", v.naming.taken.as_str())?;
     naming.set("saved", v.naming.saved)?;
@@ -2138,6 +2188,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         ask,
         project_file,
         naming,
+        wifi,
         settings,
         lock,
         lfos,
@@ -2213,6 +2264,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         || *ask != new.ask
         || *project_file != new.project_file
         || *naming != new.naming
+        || *wifi != new.wifi
         || *lfo_focus != new.lfo_focus
         || *numerator != new.numerator
         || *denominator != new.denominator

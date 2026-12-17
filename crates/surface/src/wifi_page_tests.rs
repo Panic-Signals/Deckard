@@ -1,0 +1,193 @@
+//! Settings ▸ WI-FI on the controller (the Maschine+): the networks around, and joining
+//! one, a password typed on the naming page's keyboard for a secured one.
+
+use std::time::Instant;
+
+use deckard_mk3::Event;
+
+use crate::tests_support::view;
+use crate::*;
+
+fn press(s: &mut Surface, v: &View, name: &'static str) -> Vec<Action> {
+    let now = Instant::now();
+    let mut out = s.event(&Event::Button(name, true), v, now);
+    out.extend(s.event(&Event::Button(name, false), v, now));
+    out
+}
+
+fn turn(s: &mut Surface, v: &View, steps: i32) -> Vec<Action> {
+    s.event(&Event::Wheel(steps), v, Instant::now())
+}
+
+fn shows(s: &Surface, v: &View, want: &str) -> bool {
+    s.screen_text(v).iter().any(|t| t == want)
+}
+
+fn net(ssid: &str, secure: bool, saved: bool, in_use: bool) -> WifiNetwork {
+    WifiNetwork { ssid: ssid.into(), signal: 60, secure, in_use, saved }
+}
+
+/// A Maschine+ with three networks around, Home the one it's on.
+fn wifi_view() -> View {
+    let mut v = view();
+    v.wifi = WifiView {
+        available: true,
+        busy: false,
+        networks: vec![net("Home", true, true, true), net("Cafe", false, false, false), net("Studio", true, false, false)],
+        status: "Connected to Home".into(),
+        ..Default::default()
+    };
+    v
+}
+
+/// SETTINGS, then the WI-FI tab: the second row's first (WHEEL_DOWN from GENERAL).
+fn on_wifi_tab(s: &mut Surface, v: &View) -> Vec<Action> {
+    press(s, v, "BUTTON_SETTINGS");
+    assert_eq!(s.page(), "settings");
+    press(s, v, "BUTTON_WHEEL_DOWN")
+}
+
+#[test]
+fn settings_has_a_second_row_of_tabs_with_wifi() {
+    let (mut s, v) = (Surface::new(), wifi_view());
+    press(&mut s, &v, "BUTTON_SETTINGS");
+    for tab in ["GENERAL", "AUDIO", "MIDI", "HARDWARE", "WI-FI"] {
+        assert!(shows(&s, &v, tab), "{tab}: {:?}", s.screen_text(&v));
+    }
+}
+
+#[test]
+fn opening_the_wifi_tab_searches_and_lists_the_networks() {
+    let (mut s, v) = (Surface::new(), wifi_view());
+    assert_eq!(on_wifi_tab(&mut s, &v), [Action::WifiScan]);
+    for t in ["Home", "Cafe", "Studio", "Connected to Home", "SEARCH", "CONNECT"] {
+        assert!(shows(&s, &v, t), "{t}: {:?}", s.screen_text(&v));
+    }
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_7"), [Action::WifiScan], "SEARCH again");
+}
+
+#[test]
+fn an_open_network_connects_at_once() {
+    let (mut s, v) = (Surface::new(), wifi_view());
+    on_wifi_tab(&mut s, &v);
+    turn(&mut s, &v, 1);
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::WifiConnect]);
+    assert_eq!(s.take_wifi(), Some(("Cafe".into(), None)));
+}
+
+#[test]
+fn a_secured_network_asks_for_its_password() {
+    let (mut s, v) = (Surface::new(), wifi_view());
+    on_wifi_tab(&mut s, &v);
+    turn(&mut s, &v, 2);
+    assert!(press(&mut s, &v, "BUTTON_WHEEL").is_empty(), "the password first");
+    assert_eq!(s.page(), "name");
+    assert!(shows(&s, &v, "PASSWORD FOR STUDIO"), "{:?}", s.screen_text(&v));
+    // A password's own symbols: the fifth row.
+    for _ in 0..4 {
+        press(&mut s, &v, "BUTTON_WHEEL_DOWN");
+    }
+    press(&mut s, &v, "BUTTON_WHEEL");
+    press(&mut s, &v, "BUTTON_WHEEL_UP");
+    press(&mut s, &v, "BUTTON_WHEEL_UP");
+    press(&mut s, &v, "BUTTON_WHEEL_UP");
+    for _ in 0..7 {
+        press(&mut s, &v, "BUTTON_WHEEL");
+    }
+    assert!(shows(&s, &v, "$aaaaaaa"), "{:?}", s.screen_text(&v));
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::WifiConnect]);
+    assert_eq!(s.take_wifi(), Some(("Studio".into(), Some("$aaaaaaa".into()))));
+    assert_eq!(s.page(), "settings", "back to the list, to see it connect");
+    assert!(shows(&s, &v, "Studio"), "{:?}", s.screen_text(&v));
+}
+
+#[test]
+fn a_password_shorter_than_eight_isnt_sent() {
+    let (mut s, v) = (Surface::new(), wifi_view());
+    on_wifi_tab(&mut s, &v);
+    turn(&mut s, &v, 2);
+    press(&mut s, &v, "BUTTON_SCREEN_8");
+    press(&mut s, &v, "BUTTON_WHEEL");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_8").is_empty());
+    assert_eq!(s.page(), "name");
+    press(&mut s, &v, "BUTTON_SCREEN_7");
+    assert_eq!(s.page(), "settings", "CANCEL: back to the list");
+}
+
+#[test]
+fn a_saved_network_connects_without_the_password() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    v.wifi.networks[0].in_use = false;
+    on_wifi_tab(&mut s, &v);
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::WifiConnect]);
+    assert_eq!(s.take_wifi(), Some(("Home".into(), None)));
+}
+
+#[test]
+fn where_deckard_doesnt_set_wifi_the_tab_says_so() {
+    let (mut s, v) = (Surface::new(), view());
+    assert!(on_wifi_tab(&mut s, &v).is_empty(), "no search");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_8").is_empty());
+    assert!(shows(&s, &v, "Wi-Fi is set on the Maschine+"), "{:?}", s.screen_text(&v));
+}
+
+#[test]
+fn hotspot_turns_on_and_shows_how_to_join() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    on_wifi_tab(&mut s, &v);
+    assert!(shows(&s, &v, "HOTSPOT"), "{:?}", s.screen_text(&v));
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::WifiHotspot(true)]);
+    v.wifi.hotspot = true;
+    v.wifi.hotspot_name = "DECKARD Plus".into();
+    v.wifi.hotspot_password = "k3epITs4fe".into();
+    v.wifi.status = "Hotspot on (10.42.0.1)".into();
+    for t in ["DECKARD Plus", "k3epITs4fe", "Hotspot on (10.42.0.1)"] {
+        assert!(shows(&s, &v, t), "{t}: {:?}", s.screen_text(&v));
+    }
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::WifiHotspot(false)], "and off");
+}
+
+#[test]
+fn no_hotspot_where_deckard_doesnt_set_wifi() {
+    let (mut s, v) = (Surface::new(), view());
+    on_wifi_tab(&mut s, &v);
+    assert!(!shows(&s, &v, "HOTSPOT"));
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_4").is_empty());
+}
+
+/// The WI-FI tab and its password entry to `DECKARD_RENDER_DIR` (`--ignored`; to look at).
+#[test]
+#[ignore]
+fn render_wifi() {
+    let Ok(dir) = std::env::var("DECKARD_RENDER_DIR").map(std::path::PathBuf::from) else { return };
+    let write = |px: &[[u8; 4]], name: &str| {
+        let f = std::fs::File::create(dir.join(name)).unwrap();
+        let mut e = png::Encoder::new(f, 960, 272);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&px.concat()).unwrap();
+    };
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    for (i, n) in ["Neighbour 2.4", "Office Guest", "BTHub-55X", "Printer"].iter().enumerate() {
+        v.wifi.networks.push(WifiNetwork { ssid: (*n).into(), signal: 80 - i as u8 * 18, secure: i != 3, in_use: false, saved: false });
+    }
+    press(&mut s, &v, "BUTTON_SETTINGS");
+    write(&s.picture(&v), "settings-general.png");
+    press(&mut s, &v, "BUTTON_WHEEL_DOWN");
+    turn(&mut s, &v, 2);
+    write(&s.picture(&v), "settings-wifi.png");
+    press(&mut s, &v, "BUTTON_WHEEL");
+    for _ in 0..4 {
+        press(&mut s, &v, "BUTTON_WHEEL");
+    }
+    write(&s.picture(&v), "wifi-password.png");
+    press(&mut s, &v, "BUTTON_SCREEN_7");
+    v.wifi.hotspot = true;
+    v.wifi.hotspot_name = "DECKARD Plus".into();
+    v.wifi.hotspot_password = "k3epITs4fe".into();
+    v.wifi.status = "Hotspot on (10.42.0.1)".into();
+    write(&s.picture(&v), "wifi-hotspot.png");
+    let (mut s, v) = (Surface::new(), view());
+    on_wifi_tab(&mut s, &v);
+    write(&s.picture(&v), "settings-wifi-desktop.png");
+}

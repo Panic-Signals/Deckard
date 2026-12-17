@@ -45,6 +45,37 @@ pub struct NamingView {
     pub error: String,
 }
 
+/// A Wi-Fi network around (Settings ▸ WI-FI).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    /// 0–100.
+    pub signal: u8,
+    /// It needs a password.
+    pub secure: bool,
+    /// Connected to it now.
+    pub in_use: bool,
+    /// Joined before: it connects without the password.
+    pub saved: bool,
+}
+
+/// Wi-Fi, where DECKARD sets it (the Maschine+).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiView {
+    /// There is Wi-Fi to set here.
+    pub available: bool,
+    /// A search or a connection is under way.
+    pub busy: bool,
+    pub networks: Vec<WifiNetwork>,
+    /// How it is ("Connected to Home (192.168.1.23)", "Searching…").
+    pub status: String,
+    /// The Maschine+ is a hotspot, its network named `hotspot_name`, joined with
+    /// `hotspot_password`.
+    pub hotspot: bool,
+    pub hotspot_name: String,
+    pub hotspot_password: String,
+}
+
 /// The app's question about unsaved changes (before New, Open, Revert or Quit).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AskView {
@@ -120,6 +151,7 @@ pub struct View {
     pub ask: Option<AskView>,
     /// The project has a file: SAVE saves it there (else it's named first).
     pub project_file: bool,
+    pub wifi: WifiView,
     pub naming: NamingView,
     /// What the Settings page (SETTINGS) shows.
     pub settings: SettingsView,
@@ -1026,6 +1058,13 @@ pub enum Action {
         copy: bool,
         replace: bool,
     },
+    /// Search for Wi-Fi networks.
+    WifiScan,
+    /// Join the network the page chose ([`Surface::take_wifi`]: its name, and the
+    /// password typed, if one was).
+    WifiConnect,
+    /// Turn the Maschine+'s hotspot on or off.
+    WifiHotspot(bool),
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),
@@ -1386,6 +1425,8 @@ pub(crate) struct Shared {
     pub oso: Option<OsoPage>,
     /// The name typed for [`Action::SaveNamed`], until the app takes it.
     pub name: Option<String>,
+    /// The network and password for [`Action::WifiConnect`], until the app takes them.
+    pub wifi: Option<(String, Option<String>)>,
 }
 
 impl Shared {
@@ -1542,6 +1583,11 @@ impl Surface {
     /// The name typed for the last [`Action::SaveNamed`] (once).
     pub fn take_name(&self) -> Option<String> {
         self.run.as_ref().and_then(|r| r.shared.borrow_mut().name.take())
+    }
+
+    /// The network (and password) for the last [`Action::WifiConnect`] (once).
+    pub fn take_wifi(&self) -> Option<(String, Option<String>)> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().wifi.take())
     }
 
     pub fn page(&self) -> String {
@@ -2296,6 +2342,7 @@ fn start(
         shown_pin,
         oso: None,
         name: None,
+        wifi: None,
     }));
     api::install(&lua, &shared)?;
     sources::install_require(&lua, sources.clone())?;
@@ -2398,6 +2445,8 @@ mod step_velocity_tests;
 mod tests;
 #[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod wifi_page_tests;
 
 #[cfg(test)]
 mod sources_tests;

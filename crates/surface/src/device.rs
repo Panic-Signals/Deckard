@@ -422,6 +422,7 @@ fn start(sources: &Sources, id: &str) -> mlua::Result<Run> {
         shown_pin: None,
         oso: None,
         name: None,
+        wifi: None,
     }));
     api::install(&lua, &shared)?;
     let outs = Rc::new(RefCell::new(Vec::new()));

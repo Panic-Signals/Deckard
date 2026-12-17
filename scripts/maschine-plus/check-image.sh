@@ -41,6 +41,9 @@ member() { awk -F: -v g="$1" '$1 == g { print $4 }' "$R/etc/group" | tr , '\n' |
 for f in deckard ssh-keys.sh wifi.sh; do
     [ -x "$R/usr/lib/deckard/$f" ] || bad "/usr/lib/deckard/$f is missing or not executable"
 done
+# (Settings ▸ WI-FI: polkit lets DECKARD's user ask NetworkManager.)
+rules="$R/etc/polkit-1/rules.d/60-deckard-network.rules"
+grep -q 'subject.user == "deckard"' "$rules" 2>/dev/null || bad "$rules is missing"
 for unit in deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service ni-system-tools-watchdog.service; do
     [ "$(state "$unit")" = enabled ] || bad "$unit is not enabled ($(state "$unit"))"
 done

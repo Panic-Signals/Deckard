@@ -86,7 +86,29 @@ to open it. **RECENT** on the File page lists the ones you opened lately.
 
 ## Wi-Fi
 
-Write the network on the SD card, in a text file `DECKARD/wifi.txt` (make the `DECKARD`
+On the Maschine+, press SETTINGS, then jog wheel ▼ for the WI-FI tab (the second row of
+tabs). DECKARD searches for the networks around and lists them on the right display: turn
+the jog wheel to choose one and press it (or CONNECT). A network with a password that the
+Maschine+ hasn't joined before asks for it first, typed as a project's name is: turn the
+jog wheel for the character, press it to type it, ▲ ▼ for the rows (the last row holds the
+symbols), then CONNECT. The Maschine+ keeps the network and joins it at every start.
+SEARCH looks again.
+
+### Hotspot
+
+With no Wi-Fi around, or no router, the Maschine+ can make its own network: press HOTSPOT
+(display button 4) on the WI-FI tab. The left display shows the network's name, `DECKARD
+Plus`, and the password to join it with from a computer, a phone or a tablet; the
+Maschine+ is at `10.42.0.1` on it. The password stays the same from then on. Press HOTSPOT
+again to turn it off, or join another network; after a restart the Maschine+ joins the
+network it was on before.
+
+The Maschine+'s own Wi-Fi does one at a time: while it's a hotspot, it isn't on your
+network.
+
+### From the SD card
+
+You can also write the network on the SD card, in a text file `DECKARD/wifi.txt` (make the `DECKARD`
 folder at the top of the card):
 
 ```

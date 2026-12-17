@@ -1,14 +1,25 @@
 -- The Settings page (SETTINGS): the app's preferences, a tab at a time.
 --
 --   display 1         SETTINGS
---   display 5 / 6     the tab before / after (GENERAL, AUDIO, MIDI, HARDWARE)
+--   display 5 / 6     the tab before / after (GENERAL, AUDIO, MIDI, HARDWARE; WI-FI)
 --   jog wheel ◀ ▶     the same
+--   jog wheel ▲ ▼     the row of tabs above / below (four a row)
 --   LEFT / RIGHT      the tab's knob pages
 --   knobs             its settings (one DECKARD doesn't have yet shows "-")
+--
+-- WI-FI (the Maschine+; elsewhere the computer sets its own): the networks around,
+-- searched for on opening the tab.
+--   jog wheel         turn: the network; press: connect to it (as display 8)
+--   display 4         HOTSPOT: the Maschine+ makes its own network for others to join
+--                     (no router needed), its name and password on the left display
+--   display 7         SEARCH again
+--   display 8         CONNECT: a secured network not joined before asks its password
+--                     first, typed on the naming page's keyboard
 
 local widgets = require("lib.widgets")
 local knobs = require("lib.knobs")
 local paged = require("lib.paged")
+local name = require("pages.name")
 
 local settings = {}
 
@@ -194,13 +205,54 @@ local TABS = {
   },
 }
 
+-- (WI-FI: no knobs; the networks fill the right display.)
+table.insert(TABS, { name = "WI-FI", wifi = true, pages = { { groups = {}, knobs = {} } } })
+local ROW = 4
+
 local tab = 1
 local pages = paged.new(#TABS[1].pages)
+-- The network chosen on the WI-FI tab, by name (the list changes under it).
+local chosen_ssid = nil
+
+local function wifi()
+  return deckard.state().wifi
+end
 
 local function select(n)
   if n < 1 or n > #TABS or n == tab then return end
   tab = n
   pages = paged.new(#TABS[n].pages)
+  if TABS[n].wifi and wifi().available then deckard.wifi_scan() end
+end
+
+-- The networks, and the chosen one's place among them.
+local function networks()
+  local nets = wifi().networks
+  for i, n in ipairs(nets) do
+    if n.ssid == chosen_ssid then return nets, i end
+  end
+  return nets, 1
+end
+
+local function connect()
+  local nets, i = networks()
+  local n = nets[i]
+  if not wifi().available or not n then return end
+  if n.secure and not n.saved and not n.in_use then
+    local ssid = n.ssid
+    name.text({
+      title = "WI-FI",
+      field = "PASSWORD FOR " .. ssid:upper(),
+      ok = "CONNECT",
+      info = "Join " .. ssid,
+      note = "The password is kept on the Maschine+",
+      min = 8,
+      after = "settings",
+      done = function(password) deckard.wifi_connect(ssid, password) end,
+    })
+  else
+    deckard.wifi_connect(n.ssid)
+  end
 end
 
 local function page()
@@ -216,15 +268,35 @@ function settings.button(name, down)
     if down then select(tab + (name == "WHEEL_RIGHT" and 1 or -1)) end
     return true
   end
-  -- (The rows of tabs: four fit one row.)
-  if name == "WHEEL_UP" or name == "WHEEL_DOWN" or name == "WHEEL" then return true end
+  -- (The rows of tabs, four a row: down from a row's end, the last tab.)
+  if name == "WHEEL_UP" or name == "WHEEL_DOWN" then
+    if down then
+      local to = tab + (name == "WHEEL_DOWN" and ROW or -ROW)
+      if to > #TABS and (tab - 1) // ROW < (#TABS - 1) // ROW then to = #TABS end
+      select(to)
+    end
+    return true
+  end
+  local on_wifi = TABS[tab].wifi
+  if name == "WHEEL" then
+    if down and on_wifi then connect() end
+    return true
+  end
   local n = tonumber(name:match("^SCREEN_(%d)$"))
   if not n then return end
   if down and (n == 5 or n == 6) then select(tab + (n == 6 and 1 or -1)) end
+  if down and on_wifi and n == 7 and wifi().available then deckard.wifi_scan() end
+  if down and on_wifi and n == 8 then connect() end
+  if down and on_wifi and n == 4 and wifi().available then deckard.wifi_hotspot(not wifi().hotspot) end
   return true
 end
 
-function settings.wheel()
+function settings.wheel(steps)
+  if TABS[tab].wifi then
+    local nets, i = networks()
+    local n = nets[math.max(1, math.min(#nets, i + steps))]
+    if n then chosen_ssid = n.ssid end
+  end
   return true
 end
 
@@ -248,8 +320,13 @@ function settings.leds()
   deckard.led("SCREEN_6", tab < #TABS and "dim" or "off")
   deckard.led("WHEEL_LEFT", tab > 1 and 16 or "off")
   deckard.led("WHEEL_RIGHT", tab < #TABS and 16 or "off")
-  deckard.led("WHEEL_UP", "off")
-  deckard.led("WHEEL_DOWN", "off")
+  deckard.led("WHEEL_UP", tab > ROW and 16 or "off")
+  deckard.led("WHEEL_DOWN", (tab - 1) // ROW < (#TABS - 1) // ROW and 16 or "off")
+  if TABS[tab].wifi and wifi().available then
+    deckard.led("SCREEN_4", wifi().hotspot and "on" or "dim")
+    deckard.led("SCREEN_7", "dim")
+    deckard.led("SCREEN_8", #wifi().networks > 0 and "dim" or "off")
+  end
   paged.leds(pages)
 end
 
@@ -336,29 +413,100 @@ local function draw_tab(screen, theme, s)
   end
 end
 
--- The tabs, as the left screen lists them: the one shown filled.
+-- The tabs, as the left screen lists them, four a row: the one shown filled.
 local function draw_categories(screen, theme)
+  local rows = (#TABS - 1) // ROW + 1
+  local h = rows > 1 and 36 or 44
+  local top = rows > 1 and 76 or 104
   for i, t in ipairs(TABS) do
-    local x = 12 + (i - 1) * 117
+    local x = 12 + (i - 1) % ROW * 117
+    local y = top + (i - 1) // ROW * (h + 6)
     if i == tab then
-      screen:rect(x, 104, 111, 44, "button_selected", theme.corner)
-      widgets.chase(screen, theme, x, 104, 111, 44)
+      screen:rect(x, y, 111, h, "button_selected", theme.corner)
+      widgets.chase(screen, theme, x, y, 111, h)
     else
-      screen:frame(x, 104, 111, 44, "button", theme.corner)
+      screen:frame(x, y, 111, h, "button", theme.corner)
     end
-    screen:label(x, 104, 111, 44, t.name, theme.styles[i == tab and "head_selected" or "head"])
+    screen:label(x, y, 111, h, t.name, theme.styles[i == tab and "head_selected" or "head"])
+  end
+end
+
+-- A network's strength: four bars from (x, y), its top.
+local function signal(screen, x, y, strength, c)
+  for b = 1, 4 do
+    local h = 4 + b * 4
+    local lit = strength >= b * 25 - 10
+    if lit then
+      screen:rect(x + (b - 1) * 6, y + 20 - h, 4, h, c)
+    else
+      screen:frame(x + (b - 1) * 6, y + 20 - h, 4, h, c, 1)
+    end
+  end
+end
+
+-- A padlock at (x, y), for a network with a password.
+local function padlock(screen, x, y, c)
+  screen:frame(x + 2, y, 8, 9, c, 2)
+  screen:rect(x, y + 7, 12, 10, c)
+end
+
+-- WI-FI: how it is on the left display, the networks on the right.
+local function draw_wifi(screen, theme)
+  local w = wifi()
+  local style, small = theme.styles.default, theme.styles.info_title or theme.styles.default
+  if not w.available then
+    screen:label(480, 100, 480, 24, "Wi-Fi is set on the Maschine+", style, "center", "center")
+    screen:label(480, 128, 480, 18, "Here, the computer's own settings join a network", small, "center", "center")
+    return
+  end
+  screen:label(12, 176, 456, 24, w.status, style, "left", "center")
+  if w.hotspot then
+    -- (What another device joins with.)
+    screen:label(12, 204, 100, 20, "NETWORK", small, "left", "center")
+    screen:label(112, 204, 356, 20, w.hotspot_name, style, "left", "center")
+    screen:label(12, 228, 100, 20, "PASSWORD", small, "left", "center")
+    screen:label(112, 228, 356, 20, w.hotspot_password, style, "left", "center")
+  end
+  local nets, at = networks()
+  if #nets == 0 then
+    screen:label(480, 100, 480, 24, w.busy and "Searching…" or "No networks found", style, "center", "center")
+    return
+  end
+  local shown = 7
+  local first = math.max(1, math.min(at - 3, #nets - shown + 1))
+  for i = first, math.min(#nets, first + shown - 1) do
+    local n = nets[i]
+    local y = 36 + (i - first) * 33
+    local on = i == at
+    if on then screen:rect(484, y, 472, 30, "button_selected", theme.corner) end
+    local c = on and "background" or "text"
+    if n.secure then padlock(screen, 494, y + 7, c) end
+    screen:label(514, y, 300, 30, n.ssid, theme.styles[on and "head_selected" or "head"] or style, "left", "center")
+    local tag = n.in_use and "Connected" or (n.saved and "Saved" or "")
+    if tag ~= "" then screen:label(810, y, 100, 30, tag, small, "right", "center") end
+    signal(screen, 920, y + 5, n.signal, c)
   end
 end
 
 function settings.draw(screen, theme)
   local s = deckard.state()
   local t = TABS[tab]
-  widgets.buttons(screen, theme, {
+  local buttons = {
     [1] = { text = "SETTINGS", selected = true },
     [5] = { arrows = true, text = t.name, left = tab > 1, right = tab < #TABS },
-  })
+  }
+  if t.wifi and s.wifi.available then
+    buttons[4] = { text = "HOTSPOT", selected = s.wifi.hotspot }
+    buttons[7] = { text = s.wifi.busy and "SEARCHING" or "SEARCH" }
+    buttons[8] = { text = "CONNECT", disabled = #s.wifi.networks == 0 }
+  end
+  widgets.buttons(screen, theme, buttons)
   widgets.info_bar(screen, theme, widgets.focus_info(s))
   draw_categories(screen, theme)
+  if t.wifi then
+    draw_wifi(screen, theme)
+    return
+  end
   draw_tab(screen, theme, s)
   local p = page()
   local sides = { {}, {} }

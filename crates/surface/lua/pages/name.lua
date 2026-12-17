@@ -13,6 +13,9 @@
 -- It's saved in the user folder's Projects (on the Maschine+, the SD card's
 -- Native Instruments/Maschine 3/Projects); the app says when it's saved
 -- (`naming.saved` goes up), and the page goes back.
+--
+-- `name.text` types other text the same way (Settings ▸ WI-FI's password), with a
+-- row more of symbols.
 
 local widgets = require("lib.widgets")
 local back = require("lib.back")
@@ -26,6 +29,8 @@ local ROWS = {
   "0123456789",
   "-_.,()[]&+!#@'",
 }
+-- (A password's: the symbols a file name can't hold.)
+local SYMBOLS = "$%*?/:;=~^\"<>{}|`\\"
 local MAX = 64
 
 local text, row, col = "", 1, 1
@@ -34,21 +39,41 @@ local text, row, col = "", 1, 1
 local mode, after, waiting = "as", "back", nil
 -- Opened since the scripts loaded (a theme change reloads them, the page staying up).
 local opened = false
+-- Typing other text (`name.text`): what for, and what's done with it.
+local ask = nil
+
+local function rows()
+  if ask then return { ROWS[1], ROWS[2], ROWS[3], ROWS[4], SYMBOLS } end
+  return ROWS
+end
 
 local function char()
-  return ROWS[row]:sub(col, col)
+  return rows()[row]:sub(col, col)
 end
 
 -- Name the project: `how` "as" (it becomes the project's file) or "copy"; `then_to`
 -- "back" (FILE's pages) or a page to show after.
 function name.open(how, then_to)
   local s = deckard.state()
-  mode, after, waiting, opened = how, then_to or "back", nil, true
+  mode, after, waiting, opened, ask = how, then_to or "back", nil, true, nil
   text = (s.project ~= "" and s.project) or "Untitled"
   if how == "copy" then text = text .. " Copy" end
   text = text:sub(1, MAX)
   row, col = 1, 1
   deckard.show_page("name")
+end
+
+-- Type some text: `opts` { title (display 1), field (over the text), ok (display 8),
+-- info (the info bar), note (at the foot), text (to begin with), min (its fewest
+-- characters), done (given the text on ok), after (the page to show after: ok or CANCEL) }.
+function name.text(opts)
+  ask, mode, after, waiting, opened = opts, "text", opts.after or "back", nil, true
+  text, row, col = (opts.text or ""):sub(1, MAX), 1, 1
+  deckard.show_page("name")
+end
+
+local function short()
+  return #text < (ask and ask.min or 1) or (not ask and text:match("^%s*$") ~= nil)
 end
 
 local function leave()
@@ -65,7 +90,13 @@ local function taken(s)
 end
 
 local function save(replace)
-  if text:match("^%s*$") then return end
+  if short() then return end
+  if ask then
+    local done = ask.done
+    leave()
+    done(text)
+    return
+  end
   waiting = deckard.state().naming.saved
   deckard.save_named(text, mode == "copy", replace)
 end
@@ -78,8 +109,8 @@ function name.button(button, down)
   end
   if button == "WHEEL_UP" or button == "WHEEL_DOWN" then
     if down then
-      row = math.max(1, math.min(#ROWS, row + (button == "WHEEL_UP" and -1 or 1)))
-      col = math.min(col, #ROWS[row])
+      row = math.max(1, math.min(#rows(), row + (button == "WHEEL_UP" and -1 or 1)))
+      col = math.min(col, #rows()[row])
     end
     return true
   end
@@ -103,7 +134,7 @@ function name.button(button, down)
 end
 
 function name.wheel(steps)
-  col = math.max(1, math.min(#ROWS[row], col + steps))
+  col = math.max(1, math.min(#rows()[row], col + steps))
   return true
 end
 
@@ -120,7 +151,7 @@ function name.leds()
   for i = 1, 4 do deckard.led("SCREEN_" .. i, i == 1 and "on" or "off") end
   for i = 5, 8 do deckard.led("SCREEN_" .. i, "dim") end
   deckard.led("WHEEL_UP", row > 1 and 16 or 0)
-  deckard.led("WHEEL_DOWN", row < #ROWS and 16 or 0)
+  deckard.led("WHEEL_DOWN", row < #rows() and 16 or 0)
 end
 
 function name.draw(screen, theme)
@@ -131,25 +162,29 @@ function name.draw(screen, theme)
   end
   check(s)
   if deckard.page() ~= "name" then return end
-  local replace = taken(s)
+  local replace = not ask and taken(s)
+  local title = ask and ask.title or (mode == "copy" and "SAVE COPY" or "SAVE AS")
   widgets.buttons(screen, theme, {
-    [1] = { text = mode == "copy" and "SAVE COPY" or "SAVE AS", pin = true, selected = true },
+    [1] = { text = title, pin = true, selected = true },
     [5] = { text = "SPACE" },
     [6] = { text = "BACKSPACE" },
     [7] = { text = "CANCEL" },
-    [8] = { text = replace and "REPLACE" or "SAVE", disabled = text:match("^%s*$") ~= nil },
+    [8] = { text = ask and ask.ok or (replace and "REPLACE" or "SAVE"), disabled = short() },
   })
-  widgets.info_bar(screen, theme, { number = "M", palette = 16, name = mode == "copy" and "Save a copy of the project" or "Name the project" })
+  local info = ask and ask.info or (mode == "copy" and "Save a copy of the project" or "Name the project")
+  widgets.info_bar(screen, theme, { number = "M", palette = 16, name = info })
 
   -- The name, in a field across the left display, the cursor after it.
   local st = theme.styles.param_value or theme.styles.default
-  screen:label(12, 72, 300, 16, "NAME", theme.styles.info_title or theme.styles.default, "left", "bottom")
+  screen:label(12, 72, 456, 16, ask and ask.field or "NAME", theme.styles.info_title or theme.styles.default, "left", "bottom")
   screen:rect(10, 92, 460, 40, "pad_empty", theme.corner)
   local w = math.min(screen:text_width(text, st), 440)
   screen:label(18, 92, 444, 40, text, st, "left", "center")
   screen:rect(18 + w + 2, 100, 2, 24, "text")
   local note
-  if replace then
+  if ask then
+    note = ask.min and #text < ask.min and ("At least " .. ask.min .. " characters") or nil
+  elseif replace then
     note = "\"" .. text .. "\" is a project already. REPLACE it, or change the name."
   elseif waiting and s.naming.error ~= "" then
     note = "Not saved: " .. s.naming.error
@@ -157,12 +192,13 @@ function name.draw(screen, theme)
   if note then
     screen:label(12, 144, 456, 24, note, theme.styles.default, "left", "center")
   end
-  screen:label(12, 240, 456, 20, "Saved in Maschine 3/Projects", theme.styles.info_title or theme.styles.default, "left", "center")
+  screen:label(12, 240, 456, 20, ask and (ask.note or "") or "Saved in Maschine 3/Projects", theme.styles.info_title or theme.styles.default, "left", "center")
 
   -- The characters on the right display, a row each, the chosen one filled.
-  local cell, top = 18, 60
-  for r, chars in ipairs(ROWS) do
-    local y = top + (r - 1) * 44
+  local all = rows()
+  local cell, top, gap = 18, 60, #all > 4 and 40 or 44
+  for r, chars in ipairs(all) do
+    local y = top + (r - 1) * gap
     if r == row then screen:rect(480, y - 4, 480, 40, "button_off") end
     for i = 1, #chars do
       local x = 480 + 4 + (i - 1) * cell

@@ -1,0 +1,8 @@
+// DECKARD sets the Maschine+'s Wi-Fi from its Settings page (joining a network, the
+// hotspot), through NetworkManager, as its own user: NetworkManager asks polkit, and
+// this lets that user do it.
+polkit.addRule(function (action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.user == "deckard") {
+        return polkit.Result.YES;
+    }
+});
