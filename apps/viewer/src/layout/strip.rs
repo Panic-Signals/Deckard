@@ -63,7 +63,7 @@ fn drag(ui: &Ui, resp: &Response, id: egui::Id, (amount, shown): (f32, &str), px
     // From its own value when a route moves it on screen.
     let amount = super::mod_routes::ui_edit_from(ui, &edit, amount);
     if let Some(v) = turned(ui, resp, id, amount, px) {
-        acts.push(edit.to_act(v));
+        acts.push(edit.drag_act(v, ui.input(|i| i.modifiers.shift)));
     }
     super::value_entry::gestures(ui, resp, super::value_entry::What::Edit(edit), shown, acts);
 }

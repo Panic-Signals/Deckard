@@ -8449,6 +8449,9 @@ impl App {
                 };
                 let pos = pos.min(7);
                 self.knob_turned[pos] = Some(std::time::Instant::now());
+                if fine && matches!(edit, Edit::Param(deckard_doc::Target::Sampler(..), "tune", ..)) {
+                    self.knob_acc[pos] = 0.0;
+                }
                 self.knob_acc[pos] += inc * if fine { 0.1 } else { 1.0 };
                 // Auto-write while the song plays: the turn moves the knob's modulation.
                 if self.auto_write && self.playing.is_some() && modulation::mod_target(edit).is_some() {
@@ -8456,6 +8459,12 @@ impl App {
                     let to = (from + self.knob_acc[pos]).clamp(0.0, 1.0);
                     self.knob_acc[pos] = 0.0;
                     self.modulate(edit, to as f32, false);
+                    return;
+                }
+                if !fine && let Edit::Param(t @ deckard_doc::Target::Sampler(..), "tune", ..) = edit {
+                    if let Some(act) = sampler_ui::turn_tune(t, value, &mut self.knob_acc[pos]) {
+                        layout::apply_acts(self, vec![act]);
+                    }
                     return;
                 }
                 // A routing choice: the next or previous one, a step every ROUTE_STEP.
@@ -8738,6 +8747,7 @@ impl App {
                 let to = (cur + steps).clamp(0, (count - 1) as i64);
                 edit.to_act(to as f32 / (count - 1) as f32)
             }
+            Edit::Param(t @ deckard_doc::Target::Sampler(..), "tune", ..) => sampler_ui::step_tune(t, value, steps, fine),
             Edit::Param(t, f, lo, hi, _) if (f.starts_with("sequence_") || f == "base_key") && hi - lo >= 2.0 => {
                 let span = hi - lo;
                 let per_step = if fine || span < 20.0 { 1.0 } else { 5.0 };
