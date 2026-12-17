@@ -792,9 +792,9 @@ pub fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut Vec<Act
         let play = Rect::from_min_size(Pos2::new(info.left() + 4.0, info.top()), Vec2::new(30.0, 16.0));
         let sounding = st.playhead.is_some();
         let resp = ui.interact(play, ui.id().with("samp-play"), Sense::click()).on_hover_text(if sounding {
-            "Stop the sample (Shift+Space)"
+            "Stop the sample (Shift+Enter)"
         } else {
-            "Play the sample (Shift+Space)"
+            "Play the sample (Shift+Enter)"
         });
         painter.rect_filled(play, 2.0, if resp.hovered() { crate::layout::ink() } else { gcol });
         if sounding {

@@ -344,6 +344,7 @@ mod tablet_view_tests;
 mod tempo_drag;
 #[cfg(test)]
 mod tempo_drag_tests;
+mod transport_keys;
 mod transport_sync;
 mod update;
 mod user_chords;
@@ -15606,19 +15607,7 @@ impl App {
         }
 
         self.follow_engine(ctx, BACKGROUND_PACE);
-        if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            let mods = ctx.input(|i| i.modifiers);
-            if mods.ctrl || mods.alt {
-                self.restart();
-            } else {
-                // SHIFT+Space on the Sampling page: its sample's PLAY / STOP.
-                let zone_key = (self.sampling_open && mods.shift).then(|| self.audition_key()).flatten();
-                match zone_key {
-                    Some(pitch) => self.audition_toggle(pitch),
-                    None => self.toggle_play(),
-                }
-            }
-        }
+        self.transport_keys(ctx);
         // The mouse modes' keys (not while the keys play notes).
         if !ctx.egui_wants_keyboard_input() && !self.keys.on && ctx.input(|i| i.modifiers.is_none()) {
             use layout::MouseMode as M;

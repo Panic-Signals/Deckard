@@ -211,7 +211,7 @@ pub fn body(ui: &mut egui::Ui, view: &SessionView, pinned: bool) -> WindowAction
         }
     });
     // Space toggles Play/Pause when this window has focus (and nothing is being clicked).
-    if action == WindowAction::None && active && ui.input(|i| i.focused && i.key_pressed(egui::Key::Space)) {
+    if action == WindowAction::None && active && ui.input(|i| i.focused && i.modifiers.is_none() && i.key_pressed(egui::Key::Space)) {
         action = WindowAction::TogglePlay;
     }
     action

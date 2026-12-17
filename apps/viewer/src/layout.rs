@@ -2456,7 +2456,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 let ui = &mut mid;
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
                 let playing = app.playing.is_some();
-                let restart = icon_button(ui, t, false, PLAY_ON, "Restart: play from the beginning (Ctrl+Space / Alt+Space)", |p, r, c| {
+                let restart = icon_button(ui, t, false, PLAY_ON, "Restart: play from the beginning (Ctrl+Space)", |p, r, c| {
                     p.rect_filled(Rect::from_center_size(r.center() - Vec2::new(6.0, 0.0), Vec2::new(2.0, 10.0)), 0.0, c);
                     triangle(p, r.center() + Vec2::new(2.0, 0.0), 5.0, c);
                 });
@@ -2486,7 +2486,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     t,
                     app.recording,
                     REC_ON,
-                    "Record: notes played go into the patterns playing. Stopped, it arms (PLAY starts it); shift-click counts in first",
+                    "Record: notes played go into the patterns playing. Stopped, it arms (PLAY starts it); Shift+Space starts or toggles recording. Shift-click or Ctrl+Shift+Space counts in first",
                     |p, r, c| {
                         p.circle_filled(r.center(), 5.5, c);
                     },
