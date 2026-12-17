@@ -126,6 +126,9 @@ mod dock_tests;
 mod expr_lane_tests;
 #[cfg(test)]
 mod expression_record_tests;
+mod file_server;
+#[cfg(test)]
+mod file_server_tests;
 #[cfg(test)]
 mod group_edit_tests;
 #[cfg(test)]
@@ -1787,6 +1790,8 @@ pub struct App {
     wifi: wifi::Wifi,
     /// Settings ▸ WI-FI ▸ SSH on the controller: the Maschine+'s.
     ssh: ssh::Ssh,
+    /// Settings ▸ WI-FI ▸ FILES on the controller: the SD card in a browser.
+    file_server: file_server::FileServer,
     /// Projects opened recently (File > Open Recent), most recent first.
     recent: Vec<PathBuf>,
     /// What to do once the user has said what happens to unsaved changes.
@@ -8134,6 +8139,7 @@ impl App {
                 self.ssh.refresh();
             }
             A::Ssh(on) => self.ssh_set(on),
+            A::Files(on) => self.files_set(on),
             A::WifiConnect => self.wifi_connect_typed(),
             A::WifiHotspot(on) => self.wifi.hotspot(on),
             A::Ask(what) => {

@@ -80,6 +80,10 @@ pub struct WifiView {
     pub ssh_available: bool,
     pub ssh: bool,
     pub ssh_password: String,
+    /// The file server can be switched here; it's on, answering on `files_port`.
+    pub files_available: bool,
+    pub files: bool,
+    pub files_port: u16,
 }
 
 /// The app's question about unsaved changes (before New, Open, Revert or Quit).
@@ -1083,6 +1087,8 @@ pub enum Action {
     WifiHotspot(bool),
     /// SSH on (with the password the page typed: [`Surface::take_ssh_password`]) or off.
     Ssh(bool),
+    /// The file server on or off.
+    Files(bool),
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),

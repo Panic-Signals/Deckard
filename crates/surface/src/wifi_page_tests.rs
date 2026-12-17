@@ -195,6 +195,30 @@ fn no_ssh_where_it_cant_be_set() {
     assert!(press(&mut s, &v, "BUTTON_SCREEN_2").is_empty());
 }
 
+#[test]
+fn the_file_server_turns_on_and_says_where_to_go() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    v.wifi.files_available = true;
+    v.wifi.address = "192.168.1.186".into();
+    on_wifi_tab(&mut s, &v);
+    assert!(shows(&s, &v, "FILES"), "{:?}", s.screen_text(&v));
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_3"), [Action::Files(true)]);
+    v.wifi.files = true;
+    v.wifi.files_port = 80;
+    assert!(shows(&s, &v, "http://192.168.1.186"), "{:?}", s.screen_text(&v));
+    v.wifi.files_port = 8080;
+    assert!(shows(&s, &v, "http://192.168.1.186:8080"), "{:?}", s.screen_text(&v));
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_3"), [Action::Files(false)], "and off");
+}
+
+#[test]
+fn no_file_server_where_there_is_none() {
+    let (mut s, v) = (Surface::new(), wifi_view());
+    on_wifi_tab(&mut s, &v);
+    assert!(!shows(&s, &v, "FILES"));
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_3").is_empty());
+}
+
 /// The WI-FI tab and its password entry to `DECKARD_RENDER_DIR` (`--ignored`; to look at).
 #[test]
 #[ignore]
@@ -236,6 +260,14 @@ fn render_wifi() {
     v.wifi.hotspot_password = "k3epITs4fe".into();
     v.wifi.status = "Hotspot on (10.42.0.1)".into();
     write(&s.picture(&v), "wifi-hotspot.png");
+    v.wifi.files_available = true;
+    v.wifi.files = true;
+    v.wifi.files_port = 80;
+    v.wifi.ssh_available = true;
+    v.wifi.ssh = true;
+    v.wifi.ssh_password = "Moog-1234".into();
+    v.wifi.address = "10.42.0.1".into();
+    write(&s.picture(&v), "wifi-everything.png");
     let (mut s, v) = (Surface::new(), view());
     on_wifi_tab(&mut s, &v);
     write(&s.picture(&v), "settings-wifi-desktop.png");

@@ -54,6 +54,9 @@ impl crate::App {
             ssh_available: self.ssh.available(),
             ssh: self.ssh.on(),
             ssh_password: self.ssh.password().to_string(),
+            files_available: self.file_server.available(),
+            files: self.file_server.on(),
+            files_port: self.file_server.port(),
             ..self.wifi.view()
         }
     }

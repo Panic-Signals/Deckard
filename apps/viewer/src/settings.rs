@@ -177,6 +177,8 @@ pub struct Settings {
     /// The MK3's Pad mode page shows each pad's sample or signal in its tile
     /// (Preferences > Hardware).
     pub pad_pictures: bool,
+    /// The Maschine+'s file server (Settings ▸ WI-FI ▸ FILES) on: on again at the start.
+    pub file_server: bool,
     /// DECKARD drives a Maschine Mikro MK2 plugged in (Preferences > MIDI).
     pub mikro_mk2_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
@@ -545,6 +547,7 @@ impl Default for Settings {
             show_overlay: true,
             mikro_enabled: true,
             pad_pictures: true,
+            file_server: false,
             mikro_mk2_enabled: true,
             pad_sensitivity: 50,
             metronome_volume: 100,
@@ -939,6 +942,7 @@ impl Settings {
                 }
                 "mikro_enabled" => s.mikro_enabled = v != "false",
                 "pad_pictures" => s.pad_pictures = v != "false",
+                "file_server" => s.file_server = v == "true",
                 "mikro_mk2_enabled" => s.mikro_mk2_enabled = v != "false",
                 "render_ahead_ms" => {
                     if let Ok(n) = v.parse::<u32>() {
@@ -1173,6 +1177,9 @@ impl Settings {
         }
         out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
         out += &format!("pad_pictures = {}\n", self.pad_pictures);
+        if self.file_server {
+            out += "file_server = true\n";
+        }
         out += &format!("mikro_mk2_enabled = {}\n", self.mikro_mk2_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("audition = {}\n", self.audition);

@@ -15,6 +15,8 @@
 --   jog wheel         turn: the network; press: connect to it (as display 8)
 --   display 2         SSH: on with root's password (one made up, kept or typed over),
 --                     the login on the left display; again, off
+--   display 3         FILES: the file server, the SD card in a browser, its address on the
+--                     left display; again, off
 --   display 4         HOTSPOT: the Maschine+ makes its own network for others to join
 --                     (no router needed), its name and password on the left display
 --   display 7         SEARCH again
@@ -361,6 +363,7 @@ function settings.button(name, down)
   if down and on_wifi and n == 7 and wifi().available then deckard.wifi_scan() end
   if down and on_wifi and n == 8 then connect() end
   if down and on_wifi and n == 2 then ssh() end
+  if down and on_wifi and n == 3 and wifi().files_available then deckard.files(not wifi().files) end
   if down and on_wifi and n == 4 and wifi().available then deckard.wifi_hotspot(not wifi().hotspot) end
   return true
 end
@@ -407,6 +410,7 @@ function settings.leds()
   if TABS[tab].wifi and wifi().available then
     deckard.led("SCREEN_4", wifi().hotspot and "on" or "dim")
     if wifi().ssh_available then deckard.led("SCREEN_2", wifi().ssh and "on" or "dim") end
+    if wifi().files_available then deckard.led("SCREEN_3", wifi().files and "on" or "dim") end
     deckard.led("SCREEN_7", "dim")
     deckard.led("SCREEN_8", #wifi().networks > 0 and "dim" or "off")
   end
@@ -570,19 +574,25 @@ local function draw_wifi(screen, theme)
     return
   end
   screen:label(12, 176, 456, 24, w.status, style, "left", "center")
-  local y = 204
+  local y = 202
+  local at = w.address ~= "" and w.address or "deckard-plus.local"
   if w.hotspot then
-    -- (What another device joins with.)
-    screen:label(12, y, 100, 20, "NETWORK", small, "left", "center")
-    screen:label(112, y, 356, 20, w.hotspot_name, style, "left", "center")
-    screen:label(12, y + 24, 100, 20, "PASSWORD", small, "left", "center")
-    screen:label(112, y + 24, 356, 20, w.hotspot_password, style, "left", "center")
-    y = y + 48
+    -- (What another device joins with: the network, its password.)
+    screen:label(12, y, 100, 20, "HOTSPOT", small, "left", "center")
+    screen:label(112, y, 200, 20, w.hotspot_name, style, "left", "center")
+    screen:label(312, y, 156, 20, w.hotspot_password, style, "left", "center")
+    y = y + 24
+  end
+  if w.files then
+    -- (The address to open in a browser.)
+    screen:label(12, y, 100, 20, "FILES", small, "left", "center")
+    local url = "http://" .. at .. (w.files_port ~= 80 and (":" .. w.files_port) or "")
+    screen:label(112, y, 356, 20, url, style, "left", "center")
+    y = y + 24
   end
   if w.ssh then
     -- (How to log in: the command, and root's password.)
     screen:label(12, y, 100, 20, "SSH", small, "left", "center")
-    local at = w.address ~= "" and w.address or "deckard-plus.local"
     screen:label(112, y, 230, 20, "ssh root@" .. at, style, "left", "center")
     screen:label(342, y, 126, 20, w.ssh_password, style, "left", "center")
   end
@@ -617,6 +627,7 @@ function settings.draw(screen, theme)
   if t.wifi and s.wifi.available then
     buttons[4] = { text = "HOTSPOT", selected = s.wifi.hotspot }
     if s.wifi.ssh_available then buttons[2] = { text = "SSH", selected = s.wifi.ssh } end
+    if s.wifi.files_available then buttons[3] = { text = "FILES", selected = s.wifi.files } end
     buttons[7] = { text = s.wifi.busy and "SEARCHING" or "SEARCH" }
     buttons[8] = { text = "CONNECT", disabled = #s.wifi.networks == 0 }
   end

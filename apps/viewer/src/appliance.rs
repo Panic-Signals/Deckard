@@ -212,6 +212,7 @@ pub fn run() {
         // (Settings ▸ WI-FI: the Maschine+'s own network, which only the appliance sets.)
         wifi: crate::wifi::Wifi::from_system(),
         ssh: crate::ssh::Ssh::from_system(std::env::var_os("HOME").map(PathBuf::from)),
+        file_server: crate::file_server::FileServer::from_system(),
         show_controller: false,
         meter_inputs: true,
         follow: true,
@@ -225,6 +226,11 @@ pub fn run() {
     // chosen in Settings wins), then the rest of startup.
     app.boot = Some(Boot::new(vec![Step::Settings]));
     app.boot_to_end();
+    // (On again if it was on when the Maschine+ was switched off; and SSH as it is.)
+    if app.settings.file_server {
+        app.file_server.set(true);
+    }
+    app.ssh.refresh();
     let mut cards = CardWatch::new(app.settings.output_device.clone(), app.settings.input_device.clone());
     app.settings.output_device = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());
     app.settings.input_device = choose_card(&deckard_engine::devices::input_card_ids(), app.settings.input_device.as_deref());

@@ -15,6 +15,9 @@ Environment="DECKARD_CONTENT=/run/media/mmcblk0p1/Native Instruments:/ni/content
 Environment="DECKARD_VST3_PATH=/ni/plugins/vst:/run/media/mmcblk0p1/Native Instruments/VST"
 Environment="VST_PATH=/ni/plugins/vst:/run/media/mmcblk0p1/Native Instruments/VST"
 Environment=HOME=/data/deckard
+# Settings ▸ WI-FI ▸ FILES serves the SD card, on port 80.
+Environment=DECKARD_FILES=/run/media/mmcblk0p1
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 # The kernel's text console would draw over the screens: detach it, as root (the "+").
 ExecStartPre=+/bin/sh -c 'for vt in /sys/class/vtconsole/vtcon*; do grep -q "frame buffer" $vt/name && echo 0 > $vt/bind; done; true'
 ExecStart=/usr/lib/deckard/deckard --appliance

@@ -129,6 +129,17 @@ your network. To change networks, write a new `wifi.txt`: it replaces the old on
 The colours of the displays, pads and groups: SETTINGS ▸ HARDWARE, knob 8 (THEME), a theme
 a step.
 
+## Files from a browser
+
+SETTINGS ▸ WI-FI, then FILES (display button 3): the left display shows an address
+(`http://` and the Maschine+'s address). Open it in a browser on any computer, phone or
+tablet on the same network, or joined to the Maschine+'s [hotspot](#hotspot). It shows
+the SD card's folders: click a file to download it, use *Upload files* to put files in
+the folder you're in, and *New folder* to make one. Nothing can be deleted from there.
+
+Anyone on the network can open it while it's on, so turn it off (FILES again) on a
+network you share. It stays on or off across restarts.
+
 ## Logging in over SSH
 
 On the Maschine+: SETTINGS ▸ WI-FI, then SSH (display button 2). DECKARD makes up a
