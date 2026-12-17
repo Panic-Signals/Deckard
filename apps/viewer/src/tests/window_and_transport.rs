@@ -737,10 +737,10 @@ fn meters_move_while_the_window_is_covered() {
     assert_ne!(app.master_meter, (0.0, 0.0), "the click metered");
 }
 
-/// Ctrl+Space and Alt+Space restart from bar 1 instead of resuming from where STOP left
+/// Ctrl+Space restarts from bar 1 instead of resuming from where STOP left
 /// the song, including while computer-keyboard note mode is on.
 #[test]
-fn keyboard_ctrl_or_alt_space_restarts_from_the_beginning() {
+fn keyboard_ctrl_space_restarts_from_the_beginning() {
     let mut app = App::default();
     app.new_project();
     app.preload_plugins = false;
@@ -751,9 +751,11 @@ fn keyboard_ctrl_or_alt_space_restarts_from_the_beginning() {
     }
     let ctx = egui::Context::default();
     let press_space = |app: &mut App, modifiers: egui::Modifiers| {
+        let key = egui::Key::Space;
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::ModifiersChanged(modifiers));
-        raw.events.push(egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers });
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
         ctx.run_ui(raw, |ui| app.frame(ui)).textures_delta.clear();
     };
     let advance_past = |app: &mut App, min_pos: f64| -> f64 {
@@ -779,46 +781,46 @@ fn keyboard_ctrl_or_alt_space_restarts_from_the_beginning() {
     let first = app.playhead().map_or(0.0, |h| h.position);
     assert!(first < parked, "Ctrl+Space restarted from start, not {parked}: {first}");
 
-    assert!(advance_past(&mut app, quarter) > quarter, "playing again");
+    press_space(&mut app, egui::Modifiers::SHIFT);
+    assert!(app.recording && app.playing.is_some());
+    press_space(&mut app, egui::Modifiers::SHIFT);
+    assert!(!app.recording && app.playing.is_some());
     app.stop();
-    let parked2 = app.shown_playhead().expect("shown where it stopped again").position;
-    assert!(parked2 > quarter, "{parked2}");
 
-    // Alt+Space (Option+Space on macOS) also restarts from bar 1.
-    press_space(&mut app, egui::Modifiers::ALT);
-    published(&app);
-    let second = app.playhead().map_or(0.0, |h| h.position);
+    press_space(&mut app, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+    assert!(app.recording && app.playing.is_some());
+    assert!(app.parked.is_none());
     app.stop();
-    assert!(second < parked2, "Alt+Space restarted from start, not {parked2}: {second}");
 }
 
-/// Even without an audio device, Ctrl+Space and Alt+Space clear the parked playhead via
-/// `restart()`, while plain Space leaves `Shift+Space` sample auditioning intact.
+/// Check the shortcuts even without an audio device.
 #[test]
 fn keyboard_restart_clears_parked_playhead_headless() {
     let mut app = App::default();
     app.new_project();
+    app.output = Some(Err("no audio in this test".into()));
     app.preload_plugins = false;
     let ctx = egui::Context::default();
-    let press_space = |app: &mut App, modifiers: egui::Modifiers| {
+    let press = |app: &mut App, key, modifiers: egui::Modifiers| {
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::ModifiersChanged(modifiers));
-        raw.events.push(egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers });
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
         ctx.run_ui(raw, |ui| app.frame(ui)).textures_delta.clear();
     };
     let park = || Some(Playhead { mode: Mode::Scene(0), position: 2.0 * deckard_model::PPQ as f64, played: 0.0, queued: None });
 
     app.parked = park();
     app.keys.on = true;
-    press_space(&mut app, egui::Modifiers::CTRL);
+    press(&mut app, egui::Key::Space, egui::Modifiers::CTRL);
     assert!(app.parked.is_none(), "Ctrl+Space clears parked playhead");
 
     app.parked = park();
-    press_space(&mut app, egui::Modifiers::ALT);
-    assert!(app.parked.is_none(), "Alt+Space clears parked playhead");
+    press(&mut app, egui::Key::Space, egui::Modifiers::ALT);
+    assert!(app.parked.is_some() && !app.recording && app.playing.is_none());
 
-    // Plain Space still calls toggle_play, and Shift+Space on Sampling still auditions the zone.
-    press_space(&mut app, egui::Modifiers::NONE);
+    press(&mut app, egui::Key::Space, egui::Modifiers::NONE);
+    assert!(app.parked.is_none());
     let tmp = tempfile::tempdir().unwrap();
     let wav = tmp.path().join("tone.wav");
     deckard_engine::edit::write_wav(&wav, &deckard_engine::sample::Sample { rate: 44_100, frames: vec![[0.25; 2]; 256] }).unwrap();
@@ -828,6 +830,18 @@ fn keyboard_restart_clears_parked_playhead_headless() {
         d.sampler_only(0, 0).unwrap();
         d.set_zones(0, 0, &[crate::new_zone(&wav, 256, deckard_doc::ZoneFrom::Template)], "Load").unwrap();
     }
+    app.stop();
     app.sampling_open = true;
-    press_space(&mut app, egui::Modifiers::SHIFT);
+    press(&mut app, egui::Key::Enter, egui::Modifiers::SHIFT);
+    assert!(!app.recording);
+    press(&mut app, egui::Key::Space, egui::Modifiers::SHIFT);
+    assert!(app.recording);
+    assert_eq!(app.count_in_next, 0);
+
+    // Already armed, the count-in shortcut still starts the transport.
+    app.settings.count_in_bars = 2;
+    app.parked = park();
+    press(&mut app, egui::Key::Space, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+    assert!(app.recording && app.parked.is_none());
+    assert_eq!(app.count_in_next, 2);
 }
