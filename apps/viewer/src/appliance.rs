@@ -179,7 +179,12 @@ fn catch_signals() {
 fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
     let start = Instant::now();
     // Nothing is drawn: the output, textures included, is let go of unused.
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.background(ui.ctx()));
+    // (The menu commands, which the controller's FILE page asks for, and the answers to
+    // the unsaved-changes question are the window's to run: here, the loop's.)
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        app.background(ui.ctx());
+        app.menu_frame(ui.ctx());
+    });
     out.textures_delta.clear();
     if stop.load(Ordering::SeqCst) {
         return false;

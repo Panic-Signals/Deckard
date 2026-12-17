@@ -109,3 +109,36 @@ fn the_loop_stops_on_the_stop_flag() {
     let stop = AtomicBool::new(true);
     assert!(!step(&mut app, &ctx, &stop));
 }
+
+/// The project open now, as a pointer: a new project is another one.
+fn doc_id(app: &App) -> usize {
+    app.doc.as_ref().map_or(0, |d| std::rc::Rc::as_ptr(d) as usize)
+}
+
+/// The controller's FILE commands (NEW, SAVE, LOAD, EXPORT AUDIO) wait in the menu
+/// commands, which the window ran: windowless, the loop runs them.
+#[test]
+fn the_controllers_file_commands_run_without_a_window() {
+    let mut h = crate::tests::blank_harness(false);
+    let app = h.state_mut();
+    let before = doc_id(app);
+    app.menu_commands.push(crate::menu::Command::New);
+    assert!(step(app, &egui::Context::default(), &AtomicBool::new(false)));
+    assert!(app.menu_commands.is_empty());
+    assert_ne!(doc_id(app), before, "NEW made a new project");
+}
+
+/// The unsaved-changes question is answered on the displays; windowless, the answer is
+/// still acted on.
+#[test]
+fn the_question_is_answered_without_a_window() {
+    let mut h = crate::tests::blank_harness(false);
+    let app = h.state_mut();
+    let before = doc_id(app);
+    app.doc.as_ref().unwrap().borrow_mut().mark_unsaved();
+    app.confirm = Some(crate::Pending::New);
+    app.confirm_choice = Some(1);
+    assert!(step(app, &egui::Context::default(), &AtomicBool::new(false)));
+    assert!(app.confirm.is_none());
+    assert_ne!(doc_id(app), before, "DON'T SAVE: on with NEW");
+}
