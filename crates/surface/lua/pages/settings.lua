@@ -7,6 +7,9 @@
 --   LEFT / RIGHT      the tab's knob pages
 --   knobs             its settings (one DECKARD doesn't have yet shows "-")
 --
+-- AUDIO's DEVICE knob, touched: every interface on the right display, with its inputs
+-- and outputs; turned, the highlight moves; let go, the highlighted one is used.
+--
 -- WI-FI (the Maschine+; elsewhere the computer sets its own): the networks around,
 -- searched for on opening the tab.
 --   jog wheel         turn: the network; press: connect to it (as display 8)
@@ -264,7 +267,39 @@ local function page()
   return TABS[tab].pages[pages.at]
 end
 
+-- DEVICE held: { knob = n, at = the highlighted interface }.
+local picking = nil
+
+local function audio_devices()
+  return deckard.state().settings.audio_devices
+end
+
+-- The interface in use's place in the list (1 if it isn't there).
+local function device_at()
+  for i, d in ipairs(audio_devices()) do
+    if d.name == value("device") then return i end
+  end
+  return 1
+end
+
+-- A touch on a knob: DEVICE's lists the interfaces, and letting go chooses.
+local function touched(n, down)
+  local k = page().knobs[n]
+  if not (k and k.key == "device") then return end
+  if down then
+    picking = { knob = n, at = device_at() }
+  elseif picking and picking.knob == n then
+    if picking.at ~= device_at() and audio_devices()[picking.at] then deckard.setting("device_at", 0, picking.at) end
+    picking = nil
+  end
+end
+
 function settings.button(name, down)
+  local cap = tonumber(name:match("^CAP_(%d)$"))
+  if cap then
+    touched(cap, down)
+    return true
+  end
   if name == "LEFT" or name == "RIGHT" then
     if down then paged.button(pages, name) end
     return true
@@ -309,6 +344,11 @@ function settings.wheel(steps)
 end
 
 function settings.knob(n, amount)
+  if picking and picking.knob == n then
+    local step = knobs.gather(n, amount)
+    picking.at = math.max(1, math.min(#audio_devices(), picking.at + step))
+    return true
+  end
   local k = page().knobs[n]
   if not k or (k.shown and not k.shown()) or not (k.key or k.turn) then return true end
   local step = k.each and knobs.each(amount) or knobs.gather(n, amount)
@@ -383,8 +423,35 @@ local function arrow_up(screen, x, y, h, c)
   screen:triangle(x - 4, y, 8, 8, "up", c)
 end
 
+-- The interfaces, as DEVICE chooses among them: the highlighted one filled.
+local function draw_devices(screen, theme)
+  local list = audio_devices()
+  local style, small = theme.styles.default, theme.styles.info_title or theme.styles.default
+  if #list == 0 then
+    screen:label(480, 100, 480, 24, "No audio interfaces", style, "center", "center")
+    return
+  end
+  local shown = 6
+  local first = math.max(1, math.min(picking.at - 2, #list - shown + 1))
+  local in_use = device_at()
+  for i = first, math.min(#list, first + shown - 1) do
+    local d = list[i]
+    local y = 36 + (i - first) * 38
+    local on = i == picking.at
+    if on then screen:rect(484, y, 472, 34, "button_selected", theme.corner) end
+    screen:label(496, y, 300, 34, d.name, theme.styles[on and "head_selected" or "head"] or style, "left", "center")
+    local channels = d.ins .. " in · " .. d.outs .. " out"
+    screen:label(800, y, 146, 34, channels, on and theme.styles.head_selected or small, "right", "center")
+    if i == in_use and not on then screen:rect(486, y + 8, 3, 18, "text") end
+  end
+end
+
 local function draw_tab(screen, theme, s)
   local t = TABS[tab]
+  if picking and t.name == "AUDIO" then
+    draw_devices(screen, theme)
+    return
+  end
   ICONS[t.icon](screen, 600, 120, "button")
   local style = theme.styles.default
   local small = theme.styles.pad_label

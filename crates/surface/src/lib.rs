@@ -480,9 +480,19 @@ pub struct SettingsView {
     pub midi_outputs: Vec<(String, bool)>,
     /// The lines beside AUDIO's knobs: the device's status, its latencies.
     pub audio_status: Vec<String>,
+    /// The interfaces DEVICE chooses among, in its order.
+    pub audio_devices: Vec<AudioDevice>,
     /// Link joined, and the other applications in its session.
     pub link: bool,
     pub link_peers: u64,
+}
+
+/// An audio interface, and how many channels it has each way.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioDevice {
+    pub name: String,
+    pub ins: usize,
+    pub outs: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2429,6 +2439,8 @@ fn pad_setup(t: &Table) -> mlua::Result<PadSetup> {
     Ok(PadSetup { play, keys, chords })
 }
 
+#[cfg(test)]
+mod audio_page_tests;
 #[cfg(test)]
 mod browse_gesture_tests;
 #[cfg(test)]

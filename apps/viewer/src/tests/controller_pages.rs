@@ -1105,3 +1105,19 @@ fn the_theme_knob_changes_the_controllers_theme() {
     }
     assert_eq!(app.settings.controller_theme, themes[0], "the first: no further");
 }
+
+/// Settings ▸ AUDIO's DEVICE list: each interface with its inputs and outputs, and the
+/// one let go on chosen.
+#[test]
+fn the_device_list_has_each_interfaces_channels_and_chooses_one() {
+    use deckard_surface::Action as A;
+    let Some(mut h) = harness(false, true) else { return };
+    let app = h.state_mut();
+    app.outputs = Some(vec![("Built-in".into(), 2), ("UltraLite-mk5".into(), 22)]);
+    app.inputs = Some(vec![("UltraLite-mk5".into(), 18)]);
+    let list = app.settings_view().audio_devices;
+    let got: Vec<_> = list.iter().map(|d| (d.name.as_str(), d.ins, d.outs)).collect();
+    assert_eq!(got, [("Built-in", 0, 2), ("UltraLite-mk5", 18, 22)]);
+    app.surface_act(A::Setting("device_at", 1, 0));
+    assert_eq!(app.settings.output_device.as_deref(), Some("UltraLite-mk5"));
+}

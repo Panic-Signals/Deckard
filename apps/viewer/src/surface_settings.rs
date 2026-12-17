@@ -87,6 +87,15 @@ impl App {
         set("quantize", on_off(s.input_quantize));
         set("driver", audio.driver.clone());
         set("device", audio.device.clone());
+        // (DEVICE's list: each interface's channels each way, as the system counts them.)
+        let count = |list: &Option<Vec<(String, usize)>>, d: &str| {
+            list.as_ref().and_then(|l| l.iter().find(|(n, _)| n == d)).map_or(0, |(_, c)| *c)
+        };
+        v.audio_devices = audio
+            .devices
+            .iter()
+            .map(|d| deckard_surface::AudioDevice { name: d.clone(), ins: count(&self.inputs, d), outs: count(&self.outputs, d) })
+            .collect();
         set("sample_rate", audio.rate.to_string());
         set("buffer_size", audio.buffer.to_string());
         for (key, map, names) in [("in_route", &audio.input_map, &audio.inputs), ("out_route", &audio.output_map, &audio.outputs)] {
@@ -197,9 +206,14 @@ impl App {
                     self.status = format!("Time Signature: {e}");
                 }
             }
-            "device" | "buffer_size" | "in_route" | "out_route" => {
+            "device" | "device_at" | "buffer_size" | "in_route" | "out_route" => {
                 let audio = self.audio_view();
                 let edit = match name {
+                    // (The one chosen from DEVICE's list.)
+                    "device_at" => {
+                        let Some(d) = audio.devices.get(index) else { return };
+                        AudioEdit::Device(d.clone())
+                    }
                     "device" => {
                         let at = audio.devices.iter().position(|d| *d == audio.device).unwrap_or(0) as i64;
                         let Some(d) = audio.devices.get((at + step).clamp(0, audio.devices.len() as i64 - 1).max(0) as usize) else {
