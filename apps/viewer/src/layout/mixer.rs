@@ -264,7 +264,7 @@ fn strip_out_field(c: &channel::Ctx, i: usize) -> IoField {
 }
 
 /// A routing selector: a click lists the choices.
-fn io_button(ui: &mut Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, small_screen_workarounds: bool, acts: &mut Vec<Act>) {
+fn io_button(ui: &mut Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, acts: &mut Vec<Act>) {
     let resp = ui.interact(b, id, Sense::click()).on_hover_text(f.names.get(f.cur).cloned().unwrap_or_default());
     painter.rect_filled(b, 2.0, if resp.hovered() { s03() } else { s02() });
     let text = painter.layout_no_wrap(f.text.clone(), font(10.0), white(200));
@@ -288,7 +288,7 @@ fn io_button(ui: &mut Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField,
     let mut picked = None;
     egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| {
         ui.set_min_width(resp.rect.width().max(110.0));
-        crate::layout::menu_scroll(ui, small_screen_workarounds, |ui| {
+        crate::layout::menu_scroll(ui, |ui| {
             for (k, o) in f.names.iter().map(String::as_str).enumerate() {
                 let text = egui::RichText::new(o).size(12.0);
                 let text = if k == f.cur { text.color(ink()) } else { text };
@@ -908,7 +908,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
         && let Some(f) = &st.mode
     {
         let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, y + 2.0), Vec2::new(r.width() - 6.0, MODE_H));
-        io_button(ui, painter, b.intersect(clip), id.with("mode"), f, app.settings.small_screen_workarounds, acts);
+        io_button(ui, painter, b.intersect(clip), id.with("mode"), f, acts);
     }
     // Inputs (IO): audio in (sounds) and MIDI in. Routing isn't editable yet: the
     // projects store the defaults.
@@ -917,15 +917,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
         for &k in rows {
             let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, y + 2.0), Vec2::new(r.width() - 6.0, 17.0));
             if let Some(f) = &st.io[k] {
-                io_button(
-                    ui,
-                    painter,
-                    b.intersect(clip),
-                    ui.id().with(("mixer-io", st.ch, k)),
-                    f,
-                    app.settings.small_screen_workarounds,
-                    acts,
-                );
+                io_button(ui, painter, b.intersect(clip), ui.id().with(("mixer-io", st.ch, k)), f, acts);
             }
             y += 21.0;
         }
@@ -958,7 +950,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     if !app.mixer_sections.large_meters && app.mixer_sections.io && matches!(st.ch, Channel::Sound(..)) {
         let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, bottom - 20.0), Vec2::new(r.width() - 6.0, 17.0));
         if let Some(f) = &st.io[5] {
-            io_button(ui, painter, b.intersect(clip), ui.id().with(("mixer-io", st.ch, 5)), f, app.settings.small_screen_workarounds, acts);
+            io_button(ui, painter, b.intersect(clip), ui.id().with(("mixer-io", st.ch, 5)), f, acts);
         }
         bottom -= 22.0;
     }
@@ -977,15 +969,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
             let row = Rect::from_min_size(Pos2::new(r.left() + 1.0, aux_top + 3.0 + k as f32 * 30.0), Vec2::new(r.width() - 2.0, 17.0));
             let dest = Rect::from_min_max(row.min, Pos2::new(row.right() - 20.0, row.bottom()));
             match &st.io[3 + k] {
-                Some(f) => io_button(
-                    ui,
-                    painter,
-                    dest.intersect(clip),
-                    ui.id().with(("mixer-io", st.ch, 3 + k)),
-                    f,
-                    app.settings.small_screen_workarounds,
-                    acts,
-                ),
+                Some(f) => io_button(ui, painter, dest.intersect(clip), ui.id().with(("mixer-io", st.ch, 3 + k)), f, acts),
                 None => {
                     painter.rect_filled(row, 2.0, s02());
                 }
@@ -1423,7 +1407,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     if !app.mixer_sections.large_meters
         && let Some(f) = &st.io[2]
     {
-        io_button(ui, painter, out.intersect(clip), ui.id().with(("mixer-io", st.ch, 2)), f, app.settings.small_screen_workarounds, acts);
+        io_button(ui, painter, out.intersect(clip), ui.id().with(("mixer-io", st.ch, 2)), f, acts);
     }
     if extra.is_some() {
         dashed_edge(painter, r.shrink(0.5), EXTRA_EDGE);

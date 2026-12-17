@@ -3771,7 +3771,7 @@ impl App {
             ui.end_row();
             ui.label("Small screens");
             ui.checkbox(&mut self.settings.small_screen_workarounds, "Small Screen Workarounds")
-                .on_hover_text("Enable menu scrolling and other layout fixes for small screen sizes.");
+                .on_hover_text("Layout fixes for a short window. Plug-in and instrument menus scroll either way.");
             ui.end_row();
             ui.label("Stems");
             ui.vertical(|ui| {
