@@ -86,19 +86,42 @@ fn header(r: &mut (impl Read + Seek), at: u64, limit: u64) -> Result<Header, Str
     Ok(Header { ty: h[48..56].try_into().unwrap(), selector: h[24..40].try_into().unwrap(), size, list: at + 40 + frame })
 }
 
+#[derive(Debug)]
+pub enum ReaktorEnsembleError {
+    NoSupportedSnapshotBank,
+    Other(String),
+}
+
+impl std::fmt::Display for ReaktorEnsembleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSupportedSnapshotBank => f.write_str("ensemble has no supported snapshot bank"),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ReaktorEnsembleError {}
+
 pub fn read_reaktor_ensemble(path: &Path) -> Result<Vec<ReaktorSnapshot>, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    inspect_reaktor_ensemble(path).map_err(|error| error.to_string())
+}
+
+/// Distinguish an inspected ensemble without a snapshot bank from other errors.
+pub fn inspect_reaktor_ensemble(path: &Path) -> Result<Vec<ReaktorSnapshot>, ReaktorEnsembleError> {
+    let io_error = |error: std::io::Error| ReaktorEnsembleError::Other(error.to_string());
+    let file = File::open(path).map_err(io_error)?;
+    let len = file.metadata().map_err(io_error)?.len();
     let mut r = BufReader::new(file);
-    let root = header(&mut r, 0, len)?;
+    let root = header(&mut r, 0, len).map_err(ReaktorEnsembleError::Other)?;
     if root.ty != TREE[0] || root.size != len {
-        return Err("unsupported Reaktor ensemble container".into());
+        return Err(ReaktorEnsembleError::Other("unsupported Reaktor ensemble container".into()));
     }
     let mut walk = Walk { rows: Vec::new(), selectors: HashSet::new(), remaining_nodes: 100_000, description_bytes: 0 };
     let ensemble_id = root.selector;
-    walk.walk(&mut r, 0, root, 0, (0, 0), None)?;
+    walk.walk(&mut r, 0, root, 0, (0, 0), None).map_err(ReaktorEnsembleError::Other)?;
     if walk.selectors.is_empty() {
-        return Err("ensemble has no supported snapshot bank".into());
+        return Err(ReaktorEnsembleError::NoSupportedSnapshotBank);
     }
     fill_missing_products(&mut walk.rows, ensemble_id);
     Ok(walk.rows)

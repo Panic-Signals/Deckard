@@ -23,7 +23,7 @@ fn native_index_reaches_browser_and_knob_touch_facets() {
         ..Default::default()
     };
     let mut browser = Browser::default();
-    browser.set_content_catalog(report, vec![]);
+    browser.set_content_catalog(report, vec![], false);
     browser.start(None, t.path().join("index.db"), vec![]);
     browser.set_query(Query { kind: Kind::Group, ..Default::default() });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -95,8 +95,49 @@ fn refreshing_the_catalog_keeps_a_pending_quick_browse_search() {
     browser.start(Some(deckard_library::testing::fixture(t.path())), t.path().join("index.db"), vec![]);
     browser.wait();
     browser.locate_item(Kind::Loop, "Snare[90] Dust".into());
-    browser.set_content_catalog(Default::default(), vec![]);
+    browser.set_content_catalog(Default::default(), vec![], false);
     browser.wait();
     assert_eq!(browser.query.kind, Kind::Loop);
     assert_eq!(browser.selected_item().map(|i| i.name.as_str()), Some("Snare[90] Dust"));
+}
+
+#[test]
+fn browser_catalog_reuses_a_completed_index_until_an_explicit_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Expansion");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Preset.nki"), b"opaque").unwrap();
+    let report = deckard_ni_content::DiscoveryReport {
+        installations: vec![deckard_ni_content::Installation::registered("fixture", "Expansion", Some(root), None)],
+        complete_sources: vec!["fixture".into()],
+        ..Default::default()
+    };
+    let product = report.installations[0].id.clone();
+    let index = dir.path().join("library.db3");
+    let wait = |browser: &mut Browser| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while browser.scanning {
+            browser.poll();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let mut browser = Browser::default();
+    browser.connect(None, index.clone(), None);
+    browser.set_content_catalog(report.clone(), vec![], false);
+    wait(&mut browser);
+    assert_eq!(browser.scan_status, "Library refreshed (1 files)");
+    drop(browser);
+
+    let mut browser = Browser::default();
+    browser.connect(None, index, None);
+    for _ in 0..2 {
+        browser.set_content_catalog(report.clone(), vec![], false);
+        wait(&mut browser);
+        assert_eq!(browser.scan_status, "Libraries are up to date");
+    }
+    assert_eq!(browser.product_status.get(&product).map(String::as_str), Some("Indexed (1 files)"));
+    browser.set_content_catalog(report, vec![], true);
+    wait(&mut browser);
+    assert_eq!(browser.scan_status, "Library refreshed (1 files)");
 }

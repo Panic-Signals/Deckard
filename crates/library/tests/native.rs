@@ -248,9 +248,9 @@ fn manual_alias_cannot_override_registered_product() {
 fn unchanged_uppercase_manual_presets_are_not_reparsed() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static READS: AtomicUsize = AtomicUsize::new(0);
-    fn read(p: &Path) -> Option<Item> {
+    fn read(p: &Path) -> std::io::Result<Option<Item>> {
         READS.fetch_add(1, Ordering::SeqCst);
-        Some(Item { path: p.into(), name: "Preset".into(), kind: Kind::Instrument, user: true, ..Default::default() })
+        Ok(Some(Item { path: p.into(), name: "Preset".into(), kind: Kind::Instrument, user: true, ..Default::default() }))
     }
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("User");

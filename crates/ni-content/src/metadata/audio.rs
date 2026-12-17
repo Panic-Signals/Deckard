@@ -1,12 +1,12 @@
 use super::*;
 use std::io::{Read, Seek, SeekFrom};
-fn bytes<R: Read + Seek>(r: &mut R, at: u64, n: usize) -> Result<Vec<u8>, String> {
-    r.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+fn bytes<R: Read + Seek>(r: &mut R, at: u64, n: usize) -> Result<Vec<u8>, ReadError> {
+    r.seek(SeekFrom::Start(at))?;
     let mut b = vec![0; n];
-    r.read_exact(&mut b).map_err(|e| e.to_string())?;
+    r.read_exact(&mut b)?;
     Ok(b)
 }
-pub(super) fn reaktor_snapshot<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), String> {
+pub(super) fn reaktor_snapshot<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), ReadError> {
     native_sound(r, len, out)?;
     if let Ok(locator) = reaktor_snapshot_reference(&bytes(r, 0, len.min(4096) as usize)?) {
         let file = locator.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -25,7 +25,7 @@ fn terminal_wave_id3(id: &[u8], next: u64, len: u64) -> bool {
 
 // Some WAVE writers omit a pad after odd-sized PCM data and resume word
 // alignment at a later chunk. Inspect only the two possible header boundaries.
-fn wave_next<R: Read + Seek>(r: &mut R, next: u64, size: usize, end: u64, len: u64, has_data: bool) -> Result<u64, String> {
+fn wave_next<R: Read + Seek>(r: &mut R, next: u64, size: usize, end: u64, len: u64, has_data: bool) -> Result<u64, ReadError> {
     let pad = size & 1;
     let standard = next + pad as u64;
     if (pad == 0 && next.is_multiple_of(2)) || end - next < 8 {
@@ -60,7 +60,10 @@ fn recovered_wave_id3(tag: &[u8], out: &mut MetadataRead) -> Result<(), String> 
     Ok(())
 }
 
-pub(super) fn chunks<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), String> {
+pub(super) fn chunks<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), ReadError> {
+    if len < 12 {
+        return Err("truncated container header".into());
+    }
     let container = bytes(r, 0, 12)?;
     let big = &container[..4] == b"FORM";
     if !big && &container[..4] != b"RIFF" {
@@ -124,7 +127,7 @@ pub(super) fn chunks<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead
     }
     Ok(())
 }
-pub(super) fn mp3<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), String> {
+pub(super) fn mp3<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), ReadError> {
     if len < 10 {
         return Ok(());
     }
@@ -139,16 +142,17 @@ pub(super) fn mp3<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -
     if n as u64 > len {
         return Err("truncated ID3 tag".into());
     }
-    id3::parse(&bytes(r, 0, n)?, out)
+    id3::parse(&bytes(r, 0, n)?, out)?;
+    Ok(())
 }
 /// Follow item/frame headers and seek over all non-description payloads.
-pub(super) fn maschine<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), String> {
+pub(super) fn maschine<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), ReadError> {
     let mut budget = 10000;
     item(r, 0, len, 0, &mut budget, false, out).map(|_| ())
 }
 
 /// Some versions of these preset formats do not use an NI Sound container.
-pub(super) fn native_sound<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), String> {
+pub(super) fn native_sound<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), ReadError> {
     if len >= 16 && bytes(r, 12, 4)? == b"hsin" {
         let mut budget = 10000;
         item(r, 0, len, 0, &mut budget, true, out)?;
@@ -163,11 +167,14 @@ fn item<R: Read + Seek>(
     budget: &mut usize,
     preset: bool,
     out: &mut MetadataRead,
-) -> Result<u64, String> {
+) -> Result<u64, ReadError> {
     if depth > 64 || *budget == 0 {
         return Err("Maschine container nesting/node limit".into());
     }
     *budget -= 1;
+    if limit - start < 68 {
+        return Err("truncated Maschine item".into());
+    }
     let h = bytes(r, start, 40)?;
     if &h[12..16] != b"hsin" {
         return Err("invalid Maschine item".into());
@@ -182,6 +189,9 @@ fn item<R: Read + Seek>(
     let mut at = start + 40;
     let mut parents = Vec::new();
     for _ in 0..64 {
+        if end - at < 20 {
+            return Err("truncated Maschine frame".into());
+        }
         let h = bytes(r, at, 20)?;
         let id = u32::from_le_bytes(h[12..16].try_into().unwrap());
         // The Kontakt/Battery preset wraps the DSIN base chain in a 4KIN/3 frame.
@@ -217,6 +227,9 @@ fn item<R: Read + Seek>(
             break;
         }
         parents.push((id, fe));
+    }
+    if end - frame_end < 8 {
+        return Err("truncated child list".into());
     }
     let list = bytes(r, frame_end, 8)?;
     let n = u32::from_le_bytes(list[4..].try_into().unwrap());

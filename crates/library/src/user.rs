@@ -36,7 +36,8 @@ pub fn documents() -> Option<PathBuf> {
 }
 
 /// Reads a file the index can't read itself (an NKS preset) as the item it lists.
-pub type Reader = fn(&Path) -> Option<Item>;
+/// A readable but unsupported preset returns `Ok(None)`; a failed read returns an error.
+pub type Reader = fn(&Path) -> std::io::Result<Option<Item>>;
 
 pub struct UserIndex {
     pub(crate) db: Connection,
@@ -94,6 +95,10 @@ impl UserIndex {
     /// library folder they're left to NI's index, which lists them with its tags.
     pub fn set_reader(&mut self, reader: Reader) {
         self.reader = Some(reader);
+    }
+
+    pub(crate) fn has_reader(&self) -> bool {
+        self.reader.is_some()
     }
 
     /// Bring the index up to date with `roots`: new and changed files read, files no
@@ -175,12 +180,16 @@ impl UserIndex {
 
     /// Read one file into the index (one DECKARD just saved, or a scan's).
     pub fn add_file(&mut self, path: &Path, root: &Root) -> Result<(), String> {
+        if let Some(item) = self.read_item(path, root).map_err(|e| format!("{}: {e}", path.display()))? {
+            self.add_entry(&item, mtime(path))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_item(&self, path: &Path, root: &Root) -> std::io::Result<Option<Item>> {
         let Some(kind) = Kind::of_file(path) else {
-            let read = self.reader.filter(|_| !root.factory && is_preset(path)).and_then(|r| r(path));
-            return match read {
-                Some(item) => self.add_entry(&Item { user: true, path: path.to_path_buf(), ..item }, mtime(path)),
-                None => Ok(()),
-            };
+            let Some(read) = self.reader.filter(|_| !root.factory && is_preset(path)) else { return Ok(None) };
+            return Ok(read(path)?.map(|item| Item { user: true, path: path.to_path_buf(), ..item }));
         };
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut item =
@@ -200,7 +209,7 @@ impl UserIndex {
             item.tempo = crate::names::tempo_in_name(&item.name);
             item.types = sample_types(path, &root.path);
         }
-        self.add_entry(&item, mtime(path))
+        Ok(Some(item))
     }
 
     /// Put `item` in the index as it is.

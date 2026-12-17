@@ -15,7 +15,7 @@ use std::sync::{
 enum Request {
     Load(BrowserContext, mpsc::Sender<Result<CatalogSnapshot, CatalogError>>),
     Write(Job, mpsc::Sender<()>),
-    Scan(ScanRequest),
+    Scan(ScanRequest, bool),
 }
 
 #[derive(Default)]
@@ -108,10 +108,15 @@ impl Catalogs {
                             let _ = reply.send(());
                             continue;
                         }
-                        Some(Request::Scan(request)) => {
+                        Some(Request::Scan(request, force)) => {
                             let generation = request.generation;
-                            match lib.begin_scan(request) {
-                                Ok(()) => scanning = Some(generation),
+                            let result = if force { lib.begin_scan(request).map(|_| None) } else { lib.begin_scan_if_changed(request) };
+                            match result {
+                                Ok(None) => scanning = Some(generation),
+                                Ok(Some(report)) => {
+                                    scanning = None;
+                                    status = Some(report);
+                                }
                                 Err(e) => {
                                     scanning = None;
                                     status = Some(failed(generation, e));
@@ -226,8 +231,8 @@ impl Catalogs {
         }
     }
 
-    pub fn scan(&self, request: ScanRequest) {
-        let _ = self.send.send(Request::Scan(request));
+    pub fn scan(&self, request: ScanRequest, force: bool) {
+        let _ = self.send.send(Request::Scan(request, force));
     }
 
     pub fn write(&self, job: Job) {
