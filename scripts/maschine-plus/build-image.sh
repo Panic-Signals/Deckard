@@ -22,7 +22,7 @@ CACHE="$REPO/dist/maschine-plus/cache"
 # The images are sparse: most of their 13.5 GB is empty space, which the bmap leaves out
 # so a drive is written in a fraction of the time. A folder shared from a Mac into Docker
 # loses the holes (the bmap maps all of it), so there in-docker.sh gives a Docker volume
-# (DECKARD_PLUS_WORK) and only the .bmap and .bz2 are copied out.
+# (DECKARD_PLUS_WORK) for the image while it's made; the .bmap and .bz2 are written out.
 WORK="${DECKARD_PLUS_WORK:-$REPO/dist/maschine-plus/build/work}"
 FINAL="$REPO/dist/deckard-$VERSION-maschine-plus.wic"
 OUT="$FINAL"
@@ -37,12 +37,9 @@ for f in "$BASE_NAME.wic.bz2" "$BASE_NAME.wic.bmap"; do
     fi
 done
 echo "$BASE_SHA256  $CACHE/$BASE_NAME.wic.bz2" | sha256sum -c --quiet
-BASE="$WORK/$BASE_NAME.wic"
-if [ ! -f "$BASE.ok" ]; then
-    bmaptool copy --bmap "$CACHE/$BASE_NAME.wic.bmap" "$CACHE/$BASE_NAME.wic.bz2" "$BASE"
-    touch "$BASE.ok"
-fi
-cp --sparse=always "$BASE" "$OUT"
+# (Unpacked straight into the new image: a kept copy of NI's would need its room again.)
+rm -f "$OUT"
+bmaptool copy --bmap "$CACHE/$BASE_NAME.wic.bmap" "$CACHE/$BASE_NAME.wic.bz2" "$OUT"
 
 start="$(sfdisk -d "$OUT" | awk -v n="name=\"$ROOT_NAME\"" 'index($0, n) { sub(/.*start= */, ""); sub(/,.*/, ""); print }')"
 [ -n "$start" ] || { echo "build-image: no partition named $ROOT_NAME" >&2; exit 1; }
@@ -79,14 +76,10 @@ cleanup
 trap - EXIT
 "$HERE/check-image.sh" "$OUT"
 
-bmaptool create -o "$OUT.bmap" "$OUT"
-grep -E "MappedBlocksCount|BlocksCount" "$OUT.bmap"
-lbzip2 -9 -k -f "$OUT"
-chmod 644 "$OUT.bz2"
-if [ "$OUT" != "$FINAL" ]; then
-    mkdir -p "$(dirname "$FINAL")"
-    cp "$OUT.bmap" "$FINAL.bmap"
-    cp "$OUT.bz2" "$FINAL.bz2"
-    rm -f "$OUT" "$OUT.bmap" "$OUT.bz2"
-fi
+mkdir -p "$(dirname "$FINAL")"
+bmaptool create -o "$FINAL.bmap" "$OUT"
+grep -E "MappedBlocksCount|BlocksCount" "$FINAL.bmap"
+lbzip2 -9 -c "$OUT" > "$FINAL.bz2"
+chmod 644 "$FINAL.bz2" "$FINAL.bmap"
+[ "$OUT" = "$FINAL" ] || rm -f "$OUT"
 ls -lsh "$FINAL"*
