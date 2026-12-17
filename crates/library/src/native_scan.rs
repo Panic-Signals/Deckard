@@ -459,7 +459,7 @@ impl Scanner {
                     let preset_policy = if matches!(kind, Kind::Instrument | Kind::Effect) { ":browser-preset-v2" } else { "" };
                     let ext = path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
                     let browser_metadata_policy = ":browser-metadata-v1";
-                    let fingerprint = format!(
+                    let mut fingerprint = format!(
                         "{}:{}:{:?}:{}:{}:{fallback:?}{sample_policy}{preset_policy}{browser_metadata_policy}",
                         metadata::READER_VERSION,
                         meta.len(),
@@ -480,8 +480,16 @@ impl Scanner {
                         };
                         match metadata::read_content(&path) {
                             Ok(read) => {
+                                if !read.warnings.is_empty() {
+                                    // A full walk must reproduce these warnings even when the item was indexed before.
+                                    fingerprint.push_str(":metadata-warning");
+                                }
                                 for warning in read.warnings {
-                                    self.progress.issues.push(format!("{}: {warning}", path.display()));
+                                    let issue = format!("{}: {warning}", path.display());
+                                    if let Some(manifest) = &mut self.manifest {
+                                        manifest.warnings.push(issue.clone());
+                                    }
+                                    self.progress.issues.push(issue);
                                 }
                                 let mut m = read.metadata;
                                 if matches!(ext.as_str(), "nifx" | "nksr") {

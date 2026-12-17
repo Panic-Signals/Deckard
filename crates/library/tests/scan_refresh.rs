@@ -69,6 +69,54 @@ fn finish_scan(lib: &mut Library) -> ScanProgress {
 }
 
 #[test]
+fn a_tagged_wave_with_a_truncated_chunk_keeps_its_warning_and_allows_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Expansion");
+    std::fs::create_dir(&root).unwrap();
+    let sample = root.join("Hit.wav");
+    let mut info = mxprj::sound_info::SoundInfo::default();
+    info.bank = vec!["Expansion".into()];
+    info.set_prop("\\@devicetypeflags", "4");
+    deckard_library::testing::tagged_wav(&sample, &info);
+    let valid = std::fs::read(&sample).unwrap();
+    let mut malformed = valid.clone();
+    if !malformed.len().is_multiple_of(2) {
+        malformed.push(0);
+    }
+    // The sample's metadata is usable, but a trailing chunk claims bytes beyond EOF.
+    malformed.extend(b"JUNK\x10\0\0\0");
+    let riff_size = (malformed.len() - 8) as u32;
+    malformed[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    std::fs::write(&sample, malformed).unwrap();
+    let index = dir.path().join("library.db3");
+    let mut lib = Library::new(None, &index).unwrap();
+
+    assert!(lib.begin_scan_if_changed(request(&root)).unwrap().is_none());
+    let scanned = finish_scan(&mut lib);
+    assert_eq!(scanned.processed, 1);
+    assert_eq!(lib.query(&Query::default()).items[0].path, sample);
+    assert_eq!(scanned.issues.len(), 1);
+    assert!(scanned.issues[0].contains("Hit.wav: truncated chunk"));
+
+    let cached = lib.begin_scan_if_changed(request(&root)).unwrap().expect("the first unchanged check should reuse the index");
+    assert!(cached.unchanged);
+    assert_eq!(cached.processed, 0);
+    assert_eq!(cached.issues, scanned.issues);
+    drop(lib);
+
+    let mut lib = Library::new(None, &index).unwrap();
+    let cached = lib.begin_scan_if_changed(request(&root)).unwrap().expect("the warning should survive restart");
+    assert_eq!(cached.issues, scanned.issues);
+    lib.begin_scan(request(&root)).unwrap();
+    let refreshed = finish_scan(&mut lib);
+    assert_eq!(refreshed.processed, 1);
+    assert_eq!(refreshed.issues, scanned.issues);
+
+    std::fs::write(&sample, valid).unwrap();
+    assert_eq!(refresh(&mut lib, request(&root), false), 1);
+}
+
+#[test]
 fn a_user_preset_read_failure_retries_automatically_after_reopen() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
