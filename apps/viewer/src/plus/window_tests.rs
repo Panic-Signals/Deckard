@@ -4,6 +4,7 @@ use super::*;
 use crate::App;
 use eframe::egui;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use std::path::PathBuf;
 
 /// The window with a card chosen and looked at: `DECKARD_RENDER_DIR=… cargo test … render_maschine_plus_window -- --ignored`.
@@ -57,4 +58,44 @@ fn render_maschine_plus_window() {
     crate::layout::style(&h.ctx);
     h.run_steps(4);
     h.render().unwrap().save(dir.join("maschine-plus.png")).unwrap();
+}
+
+/// With more projects than fit, Sync stays in sight: below the list, not scrolled away
+/// above it.
+#[test]
+fn sync_stays_in_sight_below_a_long_list() {
+    let mut app = App { settings: crate::settings::Settings::default(), model: "M3".into(), ..Default::default() };
+    app.new_project();
+    let unit = store::Unit { name: "DECKARD on deckard-plus".into(), address: "192.168.1.81".into(), token: "t".into() };
+    let projects: Vec<(PathBuf, Stamp)> = (0..60)
+        .map(|i| (PathBuf::from(format!("/Users/a/Maschine 3/Projects/Song {i}.mxprj")), Stamp { size: 1000, modified: 1 }))
+        .collect();
+    app.plus = Plus {
+        open: true,
+        store: Some(store::Store { units: vec![unit.clone()], ..Default::default() }),
+        target: Some(Target::Wifi(unit)),
+        look: Some(Look {
+            libraries: Vec::new(),
+            plugins: Vec::new(),
+            projects,
+            survey: Ok(job::Survey { space: (41_000_000_000, 63_800_000_000), ..Default::default() }),
+        }),
+        ..Default::default()
+    };
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1366.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
+    h.run_steps(4);
+    let sync = h.get_by_label("Sync now").rect();
+    let projects = h.get_by_label("Projects (60)").rect();
+    assert!(sync.top() > projects.top(), "Sync {sync:?} is above the projects {projects:?}");
+    assert!(sync.bottom() < 900.0, "Sync {sync:?} is off the screen");
+}
+
+/// Before the sync knows what it copies there's no "0 of 1 files"; after, the count.
+#[test]
+fn progress_counts_only_once_it_knows_what_it_copies() {
+    assert_eq!(super::window::progress_text(0, 0, 0, 0), None);
+    assert_eq!(super::window::progress_text(3, 120, 1_200_000_000, 4_000_000_000).as_deref(), Some("3 of 120 files, 1.2 GB of 4.0 GB"));
 }

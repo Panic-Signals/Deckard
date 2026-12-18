@@ -109,12 +109,21 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
     let mut add = |from: PathBuf, to: String, s: Stamp| {
         sends.entry(to).or_insert((from, s));
     };
-    for step in &projects.steps {
-        if let Move::Send { from, .. } = &step.mv {
-            for (f, to) in desk::needs(files, from, &c.user_dir, &c.libraries).0 {
-                if let Ok(m) = std::fs::metadata(&f) {
-                    add(f, to, stamp(&m));
-                }
+    let sending: Vec<&PathBuf> =
+        projects.steps.iter().filter_map(|s| if let Move::Send { from, .. } = &s.mv { Some(from) } else { None }).collect();
+    for (i, from) in sending.iter().enumerate() {
+        if p.cancelled() {
+            break;
+        }
+        p.say(format!(
+            "Finding the samples of {} ({} of {})",
+            from.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            i + 1,
+            sending.len()
+        ));
+        for (f, to) in desk::needs(files, from, &c.user_dir, &c.libraries).0 {
+            if let Ok(m) = std::fs::metadata(&f) {
+                add(f, to, stamp(&m));
             }
         }
     }
@@ -135,6 +144,7 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             add(f, to, s);
         }
     }
+    p.say("Comparing with what's on the Maschine+…");
     let mut listings = Listings { card, got: HashMap::new() };
     let ours: Listing = sends.iter().map(|(to, (_, s))| (to.clone(), *s)).collect();
     let theirs: Listing = ours.keys().filter_map(|to| Some((to.clone(), listings.stamp(to)?))).collect();

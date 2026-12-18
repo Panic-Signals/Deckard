@@ -27,16 +27,24 @@ impl crate::App {
             .default_width(520.0)
             .default_height(640.0)
             .max_height(crate::layout::dialog_max_height(ctx))
-            .vscroll(true)
+            .vscroll(false)
             .show(ctx, |ui| {
-                self.plus_units(ui);
-                if self.plus.target.is_some() {
-                    ui.separator();
-                    self.plus_choices(ui);
-                }
+                // The list scrolls; Sync and its progress stay in sight below it.
+                let bar = if self.plus.target.is_some() { 96.0 } else { 40.0 };
+                egui::ScrollArea::vertical().max_height((crate::layout::dialog_max_height(ctx) - bar).max(120.0)).show(ui, |ui| {
+                    self.plus_units(ui);
+                    if self.plus.target.is_some() {
+                        ui.separator();
+                        self.plus_choices(ui);
+                    }
+                });
+                ui.separator();
+                let sync = self.plus_sync_bar(ui);
                 if !self.plus.message.is_empty() {
-                    ui.separator();
                     ui.label(&self.plus.message);
+                }
+                if sync {
+                    self.plus_sync();
                 }
             });
         self.plus.open &= open;
@@ -109,8 +117,11 @@ impl crate::App {
             }
         });
         ui.add_space(4.0);
-        ui.strong("SD card in a card reader");
+        ui.strong("Or: its SD card, in this computer's card reader");
         let readers = self.plus.readers.clone();
+        if readers.is_empty() {
+            ui.label(egui::RichText::new("No Maschine+ SD card found in this computer.").weak());
+        }
         for r in &readers {
             ui.horizontal(|ui| {
                 ui.label(r.display().to_string());
@@ -118,10 +129,10 @@ impl crate::App {
             });
         }
         ui.horizontal(|ui| {
-            if ui.button("Look again").clicked() {
+            if ui.button("Check for the card again").clicked() {
                 self.plus.readers = find::cards(&find::volumes());
             }
-            if ui.button("Choose a volume…").clicked()
+            if ui.button("Pick the card myself…").on_hover_text("When the card isn't found: choose the card's top folder").clicked()
                 && let Some(dir) = rfd::FileDialog::new().set_title("The Maschine+'s SD card").pick_folder()
             {
                 if !self.plus.readers.contains(&dir) {
@@ -133,9 +144,54 @@ impl crate::App {
         });
     }
 
+    /// Below the list: Sync now, Refresh and the card's free space; while syncing, what
+    /// it's doing, its progress and Cancel. True when Sync now was pressed.
+    fn plus_sync_bar(&mut self, ui: &mut egui::Ui) -> bool {
+        if let Some(p) = self.plus.running.clone() {
+            ui.label(p.now.lock().unwrap().clone());
+            let (done, total) = (p.files_done.load(Ordering::Relaxed), p.files_total.load(Ordering::Relaxed));
+            let (bytes, all) = (p.tally.bytes.load(Ordering::Relaxed), p.bytes_total.load(Ordering::Relaxed));
+            ui.horizontal(|ui| {
+                match progress_text(done, total, bytes, all) {
+                    Some(text) => {
+                        ui.add(egui::ProgressBar::new(bytes as f32 / all.max(1) as f32).text(text).desired_width(360.0));
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    p.tally.cancel.store(true, Ordering::Relaxed);
+                }
+            });
+            return false;
+        }
+        let Some(survey) = self.plus.look.as_ref().and_then(|l| l.survey.as_ref().ok()).cloned() else {
+            if self.plus.target.is_none() {
+                ui.label(egui::RichText::new("Select a Maschine+ or its SD card above.").weak());
+            }
+            return false;
+        };
+        let mut sync = false;
+        ui.horizontal(|ui| {
+            sync = ui.add_enabled(!self.plus.busy(), egui::Button::new(egui::RichText::new("Sync now").strong())).clicked();
+            if ui
+                .add_enabled(!self.plus.busy(), egui::Button::new("Refresh"))
+                .on_hover_text("Look again at what's on this computer and on the Maschine+")
+                .clicked()
+            {
+                self.plus_look();
+            }
+            ui.label(format!("Free on the Maschine+: {} of {}", job::bytes(survey.space.0), job::bytes(survey.space.1)));
+        });
+        ui.label(egui::RichText::new("Sends what's ticked; projects changed on the Maschine+ come back.").weak());
+        sync
+    }
+
     fn plus_use_button(&mut self, ui: &mut egui::Ui, t: Target) {
         let current = self.plus.target.as_ref() == Some(&t);
-        if ui.add_enabled(!current && self.plus.running.is_none(), egui::Button::new(if current { "In use" } else { "Use" })).clicked() {
+        if ui.add_enabled(!current && self.plus.running.is_none(), egui::Button::new(if current { "Selected" } else { "Select" })).clicked()
+        {
             self.plus.target = Some(t);
             self.plus.look = None;
             self.plus_look();
@@ -144,18 +200,7 @@ impl crate::App {
 
     /// What to send, chosen, with sizes; what comes back; and Sync.
     fn plus_choices(&mut self, ui: &mut egui::Ui) {
-        if let Some(p) = self.plus.running.clone() {
-            let (done, total) = (p.files_done.load(Ordering::Relaxed), p.files_total.load(Ordering::Relaxed).max(1));
-            let (bytes, all) = (p.tally.bytes.load(Ordering::Relaxed), p.bytes_total.load(Ordering::Relaxed).max(1));
-            ui.label(p.now.lock().unwrap().clone());
-            ui.add(egui::ProgressBar::new(bytes as f32 / all as f32).text(format!(
-                "{done} of {total} files, {} of {}",
-                job::bytes(bytes),
-                job::bytes(all)
-            )));
-            if ui.button("Cancel").clicked() {
-                p.tally.cancel.store(true, Ordering::Relaxed);
-            }
+        if self.plus.running.is_some() {
             return;
         }
         let Some(look) = self.plus.look.take() else {
@@ -174,14 +219,7 @@ impl crate::App {
         };
         let mut s = self.plus.store().clone();
         let before = s.clone();
-        let mut sync = false;
-        ui.horizontal(|ui| {
-            sync = ui.add_enabled(!self.plus.busy(), egui::Button::new("Sync")).clicked();
-            if ui.add_enabled(!self.plus.busy(), egui::Button::new("Look again")).clicked() {
-                self.plus_look();
-            }
-            ui.label(format!("Free on the card: {} of {}", job::bytes(survey.space.0), job::bytes(survey.space.1)));
-        });
+        ui.label(egui::RichText::new("Tick what goes to the Maschine+, then Sync now below.").weak());
         if let Some(open) = &survey.open {
             let name = open.rsplit('/').next().unwrap_or(open);
             ui.label(egui::RichText::new(format!("Open on the Maschine+: {name} (a sync never replaces it)")).weak());
@@ -257,9 +295,7 @@ impl crate::App {
             self.plus.save();
         }
         self.plus.look = Some(look);
-        if sync {
-            self.plus_sync();
-        } else if refound {
+        if refound {
             self.plus_look();
         }
     }
@@ -270,4 +306,10 @@ fn toggle<T: PartialEq + Clone>(list: &mut Vec<T>, x: &T, on: bool) {
     if on {
         list.push(x.clone());
     }
+}
+
+/// A sync's progress line ("3 of 120 files, 1.2 GB of 4.0 GB"), once it knows what it
+/// copies; none while it's still reading projects and comparing.
+pub(crate) fn progress_text(done: usize, total: usize, bytes: u64, all: u64) -> Option<String> {
+    (total > 0).then(|| format!("{done} of {total} files, {} of {}", job::bytes(bytes), job::bytes(all)))
 }
