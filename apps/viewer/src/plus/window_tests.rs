@@ -96,7 +96,7 @@ fn sync_stays_in_sight_below_a_long_list() {
         .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
     h.run_steps(4);
     let sync = h.get_by_label("Sync now").rect();
-    let projects = h.get_by_label("Projects (60)").rect();
+    let projects = h.get_by_label("Projects (0 of 60 ticked)").rect();
     assert!(sync.top() > projects.top(), "Sync {sync:?} is above the projects {projects:?}");
     assert!(sync.bottom() < 900.0, "Sync {sync:?} is off the screen");
 }
