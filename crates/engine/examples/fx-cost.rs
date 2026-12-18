@@ -117,6 +117,9 @@ fn main() {
     let mut cache = SampleCache::default();
     let (mut engine, report_) = Engine::new(&project, Some(Path::new(path)), SR as u32, Mode::Scene(scene), &mut cache);
     println!("{} plug-ins, {} failed", report_.plugins.len(), report_.plugin_errors.len());
+    for e in &report_.plugin_errors {
+        println!("    {e:?}");
+    }
     let blocks = (SR * 20.0 / buffer as f64) as usize;
     let mut out = vec![0f32; 2 * buffer];
     let mut worst = 0f64;
