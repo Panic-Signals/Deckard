@@ -24,6 +24,9 @@
 
 mod about;
 mod arp_ui;
+mod asio_retry;
+#[cfg(test)]
+mod asio_retry_tests;
 mod audio_settings;
 mod audio_ui;
 mod blink;
@@ -1052,17 +1055,31 @@ fn open_output(settings: &settings::Settings, fallback: &mut Option<String>) -> 
     Ok(set_up_output(out?, settings))
 }
 
+/// Open the system fallback output (WASAPI / CoreAudio / ALSA) without trying ASIO again.
+/// Preserves an existing ASIO reason in `fallback` if one is already set.
+pub(crate) fn open_system_output(settings: &settings::Settings, fallback: &mut Option<String>) -> Result<Output, String> {
+    use deckard_engine::devices::{self, AudioDriver};
+    devices::set_driver(AudioDriver::System);
+    let out = Output::with_device(settings.output_device.as_deref(), settings.buffer_frames, settings.multicore).or_else(|e| {
+        if settings.output_device.is_some() {
+            if fallback.is_none() {
+                *fallback = Some(e);
+            }
+            Output::with_options(settings.buffer_frames, settings.multicore)
+        } else {
+            Err(e)
+        }
+    })?;
+    Ok(set_up_output(out, settings))
+}
+
 /// An output just opened, with the settings' routing and timing.
-fn set_up_output(out: Output, settings: &settings::Settings) -> Output {
+pub(crate) fn set_up_output(out: Output, settings: &settings::Settings) -> Output {
     out.set_routing(&settings.output_routing, settings.cv_mask());
     out.set_sample_accurate(settings.exact_timing);
     out.set_render_ahead(settings.render_ahead_ms as f64 / 1000.0);
     out
 }
-
-/// ASIO tried again after it didn't open: this often, this many times.
-const ASIO_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(3);
-const ASIO_RETRIES: u32 = 5;
 
 /// The interface input as Maschine's 32 input channels (Preferences ▸ Audio ▸
 /// Routing), frame by frame into `live`.
@@ -1589,14 +1606,8 @@ pub struct App {
     /// Why the output device picked couldn't be opened (the default plays instead), or
     /// why ASIO couldn't be had (the system's driver plays instead).
     output_fallback: Option<String>,
-    /// The ASIO fallback the status line last told of; whether the driver asked for its
-    /// streams to be opened afresh, and when they last were.
-    fallback_told: Option<String>,
-    asio_reopen_due: bool,
-    asio_reopened: Option<std::time::Instant>,
-    /// ASIO wanted but not playing (often just after the computer wakes): when it was
-    /// last tried again, and how many times since the output was opened.
-    asio_retry: Option<(std::time::Instant, u32)>,
+    /// ASIO reset watching and wake-from-sleep retry (`crate::asio_retry`).
+    asio: asio_retry::AsioWatch,
     /// The stem separation model offered at start-up: the question, then the install.
     stems_offer: Option<StemsOffer>,
     /// TYPE: a mode asked for the sound (group, sound) that waits for its
@@ -3274,7 +3285,8 @@ impl App {
         self.output = None;
         self.midi_wired = false;
         self.live_input = None;
-        self.asio_retry = None;
+        self.settings_input_failed = None;
+        self.asio.clear_retry();
         if deckard_engine::devices::driver() == deckard_engine::devices::AudioDriver::Asio {
             self.recorder.release_input();
         }
@@ -3302,78 +3314,6 @@ impl App {
         self.open_output_now();
     }
 
-    /// What ASIO asks of the app, off its callbacks, each pass: to have its absence told,
-    /// and to be opened afresh with what the driver is set to now (its control panel is
-    /// the usual reason). A driver that keeps asking is only obeyed now and then, so it
-    /// gets to play in between.
-    fn watch_audio_driver(&mut self) {
-        use deckard_engine::devices::{self, AudioDriver};
-        let asio_wanted = self.settings.audio_driver == AudioDriver::Asio;
-        if asio_wanted && self.output_fallback != self.fallback_told {
-            self.fallback_told = self.output_fallback.clone();
-            if let Some(why) = &self.fallback_told {
-                self.status = format!("audio: ASIO isn't in use ({why}); playing through {}", AudioDriver::System.name());
-            }
-        }
-        if let Some(Ok(out)) = &self.output
-            && out.take_invalidated()
-        {
-            self.asio_reopen_due = true;
-        }
-        let now = std::time::Instant::now();
-        if !self.asio_reopen_due || self.asio_reopened.is_some_and(|t| now.duration_since(t) < ASIO_REOPEN_GAP) {
-            return;
-        }
-        self.asio_reopen_due = false;
-        self.asio_reopened = Some(now);
-        self.close_output();
-        devices::rescan();
-        self.open_output_now();
-    }
-
-    /// ASIO wanted but the system's driver standing in (or nothing playing): the driver
-    /// often isn't ready yet when the computer wakes, so try it again a few times, a few
-    /// seconds apart, keeping what plays until it opens. Not while the song plays or
-    /// anything records, which the switch would stop. An interface that stays away is
-    /// left alone after that (loading its driver holds the screen up a moment) until the
-    /// output is opened again.
-    fn retry_asio(&mut self) {
-        use deckard_engine::devices::{self, ASIO_BUILT, AudioDriver};
-        let missing = ASIO_BUILT
-            && self.settings.audio_driver == AudioDriver::Asio
-            && self.settings.asio_device.is_some()
-            && self.output.is_some()
-            && self.output_fallback.is_some();
-        if !missing {
-            self.asio_retry = None;
-            return;
-        }
-        let now = std::time::Instant::now();
-        let (last, tries) = *self.asio_retry.get_or_insert((now, 0));
-        if tries >= ASIO_RETRIES
-            || now.duration_since(last) < ASIO_RETRY_GAP
-            || self.asio_reopen_due
-            || self.playing.is_some()
-            || self.recorder.busy()
-            || self.session.active()
-        {
-            return;
-        }
-        self.asio_retry = Some((now, tries + 1));
-        devices::set_driver(AudioDriver::Asio);
-        match Output::with_device(self.settings.asio_device.as_deref(), self.settings.buffer_frames, self.settings.multicore) {
-            Ok(out) => {
-                // close_output lets the recorder's input go too, as ASIO is the driver now.
-                self.close_output();
-                self.output = Some(Ok(set_up_output(out, &self.settings)));
-                self.output_fallback = None;
-                self.asio_retry = None;
-                self.open_output_now();
-            }
-            Err(_) => devices::set_driver(AudioDriver::System),
-        }
-    }
-
     fn audio_preferences(&mut self, ui: &mut egui::Ui) {
         use deckard_engine::devices::{self, ASIO_BUILT, AudioDriver};
         self.audio_engine_preferences(ui);
@@ -3393,6 +3333,7 @@ impl App {
         } else {
             (self.settings.input_device.clone(), self.settings.output_device.clone())
         };
+        let mut reselect_asio = false;
         egui::Grid::new("audio-interface").num_columns(3).show(ui, |ui| {
             // The same ASIO driver serves input and output.
             let rows = if asio {
@@ -3409,7 +3350,12 @@ impl App {
                 crate::layout::combo(label).selected_text(shown).width(320.0).show_ui(ui, |ui| {
                     ui.selectable_value(pick, None, default_label(default));
                     for (name, ch) in devices {
-                        ui.selectable_value(pick, Some(name.clone()), format!("{name} ({ch} {kind})"));
+                        if ui.selectable_value(pick, Some(name.clone()), format!("{name} ({ch} {kind})")).clicked()
+                            && asio
+                            && self.output_fallback.is_some()
+                        {
+                            reselect_asio = true;
+                        }
                     }
                 });
                 let trouble = egui::Color32::from_rgb(0xff, 0x80, 0x60);
@@ -3430,23 +3376,31 @@ impl App {
                 ui.end_row();
             }
             ui.label("");
-            if ui.button("Rescan").clicked() {
-                (self.inputs, self.outputs) = (None, None);
-                self.channel_names.clear();
-                if asio {
-                    devices::rescan();
-                    // Asked for, and not what plays (the driver may be free now): try again.
-                    if matches!(&self.output, Some(Ok(o)) if o.driver != AudioDriver::Asio) {
-                        self.restart_output();
+            ui.horizontal(|ui| {
+                if ui.button("Rescan").clicked() {
+                    (self.inputs, self.outputs) = (None, None);
+                    self.channel_names.clear();
+                    if asio {
+                        devices::rescan();
+                        // Asked for, and not what plays (the driver may be free now): try again.
+                        if !matches!(&self.output, Some(Ok(o)) if o.driver == AudioDriver::Asio) && self.output.is_some() {
+                            self.restart_output();
+                        }
                     }
                 }
-            }
+                if asio && self.output_fallback.is_some() && ui.button(if self.asio.probing() { "Retrying…" } else { "Retry" }).clicked()
+                {
+                    self.restart_output();
+                }
+            });
             ui.end_row();
         });
         // Another device: its own routing comes back.
         if asio {
             if output != self.settings.asio_device {
                 self.settings.set_asio_device(output);
+                self.restart_output();
+            } else if reselect_asio {
                 self.restart_output();
             }
         } else {
@@ -15317,7 +15271,7 @@ impl App {
         self.frame_surface_view = None;
         self.handle(requests);
         self.sync_selection();
-        self.sync_audio_settings();
+        self.sync_audio_settings_with_ctx(ctx, true);
         self.update_sampling();
         self.sync_sampling_page();
         self.sync_browse_page();
@@ -15349,9 +15303,6 @@ pub(crate) fn store_chunk(doc: &mut deckard_doc::Document, slot: deckard_plugins
         deckard_plugins::Slot::Master { slot } => doc.set_chain_plugin_chunk(deckard_doc::Chain::Master, slot, chunk),
     }
 }
-
-/// The least time between opening an ASIO driver afresh at its request and the next.
-const ASIO_REOPEN_GAP: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A repaint delay for a pass that draws nothing (the window covered): egui takes a
 /// frame's predicted time off every delay, which a drawn frame spends, but here that
@@ -15754,7 +15705,7 @@ impl App {
         self.handle(requests);
         self.follow_edits();
         self.sync_selection();
-        self.sync_audio_settings();
+        self.sync_audio_settings_with_ctx(ctx, false);
         self.sync_browse_page();
         self.update_slot_view();
         self.control_bridge();
