@@ -57,6 +57,7 @@ impl crate::App {
             files_available: self.file_server.available(),
             files: self.file_server.on(),
             files_port: self.file_server.port(),
+            paired: self.settings.paired_desktops.iter().map(|p| p.name.clone()).collect(),
             ..self.wifi.view()
         }
     }

@@ -177,6 +177,8 @@ pub struct Settings {
     pub pad_pictures: bool,
     /// The Maschine+'s file server (Settings ▸ WI-FI ▸ FILES) on: on again at the start.
     pub file_server: bool,
+    /// The desktops paired with this Maschine+ for sync (src/sync_server.rs).
+    pub paired_desktops: Vec<crate::sync_server::Paired>,
     /// DECKARD drives a Maschine Mikro MK2 plugged in (Preferences > MIDI).
     pub mikro_mk2_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
@@ -545,6 +547,7 @@ impl Default for Settings {
             mikro_enabled: true,
             pad_pictures: true,
             file_server: false,
+            paired_desktops: Vec::new(),
             mikro_mk2_enabled: true,
             pad_sensitivity: 50,
             metronome_volume: 100,
@@ -941,6 +944,11 @@ impl Settings {
                 "mikro_enabled" => s.mikro_enabled = v != "false",
                 "pad_pictures" => s.pad_pictures = v != "false",
                 "file_server" => s.file_server = v == "true",
+                "paired_desktop" => {
+                    if let Some((token, name)) = v.split_once(' ') {
+                        s.paired_desktops.push(crate::sync_server::Paired { name: name.to_string(), token: token.to_string() });
+                    }
+                }
                 "mikro_mk2_enabled" => s.mikro_mk2_enabled = v != "false",
                 "render_ahead_ms" => {
                     if let Ok(n) = v.parse::<u32>() {
@@ -1170,6 +1178,9 @@ impl Settings {
         out += &format!("pad_pictures = {}\n", self.pad_pictures);
         if self.file_server {
             out += "file_server = true\n";
+        }
+        for p in &self.paired_desktops {
+            out += &format!("paired_desktop = {} {}\n", p.token, p.name.replace('\n', " "));
         }
         out += &format!("mikro_mk2_enabled = {}\n", self.mikro_mk2_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);

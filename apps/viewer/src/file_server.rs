@@ -2,7 +2,9 @@
 //! in any browser on the network, to look through, download from, upload to and make
 //! folders in. Nothing is deleted from here. Plain HTTP on port 80 (8080 if that's
 //! taken), a thread for the listener and one a connection; only paths inside the card
-//! are served. Off until switched on; the settings remember which.
+//! are served. Off until switched on; the settings remember which. A paired desktop's
+//! sync (`/_deckard/`, src/sync_server.rs) keeps it running with FILES off, when only
+//! the sync answers.
 //!
 //!   GET  /folder/        the folder's page
 //!   GET  /folder/file    the file
@@ -12,8 +14,10 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::sync_server::SyncState;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -34,6 +38,10 @@ pub(crate) struct FileServer {
     root: Option<(PathBuf, Vec<u16>)>,
     running: Option<Running>,
     status: String,
+    /// FILES: the browser pages on.
+    browse: Arc<AtomicBool>,
+    /// The desktops' sync.
+    sync: Arc<Mutex<SyncState>>,
 }
 
 impl Drop for FileServer {
@@ -85,7 +93,7 @@ pub(crate) fn resolve(root: &Path, url: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-fn reply(s: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> io::Result<()> {
+pub(crate) fn reply(s: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> io::Result<()> {
     write!(s, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
     s.write_all(body)
 }
@@ -158,7 +166,7 @@ fn size(n: u64) -> String {
 }
 
 /// One connection: a request read, answered, closed.
-fn serve(root: &Path, mut s: TcpStream) -> io::Result<()> {
+fn serve(root: &Path, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpStream) -> io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut r = BufReader::new(s.try_clone()?);
     let mut head = Vec::new();
@@ -173,11 +181,16 @@ fn serve(root: &Path, mut s: TcpStream) -> io::Result<()> {
     let mut lines = head.lines();
     let mut first = lines.next().unwrap_or("").split(' ');
     let (method, url) = (first.next().unwrap_or(""), first.next().unwrap_or("/"));
-    let length: u64 = lines
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse().ok())
-        .unwrap_or(0);
+    let headers: Vec<(String, String)> =
+        lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+    let length: u64 = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    if url.starts_with("/_deckard/") {
+        let req = crate::sync_server::Request { method, url, headers: &headers, length };
+        return crate::sync_server::handle(root, sync, &req, &mut r, &mut s);
+    }
+    if !browse.load(Ordering::Relaxed) {
+        return reply(&mut s, "404 Not Found", "text/plain", b"not found");
+    }
     let Some(path) = resolve(root, url) else {
         return reply(&mut s, "404 Not Found", "text/plain", b"not found");
     };
@@ -248,7 +261,20 @@ impl crate::App {
 impl FileServer {
     /// Serving `root`, on the first of `ports` free (0: any).
     pub(crate) fn with(root: PathBuf, ports: Vec<u16>) -> FileServer {
-        FileServer { root: Some((root, ports)), running: None, status: String::new() }
+        let mut f = FileServer::default();
+        f.root = Some((root, ports));
+        f
+    }
+
+    /// `path` as a path on the card ("Native Instruments/…/x.mxprj"), if it's on it.
+    pub(crate) fn card_path(&self, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(&self.root.as_ref()?.0).ok()?;
+        Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+    }
+
+    /// The desktops' sync, shared with the server's threads.
+    pub(crate) fn sync(&self) -> &Arc<Mutex<SyncState>> {
+        &self.sync
     }
 
     /// The SD card (`DECKARD_FILES`, the Maschine+ drive's), if there is one to serve.
@@ -260,8 +286,9 @@ impl FileServer {
         self.root.is_some()
     }
 
+    /// FILES on: the browser pages served.
     pub(crate) fn on(&self) -> bool {
-        self.running.is_some()
+        self.running.is_some() && self.browse.load(Ordering::Relaxed)
     }
 
     /// The port it answers on (0 while off).
@@ -273,15 +300,30 @@ impl FileServer {
         &self.status
     }
 
-    /// Start serving, or stop.
+    /// FILES on or off: the browser pages served, or not.
     pub(crate) fn set(&mut self, on: bool) {
-        if !on {
+        self.browse.store(on, Ordering::Relaxed);
+        self.refresh();
+        if self.root.is_some() {
+            self.status = if !on {
+                "File server off".into()
+            } else if self.running.is_some() {
+                "File server on".into()
+            } else {
+                "The file server couldn't start: its port is taken".into()
+            };
+        }
+    }
+
+    /// Running while FILES is on or a desktop is paired; stopped otherwise.
+    pub(crate) fn refresh(&mut self) {
+        let wanted = self.browse.load(Ordering::Relaxed) || !self.sync.lock().unwrap().paired().is_empty();
+        if !wanted {
             if let Some(mut r) = self.running.take() {
                 r.stop.store(true, Ordering::Relaxed);
                 if let Some(t) = r.thread.take() {
                     let _ = t.join();
                 }
-                self.status = "File server off".into();
             }
             return;
         }
@@ -290,7 +332,6 @@ impl FileServer {
             return;
         }
         let Some(listener) = ports.iter().find_map(|p| TcpListener::bind(("0.0.0.0", *p)).ok()) else {
-            self.status = "The file server couldn't start: its port is taken".into();
             return;
         };
         let port = listener.local_addr().map_or(0, |a| a.port());
@@ -299,16 +340,17 @@ impl FileServer {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let (browse, sync) = (self.browse.clone(), self.sync.clone());
         let thread = std::thread::Builder::new()
             .name("file-server".into())
             .spawn(move || {
                 while !flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((s, _)) => {
-                            let root = root.clone();
+                            let (root, browse, sync) = (root.clone(), browse.clone(), sync.clone());
                             let _ = s.set_nonblocking(false);
                             std::thread::spawn(move || {
-                                let _ = serve(&root, s);
+                                let _ = serve(&root, &browse, &sync, s);
                             });
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
@@ -317,7 +359,6 @@ impl FileServer {
                 }
             })
             .ok();
-        self.status = "File server on".into();
         self.running = Some(Running { port, stop, thread });
     }
 }

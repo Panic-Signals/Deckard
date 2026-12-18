@@ -154,3 +154,16 @@ fn the_question_is_answered_without_a_window() {
     assert!(app.confirm.is_none());
     assert_ne!(doc_id(app), before, "DON'T SAVE: on with NEW");
 }
+
+/// A library copied to the card after the first start is found (at a start, or when a
+/// desktop's sync asks): the card's folders not listed yet are added, in order.
+#[test]
+fn libraries_added_to_the_card_later_are_found() {
+    let card = tempfile::tempdir().unwrap();
+    let ni = card.path().join("Native Instruments");
+    for d in ["Deep Matter", "Maschine 3", "Aquarius Earth"] {
+        std::fs::create_dir_all(ni.join(d)).unwrap();
+    }
+    let listed = vec![ni.join("Aquarius Earth")];
+    assert_eq!(crate::appliance::added_libraries(std::slice::from_ref(&ni), &listed), [ni.join("Deep Matter")]);
+}

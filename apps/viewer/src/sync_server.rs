@@ -1,0 +1,336 @@
+//! The desktop's sync with the Maschine+: the file server's `/_deckard/` requests
+//! (docs/superpowers/specs/2026-12-18-desktop-sync-design.md).
+//!
+//!   GET  /_deckard/hello          open: `{name, version, paired, open}` (`open`, the
+//!                                 project open here, only to a paired desktop)
+//!   POST /_deckard/pair           open: a 6-digit code, shown on the controller
+//!   POST /_deckard/pair/<code>    open: with the code, `{token}` (the body: the
+//!                                 desktop's name)
+//!
+//! With `Authorization: Bearer <token>` only:
+//!
+//!   GET  /_deckard/list/<folder>  every file under it: `{files: [{path, size, modified}]}`
+//!   GET  /_deckard/space          `{free, total}` bytes on the card
+//!   GET  /_deckard/files/<path>   a file
+//!   PUT  /_deckard/files/<path>   a file sent (folders made; `X-Deckard-Modified` its time)
+//!   POST /_deckard/rescan         look for libraries added to the card
+
+use std::io::{self, BufRead, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::file_server::{reply, resolve};
+
+/// How long a pairing code is good for, and the wrong tries it takes.
+const CODE_LIFE: Duration = Duration::from_secs(120);
+const TRIES: u8 = 5;
+
+/// A desktop paired with this Maschine+.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Paired {
+    pub name: String,
+    pub token: String,
+}
+
+struct Code {
+    digits: String,
+    made: Instant,
+    tries: u8,
+}
+
+/// What the server's threads and the app share: pairing, and what the app is asked to do.
+#[derive(Default)]
+pub(crate) struct SyncState {
+    code: Option<Code>,
+    paired: Vec<Paired>,
+    paired_changed: bool,
+    open: Option<String>,
+    rescan: bool,
+}
+
+impl SyncState {
+    /// The desktops paired (from the settings).
+    pub(crate) fn with_paired(paired: Vec<Paired>) -> SyncState {
+        SyncState { paired, ..SyncState::default() }
+    }
+
+    pub(crate) fn paired(&self) -> &[Paired] {
+        &self.paired
+    }
+
+    /// A new pairing code (replacing one there was).
+    pub(crate) fn ask_code(&mut self, now: Instant) -> String {
+        let n = u32::from_le_bytes(random::<4>()) % 1_000_000;
+        let digits = format!("{n:06}");
+        self.code = Some(Code { digits: digits.clone(), made: now, tries: 0 });
+        digits
+    }
+
+    /// The code to show, while it's good.
+    pub(crate) fn code_showing(&self, now: Instant) -> Option<&str> {
+        self.code.as_ref().filter(|c| now.saturating_duration_since(c.made) < CODE_LIFE && c.tries < TRIES).map(|c| c.digits.as_str())
+    }
+
+    /// Pair desktop `name` with `code`: its token, if the code is the one showing.
+    pub(crate) fn redeem(&mut self, code: &str, name: &str, now: Instant) -> Option<String> {
+        let good = self.code_showing(now)?.to_string();
+        if code != good {
+            if let Some(c) = &mut self.code {
+                c.tries += 1;
+            }
+            return None;
+        }
+        self.code = None;
+        let token: String = random::<32>().iter().map(|b| format!("{b:02x}")).collect();
+        let name = name.trim();
+        self.paired.push(Paired {
+            name: if name.is_empty() { "A desktop".into() } else { name.chars().take(64).collect() },
+            token: token.clone(),
+        });
+        self.paired_changed = true;
+        Some(token)
+    }
+
+    pub(crate) fn authorized(&self, token: &str) -> bool {
+        !token.is_empty() && self.paired.iter().any(|p| p.token == token)
+    }
+
+    /// Unpair every desktop.
+    pub(crate) fn forget(&mut self) {
+        if !self.paired.is_empty() {
+            self.paired.clear();
+            self.paired_changed = true;
+        }
+    }
+
+    /// Whether the paired desktops changed since asked (to save them).
+    pub(crate) fn take_paired_changed(&mut self) -> bool {
+        std::mem::take(&mut self.paired_changed)
+    }
+
+    /// Whether a desktop asked for the card's libraries to be looked for again.
+    pub(crate) fn take_rescan(&mut self) -> bool {
+        std::mem::take(&mut self.rescan)
+    }
+
+    /// The project open here, as a path on the card.
+    pub(crate) fn set_open(&mut self, path: Option<String>) {
+        self.open = path;
+    }
+}
+
+/// `N` random bytes (the system's).
+fn random<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    #[cfg(unix)]
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut out)).is_ok() {
+        return out;
+    }
+    // (No /dev/urandom: the hasher's random keys. The server runs only on the Maschine+.)
+    use std::hash::{BuildHasher, Hasher};
+    for (i, b) in out.iter_mut().enumerate() {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_usize(i);
+        *b = h.finish() as u8;
+    }
+    out
+}
+
+/// A request's head, as the server read it.
+pub(crate) struct Request<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: &'a [(String, String)],
+    pub length: u64,
+}
+
+impl Request<'_> {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    fn token(&self) -> &str {
+        self.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").trim()
+    }
+}
+
+fn json(s: &mut TcpStream, status: &str, v: &serde_json::Value) -> io::Result<()> {
+    reply(s, status, "application/json", v.to_string().as_bytes())
+}
+
+/// A `/_deckard/` request, answered.
+pub(crate) fn handle(
+    root: &Path,
+    state: &std::sync::Mutex<SyncState>,
+    req: &Request,
+    body: &mut impl BufRead,
+    s: &mut TcpStream,
+) -> io::Result<()> {
+    let path = req.url.split(['?', '#']).next().unwrap_or("");
+    let rest = path.strip_prefix("/_deckard/").unwrap_or("");
+    let now = Instant::now();
+    let read_body = |body: &mut dyn BufRead| {
+        let mut text = String::new();
+        body.take(req.length.min(1024)).read_to_string(&mut text).map(|_| text)
+    };
+    match (req.method, rest) {
+        ("GET", "hello") => {
+            let st = state.lock().unwrap();
+            let paired = st.authorized(req.token());
+            let open = if paired { st.open.clone() } else { None };
+            drop(st);
+            json(
+                s,
+                "200 OK",
+                &serde_json::json!({ "name": "DECKARD Plus", "version": env!("CARGO_PKG_VERSION"), "paired": paired, "open": open }),
+            )
+        }
+        ("POST", "pair") => {
+            state.lock().unwrap().ask_code(now);
+            reply(s, "202 Accepted", "text/plain", b"the code is on the Maschine+'s screen")
+        }
+        ("POST", r) if r.starts_with("pair/") => {
+            let name = read_body(body)?;
+            match state.lock().unwrap().redeem(&r["pair/".len()..], &name, now) {
+                Some(token) => json(s, "200 OK", &serde_json::json!({ "token": token })),
+                None => reply(s, "403 Forbidden", "text/plain", b"not the code shown"),
+            }
+        }
+        _ if !state.lock().unwrap().authorized(req.token()) => reply(s, "401 Unauthorized", "text/plain", b"pair first"),
+        ("GET", "space") => {
+            let (free, total) = space(root);
+            json(s, "200 OK", &serde_json::json!({ "free": free, "total": total }))
+        }
+        ("POST", "rescan") => {
+            state.lock().unwrap().rescan = true;
+            reply(s, "202 Accepted", "text/plain", b"looking")
+        }
+        ("GET", r) if r.starts_with("list/") || r == "list" => {
+            let Some(dir) = resolve(root, r.strip_prefix("list").unwrap_or("")) else {
+                return reply(s, "404 Not Found", "text/plain", b"not found");
+            };
+            let mut files = Vec::new();
+            list(root, &dir, &mut files);
+            json(s, "200 OK", &serde_json::json!({ "files": files }))
+        }
+        ("GET" | "HEAD", r) if r.starts_with("files/") => {
+            let Some(file) = resolve(root, &r["files".len()..]).filter(|p| p.is_file()) else {
+                return reply(s, "404 Not Found", "text/plain", b"not found");
+            };
+            let mut f = std::fs::File::open(&file)?;
+            let len = f.metadata()?.len();
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n")?;
+            if req.method == "GET" {
+                io::copy(&mut f, s)?;
+            }
+            Ok(())
+        }
+        ("PUT", r) if r.starts_with("files/") => {
+            let Some(file) = resolve(root, &r["files".len()..]).filter(|p| p != root && !path.ends_with('/')) else {
+                return reply(s, "404 Not Found", "text/plain", b"not found");
+            };
+            let modified = req.header("x-deckard-modified").and_then(|v| v.trim().parse::<u64>().ok());
+            match receive(&file, body, req.length, modified) {
+                Ok(()) => reply(s, "201 Created", "text/plain", b"saved"),
+                Err(e) => reply(s, "500 Internal Server Error", "text/plain", e.to_string().as_bytes()),
+            }
+        }
+        _ => reply(s, "404 Not Found", "text/plain", b"not found"),
+    }
+}
+
+/// A file `length` bytes long from `body` into `file` (its folders made), through a
+/// `.part` beside it, its modified time `modified` (seconds) if given.
+fn receive(file: &Path, body: &mut impl BufRead, length: u64, modified: Option<u64>) -> io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut part = file.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let done = (|| {
+        let mut f = std::fs::File::create(&part)?;
+        let got = io::copy(&mut body.take(length), &mut f)?;
+        if got != length {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file ended early"));
+        }
+        if let Some(t) = modified {
+            f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(t))?;
+        }
+        f.sync_all()?;
+        std::fs::rename(&part, file)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+/// Every file under `dir` (not hidden ones, nor ones still arriving), as paths on the card.
+fn list(root: &Path, dir: &Path, out: &mut Vec<serde_json::Value>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name.ends_with(".part") {
+            continue;
+        }
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_dir() {
+            list(root, &e.path(), out);
+        } else if let Ok(rel) = e.path().strip_prefix(root) {
+            let modified = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            let path: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            out.push(serde_json::json!({ "path": path.join("/"), "size": meta.len(), "modified": modified }));
+        }
+    }
+}
+
+/// The card's free and total bytes.
+fn space(root: &Path) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(root.as_os_str().as_bytes()) else { return (0, 0) };
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0 {
+            let unit = st.f_frsize as u64;
+            return (st.f_bavail as u64 * unit, st.f_blocks as u64 * unit);
+        }
+    }
+    let _ = root;
+    (0, 0)
+}
+
+impl crate::App {
+    /// Settings ▸ WI-FI, SHIFT + FILES: unpair every desktop.
+    pub(crate) fn sync_forget(&mut self) {
+        self.file_server.sync().lock().unwrap().forget();
+        self.sync_tick();
+    }
+
+    /// Each frame: what the sync asked of the app. Paired desktops kept in the settings
+    /// (and the server running for them, or not), the libraries on the card looked for
+    /// again, and the project open here told.
+    pub(crate) fn sync_tick(&mut self) {
+        let open = self.path.as_ref().and_then(|p| self.file_server.card_path(p));
+        let (changed, rescan, paired) = {
+            let mut st = self.file_server.sync().lock().unwrap();
+            st.set_open(open);
+            (st.take_paired_changed(), st.take_rescan(), st.paired().to_vec())
+        };
+        if changed {
+            self.settings.paired_desktops = paired;
+            self.settings.save();
+            self.file_server.refresh();
+        }
+        if rescan {
+            self.rescan_card_libraries();
+        }
+    }
+
+    /// The pairing code to show on the controller, while a desktop waits for it.
+    pub(crate) fn pairing_notice(&self) -> Option<String> {
+        self.file_server.sync().lock().unwrap().code_showing(Instant::now()).map(|c| format!("Pairing code {c}"))
+    }
+}

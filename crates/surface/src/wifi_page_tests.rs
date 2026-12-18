@@ -213,6 +213,22 @@ fn the_file_server_turns_on_and_says_where_to_go() {
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_3"), [Action::Files(false)], "and off");
 }
 
+/// The desktops paired for sync are named; SHIFT + FILES forgets them (every display
+/// button on the tab is taken).
+#[test]
+fn the_paired_desktops_are_named_and_shift_files_forgets_them() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    v.wifi.files_available = true;
+    on_wifi_tab(&mut s, &v);
+    assert!(!shows(&s, &v, "PAIRED"), "none paired: {:?}", s.screen_text(&v));
+    v.wifi.paired = vec!["Studio Mac".into(), "Laptop".into()];
+    assert!(shows(&s, &v, "PAIRED"), "{:?}", s.screen_text(&v));
+    assert!(shows(&s, &v, "Studio Mac, Laptop"), "{:?}", s.screen_text(&v));
+    s.event(&Event::Button("BUTTON_SHIFT", true), &v, Instant::now());
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_3"), [Action::SyncForget], "not FILES");
+    s.event(&Event::Button("BUTTON_SHIFT", false), &v, Instant::now());
+}
+
 #[test]
 fn no_file_server_where_there_is_none() {
     let (mut s, v) = (Surface::new(), wifi_view());
@@ -269,6 +285,7 @@ fn render_wifi() {
     v.wifi.ssh = true;
     v.wifi.ssh_password = "Moog-1234".into();
     v.wifi.address = "10.42.0.1".into();
+    v.wifi.paired = vec!["Studio Mac".into()];
     write(&s.picture(&v), "wifi-everything.png");
     let (mut s, v) = (Surface::new(), view());
     on_wifi_tab(&mut s, &v);

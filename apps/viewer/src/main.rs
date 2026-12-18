@@ -322,6 +322,8 @@ mod settings;
 #[cfg(test)]
 mod settings_interface_tests;
 #[cfg(test)]
+mod settings_paired_tests;
+#[cfg(test)]
 mod settings_save_tests;
 mod song_ui;
 #[cfg(test)]
@@ -361,6 +363,9 @@ mod surface_step_mod_tests;
 mod surface_strip;
 #[cfg(test)]
 mod surface_strip_tests;
+mod sync_server;
+#[cfg(test)]
+mod sync_server_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
@@ -7308,7 +7313,7 @@ impl App {
         v.naming = self.saving.named.clone();
         v.wifi = self.network_view();
         v.folders = self.folders.view();
-        v.notice = self.notice.at(std::time::Instant::now()).map(str::to_string);
+        v.notice = self.pairing_notice().or_else(|| self.notice.at(std::time::Instant::now()).map(str::to_string));
         v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
         v.master_meter = self.master_meter;
         v.cue_meter = self.cue_meter;
@@ -8135,6 +8140,7 @@ impl App {
             A::FolderLook => self.folders.look(),
             A::FolderOpen(n) => self.folder_open(n),
             A::FolderUp => self.folders.up(),
+            A::SyncForget => self.sync_forget(),
             A::Ssh(on) => self.ssh_set(on),
             A::Files(on) => self.files_set(on),
             A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),

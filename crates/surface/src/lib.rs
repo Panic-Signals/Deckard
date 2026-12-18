@@ -84,6 +84,8 @@ pub struct WifiView {
     pub files_available: bool,
     pub files: bool,
     pub files_port: u16,
+    /// The desktops paired for sync (their names).
+    pub paired: Vec<String>,
 }
 
 /// FILE ▸ FOLDERS: one folder's folders and projects, under the top one (the SD card
@@ -1112,6 +1114,8 @@ pub enum Action {
     FolderOpen(usize),
     /// FILE ▸ FOLDERS: back up a folder.
     FolderUp,
+    /// Unpair every desktop paired for sync (Settings ▸ WI-FI, SHIFT + FILES).
+    SyncForget,
     /// Search for Wi-Fi networks.
     WifiScan,
     /// List the Wi-Fi networks seen last, without a search (opening the tab: a search lets

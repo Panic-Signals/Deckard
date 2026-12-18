@@ -303,6 +303,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     }
     request!("play", () => Action::Play);
     request!("folder_look", () => Action::FolderLook);
+    request!("sync_forget", () => Action::SyncForget);
     request!("folder_open", (n: usize) => Action::FolderOpen(index(n, "folder_open(n)")?));
     request!("folder_up", () => Action::FolderUp);
     request!("stop", () => Action::Stop);
@@ -1533,6 +1534,7 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     wifi.set("files_available", v.wifi.files_available)?;
     wifi.set("files", v.wifi.files)?;
     wifi.set("files_port", v.wifi.files_port)?;
+    wifi.set("paired", lua.create_sequence_from(v.wifi.paired.iter().map(String::as_str))?)?;
     let nets = lua.create_table()?;
     for n in &v.wifi.networks {
         let nt = lua.create_table()?;

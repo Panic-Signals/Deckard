@@ -45,6 +45,27 @@ pub fn from_env() -> ApplianceEnv {
     }
 }
 
+/// The library folders under `roots` not in `listed` yet (one copied to the card since).
+pub fn added_libraries(roots: &[PathBuf], listed: &[PathBuf]) -> Vec<PathBuf> {
+    content_folders(roots).into_iter().filter(|f| !listed.contains(f)).collect()
+}
+
+impl App {
+    /// Libraries copied to the card since the first start, added to the ones DECKARD
+    /// indexes (at a start, and when a desktop's sync asks).
+    pub(crate) fn rescan_card_libraries(&mut self) {
+        let added = added_libraries(&from_env().content_roots, &self.settings.library_folders);
+        if added.is_empty() {
+            return;
+        }
+        self.settings.library_folders.extend(added);
+        self.settings.save();
+        let roots = self.library_roots();
+        self.browser.rescan(roots);
+        self.remember_libraries();
+    }
+}
+
 /// The library folders under `roots` (each product's own folder), sorted; a root that
 /// isn't there (no SD card) gives none.
 pub fn content_folders(roots: &[PathBuf]) -> Vec<PathBuf> {
@@ -182,6 +203,7 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
         app.background(ui.ctx());
         // (The window's frame opens the interface's inputs for the sounds that take them.)
         app.input_sync();
+        app.sync_tick();
         app.menu_frame(ui.ctx());
     });
     out.textures_delta.clear();
@@ -210,7 +232,7 @@ pub fn run() {
         // (Settings ▸ WI-FI: the Maschine+'s own network, which only the appliance sets.)
         wifi: crate::wifi::Wifi::from_system(),
         // (FILE ▸ FOLDERS: the SD card, two up from Maschine 3's folder.)
-        folders: crate::folders::Folders::new(card),
+        folders: crate::folders::Folders::new(card.clone()),
         ssh: crate::ssh::Ssh::from_system(std::env::var_os("HOME").map(PathBuf::from)),
         file_server: crate::file_server::FileServer::from_system(),
         show_controller: false,
@@ -226,10 +248,14 @@ pub fn run() {
     // chosen in Settings wins), then the rest of startup.
     app.boot = Some(Boot::new(vec![Step::Settings]));
     app.boot_to_end();
-    // (On again if it was on when the Maschine+ was switched off; and SSH as it is.)
-    if app.settings.file_server {
-        app.file_server.set(true);
-    }
+    // (On again if it was on when the Maschine+ was switched off, or running for the
+    // desktops paired; and SSH as it is.)
+    *app.file_server.sync().lock().unwrap() = crate::sync_server::SyncState::with_paired(app.settings.paired_desktops.clone());
+    app.file_server.set(app.settings.file_server);
+    // (Libraries copied to the card since the last start; and the card's DECKARD folder,
+    // by which the desktop knows it in a card reader.)
+    app.rescan_card_libraries();
+    let _ = std::fs::create_dir_all(card.join("DECKARD"));
     app.ssh.refresh();
     let mut cards = CardWatch::new(app.settings.output_device.clone());
     let card = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());

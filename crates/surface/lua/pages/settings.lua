@@ -410,7 +410,10 @@ function settings.button(name, down)
   if down and not on_wifi and n == 8 then name_channel() end
   if down and not on_wifi and n == 7 and cv_knob() then deckard.setting("out_cv", 1, cv_knob().index) end
   if down and on_wifi and n == 2 then ssh() end
-  if down and on_wifi and n == 3 and wifi().files_available then deckard.files(not wifi().files) end
+  if down and on_wifi and n == 3 and wifi().files_available then
+    -- (SHIFT + FILES: forget the paired desktops; every display button here is taken.)
+    if deckard.held("SHIFT") then deckard.sync_forget() else deckard.files(not wifi().files) end
+  end
   if down and on_wifi and n == 4 and wifi().available then deckard.wifi_hotspot(not wifi().hotspot) end
   return true
 end
@@ -623,28 +626,34 @@ local function draw_wifi(screen, theme)
     screen:label(480, 128, 480, 18, "Here, the computer's own settings join a network", small, "center", "center")
     return
   end
-  screen:label(12, 176, 456, 24, w.status, style, "left", "center")
-  local y = 202
+  screen:label(12, 150, 456, 24, w.status, style, "left", "center")
+  local y = 176
   local at = w.address ~= "" and w.address or "deckard-plus.local"
   if w.hotspot then
     -- (What another device joins with: the network, its password.)
     screen:label(12, y, 100, 20, "HOTSPOT", small, "left", "center")
     screen:label(112, y, 200, 20, w.hotspot_name, style, "left", "center")
     screen:label(312, y, 156, 20, w.hotspot_password, style, "left", "center")
-    y = y + 24
+    y = y + 23
   end
   if w.files then
     -- (The address to open in a browser.)
     screen:label(12, y, 100, 20, "FILES", small, "left", "center")
     local url = "http://" .. at .. (w.files_port ~= 80 and (":" .. w.files_port) or "")
     screen:label(112, y, 356, 20, url, style, "left", "center")
-    y = y + 24
+    y = y + 23
   end
   if w.ssh then
     -- (How to log in: the command, and root's password.)
     screen:label(12, y, 100, 20, "SSH", small, "left", "center")
     screen:label(112, y, 230, 20, "ssh root@" .. at, style, "left", "center")
     screen:label(342, y, 126, 20, w.ssh_password, style, "left", "center")
+    y = y + 23
+  end
+  if #w.paired > 0 then
+    -- (The desktops that sync with this Maschine+; SHIFT + FILES forgets them.)
+    screen:label(12, y, 100, 20, "PAIRED", small, "left", "center")
+    screen:label(112, y, 356, 20, table.concat(w.paired, ", "), style, "left", "center")
   end
   local nets, at = networks()
   if #nets == 0 then
