@@ -338,6 +338,8 @@ mod surface_lfo_tests;
 mod surface_mixer_tests;
 mod surface_pace;
 #[cfg(test)]
+mod surface_pace_tests;
+#[cfg(test)]
 mod surface_repeat_tests;
 mod surface_sampling;
 #[cfg(test)]
@@ -2982,7 +2984,7 @@ impl App {
         s.set_theme(&self.settings.controller_theme);
         plugin_pictures::give(&mut s);
         if !cfg!(test) {
-            s.set_screen_gap(surface_pace::SCREEN_GAP);
+            s.set_screen_gap(surface_pace::screen_gap(surface_pace::framebuffer_screens()));
         }
         s
     }
