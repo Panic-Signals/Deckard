@@ -61,6 +61,31 @@ fn a_saved_device_wins_when_connected_and_is_skipped_when_not() {
     assert_eq!(choose_card(&[], None), None);
 }
 
+/// A video dock's speakers come up beside the interface: the one with more channels
+/// is the interface.
+#[test]
+fn the_external_card_with_the_most_channels_is_chosen() {
+    let mut c = cards()[..1].to_vec();
+    c.push(("Kensington SD4700P Dual Video D, USB Audio".into(), "D".into(), 2));
+    c.push(cards()[1].clone());
+    assert_eq!(choose_card(&c, None).as_deref(), Some(MOTU));
+    // A saved one still wins.
+    assert_eq!(choose_card(&c, Some("D")).as_deref(), Some("Kensington SD4700P Dual Video D, USB Audio"));
+}
+
+/// Plugged in together, the inputs go where the outputs went when that interface records.
+#[test]
+fn the_inputs_follow_the_outputs_to_an_interface_plugged_in() {
+    let mut ins = cards()[..1].to_vec();
+    ins.push(("Kensington SD4700P Dual Video D, USB Audio".into(), "D".into(), 0));
+    ins.push(cards()[1].clone());
+    let dock = Some("Kensington SD4700P Dual Video D, USB Audio".to_string());
+    assert_eq!(input_follows(Some(MOTU), &ins, dock.clone()).as_deref(), Some(MOTU));
+    // An interface that only plays leaves the inputs' own choice.
+    assert_eq!(input_follows(Some("Speakers"), &ins, dock.clone()), dock);
+    assert_eq!(input_follows(None, &ins, None), None);
+}
+
 #[test]
 fn the_units_usb_gadget_card_is_not_an_external_interface() {
     let mut c = cards()[..1].to_vec();

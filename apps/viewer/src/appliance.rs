@@ -78,14 +78,21 @@ pub fn seed_settings(dir: &Path, folders: &[PathBuf]) -> std::io::Result<bool> {
 }
 
 /// The sound card to use, from (name, ALSA id, channels): the saved one if it's connected,
-/// else an external interface, else the Maschine+'s own.
+/// else the external interface with the most channels (a video dock's speakers come up
+/// beside the interface), else the Maschine+'s own.
 pub fn choose_card(cards: &[(String, String, usize)], saved: Option<&str>) -> Option<String> {
     let matches = |want: &str| cards.iter().find(|(name, id, _)| deckard_engine::devices::card_matches(want, name, id));
     saved
         .and_then(matches)
-        .or_else(|| cards.iter().find(|(_, id, _)| !BUILT_IN.contains(&id.as_str())))
+        .or_else(|| cards.iter().rev().filter(|(_, id, _)| !BUILT_IN.contains(&id.as_str())).max_by_key(|(_, _, ch)| *ch))
         .or_else(|| matches(BUILT_IN_AUDIO))
         .map(|(name, _, _)| name.clone())
+}
+
+/// The input device after a change: the outputs' new interface when it records too,
+/// else `pick`.
+pub fn input_follows(output: Option<&str>, ins: &[Card], pick: Option<String>) -> Option<String> {
+    output.filter(|o| ins.iter().any(|(n, _, _)| n == o)).map(String::from).or(pick)
 }
 
 /// A sound card: (name, ALSA id, channels).
@@ -142,12 +149,18 @@ impl CardWatch {
         if outs == self.outs && ins == self.ins {
             return;
         }
-        if let Some(d) = after_change(&self.outs, &outs, app.settings.output_device.as_deref(), self.saved_out.as_deref()) {
+        let out = after_change(&self.outs, &outs, app.settings.output_device.as_deref(), self.saved_out.as_deref());
+        if let Some(d) = &out {
             app.settings.set_output_device(Some(d.clone()));
             app.restart_output();
             app.status = format!("audio: {d}");
         }
-        if let Some(d) = after_change(&self.ins, &ins, app.settings.input_device.as_deref(), self.saved_in.as_deref()) {
+        let input = input_follows(
+            out.as_deref(),
+            &ins,
+            after_change(&self.ins, &ins, app.settings.input_device.as_deref(), self.saved_in.as_deref()),
+        );
+        if let Some(d) = input.filter(|d| app.settings.input_device.as_ref() != Some(d)) {
             app.settings.set_input_device(Some(d));
             app.recorder.release_input();
         }

@@ -1120,6 +1120,11 @@ fn the_device_list_has_each_interfaces_channels_and_chooses_one() {
     assert_eq!(got, [("Built-in", 0, 2), ("UltraLite-mk5", 18, 22)]);
     app.surface_act(A::Setting("device_at", 1, 0));
     assert_eq!(app.settings.output_device.as_deref(), Some("UltraLite-mk5"));
+    assert_eq!(app.settings.input_device.as_deref(), Some("UltraLite-mk5"), "its inputs come with it");
+    // One that only plays leaves the inputs where they were.
+    app.surface_act(A::Setting("device_at", 0, 0));
+    assert_eq!(app.settings.output_device.as_deref(), Some("Built-in"));
+    assert_eq!(app.settings.input_device.as_deref(), Some("UltraLite-mk5"));
 }
 
 /// Settings ▸ AUDIO's routing pages name an input as Preferences ▸ Audio ▸ Routing does:
