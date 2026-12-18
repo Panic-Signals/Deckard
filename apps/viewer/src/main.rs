@@ -7519,11 +7519,7 @@ impl App {
                                 muted: snd.muted,
                                 // (A sound may only play MIDI out, with no plug-ins. A Sampler
                                 // whose module didn't become a slot still has samples.)
-                                used: !snd.slots.is_empty()
-                                    || snd.sampler.as_ref().is_some_and(|sm| sm.zones.iter().any(|z| !z.sample.path.is_empty()))
-                                    || snd.has_own_name()
-                                    || snd.channel.midi_out != deckard_model::MidiDest::None
-                                    || noted.is_some_and(|n| n.contains(&s)),
+                                used: snd.in_use() || noted.is_some_and(|n| n.contains(&s)),
                                 playing: self.lit.contains(&(g, s)),
                                 hits: {
                                     let mut hits: Vec<(i64, u8)> = self
