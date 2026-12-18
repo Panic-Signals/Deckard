@@ -138,9 +138,12 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             add(f, to, s);
         }
     }
-    for l in c.libraries.iter().filter(|l| c.chosen_libraries.contains(&l.name)) {
+    for l in c.libraries.iter().filter(|l| c.chosen_libraries.contains(&l.name) && !l.built_in()) {
         let mut found = Listing::new();
         walk(&l.path, &l.path, &mut found);
+        // (One the Maschine+ downloaded has the same files with other times.)
+        let there = card.list(&l.card()).unwrap_or_default();
+        found.retain(|rel, s| there.get(&format!("{}/{rel}", l.card())).is_none_or(|t| t.size != s.size));
         for (rel, s) in found {
             add(l.path.join(&rel), format!("{}/{rel}", l.card()), s);
         }
@@ -166,7 +169,11 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
     match card.space() {
         Ok((free, _)) if needed > free => {
             out.records = c.records.clone();
-            out.errors.push(format!("this needs {} but the card has {} free", bytes(needed), bytes(free)));
+            out.errors.push(format!(
+                "Nothing was copied: what's ticked needs {} but the card has {} free. Untick some libraries, or use a larger card",
+                bytes(needed),
+                bytes(free)
+            ));
             return out;
         }
         Err(e) => {
@@ -323,7 +330,7 @@ pub(crate) fn survey(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles) 
         let libs: Vec<String> = desk::needs(files, &d.path, &c.folders, &c.libraries)
             .1
             .into_iter()
-            .filter(|l| !c.chosen_libraries.contains(l) && !on_card.contains(l))
+            .filter(|l| !c.chosen_libraries.contains(l) && !c.libraries.iter().any(|x| x.name == *l && x.is_there(&on_card)))
             .collect();
         if !libs.is_empty() {
             needs.insert(d.path.clone(), libs);

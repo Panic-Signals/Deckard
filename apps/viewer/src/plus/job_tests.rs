@@ -301,3 +301,27 @@ fn projects_and_content_sent_make_the_maschine_look_again() {
     let out = run(&card, &sounds, &mut w.files(), &Progress::default());
     assert_eq!((out.copied, card.1.load(Ordering::Relaxed)), (0, 2), "nothing sent");
 }
+
+/// A library the Maschine+ has (built in, or downloaded there: other times, the same
+/// files) isn't sent again.
+#[test]
+fn a_library_the_maschine_has_is_not_sent_again() {
+    let mut w = world();
+    let downloaded = w.card.path().join("Native Instruments/Deep Matter/Samples/x.wav");
+    put(&downloaded, b"RIFFx");
+    std::fs::File::options().write(true).open(&downloaded).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    let monark = w.desk.path().join("Libs/Monark");
+    put(&monark.join("a.nrkt"), b"monark");
+    w.library.name = "Deep Matter Library".into();
+    let mut c = w.choice(true);
+    c.libraries.push(Library { name: "Monark".into(), path: monark, size: 6 });
+    c.chosen_libraries = vec!["Deep Matter Library".into(), "Monark".into()];
+    c.projects.clear();
+    c.kinds.clear();
+    let out = run(&w.card(), &c, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert!(!w.card.path().join("Native Instruments/Monark").exists(), "built in");
+    assert!(!w.card.path().join("Native Instruments/Deep Matter Library").exists(), "under the Maschine+'s name");
+    let at = std::fs::metadata(&downloaded).unwrap().modified().unwrap();
+    assert_eq!(at, std::time::UNIX_EPOCH, "left as it was");
+}

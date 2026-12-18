@@ -158,3 +158,15 @@ fn reloaded_scripts_name_the_project_again() {
     assert_eq!(s.page(), "name");
     assert!(shows(&s, &v, "Demo"), "{:?}", s.screen_text(&v));
 }
+
+/// FILE ▸ PROJECTS shows your own projects; on from there to GROUPS, everything is listed,
+/// not just your own groups. Anywhere else the USER choice stays as it is.
+#[test]
+fn leaving_the_projects_lets_go_of_user() {
+    let (mut s, mut v) = (Surface::new(), view());
+    press(&mut s, &v, "BUTTON_BROWSE");
+    (v.browser.kind, v.browser.user) = (0, true);
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::Browse(Browse::User(false)), Action::Browse(Browse::Kind(1))]);
+    v.browser.kind = 1;
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::Browse(Browse::Kind(2))]);
+}

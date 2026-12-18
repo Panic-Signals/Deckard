@@ -188,3 +188,49 @@ fn unsaved_changes_come_back_after_a_power_off() {
     assert_eq!(next.doc.as_ref().unwrap().borrow().project().name, "Unsaved");
     assert!(next.dirty(), "still to be saved");
 }
+
+/// The plug-ins a scan finds are taken up windowless too: the browser offers them.
+#[test]
+fn scanned_plugins_are_listed_without_a_window() {
+    let mut h = crate::tests::blank_harness(false);
+    let app = h.state_mut();
+    let raum = deckard_plugins::scan::Entry::from_line("VST3\tNative Instruments\tRaum\t0\t/ni/plugins/vst/Raum.vst3\t5653544E").unwrap();
+    app.catalog = crate::settings::Catalog::scanned(vec![raum]);
+    assert!(step(app, &egui::Context::default(), &AtomicBool::new(false)));
+    assert!(!app.catalog.scanning(), "the scan is taken up");
+    assert_eq!(app.catalog.entries.len(), 1);
+}
+
+/// Recording takes in what the pads played, windowless.
+#[test]
+fn pads_record_without_a_window() {
+    use deckard_engine::Live;
+    use std::time::Duration;
+    let mut app = App::default();
+    app.new_project();
+    crate::layout::apply_acts(&mut app, vec![crate::layout::Act::NewPattern(0, 0)]);
+    app.set_recording(true, false);
+    app.transport_play();
+    if !matches!(app.output, Some(Ok(_))) {
+        eprintln!("no audio output; skipping");
+        return;
+    }
+    let (ctx, stop) = (egui::Context::default(), AtomicBool::new(false));
+    let live = |app: &App, l: Live| {
+        if let Some(Ok(out)) = &app.output {
+            out.live(l);
+        }
+    };
+    let run = |app: &mut App| (0..8).for_each(|_| assert!(step(app, &ctx, &stop)));
+    run(&mut app);
+    live(&app, Live::NoteIn { group: 0, sound: 0, pitch: 60, velocity: 100, thru: false });
+    std::thread::sleep(Duration::from_millis(100));
+    run(&mut app);
+    live(&app, Live::NoteRelease { group: 0, sound: 0, pitch: 60 });
+    std::thread::sleep(Duration::from_millis(100));
+    run(&mut app);
+    let notes: usize = app.doc.as_ref().unwrap().borrow().project().groups[0].patterns.iter().map(|p| p.notes.len()).sum();
+    app.set_recording(false, false);
+    app.stop();
+    assert_eq!(notes, 1, "{}", app.status);
+}

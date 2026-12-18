@@ -107,3 +107,14 @@ fn a_maschine_2_projects_user_folder_sample_goes_to_maschine_2() {
     let (send, _) = needs(&mut files, &beat, &user_folders(&m3), &[]);
     assert_eq!(send, vec![(sample, "Native Instruments/Maschine 2/Samples/Hit.wav".to_string())]);
 }
+
+/// The Maschine+ names a library's folder without " Library": one it installed itself and
+/// the desktop's copy are the same folder there, not two. The factory library has a name
+/// of its own (and "Maschine 2" is the user folder).
+#[test]
+fn a_library_goes_where_the_maschine_keeps_it() {
+    let on_card = |name: &str| Library { name: name.into(), path: PathBuf::new(), size: 0 }.card();
+    assert_eq!(on_card("Body Mechanik Library"), "Native Instruments/Body Mechanik");
+    assert_eq!(on_card("24K Drums"), "Native Instruments/24K Drums");
+    assert_eq!(on_card("Maschine 2 Library"), "Native Instruments/Maschine 2 Factory Library");
+}

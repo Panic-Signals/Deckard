@@ -89,6 +89,8 @@ pub(crate) struct Plus {
     running: Option<Arc<job::Progress>>,
     readers: Vec<PathBuf>,
     message: String,
+    /// How the last sync went (whether well, and in words), until the next.
+    result: Option<(bool, String)>,
 }
 
 impl Plus {
@@ -205,6 +207,7 @@ impl crate::App {
         let mut files = desk::Files { samples: self.samples.empty_with_libraries() };
         let progress = Arc::new(job::Progress::default());
         self.plus.running = Some(progress.clone());
+        self.plus.result = None;
         self.plus.ask(move || Answer::Synced(job::run(target.card().as_ref(), &choice, &mut files, &progress)));
     }
 
@@ -250,13 +253,17 @@ impl crate::App {
                     s.records = o.records;
                     s.left = o.left;
                     self.plus.save();
-                    self.plus.message = if o.cancelled {
+                    let text = if o.cancelled {
                         format!("Cancelled: {} files copied (the next sync goes on from there)", o.copied)
                     } else if o.errors.is_empty() {
                         format!("Synced: {} files copied", o.copied)
+                    } else if o.copied == 0 {
+                        o.errors.join("; ")
                     } else {
                         format!("{} files copied; {}", o.copied, o.errors.join("; "))
                     };
+                    // (Beside the messages, which the look that follows replaces.)
+                    self.plus.result = Some((o.errors.is_empty(), text));
                     self.plus_look();
                 }
                 Answer::Failed(e) => self.plus.message = e,

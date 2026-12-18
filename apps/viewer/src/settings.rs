@@ -1362,6 +1362,14 @@ impl Catalog {
         self.scanning.is_some()
     }
 
+    /// A scan that just found `entries`, not taken up yet (tests).
+    #[cfg(test)]
+    pub(crate) fn scanned(entries: Vec<Entry>) -> Catalog {
+        let (tx, rx) = channel();
+        tx.send(ScanMsg::Done(entries, Vec::new(), 0)).unwrap();
+        Catalog { scanning: Some(rx), ..Catalog::default() }
+    }
+
     /// Scan again, in the background. A VST3 already scanned is kept when its binary
     /// and `moduleinfo.json` are unchanged, so a new plug-in is picked up and an
     /// updated one is read again, without loading the rest. Bundles without a

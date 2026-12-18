@@ -340,6 +340,7 @@ impl crate::App {
         }
         if rescan {
             self.rescan_card_libraries();
+            self.catalog.rescan(&self.settings);
         }
     }
 

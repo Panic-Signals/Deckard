@@ -5,6 +5,14 @@ use super::{Answer, Target, card, find, job, store};
 use eframe::egui;
 use std::sync::atomic::Ordering;
 
+/// About how many bytes what's ticked comes to, less the libraries the Maschine+ has.
+pub(crate) fn ticked(look: &super::Look, survey: &job::Survey, s: &super::store::Store) -> u64 {
+    let kinds = survey.kinds.iter().filter(|(k, ..)| s.kinds.iter().any(|x| x == k.key())).map(|k| k.2);
+    let projects = look.projects.iter().filter(|(p, _)| s.projects.contains(p)).map(|(_, at)| at.size);
+    let libraries = look.libraries.iter().filter(|l| s.libraries.contains(&l.name) && !l.is_there(&survey.on_card)).map(|l| l.size);
+    kinds.chain(projects).chain(libraries).sum::<u64>() + if s.pictures { survey.pictures } else { 0 }
+}
+
 impl crate::App {
     pub(crate) fn plus_window(&mut self, ctx: &egui::Context) {
         if !self.plus.open {
@@ -30,7 +38,7 @@ impl crate::App {
             .vscroll(false)
             .show(ctx, |ui| {
                 // The list scrolls; Sync and its progress stay in sight below it.
-                let bar = if self.plus.target.is_some() { 96.0 } else { 40.0 };
+                let bar = if self.plus.target.is_some() { 150.0 } else { 40.0 };
                 egui::ScrollArea::vertical().max_height((crate::layout::dialog_max_height(ctx) - bar).max(120.0)).show(ui, |ui| {
                     self.plus_units(ui);
                     if self.plus.target.is_some() {
@@ -42,6 +50,10 @@ impl crate::App {
                 let sync = self.plus_sync_bar(ui);
                 if !self.plus.message.is_empty() {
                     ui.label(&self.plus.message);
+                }
+                if let Some((ok, text)) = &self.plus.result {
+                    let text = egui::RichText::new(text);
+                    ui.label(if *ok { text } else { text.color(egui::Color32::LIGHT_RED) });
                 }
                 if sync {
                     self.plus_sync();
@@ -187,6 +199,17 @@ impl crate::App {
             }
             ui.label(format!("Free on the Maschine+: {} of {}", job::bytes(survey.space.0), job::bytes(survey.space.1)));
         });
+        let ticked = self.plus.look.take().map_or(0, |look| {
+            let size = ticked(&look, &survey, self.plus.store());
+            self.plus.look = Some(look);
+            size
+        });
+        if ticked > survey.space.0 {
+            let text = format!("Ticked: about {}, more than is free. Untick some libraries, or use a larger card.", job::bytes(ticked));
+            ui.label(egui::RichText::new(text).color(egui::Color32::LIGHT_RED));
+        } else {
+            ui.label(format!("Ticked: about {}", job::bytes(ticked)));
+        }
         ui.label(egui::RichText::new("Sends what's ticked; projects changed on the Maschine+ come back.").weak());
         if all {
             self.plus_sync_all();
@@ -284,7 +307,7 @@ impl crate::App {
         .show(ui, |ui| {
             for l in &look.libraries {
                 let mut on = s.libraries.contains(&l.name);
-                let there = if survey.on_card.contains(&l.name) { ", on the card" } else { "" };
+                let there = if l.is_there(&survey.on_card) { ", on the Maschine+" } else { "" };
                 if ui.checkbox(&mut on, format!("{} ({}{there})", l.name, job::bytes(l.size))).changed() {
                     toggle(&mut s.libraries, &l.name, on);
                 }

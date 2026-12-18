@@ -192,7 +192,8 @@ libraries, sounds, groups and presets, in the same order, with the same pictures
    chosen says so, with ADD to choose it; without it the project still goes and plays
    without those samples.
 4. **Sync now** (below the list) sends what's ticked; **Sync all** ticks everything first.
-   *Refresh* looks again at both sides. The free space on the card is checked first. Projects come back first, then
+   *Refresh* looks again at both sides. What's ticked is sized as you choose: more than the
+   card has free, and nothing is copied until you untick something. Projects come back first, then
    everything chosen is sent. Cancel keeps what was copied, and the next sync goes on from
    there. Only files that are missing or different are copied, and nothing is ever deleted.
 
@@ -210,7 +211,8 @@ Where things go, and what comes back:
   where the Maschine+ looks for them. Samples recorded on the Maschine+ come back with
   their project into `From Maschine+` in your Maschine 3 user folder, where DECKARD looks
   for them. Neither project file is changed.
-- **Libraries** go to `Native Instruments/<library>`, and the Maschine+ adds them to its
+- **Libraries** the Maschine+ has (built in, or downloaded on it with Maschine) aren't sent
+  again. Others go to `Native Instruments/<library>`, and the Maschine+ adds them to its
   browser with their artwork and previews. **Pictures** (NI Resources) go to
   `Native Instruments/NI Resources/image`. **Linux plug-ins** (a `.vst3` holding `Contents/x86_64-linux`), from the *Linux
   plug-ins folder* you choose and your usual plug-in folders, go to `Native Instruments/VST`.

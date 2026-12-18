@@ -7,8 +7,12 @@ use super::plan::{Desk, Listing, Stamp};
 use deckard_model::SampleRef;
 use std::path::{Path, PathBuf};
 
+/// The libraries every Maschine+ has built in, by their folders' names there.
+const BUILT_IN: [&str; 5] =
+    ["Maschine 2 Factory Library", "Kontakt Factory Selection", "Monark", "Reaktor Factory Selection R2", "Reaktor Prism"];
+
 /// A content library (an NI library or expansion, or a folder from Preferences): on the
-/// card at `Native Instruments/<name>`.
+/// card at `Native Instruments/<name there>`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Library {
     pub name: String,
@@ -18,7 +22,25 @@ pub(crate) struct Library {
 
 impl Library {
     pub(crate) fn card(&self) -> String {
-        format!("Native Instruments/{}", self.name)
+        format!("Native Instruments/{}", self.card_name())
+    }
+
+    /// Its folder's name as the Maschine+ has it when it installs the library itself:
+    /// without the desktop's " Library".
+    fn card_name(&self) -> &str {
+        match self.name.as_str() {
+            "Maschine 2 Library" => "Maschine 2 Factory Library",
+            name => name.strip_suffix(" Library").filter(|n| !n.starts_with("Maschine ")).unwrap_or(name),
+        }
+    }
+
+    pub(crate) fn built_in(&self) -> bool {
+        BUILT_IN.contains(&self.card_name())
+    }
+
+    /// Whether the Maschine+ has it: built in, or among the card's folders `on_card`.
+    pub(crate) fn is_there(&self, on_card: &[String]) -> bool {
+        self.built_in() || on_card.iter().any(|n| n == self.card_name())
     }
 }
 

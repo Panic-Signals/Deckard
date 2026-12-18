@@ -107,3 +107,39 @@ fn progress_counts_only_once_it_knows_what_it_copies() {
     assert_eq!(super::window::progress_text(0, 0, 0, 0), None);
     assert_eq!(super::window::progress_text(3, 120, 1_200_000_000, 4_000_000_000).as_deref(), Some("3 of 120 files, 1.2 GB of 4.0 GB"));
 }
+
+/// What's ticked is sized before a sync, without what the Maschine+ has; and a sync that
+/// was refused says why, also once the lists are looked at again.
+#[test]
+fn a_sync_too_large_says_so_and_goes_on_saying_it() {
+    let mut app = App { settings: crate::settings::Settings::default(), model: "M3".into(), ..Default::default() };
+    app.new_project();
+    let unit = store::Unit { name: "DECKARD on deckard-plus".into(), address: "192.168.1.81".into(), token: "t".into() };
+    let library = |name: &str, size| desk::Library { name: name.into(), path: PathBuf::new(), size };
+    let names = ["Utopia Library", "Monark", "Molten Veil Library"];
+    let look = || Look {
+        libraries: vec![library(names[0], 73_000_000_000), library(names[1], 5), library(names[2], 7)],
+        plugins: Vec::new(),
+        projects: Vec::new(),
+        survey: Ok(job::Survey { space: (60_000_000_000, 63_800_000_000), on_card: vec!["Molten Veil".into()], ..Default::default() }),
+    };
+    let s = store::Store { units: vec![unit.clone()], libraries: names.map(String::from).to_vec(), ..Default::default() };
+    let l = look();
+    assert_eq!(super::window::ticked(&l, l.survey.as_ref().unwrap(), &s), 73_000_000_000, "less what's there");
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.plus =
+        Plus { open: true, store: Some(s), target: Some(Target::Wifi(unit)), look: Some(look()), pending: vec![rx], ..Default::default() };
+    let refused = "Nothing was copied: too large";
+    // The answer, then the look that follows it, as they'd come (the sync's own look
+    // would ask the Maschine+: let go of).
+    tx.send(super::Answer::Synced(job::Outcome { errors: vec![refused.into()], ..Default::default() })).unwrap();
+    app.plus_poll();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.plus.pending = vec![rx];
+    tx.send(super::Answer::Looked(Box::new(look()))).unwrap();
+    app.plus_poll();
+    let mut h = Harness::builder().with_size(egui::vec2(1366.0, 900.0)).build_ui_state(|ui, app: &mut App| app.frame(ui), app);
+    h.run_steps(4);
+    h.get_by_label(refused);
+    h.get_by_label_contains("more than is free");
+}

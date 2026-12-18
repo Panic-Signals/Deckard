@@ -64,6 +64,25 @@ impl App {
         }
     }
 
+    /// What the window's frame takes in each time it's drawn, without drawing: the notes
+    /// recorded from the pads, the plug-ins a scan found, and finished exports and bounces.
+    fn take_in(&mut self) {
+        self.follow_played_zone();
+        self.update_waveform();
+        self.poll_recorded();
+        self.catalog.poll();
+        self.poll_export();
+        self.poll_bounce();
+        if self.lock_morph.is_some() {
+            let tick = self.playhead().map(|h| h.position);
+            self.lock_tick(crate::lock::clock(), tick);
+        }
+        // (The focused group plays live; the others may render ahead.)
+        if let Some(Ok(out)) = &self.output {
+            out.set_focus(Some(self.group));
+        }
+    }
+
     /// The card's libraries, found again (at a start, and when a desktop's sync asks):
     /// each library folder on the card is an installed library, with the card's pictures.
     /// An earlier version listed them in the settings: those leave them.
@@ -198,6 +217,7 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
         // (The window's frame takes a group or sound the browser loads when it's ready.)
         app.poll_group_load();
         app.poll_item_load();
+        app.take_in();
         // (The window's frame opens the interface's inputs for the sounds that take them.)
         app.input_sync();
         app.preload_tick();
@@ -275,6 +295,8 @@ pub fn run() {
         Some(Boot::new(crate::boot::all_steps(None).into_iter().filter(|s| !matches!(s, Step::Settings | Step::UpdateCheck)).collect()));
     app.boot_to_end();
     app.boot = None;
+    // (Plug-ins installed since the last start, by Maschine or a sync.)
+    app.catalog.rescan(&app.settings);
     let ctx = egui::Context::default();
     while step(&mut app, &ctx, &STOP) {
         cards.check(&mut app);
