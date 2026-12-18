@@ -241,7 +241,7 @@ local function select(n)
   tab = n
   deckard.remember("settings.tab", tostring(n))
   pages = paged.new(#TABS[n].pages)
-  if TABS[n].wifi and wifi().available then deckard.wifi_scan() end
+  if TABS[n].wifi and wifi().available then deckard.wifi_look() end
 end
 
 -- The networks, and the chosen one's place among them.

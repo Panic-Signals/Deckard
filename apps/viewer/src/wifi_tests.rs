@@ -100,6 +100,19 @@ fn a_scan_lists_the_networks_and_which_are_saved() {
     assert!(calls(dir.path()).contains("--rescan|yes"), "{}", calls(dir.path()));
 }
 
+/// Opening the tab lists what NetworkManager saw last, without a search (which lets the
+/// Wi-Fi move to another access point and get another address).
+#[test]
+fn looking_lists_the_networks_without_a_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Wifi::with(fake(dir.path()));
+    w.look();
+    settle(&mut w);
+    assert_eq!(w.view().networks.len(), 3);
+    assert!(calls(dir.path()).contains("--rescan|no"), "{}", calls(dir.path()));
+    assert!(!calls(dir.path()).contains("--rescan|yes"), "{}", calls(dir.path()));
+}
+
 #[test]
 fn connecting_with_a_password_joins_and_says_where_it_is() {
     let dir = tempfile::tempdir().unwrap();

@@ -57,9 +57,11 @@ fn settings_has_a_second_row_of_tabs_with_wifi() {
 }
 
 #[test]
-fn opening_the_wifi_tab_searches_and_lists_the_networks() {
+fn opening_the_wifi_tab_lists_the_networks_and_search_searches() {
     let (mut s, v) = (Surface::new(), wifi_view());
-    assert_eq!(on_wifi_tab(&mut s, &v), [Action::WifiScan]);
+    // (Looking, not searching: a search lets the Wi-Fi move to another access point of the
+    // network, and a router can give it another address there.)
+    assert_eq!(on_wifi_tab(&mut s, &v), [Action::WifiLook]);
     for t in ["Home", "Cafe", "Studio", "Connected to Home", "SEARCH", "CONNECT"] {
         assert!(shows(&s, &v, t), "{t}: {:?}", s.screen_text(&v));
     }

@@ -194,6 +194,17 @@ fn address(nmcli: &PathBuf) -> Option<String> {
 }
 
 impl crate::App {
+    /// Settings ▸ WI-FI's list again (`search`: SEARCH, else what was seen last), and
+    /// whether SSH is on.
+    pub(crate) fn wifi_refresh(&mut self, search: bool) {
+        if search {
+            self.wifi.scan()
+        } else {
+            self.wifi.look()
+        }
+        self.ssh.refresh();
+    }
+
     /// Join the network the controller's WI-FI tab chose, with the password typed there.
     pub(crate) fn wifi_connect_typed(&mut self) {
         if let Some((ssid, password)) = self.surface.take_wifi() {
@@ -227,13 +238,26 @@ impl Wifi {
 
     /// Search for the networks around.
     pub(crate) fn scan(&mut self) {
-        if self.nmcli.is_some() && self.job.is_none() {
+        self.list(true);
+    }
+
+    /// The networks NetworkManager saw last, without a search (unless it saw none).
+    pub(crate) fn look(&mut self) {
+        self.list(false);
+    }
+
+    fn list(&mut self, search: bool) {
+        if self.nmcli.is_some() && self.job.is_none() && search {
             self.status = "Searching…".into();
         }
-        self.start(|nmcli| {
+        self.start(move |nmcli| {
             // (A hotspot can't search: the networks it saw last.)
             let on = connections(nmcli, true).iter().any(|c| c == HOTSPOT);
-            Done::Scanned(list(nmcli, !on).map(|nets| (nets, on.then(|| hotspot_password(nmcli)), address(nmcli).unwrap_or_default())))
+            let nets = match list(nmcli, search && !on) {
+                Ok(nets) if nets.is_empty() && !search && !on => list(nmcli, true),
+                found => found,
+            };
+            Done::Scanned(nets.map(|nets| (nets, on.then(|| hotspot_password(nmcli)), address(nmcli).unwrap_or_default())))
         });
     }
 

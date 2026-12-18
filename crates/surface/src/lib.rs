@@ -1080,6 +1080,9 @@ pub enum Action {
     },
     /// Search for Wi-Fi networks.
     WifiScan,
+    /// List the Wi-Fi networks seen last, without a search (opening the tab: a search lets
+    /// the Wi-Fi move to another access point, and get another address there).
+    WifiLook,
     /// Join the network the page chose ([`Surface::take_wifi`]: its name, and the
     /// password typed, if one was).
     WifiConnect,

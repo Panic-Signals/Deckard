@@ -509,6 +509,16 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "wifi_look",
+            lua.create_function(move |_, ()| {
+                act(&sh, Action::WifiLook);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "remember",
             lua.create_function(move |_, (key, value): (String, Option<String>)| {
                 let memo = sh.borrow().memo.clone();
