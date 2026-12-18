@@ -256,6 +256,8 @@ pub fn run() {
     // by which the desktop knows it in a card reader.)
     app.rescan_card_libraries();
     let _ = std::fs::create_dir_all(card.join("DECKARD"));
+    // (Samples a desktop's project names by full path, where its sync puts them.)
+    app.samples.mirrors = vec![deckard_engine::library::Mirror { prefix: String::new(), to: card.join("DECKARD").join("From Desktop") }];
     app.ssh.refresh();
     let mut cards = CardWatch::new(app.settings.output_device.clone());
     let card = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());

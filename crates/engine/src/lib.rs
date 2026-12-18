@@ -2958,6 +2958,8 @@ pub struct SampleCache {
     by_path: HashMap<std::path::PathBuf, Option<Arc<Sample>>>,
     /// Library folders added in Preferences, searched with the installed ones.
     pub library_dirs: Vec<std::path::PathBuf>,
+    /// Where full-path samples a sync copied are also looked for ([`library::Mirror`]).
+    pub mirrors: Vec<library::Mirror>,
     installed_dirs: Vec<std::path::PathBuf>,
     content_revision: u64,
     /// Where samples were found (by how the project refers to them, and the project's
