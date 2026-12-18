@@ -251,6 +251,9 @@ function widgets.info_bar(screen, theme, info)
   -- (What the jog wheel just changed shows instead for a moment.)
   local quick = quick_edit.values(deckard.state())
   if quick then info = { number = info.number, palette = info.palette, name = info.name, values = quick } end
+  -- (A notice from the app, such as a project's plug-ins not available, in the name's place.)
+  local notice = deckard.state().notice
+  if notice then info = { number = info.number, palette = info.palette, name = notice } end
   screen:rect(0, 35, 480, 24, "bar")
   screen:rect(0, 35, 24, 24, widgets.colour(theme, info.palette))
   screen:label(0, 35, 24, 24, tostring(info.number or ""), style(theme, "info_number"))

@@ -1559,6 +1559,7 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     }
     folders.set("entries", entries)?;
     t.raw_set("folders", folders)?;
+    t.raw_set("notice", v.notice.as_deref())?;
     let naming = lua.create_table()?;
     naming.set("taken", v.naming.taken.as_str())?;
     naming.set("saved", v.naming.saved)?;
@@ -2279,6 +2280,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         project_file,
         naming,
         folders,
+        notice,
         wifi,
         settings,
         lock,
@@ -2356,6 +2358,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         || *project_file != new.project_file
         || *naming != new.naming
         || *folders != new.folders
+        || *notice != new.notice
         || *wifi != new.wifi
         || *lfo_focus != new.lfo_focus
         || *numerator != new.numerator

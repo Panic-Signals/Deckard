@@ -110,3 +110,19 @@ fn render_folders() {
     e.set_depth(png::BitDepth::Eight);
     e.write_header().unwrap().write_image_data(&s.picture(&v).concat()).unwrap();
 }
+
+/// A notice from the app (a project's plug-ins not available) shows in the info bar, in
+/// the name's place, on any page.
+#[test]
+fn a_notice_shows_in_the_info_bar() {
+    let (s, mut v) = on_folders();
+    v.notice = Some("Not available: FM8".into());
+    assert!(shows(&s, &v, "Not available: FM8"), "{:?}", s.screen_text(&v));
+    let (mut s, v) = (Surface::new(), {
+        let mut v = view();
+        v.notice = Some("Not available: FM8".into());
+        v
+    });
+    press(&mut s, &v, "BUTTON_MIXER");
+    assert!(shows(&s, &v, "Not available: FM8"), "{} {:?}", s.page(), s.screen_text(&v));
+}

@@ -234,6 +234,9 @@ mod ni_services;
 mod note_growth;
 #[cfg(test)]
 mod note_growth_tests;
+mod notice;
+#[cfg(test)]
+mod notice_tests;
 mod onscreen_jam;
 mod onscreen_jam_paint;
 #[cfg(test)]
@@ -1796,6 +1799,7 @@ pub struct App {
     /// Settings ▸ WI-FI on the controller: the Maschine+'s Wi-Fi.
     wifi: wifi::Wifi,
     folders: folders::Folders,
+    notice: notice::Notice,
     /// Settings ▸ WI-FI ▸ SSH on the controller: the Maschine+'s.
     ssh: ssh::Ssh,
     /// Settings ▸ WI-FI ▸ FILES on the controller: the SD card in a browser.
@@ -4684,6 +4688,9 @@ impl App {
         if !report.plugin_errors.is_empty() {
             status += &format!("; plug-ins failed: {}", report.plugin_errors.join(", "));
         }
+        if let Some(text) = notice::unavailable(&report.plugin_errors) {
+            self.notice.show(text, std::time::Instant::now());
+        }
         if !report.no_sampler.is_empty() {
             status += &format!("; not played (drum synths aren't rendered yet): {}", report.no_sampler.join(", "));
         }
@@ -7301,6 +7308,7 @@ impl App {
         v.naming = self.saving.named.clone();
         v.wifi = self.network_view();
         v.folders = self.folders.view();
+        v.notice = self.notice.at(std::time::Instant::now()).map(str::to_string);
         v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
         v.master_meter = self.master_meter;
         v.cue_meter = self.cue_meter;

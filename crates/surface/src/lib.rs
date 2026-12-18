@@ -187,6 +187,9 @@ pub struct View {
     pub naming: NamingView,
     /// FILE ▸ FOLDERS.
     pub folders: FolderView,
+    /// A message for a few seconds, shown in the info bar in the name's place (a
+    /// project's plug-ins that aren't available).
+    pub notice: Option<String>,
     /// What the Settings page (SETTINGS) shows.
     pub settings: SettingsView,
     /// Lock's snapshots and settings.
