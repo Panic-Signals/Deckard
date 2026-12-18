@@ -16,6 +16,7 @@
 //! Maschine uses a fused multiply-add), so the output can match bit for bit.
 
 use super::{Effect, exp_e, param};
+use crate::madd::Madd;
 
 /// An `f32` constant as Maschine stores it.
 const fn c(bits: u32) -> f32 {
@@ -84,8 +85,8 @@ fn recip4(x: [f32; 4]) -> [f32; 4] {
     let r = frecpe4(x);
     let mut o = [0f32; 4];
     for k in 0..4 {
-        let r1 = r[k] * (-x[k]).mul_add(r[k], 2.0);
-        o[k] = (-x[k]).mul_add(r1, 2.0) * r1;
+        let r1 = r[k] * (-x[k]).madd(r[k], 2.0);
+        o[k] = (-x[k]).madd(r1, 2.0) * r1;
     }
     o
 }
@@ -106,8 +107,8 @@ fn pow2(x: f32) -> f32 {
     let n = x.round_ties_even();
     let i = if n < 2_147_483_648.0 && n > -2_147_483_648.0 { n as i32 } else { i32::MIN };
     let f = x - i as f32;
-    let p = f.mul_add(c(0x3e7d_f3b6), c(0x3f35_3f7d)); // 0.248, 0.708
-    p.mul_add(f, 1.0) * f32::from_bits(0x3f80_0000u32.wrapping_add((i as u32) << 23))
+    let p = f.madd(c(0x3e7d_f3b6), c(0x3f35_3f7d)); // 0.248, 0.708
+    p.madd(f, 1.0) * f32::from_bits(0x3f80_0000u32.wrapping_add((i as u32) << 23))
 }
 
 /// The output gain's exponent (log2): `(−16 − 7.2·drive + 9·u(2 − u) − 6·|fb|)·log2(10)/20`,
@@ -115,9 +116,9 @@ fn pow2(x: f32) -> f32 {
 fn gain_log2(drive: f32, col: f32, fbs: f32) -> f32 {
     let u = col * 1.5;
     let u = u * (2.0 - u);
-    let t = (drive * c(0x3f19_999a)).mul_add(-12.0, -16.0);
-    let t = u.mul_add(9.0, t);
-    let t = fbs.abs().mul_add(-6.0, t);
+    let t = (drive * c(0x3f19_999a)).madd(-12.0, -16.0);
+    let t = u.madd(9.0, t);
+    let t = fbs.abs().madd(-6.0, t);
     t * c(0x3e2a_152d)
 }
 
@@ -125,8 +126,8 @@ fn gain_log2(drive: f32, col: f32, fbs: f32) -> f32 {
 fn release_secs(v: f32) -> f32 {
     let s = v * v;
     let t = s * s - s;
-    let s = t.mul_add(c(0x3f4f_41f2), s); // 0.8096
-    s.mul_add(c(0x409f_ae14), c(0x3c23_d70a)) // 4.99, 0.01
+    let s = t.madd(c(0x3f4f_41f2), s); // 0.8096
+    s.madd(c(0x409f_ae14), c(0x3c23_d70a)) // 4.99, 0.01
 }
 
 /// `exp(−ln 10 / max(n − 1, ·))`: the coefficient that falls 20 dB in `n` samples.
@@ -334,7 +335,7 @@ impl Mulholland {
 
     /// Restart glide `i` toward `t` from where it is now (every setter does this).
     fn retarget(&mut self, i: usize, t: f32) {
-        let s = self.delta[i].mul_add(self.prog[i], self.start[i]);
+        let s = self.delta[i].madd(self.prog[i], self.start[i]);
         self.start[i] = s;
         self.delta[i] = t - s;
         self.prog[i] = 0.0;
@@ -348,9 +349,9 @@ impl Mulholland {
     /// `setDrive`: input gain `40 + 99960·(0.6·d·(0.34 + 0.66d))³` and the output gain.
     fn set_drive(&mut self, v: f32) {
         self.drive = v;
-        let g = v.mul_add(c(0x3f28_f5c3), c(0x3eae_147b)) * v * c(0x3f19_999a);
+        let g = v.madd(c(0x3f28_f5c3), c(0x3eae_147b)) * v * c(0x3f19_999a);
         let g = g * (g * g);
-        let g = g.mul_add(c(0x47c3_3c00), 40.0);
+        let g = g.madd(c(0x47c3_3c00), 40.0);
         let o = self.gain_target();
         self.retarget(R_DRIVE, g);
         self.retarget(R_GAIN, o);
@@ -361,14 +362,14 @@ impl Mulholland {
     fn set_color(&mut self, v: f32) {
         self.color = v;
         let x = v + v + -1.0;
-        let a = x.abs().mul_add(c(0x3e99_999a), c(0x3e4c_cccd)); // 0.3, 0.2
-        let col = a.mul_add(x, 0.5);
+        let a = x.abs().madd(c(0x3e99_999a), c(0x3e4c_cccd)); // 0.3, 0.2
+        let col = a.madd(x, 0.5);
         self.col = col;
         let xf = col * (2.0 - col);
         let m = col + col;
         let m = if m > 1.0 { 1.0 } else { m };
-        let db = m.mul_add(-28.0, -12.0);
-        let lpf = m.mul_add(c(0xc5a3_e000), c(0x460c_a000)); // −5244, 9000
+        let db = m.madd(-28.0, -12.0);
+        let lpf = m.madd(c(0xc5a3_e000), c(0x460c_a000)); // −5244, 9000
         let e0 = pow2(db * c(0xbdaa_152d)); // 10^(−db/40)
         let e1 = pow2(db * c(0x3daa_152d)); // 10^(db/40)
         for (k, t) in [e0, e0, e1, e1].into_iter().enumerate() {
@@ -393,7 +394,7 @@ impl Mulholland {
     }
 
     fn shape_fb(v: f32) -> f32 {
-        let s = v.abs().mul_add(0.5, 0.5) * v;
+        let s = v.abs().madd(0.5, 0.5) * v;
         s * s.abs()
     }
 
@@ -409,7 +410,7 @@ impl Mulholland {
     /// `setToneFB`: the feedback delay `0.02899·v² + 1e-5` seconds.
     fn set_tone(&mut self, v: f32) {
         self.tone = v;
-        self.tone_s = (v * v).mul_add(c(0x3ced_7c70), c(0x3727_c5ac));
+        self.tone_s = (v * v).madd(c(0x3ced_7c70), c(0x3727_c5ac));
     }
 
     fn set_mix(&mut self, v: f32) {
@@ -448,7 +449,7 @@ impl Mulholland {
         self.sr = sr;
         self.isr = 1.0 / sr;
         self.w2pi = self.isr * c(0x40c9_0fdb);
-        self.maxd = sr.mul_add(c(0x3ee8_3315), 1.0);
+        self.maxd = sr.madd(c(0x3ee8_3315), 1.0);
         let frames = ((round_away(self.maxd + 1.0) as i64 + 0x21) & !0x1f) as usize;
         self.buf = vec![0.0; 2 * frames];
         let x = 370.0 / (sr * 0.5) * 10.0;
@@ -456,8 +457,8 @@ impl Mulholland {
         let i = xi.clamp(0, 9) as usize;
         let f = x - i as f32;
         let one = 1.0 - f;
-        self.svf_f = c(FREQ_TABLE[i]).mul_add(one, f * c(FREQ_TABLE[i + 1]));
-        self.svf_d = c(DAMP_TABLE[i]).mul_add(one, f * c(DAMP_TABLE[i + 1]));
+        self.svf_f = c(FREQ_TABLE[i]).madd(one, f * c(FREQ_TABLE[i + 1]));
+        self.svf_d = c(DAMP_TABLE[i]).madd(one, f * c(DAMP_TABLE[i + 1]));
         let lim = sr * c(0x3efc_ed91);
         let lpi = lim * c(0x4049_0fdb);
         let t1 = ((if lim < 370.0 { lpi } else { c(0x4491_4c75) }) / sr).tan();
@@ -470,8 +471,8 @@ impl Mulholland {
         self.step = 1.0 / (sr / self.ctl_n as f32 * c(0x3d4c_cccd));
         // Drive's two glides, then Color (which also sets the output gain).
         let d = self.drive;
-        let g = d.mul_add(c(0x3f28_f5c3), c(0x3eae_147b)) * d * c(0x3f19_999a);
-        let g = (g * (g * g)).mul_add(c(0x47c3_3c00), 40.0);
+        let g = d.madd(c(0x3f28_f5c3), c(0x3eae_147b)) * d * c(0x3f19_999a);
+        let g = (g * (g * g)).madd(c(0x47c3_3c00), 40.0);
         let o = self.gain_target();
         self.retarget(R_DRIVE, g);
         self.retarget(R_GAIN, o);
@@ -479,10 +480,10 @@ impl Mulholland {
         self.fbs = Self::shape_fb(self.fb);
         let o = self.gain_target();
         self.retarget(R_GAIN, o);
-        self.tone_s = (self.tone * self.tone).mul_add(c(0x3ced_7c70), c(0x3727_c5ac));
+        self.tone_s = (self.tone * self.tone).madd(c(0x3ced_7c70), c(0x3727_c5ac));
         // Mix and feedback glides (their progress is not cleared here).
         for (i, t) in [(R_MIX, self.mix), (R_FB, self.fbs * c(0x3e99_999a))] {
-            let s = self.delta[i].mul_add(self.prog[i], self.start[i]);
+            let s = self.delta[i].madd(self.prog[i], self.start[i]);
             self.start[i] = s;
             self.delta[i] = t - s;
             self.val[i] = s;
@@ -521,7 +522,7 @@ impl Mulholland {
     /// and the four low-pass biquads are redesigned.
     fn tick(&mut self) {
         self.ctl = self.ctl_n;
-        let d = self.tm_a.mul_add(self.env, self.tm_b) + self.tone_s;
+        let d = self.tm_a.madd(self.env, self.tm_b) + self.tone_s;
         let d = d * self.sr;
         let d = if d < 0.0 { 0.0 } else { d };
         self.retarget(R_DLY, d);
@@ -575,7 +576,7 @@ impl Mulholland {
         let ar = r.abs();
         let peak = if al < ar { ar } else { al };
         let k = if peak > 0.0 { self.env_c } else { 0.0 };
-        self.env = (peak - self.env).mul_add(k + 1.0, self.env);
+        self.env = (peak - self.env).madd(k + 1.0, self.env);
         let n = self.ctl;
         self.ctl = n.wrapping_sub(1);
         if n < 2 {
@@ -708,9 +709,9 @@ impl Mulholland {
         }
         let g = if cnt > 0 {
             self.hcnt = cnt - 1;
-            (-(1.0 - self.genv)).mul_add(self.att, 1.0)
+            (-(1.0 - self.genv)).madd(self.att, 1.0)
         } else {
-            self.genv.mul_add(self.rel, c(0x2193_92ef))
+            self.genv.madd(self.rel, c(0x2193_92ef))
         };
         self.genv = g;
         let g = if self.gate != 0.0 { g } else { 1.0 };
@@ -747,10 +748,10 @@ fn src_phase(t: f32) -> [f32; 16] {
         }
         let s = (x as f64 * pi).sin();
         let u = ((x + x) * 0.0625) as f64;
-        let b = (-u).mul_add(u, 1.0).sqrt() * 8.0;
+        let b = (-u).madd(u, 1.0).sqrt() * 8.0;
         let i0 = if b >= 3.75 {
             let y = 3.75 / b;
-            let mut p = y.mul_add(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
+            let mut p = y.madd(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
             for k in [
                 0x3f9a_fce6_f0e5_5ae3u64,
                 0xbf95_1227_1efd_c716,
@@ -760,17 +761,17 @@ fn src_phase(t: f32) -> [f32; 16] {
                 0x3f8b_35a5_ff2d_9d1c,
                 0x3fd9_8845_3365_de00,
             ] {
-                p = y.mul_add(p, f64::from_bits(k));
+                p = y.madd(p, f64::from_bits(k));
             }
             b.exp() / b.sqrt() * p
         } else {
             let y = b / 3.75;
             let y = y * y;
-            let mut p = y.mul_add(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_4988_e5fd));
+            let mut p = y.madd(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_4988_e5fd));
             for k in [0x3fd1_05b4_74e7_32aau64, 0x3ff3_4ed8_3fc7_962c, 0x4008_b833_b894_30a4, 0x400c_1ffe_e624_8ca7] {
-                p = y.mul_add(p, f64::from_bits(k));
+                p = y.madd(p, f64::from_bits(k));
             }
-            y.mul_add(p, 1.0)
+            y.madd(p, 1.0)
         };
         *o = ((s / (x as f64 * pi)) * i0 / f64::from_bits(0x407a_b906_bec5_d25f)) as f32;
     }
@@ -1002,7 +1003,7 @@ impl Analog {
     fn set_focus(&mut self) {
         let u = 1.0 - self.p[4];
         let amt = u * c(0x3f99_999a) * 0.5 / (u + c(0x3f99_999a) + -1.0);
-        let t = [u.mul_add(c(0x3ced_9168), c(0x3a83_126f)), u.mul_add(c(0x3ced_9168), c(0x3ba3_d70a))];
+        let t = [u.madd(c(0x3ced_9168), c(0x3a83_126f)), u.madd(c(0x3ced_9168), c(0x3ba3_d70a))];
         for (k, t) in t.into_iter().enumerate() {
             let x = t * self.fs;
             self.g.tgt[G_FATT + k] = if x > 1.0 { c(0x3f31_7215) / x } else { c(0x3f31_7215) };
@@ -1013,11 +1014,11 @@ impl Analog {
     /// `setFilters`: the Bass, smoothing and Tone low-passes and the DC blocker (4.6 Hz).
     fn set_filters(&mut self) {
         let w = c(0x40c9_0fdb) / self.fs;
-        self.g.tgt[G_BASS] = coef((1.0 - self.p[1]).mul_add(110.0, 4.0).mul_add(5.0, c(0x44ac_bc36)), w);
-        let s = self.p[2].mul_add(40.0, 130.0);
-        let s = (-self.p[0]).mul_add(40.0, s);
-        self.g.tgt[G_SMOOTH] = coef(s.mul_add(5.0, c(0x44ac_bc36)), w);
-        self.g.tgt[G_TONE] = coef((self.p[3] * self.p[3]).mul_add(45.0, 67.0).mul_add(5.0, c(0x44ac_bc36)), w);
+        self.g.tgt[G_BASS] = coef((1.0 - self.p[1]).madd(110.0, 4.0).madd(5.0, c(0x44ac_bc36)), w);
+        let s = self.p[2].madd(40.0, 130.0);
+        let s = (-self.p[0]).madd(40.0, s);
+        self.g.tgt[G_SMOOTH] = coef(s.madd(5.0, c(0x44ac_bc36)), w);
+        self.g.tgt[G_TONE] = coef((self.p[3] * self.p[3]).madd(45.0, 67.0).madd(5.0, c(0x44ac_bc36)), w);
         self.g.dirty = true;
         let e = exp_e(1331.0 + c(0x3f61_b000)) as f64;
         self.dc_c = (f64::from_bits(0x4019_21fb_5444_2d18) / self.fs as f64 * e) as f32;
@@ -1026,22 +1027,22 @@ impl Analog {
     /// `setParameter` (§4.2).
     fn set_param(&mut self, idx: usize, v: f32) {
         let w = c(0x40c9_0fdb) / self.fs;
-        let db = |x: f32| exp_e(x.mul_add(c(0x411f_73da), 1200.0));
+        let db = |x: f32| exp_e(x.madd(c(0x411f_73da), 1200.0));
         self.p[idx] = v;
         match idx {
             0 | 2 => {
                 if idx == 0 {
-                    self.g.tgt[G_SAT] = db(v.mul_add(40.0, 20.0));
+                    self.g.tgt[G_SAT] = db(v.madd(40.0, 20.0));
                 }
-                let s = self.p[2].mul_add(40.0, 130.0);
-                let s = (-self.p[0]).mul_add(40.0, s);
-                self.g.tgt[G_SMOOTH] = coef(s.mul_add(5.0, c(0x44ac_bc36)), w);
+                let s = self.p[2].madd(40.0, 130.0);
+                let s = (-self.p[0]).madd(40.0, s);
+                self.g.tgt[G_SMOOTH] = coef(s.madd(5.0, c(0x44ac_bc36)), w);
             }
-            1 => self.g.tgt[G_BASS] = coef((1.0 - v).mul_add(110.0, 4.0).mul_add(5.0, c(0x44ac_bc36)), w),
-            3 => self.g.tgt[G_TONE] = coef((v * v).mul_add(45.0, 67.0).mul_add(5.0, c(0x44ac_bc36)), w),
+            1 => self.g.tgt[G_BASS] = coef((1.0 - v).madd(110.0, 4.0).madd(5.0, c(0x44ac_bc36)), w),
+            3 => self.g.tgt[G_TONE] = coef((v * v).madd(45.0, 67.0).madd(5.0, c(0x44ac_bc36)), w),
             4 => self.set_focus(),
             5 => {
-                self.g.tgt[G_DEF] = db(v.mul_add(40.0, -20.0));
+                self.g.tgt[G_DEF] = db(v.madd(40.0, -20.0));
                 self.g.tgt[G_COMP] = db(v * -6.0);
             }
             6 => self.g.tgt[G_TRIM] = v * c(0x3ee4_dd2f),
@@ -1112,29 +1113,29 @@ impl Analog {
         let s = self.bass[ch];
         let d = x - s;
         let a = (x - s).abs();
-        self.bass[ch] = d.mul_add(g[G_BASS], s);
+        self.bass[ch] = d.madd(g[G_BASS], s);
         let e = self.fenv;
         let a = a - e;
         let k = if a > 0.0 { g[G_FATT] } else { g[G_FREL] };
-        let e = a.mul_add(k, e);
+        let e = a.madd(k, e);
         self.fenv = e;
-        let d = e.mul_add(g[G_FOCUS], d);
-        let t = (d * g[G_SAT]).mul_add(8.0, 128.0);
+        let d = e.madd(g[G_FOCUS], d);
+        let t = (d * g[G_SAT]).madd(8.0, 128.0);
         let n = t as i32;
         let f = t - n as f32;
         let i0 = n.clamp(0, 255) as usize;
         let i1 = ((if n < 0 { -1 } else { n }).min(254) + 1) as usize;
         let (y0, y1) = (f64::from_bits(SHAPE[i0]), f64::from_bits(SHAPE[i1]));
-        let y = (y1 - y0).mul_add(f as f64, y0) as f32;
-        let sm = (y - self.smooth[ch]).mul_add(g[G_SMOOTH], self.smooth[ch]);
+        let y = (y1 - y0).madd(f as f64, y0) as f32;
+        let sm = (y - self.smooth[ch]).madd(g[G_SMOOTH], self.smooth[ch]);
         self.smooth[ch] = sm;
-        let lp = (sm - self.lp[ch]).mul_add(g[G_TONE], self.lp[ch]);
+        let lp = (sm - self.lp[ch]).madd(g[G_TONE], self.lp[ch]);
         self.lp[ch] = lp;
         let hp = lp - self.dc[ch];
-        self.dc[ch] = hp.mul_add(self.dc_c, self.dc[ch]);
-        let dl = (x - self.dry_lp[ch]).mul_add(g[G_TONE], self.dry_lp[ch]);
+        self.dc[ch] = hp.madd(self.dc_c, self.dc[ch]);
+        let dl = (x - self.dry_lp[ch]).madd(g[G_TONE], self.dry_lp[ch]);
         self.dry_lp[ch] = dl;
-        dl.mul_add(g[G_DEF], hp) * g[G_COMP] * g[G_TRIM]
+        dl.madd(g[G_DEF], hp) * g[G_COMP] * g[G_TRIM]
     }
 
     /// `processAudio` on one chunk (at most 128 samples): keep the dry input, convert up,
@@ -1173,8 +1174,8 @@ impl Analog {
         for (i, &(dl, dr)) in dry[..n].iter().enumerate() {
             self.mixg.step();
             let (wet, dryg) = (self.mixg.cur[0], self.mixg.cur[1]);
-            l[i] = l[i].mul_add(wet, dl * dryg);
-            r[i] = r[i].mul_add(wet, dr * dryg);
+            l[i] = l[i].madd(wet, dl * dryg);
+            r[i] = r[i].madd(wet, dr * dryg);
         }
     }
 }

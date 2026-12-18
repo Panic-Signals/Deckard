@@ -12,6 +12,7 @@
 mod ahead;
 pub mod audio_loop;
 mod channel_sends;
+pub mod madd;
 use channel_sends as aux;
 #[cfg(feature = "output")]
 pub mod devices;

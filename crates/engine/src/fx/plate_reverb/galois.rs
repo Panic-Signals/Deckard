@@ -14,6 +14,7 @@
 
 #![allow(clippy::needless_range_loop)] // lane-indexed loops mirror the binary's SIMD lanes
 use super::{c, exp10f};
+use crate::madd::Madd;
 
 /// Lines of the network (the matrices are 32 wide; the 32nd lane stays silent).
 const N: usize = 31;
@@ -162,7 +163,7 @@ impl Line {
         let frac = d - n as f32;
         let a = self.buf[(self.w.wrapping_sub(n as u32) & self.mask) as usize];
         let b = self.buf[(self.w.wrapping_add(!(n as u32)) & self.mask) as usize];
-        a.mul_add(1.0 - frac, frac * b)
+        a.madd(1.0 - frac, frac * b)
     }
 }
 
@@ -198,8 +199,8 @@ impl Nested {
         let [z0, z1, z2] = self.z;
         let a = &self.a;
         let u = [
-            a[2][0].mul_add(z2, a[1][0].mul_add(z1, a[0][0] * z0)) + self.b[0] * x,
-            a[2][1].mul_add(z2, a[1][1].mul_add(z1, a[0][1] * z0)) + self.b[1] * x,
+            a[2][0].madd(z2, a[1][0].madd(z1, a[0][0] * z0)) + self.b[0] * x,
+            a[2][1].madd(z2, a[1][1].madd(z1, a[0][1] * z0)) + self.b[1] * x,
             a[0][2] * z0 + (a[1][2] * z1 + a[2][2] * z2) + x * self.b[2],
         ];
         for j in 0..3 {
@@ -209,7 +210,7 @@ impl Nested {
             self.z[j] = l.buf[(w1.wrapping_sub(self.len[j] as u32) & l.mask) as usize];
             l.w = w1 & l.mask;
         }
-        self.c_z.mul_add(z0, x * self.c_x)
+        self.c_z.madd(z0, x * self.c_x)
     }
 
     fn clear(&mut self) {
@@ -243,12 +244,12 @@ impl Channel {
             s = st.tick(s);
         }
         let v3 = s - self.ic2;
-        let v1 = self.a1.mul_add(self.ic1, v3 * self.a2);
-        let v2 = self.ic2 + self.a2.mul_add(self.ic1, v3 * self.a3);
-        self.ic1 = v1.mul_add(2.0, -self.ic1);
-        self.ic2 = v2.mul_add(2.0, -self.ic2);
-        let y = self.m[2].mul_add(v2, self.m[0].mul_add(s, v1 * self.m[1]));
-        let y = self.hc.mul_add(self.hc_s - y, y);
+        let v1 = self.a1.madd(self.ic1, v3 * self.a2);
+        let v2 = self.ic2 + self.a2.madd(self.ic1, v3 * self.a3);
+        self.ic1 = v1.madd(2.0, -self.ic1);
+        self.ic2 = v2.madd(2.0, -self.ic2);
+        let y = self.m[2].madd(v2, self.m[0].madd(s, v1 * self.m[1]));
+        let y = self.hc.madd(self.hc_s - y, y);
         self.hc_s = y;
         y
     }
@@ -261,12 +262,12 @@ impl Channel {
         let w2 = w * w;
         let w3 = w2 * w;
         let w5 = w2 * w3;
-        let g = w5.mul_add(c(0x3e08_8889), w3.mul_add(c(0x3eaa_aaab), w)) * r;
+        let g = w5.madd(c(0x3e08_8889), w3.madd(c(0x3eaa_aaab), w)) * r;
         let k = 1.0f32;
-        self.a1 = 1.0 / g.mul_add(k + g, 1.0);
+        self.a1 = 1.0 / g.madd(k + g, 1.0);
         self.a2 = g * self.a1;
         self.a3 = g * self.a2;
-        self.m = [1.0, (a + -1.0) / 1.0, a.mul_add(a, -1.0)];
+        self.m = [1.0, (a + -1.0) / 1.0, a.madd(a, -1.0)];
     }
 }
 
@@ -521,14 +522,14 @@ impl Galois {
             let s8 = (f * 23.0) * 32.0;
             for k in 0..N {
                 let e = (self.perm[k] as f32 * 0.03125).powf(c(0x3fce_147b));
-                let idx = (s8.mul_add(e, 90.0) + OFFSET[k] as f32) as i32;
+                let idx = (s8.madd(e, 90.0) + OFFSET[k] as f32) as i32;
                 self.len_i[k] = p[idx as usize];
                 self.b.tgt[k] = self.len_i[k] as f32;
             }
         } else {
             let s0 = f * 10.0;
             for k in 0..N {
-                let idx = (s0.mul_add(self.perm[k] as f32, 90.0) + OFFSET[k] as f32) as i32;
+                let idx = (s0.madd(self.perm[k] as f32, 90.0) + OFFSET[k] as f32) as i32;
                 self.len_i[k] = p[idx as usize];
                 self.b.tgt[k] = self.len_i[k] as f32;
             }
@@ -548,12 +549,12 @@ impl Galois {
                 self.a.tgt[1] = t;
                 self.a.tgt[0] = (1.0 - exp10f(-4.0 / t)).sqrt() * 0.5;
             }
-            1 => self.set_lengths(v.mul_add(3.0, 1.0)),
+            1 => self.set_lengths(v.madd(3.0, 1.0)),
             2 => self.a.tgt[2] = v.powf(0.25),
             3 => self.a.tgt[3] = v * 10.0,
             4 => self.a.tgt[4] = v * 0.5,
             5 => self.a.tgt[5] = (v * 0.25) * 44100.0,
-            6 => self.a.tgt[7] = (1.0 - v).mul_add(19000.0, 2000.0),
+            6 => self.a.tgt[7] = (1.0 - v).madd(19000.0, 2000.0),
             7 => self.a.tgt[8] = v * -12.0,
             8 => self.a.tgt[9] = v,
             _ => self.a.tgt[10] = v,
@@ -600,9 +601,9 @@ impl Galois {
         let t = self.a.cur[1];
         let damp = self.a.cur[2];
         let l = (t + t).ln() * c(0x3e8a_60dd);
-        let s1 = damp.mul_add(c(0xbf73_3333), 1.0);
-        let s3 = damp.mul_add(-0.5, 1.0);
-        let t_hi = t * l.mul_add(s1, s3 * (1.0 - l));
+        let s1 = damp.madd(c(0xbf73_3333), 1.0);
+        let s3 = damp.madd(-0.5, 1.0);
+        let t_hi = t * l.madd(s1, s3 * (1.0 - l));
         self.g_lo = exp10f(-3.0 / (t * 44100.0));
         self.ratio = exp10f(-3.0 / (t_hi * 44100.0)) / self.g_lo;
         self.set_damping();
@@ -614,7 +615,7 @@ impl Galois {
             self.da[i] = self.g_lo.powf(self.b.cur[i]);
             let r = self.ratio.powf(self.b.cur[i]);
             let r = 1.0 / (r * r);
-            self.db[i] = if r == 1.0 { 0.0 } else { ((c(0xbef6_7751) - r) + r.mul_add(c(0x403d_9dd4), c(0xbf44_ad9e)).sqrt()) / (1.0 - r) };
+            self.db[i] = if r == 1.0 { 0.0 } else { ((c(0xbef6_7751) - r) + r.madd(c(0x403d_9dd4), c(0xbf44_ad9e)).sqrt()) / (1.0 - r) };
         }
         for i in 0..W {
             self.da[i] *= 1.0 - self.db[i];
@@ -639,10 +640,10 @@ impl Galois {
     /// `setDiffuserCoeffs(d)`: the nested allpasses' matrices (alternating signs).
     fn set_diffuser_coeffs(&mut self, d: f32) {
         let f2 = d * c(0xbf66_6666);
-        let f6 = f2.mul_add(d, 1.0);
+        let f6 = f2.madd(d, 1.0);
         let f7 = f2 * d;
         let f8 = c(0x3f66_6666) * d;
-        let f5 = (-d).mul_add(f8, 1.0);
+        let f5 = (-d).madd(f8, 1.0);
         let f9 = -d * f8;
         for ch in &mut self.ch {
             for (i, st) in ch.stages.iter_mut().enumerate() {
@@ -671,8 +672,8 @@ impl Galois {
         let (s, cc) = sincos(12.566370614359172 / sr as f64);
         self.rot_c = cc;
         self.rot_s = s;
-        self.re = cc.mul_add(0.0, s * -0.0) + 1.0;
-        self.im = s.mul_add(0.0, cc * 0.0);
+        self.re = cc.madd(0.0, s * -0.0) + 1.0;
+        self.im = s.madd(0.0, cc * 0.0);
         // Ramps of 50 ms (most values) and 200 ms (line lengths) in 128-sample ticks.
         for (k, ramp_steps, inv) in
             [(c(0x3d4c_cccd), &mut self.a.steps, &mut self.a.inv), (c(0x3e4c_cccd), &mut self.b.steps, &mut self.b.inv)]
@@ -788,8 +789,8 @@ impl Galois {
 
     fn tick(&mut self, in_l: f32, in_r: f32) -> (f32, f32) {
         // LFO: rotate the phasor.
-        let re = self.rot_c.mul_add(self.re, -(self.rot_s * self.im)) + 0.0;
-        let im = self.rot_s.mul_add(self.re, self.rot_c * self.im);
+        let re = self.rot_c.madd(self.re, -(self.rot_s * self.im)) + 0.0;
+        let im = self.rot_s.madd(self.re, self.rot_c * self.im);
         self.re = re;
         self.im = im;
         let depth = self.a.cur[3];
@@ -809,13 +810,13 @@ impl Galois {
         for r in 0..W {
             let mut acc = 0.0f32;
             for j in 0..W {
-                acc = self.m[r + W * j].mul_add(self.x[j], acc);
+                acc = self.m[r + W * j].madd(self.x[j], acc);
             }
             self.y[r] = acc + 0.0;
         }
         let mut inj = [0.0f32; W];
         for i in 0..W {
-            inj[i] = self.in_r[i].mul_add(pdr, self.in_l[i] * pdl);
+            inj[i] = self.in_r[i].madd(pdr, self.in_l[i] * pdl);
         }
         for k in 1..N {
             self.dlen[k] = if k % 2 == 1 { mod_re } else { mod_im } + self.b.cur[k];
@@ -840,7 +841,7 @@ impl Galois {
         for (ch, out) in o.iter_mut().enumerate() {
             let mut acc = 0.0f32;
             for j in 0..W {
-                acc = self.out[ch][j].mul_add(self.x[j], acc);
+                acc = self.out[ch][j].madd(self.x[j], acc);
             }
             *out = self.ch[ch].tick(acc + 0.0);
         }
@@ -848,8 +849,8 @@ impl Galois {
         let g = self.a.cur[0] * s;
         let width = self.a.cur[10];
         let mid = (o[0] + o[1]) * 0.5;
-        let yl = cc.mul_add(in_l, g * (o[0] - mid).mul_add(width, mid));
-        let yr = cc.mul_add(in_r, g * (o[1] - mid).mul_add(width, mid));
+        let yl = cc.madd(in_l, g * (o[0] - mid).madd(width, mid));
+        let yr = cc.madd(in_r, g * (o[1] - mid).madd(width, mid));
         (yl, yr)
     }
 }

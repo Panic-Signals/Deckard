@@ -13,6 +13,7 @@
 //! Member offsets in comments are `DiscoSDCore` offsets (the core sits at
 //! `SnareProcessor` +0x18a600).
 
+use crate::madd::Madd;
 mod attached;
 mod attack;
 mod body;
@@ -26,7 +27,7 @@ use crate::synth::modal_lite::Voice;
 /// `x` dB as an amplitude.
 #[inline]
 pub(super) fn db_gain(x: f32) -> f32 {
-    exp_e(x.mul_add(9.965_784, 1200.0))
+    exp_e(x.madd(9.965_784, 1200.0))
 }
 
 /// NI's velocity/parameter response curve (`lo`, `hi`, `k`, `m`), as inlined in
@@ -41,12 +42,12 @@ pub(super) fn vcurve(v: f32, lo: f32, hi: f32, k: f32, m: f32) -> f32 {
     let d = hi - lo;
     let d = if d < 1e-7 { 1e-7 } else { d };
     let y = (x - lo) / d;
-    let y = y * (-y.abs()).mul_add(k, k + 1.0);
+    let y = y * (-y.abs()).madd(k, k + 1.0);
     let a = 1.0 - y;
     let m2 = if m + m > 1.0 { 1.0 } else { m + m };
-    let a = (1.0 - a).mul_add(m2, a);
-    let s = m.mul_add(2.0, -m2);
-    clamp01((y - a).mul_add(s, a))
+    let a = (1.0 - a).madd(m2, a);
+    let s = m.madd(2.0, -m2);
+    clamp01((y - a).madd(s, a))
 }
 
 /// `fcmp x, 0; fcsel 0 if mi; fcmp 1; fcsel 1 if gt`.
@@ -80,7 +81,7 @@ const VEL_T7: (usize, f32, f32) = (0, -8.0, 0.0);
 /// `fmadd(hi − lo, x, lo)`.
 #[inline]
 fn lerp(t: (f32, f32), x: f32) -> f32 {
-    (t.1 - t.0).mul_add(x, t.0)
+    (t.1 - t.0).madd(x, t.0)
 }
 
 /// `NI::DSP::UTIL::DiscoSDRealTimeMod` (+0x42668).
@@ -141,7 +142,7 @@ impl RealTimeMod {
         self.p[3] = v;
         let x = if v < 0.03 { 0.03 } else { v };
         let x = if x > 0.85 { 1.0 } else { (x - 0.03) / f32::from_bits(0x3f51_eb86) };
-        let x = x * x.abs().mul_add(0.2, 0.8);
+        let x = x * x.abs().madd(0.2, 0.8);
         self.decay = clamp01(kahan(x));
         self.mix(true);
     }
@@ -160,8 +161,8 @@ impl RealTimeMod {
         self.p[2] = v;
         self.tune = v;
         let b = if v < 0.62 { 0.0 } else { (v - 0.62) / 0.38 };
-        let a = v * v.abs().mul_add(-0.763_78, 1.763_78);
-        let b = b * b.abs().mul_add(1.0, 0.0);
+        let a = v * v.abs().madd(-0.763_78, 1.763_78);
+        let b = b * b.abs().madd(1.0, 0.0);
         let (a, b) = (kahan(a), kahan(b));
         // `bic` with the `< 0` mask, then `> 1 → 1`.
         let a = if a < 0.0 { 0.0 } else { a };
@@ -169,7 +170,7 @@ impl RealTimeMod {
         let a = if a > 1.0 { 1.0 } else { a };
         let b = if b > 1.0 { 1.0 } else { b };
         self.tune2 = b;
-        self.ratio = a.mul_add(f32::from_bits(0x3fd9_da84), -1.0);
+        self.ratio = a.madd(f32::from_bits(0x3fd9_da84), -1.0);
         self.mix(true);
         self.out[3] = lerp(TUNE_T3, self.tune);
     }
@@ -179,13 +180,13 @@ impl RealTimeMod {
         let v = self.p[0];
         let x = if v < 0.535_433 { 0.535_433 } else { v };
         let y = if x > 1.0 { 1.0 } else { (x - 0.535_433) / 0.464_567 };
-        let y = y * y.abs().mul_add(-0.385_827, 1.385_827_1);
+        let y = y * y.abs().madd(-0.385_827, 1.385_827_1);
         let r = kahan(y);
         let r = if r < 0.0 { 0.0 } else { r };
         self.perf = if r > 1.0 { 0.0 } else { 1.0 - r };
         for (t, (c, lo, hi)) in [(0, VEL_T0), (7, VEL_T7)] {
             let x = vcurve(v, self.curve_lo[c], self.curve_hi[c], self.curve_k[c], self.curve_m[c]);
-            self.out[t] = (hi - lo).mul_add(x, lo);
+            self.out[t] = (hi - lo).madd(x, lo);
         }
     }
 }
@@ -341,7 +342,7 @@ impl Disco {
     fn apply_impact(&mut self, v: f32) {
         let s = clamp01(v);
         self.rt.p[4] = s;
-        self.impact_db = s.mul_add(9.0, -9.0);
+        self.impact_db = s.madd(9.0, -9.0);
         self.impact_gain = db_gain(self.impact_db + self.impact_off);
     }
 
@@ -375,15 +376,15 @@ impl Disco {
                     let h = if x >= 0.0 { 0.5 } else { -0.5 };
                     (x as f64 + h) as i64 as u32
                 };
-                self.key_lo = round(v.mul_add(-12.0, 60.0));
-                self.key_hi = round((1.0 - v).mul_add(12.0, 60.0));
+                self.key_lo = round(v.madd(-12.0, 60.0));
+                self.key_hi = round((1.0 - v).madd(12.0, 60.0));
             }
             2 => self.rt.set_decay(v),
             3 => self.sm_target(2, v),
             4 => self.sm_target(3, v),
             5 => self.rt.set_noise(v),
             _ => {
-                let m = v.mul_add(0.5, 0.5).mul_add(0.9, 0.1);
+                let m = v.madd(0.5, 0.5).madd(0.9, 0.1);
                 self.vel_curve[3] = m;
                 self.rt.curve_m[0] = m;
             }
@@ -621,11 +622,11 @@ impl Core for Disco {
                     self.declick_len
                 };
                 self.declick_n = k;
-                let x = (-(k as f32)).mul_add(self.declick_inv, 1.0);
+                let x = (-(k as f32)).madd(self.declick_inv, 1.0);
                 dc = x * (x * x);
             }
-            let sl = n.mul_add(self.noise_gain, self.impact_gain.mul_add(a, self.body_gain * bl));
-            let sr = n.mul_add(self.noise_gain, self.impact_gain.mul_add(a, self.body_gain * br));
+            let sl = n.madd(self.noise_gain, self.impact_gain.madd(a, self.body_gain * bl));
+            let sr = n.madd(self.noise_gain, self.impact_gain.madd(a, self.body_gain * br));
             *ol = fade * (gain * (sl * mix_gain) + own_l) * dc;
             *or = fade * (gain * (sr * mix_gain) + own_r) * dc;
         }

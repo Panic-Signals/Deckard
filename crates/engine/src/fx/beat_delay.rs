@@ -8,6 +8,7 @@
 //! where Maschine fuses (`fmadd`/`fnmsub`/`fmla`), so the output can match bit for bit.
 
 use super::exp_e;
+use crate::madd::Madd;
 
 use super::{Effect, param};
 
@@ -217,7 +218,7 @@ impl BeatDelay {
         let (k, d) = if self.time < 1.0 { (1.0, base * 0.5) } else { (self.time, base) };
         let fl = d.floor();
         let tsh = (self.sr * ((self.tsh * self.tsh) * f32::from_bits(0x3b03_126f))).floor();
-        self.delay = [fl.mul_add(k, tsh), (k + self.offset).mul_add(fl, -tsh)];
+        self.delay = [fl.madd(k, tsh), (k + self.offset).madd(fl, -tsh)];
         if self.inc[XF] != 0.0 {
             return;
         }
@@ -255,9 +256,9 @@ impl BeatDelay {
     /// `setFBParams`: per-pass gains for a −60 dB decay over 56 ms … 25 s (Feedback),
     /// then the Crossover matrix.
     fn set_fb_params(&mut self) {
-        let db = self.feedback.mul_add(53.0, 35.0);
+        let db = self.feedback.madd(53.0, 35.0);
         let db = if db == 35.0 { -100.0 } else { db };
-        let ms = exp_e(db.mul_add(K_DB, DB_MS)).mul_add(1000.0, f32::from_bits(0x38d1_b717));
+        let ms = exp_e(db.madd(K_DB, DB_MS)).madd(1000.0, f32::from_bits(0x38d1_b717));
         let per = (1.0 / ms) * (-60000.0 / self.sr);
         let pass = |d: f32| {
             let e = d * per;
@@ -270,12 +271,12 @@ impl BeatDelay {
     /// The Crossover part of `setFBParams` / `processEventInXFB`.
     fn crossover_matrix(&mut self) {
         let x = self.crossover;
-        let y = x.mul_add(2.0, -1.0).max(0.0);
-        let u = [x.mul_add(-2.0, 1.0).clamp(0.0, 1.0), (x + x).clamp(0.0, 1.0)]; // fmaxnm, fminnm
+        let y = x.madd(2.0, -1.0).max(0.0);
+        let u = [x.madd(-2.0, 1.0).clamp(0.0, 1.0), (x + x).clamp(0.0, 1.0)]; // fmaxnm, fminnm
         let [ga, gb] = self.gain;
         let (a0, a1) = (u[0] * ga, u[1] * ga);
         self.tgt[FB] = gb * u[0];
-        self.tgt[FB + 1] = (1.0 - y).mul_add(a1, y);
+        self.tgt[FB + 1] = (1.0 - y).madd(a1, y);
         self.tgt[FB + 2] = a0;
         self.tgt[FB + 3] = a1;
         self.tgt[SEND] = 1.0 - y;
@@ -287,7 +288,7 @@ impl BeatDelay {
         self.set_fb_params();
         let h = self.feedback + -0.5;
         let h = h + h;
-        self.corr = if self.feedback < 0.5 { 1.0 } else { (h * h).mul_add(f32::from_bits(0xbe4c_cccd), 1.0) };
+        self.corr = if self.feedback < 0.5 { 1.0 } else { (h * h).madd(f32::from_bits(0xbe4c_cccd), 1.0) };
         self.wet();
     }
 
@@ -320,10 +321,10 @@ impl BeatDelay {
 
     /// `processEventInSplit` (partly in `f64`).
     fn ev_split(&mut self, v: f32) {
-        let f = exp_e(v.mul_add(53.0, 50.0).mul_add(5.0, PITCH_HZ));
+        let f = exp_e(v.madd(53.0, 50.0).madd(5.0, PITCH_HZ));
         let w = ((f as f64 * f64::from_bits(0x4019_21fc_8f32_378b)) / self.sr as f64) as f32;
         let s = v as f64;
-        let q = (s.mul_add(f64::from_bits(0xbff0_624d_d2f1_a9fc), f64::from_bits(0x3ff4_7ae1_47ae_147b)) * s)
+        let q = (s.madd(f64::from_bits(0xbff0_624d_d2f1_a9fc), f64::from_bits(0x3ff4_7ae1_47ae_147b)) * s)
             * f64::from_bits(0x3fe9_9999_9999_999a);
         let q = 1.0 - ((q as f32) as f64 + f64::from_bits(0x3fd9_9999_9999_999a));
         let damp = (q + q) as f32;
@@ -349,9 +350,9 @@ impl BeatDelay {
         self.tgt[COL_MIX] = 1.0 - (hp + lp);
         self.tgt[COL_MIX + 2] = hp;
         self.tgt[COL_MIX + 3] = lp;
-        let t = v.mul_add(2.0, -1.0).abs();
-        let f1 = exp_e(t.mul_add(54.0, 36.0).mul_add(5.0, PITCH_HZ));
-        let f2 = exp_e(t.mul_add(-65.0, 125.0).mul_add(5.0, PITCH_HZ));
+        let t = v.madd(2.0, -1.0).abs();
+        let f1 = exp_e(t.madd(54.0, 36.0).madd(5.0, PITCH_HZ));
+        let f2 = exp_e(t.madd(-65.0, 125.0).madd(5.0, PITCH_HZ));
         let g1 = ((f1 * PI) / self.sr).tan();
         let g2 = ((f2 * PI) / self.sr).tan();
         self.tgt[COL_E..COL_E + 4].copy_from_slice(&[1.0 / (g1 + 1.0), 1.0 / (g2 + 1.0), g1 + -1.0, g2 + -1.0]);
@@ -460,8 +461,8 @@ impl BeatDelay {
         // Taps, crossfaded from the old to the new read pointers.
         let xf = c[XF];
         let nx = 1.0 - xf;
-        let tap_a = self.a[self.rd[0] as usize].mul_add(xf, nx * self.a[self.rd[1] as usize]);
-        let tap_b = self.b[self.rd[2] as usize].mul_add(xf, nx * self.b[self.rd[3] as usize]);
+        let tap_a = self.a[self.rd[0] as usize].madd(xf, nx * self.a[self.rd[1] as usize]);
+        let tap_b = self.b[self.rd[2] as usize].madd(xf, nx * self.b[self.rd[3] as usize]);
 
         // Color: per line a one-pole high-pass (lanes 0/2) and a two-pole low-pass (1/3) on
         // the previous tap, mixed with the current tap. Written lane-wise with the
@@ -492,8 +493,8 @@ impl BeatDelay {
         self.fb = [oa, ob];
 
         let (dry, wet, wet_x) = (c[DRY], c[WET], c[WET_X]);
-        let l = ob.mul_add(wet_x, il.mul_add(dry, oa * wet));
-        let r = oa.mul_add(wet_x, ir.mul_add(dry, ob * wet));
+        let l = ob.madd(wet_x, il.madd(dry, oa * wet));
+        let r = oa.madd(wet_x, ir.madd(dry, ob * wet));
 
         self.wpos = (self.wpos + 1) & MASK;
         for p in &mut self.rd {

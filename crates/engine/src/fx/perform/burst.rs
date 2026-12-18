@@ -9,6 +9,7 @@
 
 use super::super::exp_e;
 use super::{Ctx, Mode, Params};
+use crate::madd::Madd;
 
 /// `10^x` as Apple's libm computes it (Maschine's `exp10f`).
 fn exp10f(x: f32) -> f32 {
@@ -53,8 +54,8 @@ fn tan3(x: f32) -> f32 {
     let x2 = x * x;
     let x3 = x * x2;
     let x5 = x2 * x3;
-    let g = x3.mul_add(f32::from_bits(0x3eaa_aaab), x);
-    x5.mul_add(f32::from_bits(0x3e08_8889), g)
+    let g = x3.madd(f32::from_bits(0x3eaa_aaab), x);
+    x5.madd(f32::from_bits(0x3e08_8889), g)
 }
 
 /// A trapezoidal state-variable filter (§2.3).
@@ -71,15 +72,15 @@ impl Svf {
     /// (band, low).
     fn tick(&mut self, x: f32) -> (f32, f32) {
         let v3 = x - self.ic2;
-        let v1 = self.a1.mul_add(self.ic1, v3 * self.a2);
-        let v2 = self.ic2 + self.a2.mul_add(self.ic1, v3 * self.a3);
+        let v1 = self.a1.madd(self.ic1, v3 * self.a2);
+        let v2 = self.ic2 + self.a2.madd(self.ic1, v3 * self.a3);
         self.ic1 = v1 * 2.0 - self.ic1;
         self.ic2 = v2 * 2.0 - self.ic2;
         (v1, v2)
     }
 
     fn set(&mut self, g: f32, k: f32) {
-        self.a1 = 1.0 / g.mul_add(k + g, 1.0);
+        self.a1 = 1.0 / g.madd(k + g, 1.0);
         self.a2 = g * self.a1;
         self.a3 = g * self.a2;
     }
@@ -96,17 +97,17 @@ fn sincos(x: f32, sine: bool) -> f32 {
     let y = xa * f32::from_bits(0x3f22_f983) + 12_582_912.0;
     let yi = y.to_bits();
     let yr = y + -12_582_912.0;
-    let mut r = yr.mul_add(f32::from_bits(0xbfc9_0fd8), xa);
-    r = yr.mul_add(f32::from_bits(0xb4a8_885a), r);
-    r = yr.mul_add(f32::from_bits(0xa7c2_34c4), r);
+    let mut r = yr.madd(f32::from_bits(0xbfc9_0fd8), xa);
+    r = yr.madd(f32::from_bits(0xb4a8_885a), r);
+    r = yr.madd(f32::from_bits(0xa7c2_34c4), r);
     let x2 = r * r;
-    let mut c = x2.mul_add(f32::from_bits(0x37cc_730b), f32::from_bits(0xbab6_036e));
-    c = x2.mul_add(c, f32::from_bits(0x3d2a_aa9e));
-    c = x2.mul_add(c, -0.5);
-    c = x2.mul_add(c, 1.0);
-    let mut s = x2.mul_add(f32::from_bits(0xb94d_70ca), f32::from_bits(0x3c08_85d3));
-    s = x2.mul_add(s, f32::from_bits(0xbe2a_aaa8));
-    let s = r.mul_add(x2 * s, r);
+    let mut c = x2.madd(f32::from_bits(0x37cc_730b), f32::from_bits(0xbab6_036e));
+    c = x2.madd(c, f32::from_bits(0x3d2a_aa9e));
+    c = x2.madd(c, -0.5);
+    c = x2.madd(c, 1.0);
+    let mut s = x2.madd(f32::from_bits(0xb94d_70ca), f32::from_bits(0x3c08_85d3));
+    s = x2.madd(s, f32::from_bits(0xbe2a_aaa8));
+    let s = r.madd(x2 * s, r);
     let even = yi & 1 == 0;
     let (v, sign) = if sine {
         (if even { s } else { c }, ((yi << 30) ^ x.to_bits()) & 0x8000_0000)
@@ -249,7 +250,7 @@ impl Line {
         self.rpos = fr as f64 + self.ridx as f64;
         let a = self.buf[self.ridx as usize];
         let b = self.buf[self.at(self.ridx + 1)];
-        fr.mul_add(b - a, a)
+        fr.madd(b - a, a)
     }
 
     /// The write head's step at `s` slots per sample.
@@ -278,13 +279,13 @@ impl Line {
         let s5 = h0 / -(s0 * s3);
         let s4c = x1 / -(s0 * (s4 - s3));
         let s6 = x2 / ((s0 + s3) * s3);
-        let t = (-s5).mul_add(s3 - s0, -(s4c * s3));
-        let b = s6.mul_add(s0, t);
+        let t = (-s5).madd(s3 - s0, -(s4c * s3));
+        let b = s6.madd(s0, t);
         let a = s6 + (s5 + s4c);
         for k in 0..n {
             let tk = (self.frac + k as f64) as f32;
             let at = self.at(self.idx - k);
-            self.buf[at] = (-tk).mul_add((-tk).mul_add(a, b), h0);
+            self.buf[at] = (-tk).madd((-tk).madd(a, b), h0);
         }
     }
 }
@@ -331,7 +332,7 @@ impl Unit {
     /// The delay `ms` spread by `sp`: L × (1 + sp/2), R × (1 − sp/2).
     fn set_delay(&mut self, ms: f32, sp: f64) {
         let base = self.sr * ms as f64;
-        self.delay = [base * sp.mul_add(0.5, 1.0), base * (-sp).mul_add(0.5, 1.0)];
+        self.delay = [base * sp.madd(0.5, 1.0), base * (-sp).madd(0.5, 1.0)];
         self.len = (self.sr * 1.0).max(1.0);
         self.speed = [self.len / self.delay[0], self.len / self.delay[1]];
     }
@@ -339,7 +340,7 @@ impl Unit {
     fn write(&mut self, l: f32, r: f32) {
         for (ch, x) in [l, r].into_iter().enumerate() {
             let y = self.clip[ch].tick(x);
-            let y = self.smooth_c.mul_add(self.smooth[ch] - y, y);
+            let y = self.smooth_c.madd(self.smooth[ch] - y, y);
             self.smooth[ch] = y;
             let v2 = self.wsvf[ch].tick(y).1;
             self.lines[ch].write(v2);
@@ -394,9 +395,9 @@ impl Filters {
         let [m0, m1, m2] = self.m;
         for (ch, x) in [l, r].into_iter().enumerate() {
             let (v1, v2) = self.shelf[ch].tick(*x);
-            let y = m2.mul_add(v2, m0.mul_add(*x, v1 * m1));
+            let y = m2.madd(v2, m0.madd(*x, v1 * m1));
             let (h1, h2) = self.hp[ch].tick(y);
-            *x = (-2.0f32).mul_add(h1, y) - h2;
+            *x = (-2.0f32).madd(h1, y) - h2;
         }
     }
 }
@@ -426,17 +427,17 @@ impl Limiter {
 
     fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
         let tiny = f32::from_bits(0x2b8c_bccc);
-        let dl = l.mul_add(1.0, tiny).abs();
-        let dr = r.mul_add(1.0, tiny).abs();
+        let dl = l.madd(1.0, tiny).abs();
+        let dr = r.madd(1.0, tiny).abs();
         let peak = if dl < dr { dr } else { dl };
         let db = peak.ln() * f32::from_bits(0x410a_f968);
         let c = if self.env1 < db { self.att } else { self.rel };
-        self.env1 = c.mul_add(self.env1 - db, db);
+        self.env1 = c.madd(self.env1 - db, db);
         let c = if self.env2 < db { self.att2 } else { self.rel2 };
-        self.env2 = c.mul_add(self.env2 - db, db);
+        self.env2 = c.madd(self.env2 - db, db);
         let lvl = if self.env1 < self.env2 { self.env2 } else { self.env1 };
         let gr = (0.0 - lvl).min(0.0);
-        let g = exp_e(gr.mul_add(f32::from_bits(0x411f_73da), 1200.0));
+        let g = exp_e(gr.madd(f32::from_bits(0x411f_73da), 1200.0));
         let clamp = |x: f32| {
             let x = if x < -2.5 { -2.5 } else { x };
             if x > 2.5 { 2.5 } else { x }
@@ -719,7 +720,7 @@ impl Core {
             self.dt_flag2 = false;
         }
         let call = if (d0 - d1).abs() > f64::from_bits(0x3f1a_36e2_eb1c_432d) {
-            self.dtime = (1.0 - self.dtime_a).mul_add(d0, d1 * self.dtime_a);
+            self.dtime = (1.0 - self.dtime_a).madd(d0, d1 * self.dtime_a);
             self.dt_flag || std::mem::take(&mut self.dt_flag2)
         } else if self.dt_flag {
             self.dtime = d0;
@@ -813,7 +814,7 @@ impl Smoother {
 
 /// The feedback for a knob or strip value: v·(1.8 − 0.8|v|)·k (§2.1).
 fn feedback(v: f32, k: f32) -> f32 {
-    v.abs().mul_add(f32::from_bits(0xbf4c_cccd), f32::from_bits(0x3fe6_6666)) * v * k
+    v.abs().madd(f32::from_bits(0xbf4c_cccd), f32::from_bits(0x3fe6_6666)) * v * k
 }
 
 /// (exponent base, multiplier) of the synced time modes: straight, dotted, triplet.
@@ -933,7 +934,7 @@ impl BurstEcho {
 
     fn free_ms(&self, v: f32) -> f64 {
         let k = if self.assign_time { 1.0f32 } else { -1.0 };
-        let x = (-v.abs()).mul_add(k, k + 1.0) * v;
+        let x = (-v.abs()).madd(k, k + 1.0) * v;
         let d = x as f64;
         let d = if x < 0.0 {
             0.0
@@ -942,7 +943,7 @@ impl BurstEcho {
         } else {
             d
         };
-        if self.assign_time { d.mul_add(-454.0, 480.0) } else { d.mul_add(760.0, 40.0) }
+        if self.assign_time { d.madd(-454.0, 480.0) } else { d.madd(760.0, 40.0) }
     }
 
     /// `setTime`: the echo time for the time knob (or the strip) at `v`.
@@ -1057,10 +1058,10 @@ impl BurstEcho {
                 }
             }
             5 => {
-                let hp = exp10f(v.mul_add(f32::from_bits(0x3fcc_cccd), 1.0));
+                let hp = exp10f(v.madd(f32::from_bits(0x3fcc_cccd), 1.0));
                 let c = if v > 1.0 { 1.0 } else { v };
                 let c = if v < 0.0 { 0.0 } else { c };
-                let shelf = (c as f64).mul_add(-16_000.0, 20_000.0) as f32;
+                let shelf = (c as f64).madd(-16_000.0, 20_000.0) as f32;
                 self.core.set(2, hp);
                 self.core.set(3, shelf);
             }
@@ -1087,7 +1088,7 @@ impl BurstEcho {
             8 => {
                 let c = if v > 1.0 { 1.0 } else { v };
                 let c = if v < 0.0 { 0.0 } else { c };
-                let e = (c as f64).mul_add(25.0, 37.0) as f32;
+                let e = (c as f64).madd(25.0, 37.0) as f32;
                 let s = (exp10(e as f64 * 0.05) * 0.001) as f32;
                 self.burst_len = if v > P99 { 0.0 } else { s };
                 if self.engaged {
@@ -1233,8 +1234,8 @@ impl Mode for BurstEcho {
                 self.mute_run = false;
             }
         }
-        let d = dry * rep.mul_add(mute - 1.0, 1.0);
-        (wet.mul_add(wl, d * l), wet.mul_add(wr, d * r))
+        let d = dry * rep.madd(mute - 1.0, 1.0);
+        (wet.madd(wl, d * l), wet.madd(wr, d * r))
     }
 }
 

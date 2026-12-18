@@ -9,6 +9,7 @@
 
 use super::engine::{NO_NOTE, P5, SLOTS};
 use super::params::{id, note_pitch};
+use crate::madd::Madd;
 
 impl P5 {
     /// MIDI note on (`processMidiEvent`, status 0x9n with velocity > 0).
@@ -172,7 +173,7 @@ impl P5 {
         let v = &mut self.v[i];
         let a = v.amp.value;
         if a > amp {
-            v.amp.floor = (a + 0.02).mul_add(sus, -0.02);
+            v.amp.floor = (a + 0.02).madd(sus, -0.02);
             v.amp.rem = a - v.amp.floor;
             v.amp.coef = dec;
             v.amp.target = a;
@@ -199,8 +200,8 @@ impl P5 {
 
     /// Envelope levels for `velocity`: `0.5 + sens·(vel/128 − 0.5)`.
     fn vel_levels(&self, velocity: i32) -> (f32, f32) {
-        let x = (velocity as f32).mul_add(0.0078125, -0.5);
-        (self.vel_amp.mul_add(x, 0.5), self.vel_flt.mul_add(x, 0.5))
+        let x = (velocity as f32).madd(0.0078125, -0.5);
+        (self.vel_amp.madd(x, 0.5), self.vel_flt.madd(x, 0.5))
     }
 
     /// Voices that hold a key (velocity > 0) among those playing.
@@ -255,7 +256,7 @@ impl P5 {
                         v.amp.inc = amp * att;
                     } else {
                         v.amp.coef = dec;
-                        v.amp.floor = (amp + 0.02).mul_add(sus, -0.02);
+                        v.amp.floor = (amp + 0.02).madd(sus, -0.02);
                         v.amp.rem = v.amp.value - v.amp.floor;
                         v.amp.stage = 1;
                     }
@@ -287,7 +288,7 @@ impl P5 {
         }
         self.v[i].pitch = p;
         self.v[i].freq_a = self.hz(p + self.v[i].off_a);
-        self.v[i].freq_b = self.hz(self.kbd_b.mul_add(p, self.v[i].off_b));
+        self.v[i].freq_b = self.hz(self.kbd_b.madd(p, self.v[i].off_b));
         self.uni_note = note;
         self.v[i].velocity = velocity as f32;
     }

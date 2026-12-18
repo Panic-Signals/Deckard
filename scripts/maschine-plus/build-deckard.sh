@@ -20,6 +20,8 @@ OUT="${1:-dist/maschine-plus/deckard}"
 # DECKARD only, not the build scripts, which run on this machine.
 T=x86_64-unknown-linux-gnu
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2"
-cargo build --release --locked --target "$T" -p deckard
+# The Maschine+'s Atom has no fused multiply-add: the engine's DSP multiplies and adds
+# instead of calling the software routine that stands in for it (crates/engine/src/madd.rs).
+cargo build --release --locked --target "$T" -p deckard --features deckard-engine/no-fma
 install -D -m 755 "${CARGO_TARGET_DIR:-target}/$T/release/deckard" "$OUT"
 echo "$OUT"

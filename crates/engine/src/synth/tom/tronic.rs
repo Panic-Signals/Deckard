@@ -7,6 +7,7 @@
 
 use super::Engine;
 use super::dsp::{clamp01, db_ms, exp_e, frecpe, pitch_hz};
+use crate::madd::Madd;
 
 #[inline]
 const fn c(b: u32) -> f32 {
@@ -40,7 +41,7 @@ fn clamp_sym(x: f32, k: f32) -> f32 {
 /// `x·(1 − |x|·k/4)`: the soft saturation on envelope outputs.
 #[inline]
 fn soft(x: f32, k: f32) -> f32 {
-    x * (x.abs() * -0.25).mul_add(k, 1.0)
+    x * (x.abs() * -0.25).madd(k, 1.0)
 }
 
 /// `g ≈ tan(w)` from its Taylor terms `w + w³/3 + 2w⁵/15` (as compiled).
@@ -49,7 +50,7 @@ fn tan_approx(w: f32) -> f32 {
     let w2 = w * w;
     let w3 = w * w2;
     let w5 = w2 * w3;
-    w + w5.mul_add(c(0x3e08_8886), w3 * c(0x3eaa_aaaa))
+    w + w5.madd(c(0x3e08_8886), w3 * c(0x3eaa_aaaa))
 }
 
 /// `trunc(x)` as the vector code computes it (`x` itself from 2^24 up).
@@ -62,8 +63,8 @@ fn trunc24(x: f32) -> f32 {
 #[inline]
 fn recip(x: f32) -> f32 {
     let r0 = frecpe(x);
-    let r1 = r0 * (-x).mul_add(r0, 2.0);
-    (-x).mul_add(r1, 2.0) * r1
+    let r1 = r0 * (-x).madd(r0, 2.0);
+    (-x).madd(r1, 2.0) * r1
 }
 
 /// The vector `2^x`: rounded to the nearest integer (halves away from zero), a cubic
@@ -109,7 +110,7 @@ impl OnePole {
     /// The low-pass output `g·(s + v)` for input `x`.
     #[inline]
     fn lowpass(&mut self, x: f32) -> f32 {
-        let v = self.a * (-self.b).mul_add(self.s, x);
+        let v = self.a * (-self.b).madd(self.s, x);
         let y = self.g * (self.s + v);
         self.s = v;
         y
@@ -118,7 +119,7 @@ impl OnePole {
     /// The high-pass output `v − s` for input `x`.
     #[inline]
     fn highpass(&mut self, x: f32) -> f32 {
-        let v = self.a * (-self.b).mul_add(self.s, x);
+        let v = self.a * (-self.b).madd(self.s, x);
         let y = v - self.s;
         self.s = v;
         y
@@ -252,7 +253,7 @@ impl FreeEnv {
             self.rcoef = (LN8_NEG / (srd * self.rel_t2)).exp();
         } else {
             self.rcoef = 0.0;
-            let s = (-self.rel_shape).mul_add(self.rel_shape, 1.0);
+            let s = (-self.rel_shape).madd(self.rel_shape, 1.0);
             self.rel_t = (self.rel_t2 + self.rel_t2) / (s * s) + TINY_D;
             self.rel_inv = 1.0 / self.rel_t;
         }
@@ -307,7 +308,7 @@ impl FreeEnv {
             }
         } else {
             self.rcoef = 0.0;
-            let s = (-self.rel_shape).mul_add(self.rel_shape, 1.0);
+            let s = (-self.rel_shape).madd(self.rel_shape, 1.0);
             self.rel_t = 0.0 / (s * s) + TINY_D;
             self.rel_inv = 1.0 / self.rel_t;
             if self.stage == 4 {
@@ -330,7 +331,7 @@ impl FreeEnv {
         }
         self.clear();
         self.advance();
-        self.vel = self.vel_sens.mul_add(vel * vel, 1.0 - self.vel_sens);
+        self.vel = self.vel_sens.madd(vel * vel, 1.0 - self.vel_sens);
     }
 
     /// `advanceStage`.
@@ -385,7 +386,7 @@ impl FreeEnv {
         let (d4, d6) = if a <= 0.0 { (d6, d7) } else { (r2, d16) };
         let d5 = d6 + 1.0;
         let u = u + d5;
-        let u = (-u).mul_add(d4, d4);
+        let u = (-u).madd(d4, d4);
         let u = d5 / u;
         d5 + u
     }
@@ -393,8 +394,8 @@ impl FreeEnv {
     /// The S-curve for positive shapes.
     fn s_curve(u: f64) -> f64 {
         let u = u + -0.5;
-        let u = (-u).mul_add(u.abs(), u);
-        u.mul_add(2.0, 0.5)
+        let u = (-u).madd(u.abs(), u);
+        u.madd(2.0, 0.5)
     }
 
     #[inline]
@@ -434,7 +435,7 @@ impl FreeEnv {
                 let (x, t) = self.step();
                 let y = Self::past_end(x);
                 let sus = self.sustain as f64;
-                self.level = (1.0 - sus).mul_add(y, sus) as f32;
+                self.level = (1.0 - sus).madd(y, sus) as f32;
                 (x, t)
             }
             4 => {
@@ -485,7 +486,7 @@ impl Decay {
 
     /// The factor `E(−ln2/(sr·t) · 86.5617 + 1200)`, clamped to 0..1.
     fn factor(k: f32, time: f32) -> f32 {
-        clamp01(exp_e((k / (time + TINY)).mul_add(DECAY_K, 1200.0)))
+        clamp01(exp_e((k / (time + TINY)).madd(DECAY_K, 1200.0)))
     }
 
     fn set_time(&mut self, t: f32) {
@@ -719,7 +720,7 @@ impl Tronic {
         self.target[5] = p + -40.0;
         let per = self.period * c(0x42a4_d53f); // ·82.4165
         self.target[7] = per * (c(0x4102_d6b6) / pitch_hz(self.interval)); // 8.17742/
-        self.decay_targets(per.mul_add(3.0, -2.0));
+        self.decay_targets(per.madd(3.0, -2.0));
         self.fm_targets(p + self.fm_st);
         self.touch();
     }
@@ -732,17 +733,17 @@ impl Tronic {
         self.param[idx as usize] = v;
         match idx {
             0 => {
-                self.tune_st = clamp01(v).mul_add(24.0, 24.0);
+                self.tune_st = clamp01(v).madd(24.0, 24.0);
                 self.calc_pitch();
                 return;
             }
             1 => {
-                self.decay_db = clamp01(v).mul_add(22.0, 34.0);
+                self.decay_db = clamp01(v).madd(22.0, 34.0);
                 let per = self.period * c(0x42a4_d53f);
-                self.decay_targets(per.mul_add(3.0, -2.0));
+                self.decay_targets(per.madd(3.0, -2.0));
             }
             2 => {
-                let st = clamp01(v).mul_add(14.0, -0.5);
+                let st = clamp01(v).madd(14.0, -0.5);
                 self.interval = st;
                 self.target[8] = st;
                 let h = pitch_hz(st);
@@ -758,25 +759,25 @@ impl Tronic {
                 self.target[1] = cl((v + c(0xbecc_cccd)) / c(0x3f19_999a));
                 self.target[2] = clamp01(v / c(0x3f66_6666));
                 let k = clamp01(v / c(0x3e4c_cccd));
-                self.target[3] = k.mul_add(c(0xbc23_d70a), c(0x3c23_d70a)) + c(0x3b83_126f);
+                self.target[3] = k.madd(c(0xbc23_d70a), c(0x3c23_d70a)) + c(0x3b83_126f);
                 let d = clamp01((v + c(0xbe4c_cccd)) / c(0x3f4c_cccd));
-                self.target[4] = d.mul_add(14.0, 1.0);
+                self.target[4] = d.madd(14.0, 1.0);
             }
-            4 => self.target[11] = clamp01(v).mul_add(-20.0, 10.0),
+            4 => self.target[11] = clamp01(v).madd(-20.0, 10.0),
             5 => {
-                self.fm_st = clamp01(v).mul_add(70.0, 0.0);
+                self.fm_st = clamp01(v).madd(70.0, 0.0);
                 let f = self.fm_st + self.pitch;
                 self.fm_targets(f);
             }
             6 => {
-                self.fm_amount = clamp01(v).mul_add(60.0, 0.0);
+                self.fm_amount = clamp01(v).madd(60.0, 0.0);
                 let f = self.pitch + self.fm_st;
                 self.fm_targets(f);
             }
             _ => {
                 let x = clamp01(self.param[7]);
                 let ms = self.decay_db * c(0x3f99_999a) + -10.0; // ·1.2 − 10
-                self.target[14] = db_ms(ms.mul_add(x, 10.0));
+                self.target[14] = db_ms(ms.madd(x, 10.0));
             }
         }
         self.touch();
@@ -838,13 +839,13 @@ impl Tronic {
         let x = self.hp1.highpass(y2);
         let (g, k, b, l) = (self.svf_g, self.svf_k, self.svf_b, self.svf_l);
         let b2 = b + b;
-        let t = l.mul_add(2.0, g * b2);
-        let gg = g.mul_add(k, g * g);
-        let t = b2.mul_add(k, t);
-        let t = x.mul_add(gg, t);
+        let t = l.madd(2.0, g * b2);
+        let gg = g.madd(k, g * g);
+        let t = b2.madd(k, t);
+        let t = x.madd(gg, t);
         let noise_hp = x - self.svf_d * t;
-        let bp = g.mul_add(noise_hp, b);
-        let lp = g.mul_add(b + bp, l);
+        let bp = g.madd(noise_hp, b);
+        let lp = g.madd(b + bp, l);
         self.svf_b = bp;
         self.svf_l = lp;
         // Decays.
@@ -885,7 +886,7 @@ impl Tronic {
         let e3 = self.env[3].tick();
         let sum = pst + ist;
         let base = pitch_hz(sum);
-        let bent_st = e3.mul_add(bend, sum - bend);
+        let bent_st = e3.madd(bend, sum - bend);
         let bent = pitch_hz(bent_st);
         let drop = self.d_drop.tick();
         self.fm_hz = pitch_hz((bent_st - sum) + cv[12]);
@@ -897,8 +898,8 @@ impl Tronic {
         let frac = fp - ri;
         self.fm_phase = frac;
         let off = bent - base;
-        let drop = drop.mul_add(c(0x3ea8_f5c3), 1.0); // 1 + 0.33·drop
-        let fm = frac * (fp - ri).abs().mul_add(-16.0, 8.0) * fm_env * cv[13];
+        let drop = drop.madd(c(0x3ea8_f5c3), 1.0); // 1 + 0.33·drop
+        let fm = frac * (fp - ri).abs().madd(-16.0, 8.0) * fm_env * cv[13];
         // Oscillators: 2^(st/12 + 3.0313597) Hz, phase, FM'd triangle.
         let st = [pst, sum, pst + c(0x418c_147b), 0.0];
         let mut tri = [0.0f32; 4];
@@ -923,7 +924,7 @@ impl Tronic {
         let rr = ramp * 2000.0;
         let rr = if rr > 1.0 { 1.0 } else { rr };
         let rr = if rr < 0.0 { 0.0 } else { rr };
-        let m1 = (cv[4] + -1.0).mul_add(rr, 1.0) * 4.0;
+        let m1 = (cv[4] + -1.0).madd(rr, 1.0) * 4.0;
         let gains = [4.0, m1, 4.0, 0.0];
         let rq = recip(c(0x3f49_0fdb));
         let mut out = [0.0f32; 4];
@@ -959,7 +960,7 @@ impl Tronic {
             let p = self.xf_pos - self.xf_step;
             self.xf_pos = p;
             let h = p + -0.5;
-            let h = (-h).mul_add(h.abs(), h).mul_add(2.0, 0.5);
+            let h = (-h).madd(h.abs(), h).madd(2.0, 0.5);
             let r = self.xf_from + self.xf_ramp;
             self.xf_ramp += self.xf_slope;
             y += r * h;
@@ -991,7 +992,7 @@ impl Tronic {
                 }
             }
         };
-        let ns = velc.mul_add(0.5, 0.5) * (click * nz);
+        let ns = velc.madd(0.5, 0.5) * (click * nz);
         let ns = vel * cv[1] * ns;
         ((y + hp) + ns) * c(0x3d1b_8994) * fade // ·0.037973
     }
@@ -1019,7 +1020,7 @@ impl Engine for Tronic {
         self.hp1.s = 0.0;
         let f = (sr * c(0x3efa_e148)).min(650.0); // fminnm(0.49·sr, 650)
         self.svf_g = tan_approx(inv * (f * PI));
-        self.svf_d = 1.0 / self.svf_g.mul_add(self.svf_g + self.svf_k, 1.0);
+        self.svf_d = 1.0 / self.svf_g.madd(self.svf_g + self.svf_k, 1.0);
         self.svf_b = 0.0;
         self.svf_l = 0.0;
         if self.dc_hz != -1.0 {
@@ -1093,7 +1094,7 @@ impl Engine for Tronic {
         // `TomProcessor::setNoteOn`: Velocity bends the response, then cubes it.
         let vs = shared[6];
         let x = if vs < 0.0 { vel } else { 1.0 - vel };
-        let v = (-x).mul_add(vs.abs(), 1.0);
+        let v = (-x).madd(vs.abs(), 1.0);
         let v = v * (v * v);
         if !(0.0..=1.0).contains(&v) {
             self.vel = 0.0;

@@ -9,6 +9,7 @@
 //! multiply-adds), so the output can match bit for bit.
 
 use super::{Effect, param};
+use crate::madd::Madd;
 
 /// An `f32` constant as Maschine stores it.
 const fn c(bits: u32) -> f32 {
@@ -195,7 +196,7 @@ impl Lfo {
         let pos = (Lfo::N - 1) as f32 * self.speed;
         let i = round(pos - 0.5).clamp(0, Lfo::N - 2);
         let f = pos - i as f32;
-        let s = (1.0 - f).mul_add(Lfo::ratio(i as usize), f * Lfo::ratio(i as usize + 1));
+        let s = (1.0 - f).madd(Lfo::ratio(i as usize), f * Lfo::ratio(i as usize + 1));
         1.0 / (s + s)
     }
 

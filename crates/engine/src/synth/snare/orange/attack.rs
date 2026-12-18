@@ -5,6 +5,7 @@
 //! low-pass) and a band-passed white noise. The click plays first; the oscillator and
 //! the noise start when it ends. [exact]
 
+use crate::madd::Madd;
 use super::env::{DB, Env, MS, rate, release_mul};
 use crate::fx::exp_e;
 
@@ -27,20 +28,20 @@ pub(crate) fn lcg(s: i32) -> i32 {
 /// The velocity curve with two shapes (`lo`, `hi`, `s1`, `s2`), clamped to 0..1.
 pub(crate) fn curve2(v: f32, lo: f32, hi: f32, s1: f32, s2: f32) -> f32 {
     let mut t = ramp(v, lo, hi);
-    t *= (-t.abs()).mul_add(s1, s1 + 1.0);
-    t *= (-t.abs()).mul_add(s2, s2 + 1.0);
+    t *= (-t.abs()).madd(s1, s1 + 1.0);
+    t *= (-t.abs()).madd(s2, s2 + 1.0);
     clamp01(t)
 }
 
 /// The velocity curve with a shape and an amount (`lo`, `hi`, `sh`, `amt`).
 pub(crate) fn curve_amt(v: f32, lo: f32, hi: f32, sh: f32, amt: f32) -> f32 {
     let mut t = ramp(v, lo, hi);
-    t *= (-t.abs()).mul_add(sh, sh + 1.0);
+    t *= (-t.abs()).madd(sh, sh + 1.0);
     let a = 1.0 - t;
     let k = if amt + amt > 1.0 { 1.0 } else { amt + amt };
-    let a = (1.0 - a).mul_add(k, a);
-    let k2 = amt.mul_add(2.0, -k);
-    clamp01((t - a).mul_add(k2, a))
+    let a = (1.0 - a).madd(k, a);
+    let k2 = amt.madd(2.0, -k);
+    clamp01((t - a).madd(k2, a))
 }
 
 /// `(clamp(v, lo, hi') − lo) / max(hi' − lo, 1e-7)`, hi' = hi > lo ? hi : lo + 0.002.
@@ -72,7 +73,7 @@ pub(crate) fn tan3(w: f32) -> f32 {
     let w2 = w * w;
     let w3 = w * w2;
     let w5 = w2 * w3;
-    w + w5.mul_add(f(0x3e08_8886), w3 * f(0x3eaa_aaaa))
+    w + w5.madd(f(0x3e08_8886), w3 * f(0x3eaa_aaaa))
 }
 
 /// `NI::DSP::UTIL::PhaseOsc<sine>` (0xc0 bytes): a sine with its own envelope.
@@ -171,8 +172,8 @@ impl PhaseOsc {
         let y = y - (r as i32) as f32;
         let s = 0.5 - (y + y).abs();
         let s2 = s * s;
-        let p1 = s2.mul_add(f(0x4010_fda0), f(0xc0a4_3f68));
-        let p2 = p1.mul_add(s2, f(0x4049_0fd0));
+        let p1 = s2.madd(f(0x4010_fda0), f(0xc0a4_3f68));
+        let p2 = p1.madd(s2, f(0x4049_0fd0));
         self.fa8 = inc * 100.0 * aa;
         let sine = s * p2;
         self.phase = ph;
@@ -394,7 +395,7 @@ impl MainOsc {
         let pe = if pe < 0.0 { 0.0 } else { pe };
         let pe = if pe > 5.0 { 5.0 } else { pe };
         let pv = self.env_pitch.tick();
-        let inc = clamp11(self.inv_sr * (base * pe.mul_add(pv, 1.0)));
+        let inc = clamp11(self.inv_sr * (base * pe.madd(pv, 1.0)));
         let w = Self::aa_width(self.inc);
         let p = self.phase + inc;
         let ph = if p < 0.5 { p } else { p + -1.0 };
@@ -411,26 +412,26 @@ impl MainOsc {
         let x = x - (r as i32) as f32;
         let x = x + x;
         let k = (self.skew + 1.0) * 0.5;
-        let k = (0.5 - k).mul_add(w, k);
+        let k = (0.5 - k).madd(w, k);
         let a = x.abs();
         let (num, den) = if a > k { (1.0 - a, 1.0 - k) } else { (a, k) };
         let den = if den < f(0x3586_37bd) { f(0x3586_37bd) } else { den };
         let q = num / den;
         let w2 = if w + w > 1.0 { 1.0 } else { w + w };
-        let g = (-q.abs()).mul_add(w2, w2 + 1.0);
+        let g = (-q.abs()).madd(w2, w2 + 1.0);
         let tri = if x > 0.0 { q * g } else { -(q * g) };
         self.tri = tri;
         let dv = self.env_drive.tick();
-        let drive = (dv * f(0xbf4c_cccc)).mul_add(dv * self.drive_amt, f(0x3f66_6666));
+        let drive = (dv * f(0xbf4c_cccc)).madd(dv * self.drive_amt, f(0x3f66_6666));
         let m = if drive < f(0x2c0c_bccc) { f(0x2c0c_bccc) } else { drive };
         let lim = m + m;
         let inv_m = 1.0 / m;
         self.drive = [drive, m, lim, inv_m];
         let av = self.env_amp.tick();
         let t = curve2(self.vel, self.vc_cut[0], self.vc_cut[1], self.vc_cut[2], self.vc_cut[3]);
-        let cut = (self.cut_hi - self.cut_lo).mul_add(t, self.cut_lo);
+        let cut = (self.cut_hi - self.cut_lo).madd(t, self.cut_lo);
         if cut != self.last_cut {
-            let hz = exp_e(cut.mul_add(5.0, HZ0));
+            let hz = exp_e(cut.madd(5.0, HZ0));
             if self.cutoff != hz {
                 self.cutoff = hz;
                 let c = hz * (self.cut_inv_sr * TWO_PI);
@@ -440,10 +441,10 @@ impl MainOsc {
         }
         let y = if tri < -lim { -lim } else { tri };
         let y = if y > lim { lim } else { y };
-        let k = (y.abs() * -0.25).mul_add(inv_m, 1.0);
+        let k = (y.abs() * -0.25).madd(inv_m, 1.0);
         let y = y * k;
         let s = (1.0 / drive) * y * av;
-        let lp = self.coef.mul_add(self.hp, self.lp);
+        let lp = self.coef.madd(self.hp, self.lp);
         self.lp2 = lp;
         let hp = s - lp;
         self.hp2 = hp;
@@ -530,11 +531,11 @@ impl Fluffy {
             self.on = false;
         }
         let s5 = self.shape + 1.0;
-        let x = p * (-p.abs()).mul_add(self.shape, s5);
-        let x = x * (-x.abs()).mul_add(self.shape, s5);
+        let x = p * (-p.abs()).madd(self.shape, s5);
+        let x = x * (-x.abs()).madd(self.shape, s5);
         let x = x * 0.5;
         let g = self.level * self.gain;
-        let y = x * x.abs().mul_add(-16.0, 8.0);
+        let y = x * x.abs().madd(-16.0, 8.0);
         self.count += 1;
         g * y
     }
@@ -668,7 +669,7 @@ impl Noise {
         let g = (self.inv2 * (fc * TWO_PI)).min(f(0x3ff3_3333));
         self.g2 = g;
         let num = (g + 2.0) * (2.0 - g) * self.k2;
-        let den = g.mul_add(self.k2, 2.0) - g;
+        let den = g.madd(self.k2, 2.0) - g;
         self.c2 = num / (den + den);
     }
 
@@ -739,19 +740,19 @@ impl Noise {
         self.seed = lcg(self.seed);
         let x = self.gain * (self.scale * self.seed as f32);
         let [a, b, c, ..] = self.s;
-        let t = b * self.g1.mul_add(2.0, self.k1);
-        let fb = c + a.mul_add(self.gk1, t);
+        let t = b * self.g1.madd(2.0, self.k1);
+        let fb = c + a.madd(self.gk1, t);
         let hp = self.h1 * (x - fb);
-        let bp = (a + hp).mul_add(self.g1, b);
-        let lp = (b + bp).mul_add(self.g1, c);
+        let bp = (a + hp).madd(self.g1, b);
+        let lp = (b + bp).madd(self.g1, c);
         self.s = [hp, bp, lp, hp, bp, lp];
         let x = (hp + self.x1) * 0.25;
         self.x1 = hp;
-        let v1 = self.g2.mul_add(x - self.c2.mul_add(self.z1, self.z2), self.z1);
-        let v2 = self.g2.mul_add(v1, self.z2);
+        let v1 = self.g2.madd(x - self.c2.madd(self.z1, self.z2), self.z1);
+        let v2 = self.g2.madd(v1, self.z2);
         let out = self.z2 + v2;
         let two = v1 + v1;
-        self.o = [hp - two.mul_add(self.c2, out), two, out];
+        self.o = [hp - two.madd(self.c2, out), two, out];
         self.z1 = v1;
         self.z2 = v2;
         out * self.env.tick()
@@ -838,8 +839,8 @@ impl Attack {
         let m = if self.click_mode == 1.0 { 2.0 } else { 1.0 };
         let per = 1.0 / (self.click_hz * m);
         self.click_len = trunc_up(self.sr * per) as i32;
-        let a = exp_e(self.t818.mul_add(DB, f(0x4416_8363)));
-        let b = exp_e((self.t81c + self.t820).mul_add(DB, f(0x4416_8363)));
+        let a = exp_e(self.t818.madd(DB, f(0x4416_8363)));
+        let b = exp_e((self.t81c + self.t820).madd(DB, f(0x4416_8363)));
         self.delay_ms = (per + (a + b)) * 1000.0;
     }
 
@@ -897,7 +898,7 @@ impl Attack {
             n.h1 = 1.0 / (n.gk1 + 1.0);
         }
         n.lp_pitch = 93.5;
-        let hz = exp_e((n.lp_mod + 93.5).mul_add(5.0, HZ0));
+        let hz = exp_e((n.lp_mod + 93.5).madd(5.0, HZ0));
         let hz = if hz < 20.0 { 20.0 } else { hz };
         let hz = if hz > 20000.0 { 20000.0 } else { hz };
         n.lp_hz = hz;
@@ -1071,7 +1072,7 @@ impl Attack {
         if !(-64.0..=64.0).contains(&st) {
             return;
         }
-        let r = exp_e(st.mul_add(5.0, 1200.0)).max(0.0);
+        let r = exp_e(st.madd(5.0, 1200.0)).max(0.0);
         let m = &mut self.main;
         m.ratio = r;
         m.inc = clamp11(m.inv_sr * (m.freq * (r * m.fscale)));
@@ -1100,7 +1101,7 @@ impl Attack {
         }
         let n = &mut self.noise;
         n.lp_mod = x;
-        let hz = exp_e((n.lp_pitch + x).mul_add(5.0, HZ0));
+        let hz = exp_e((n.lp_pitch + x).madd(5.0, HZ0));
         let hz = if hz < 20.0 { 20.0 } else { hz };
         let hz = if hz > 20000.0 { 20000.0 } else { hz };
         n.lp_hz = hz;
@@ -1173,6 +1174,6 @@ impl Attack {
         if !self.fluffy.on && self.main.env_amp.state == 0 && self.noise.env.state == 0 {
             self.active = false;
         }
-        g2.mul_add(noise, g0.mul_add(click, main * g1))
+        g2.madd(noise, g0.madd(click, main * g1))
     }
 }
