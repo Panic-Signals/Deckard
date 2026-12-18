@@ -167,6 +167,42 @@ the folder you're in, and *New folder* to make one. Nothing can be deleted from 
 Anyone on the network can open it while it's on, so turn it off (FILES again) on a
 network you share. It stays on or off across restarts.
 
+## Syncing with DECKARD on your computer
+
+DECKARD on your computer copies what you choose to the Maschine+, and brings back the
+projects you made or changed on it. Open **File ▸ Maschine+…**:
+
+1. **Find it.** Maschine+ units on the same network are listed by themselves. If yours
+   isn't (some routers keep computers and the Maschine+ on separate networks), type its
+   address under *Address* (the one SETTINGS ▸ WI-FI shows) and click *Connect*. With the
+   SD card in a card reader instead, it's listed under *SD card in a card reader*, or
+   choose it with *Choose a volume…*.
+2. **Pair.** Click *Pair…*: the Maschine+ shows a six-digit code on its display for two
+   minutes. Type it in and click *Pair*. Once paired, your computer can sync even with
+   FILES off; SETTINGS ▸ WI-FI shows PAIRED, and SHIFT+FILES forgets every computer.
+3. **Choose** what goes: libraries (each, as they're large), your Maschine content
+   (sounds, groups, samples), projects, and Linux plug-ins. A project that uses a library
+   that's neither on the card nor chosen says so, with ADD to choose it; without it the
+   project still goes and plays without those samples.
+4. **Sync.** The free space on the card is checked first. Projects come back first, then
+   everything chosen is sent. Cancel keeps what was copied, and the next sync goes on from
+   there. Only files that are missing or different are copied, and nothing is ever deleted.
+
+Where things go, and what comes back:
+
+- **Projects** go to `Native Instruments/Maschine 3/Projects` (a second project of the same
+  name gets " (2)"). Changed only on one side, a project replaces the other side's copy.
+  Changed on both, neither is overwritten: the Maschine+'s comes back beside yours as
+  "<name> (Maschine+)", and yours goes beside it as "<name> (Desktop)". The project open on
+  the Maschine+ is never replaced: yours goes beside it as "(Desktop)".
+- **Samples a project names by their full path** go to `DECKARD/From Desktop` on the card,
+  where the Maschine+ looks for them. Samples recorded on the Maschine+ come back with
+  their project into `From Maschine+` in your Maschine 3 user folder, where DECKARD looks
+  for them. Neither project file is changed.
+- **Libraries** go to `Native Instruments/<library>`, and the Maschine+ adds them to its
+  browser. **Linux plug-ins** (a `.vst3` holding `Contents/x86_64-linux`), from the *Linux
+  plug-ins folder* you choose and your usual plug-in folders, go to `Native Instruments/VST`.
+
 ## Logging in over SSH
 
 On the Maschine+: SETTINGS ▸ WI-FI, then SSH (display button 2). DECKARD makes up a
