@@ -22,9 +22,6 @@ const FRAME: Duration = Duration::from_millis(16);
 const DEFAULT_CONTENT: &str = "/run/media/mmcblk0p1/Native Instruments:/ni/content/Native Instruments";
 const DEFAULT_USER_DIR: &str = "/run/media/mmcblk0p1/Native Instruments/Maschine 3";
 
-/// Folders under an NI content folder that aren't libraries.
-const NOT_LIBRARIES: [&str; 7] = ["Maschine 3", "Maschine 2", "Maschine Resources", "NTKDaemon", "VST", "User Content", "Downloads"];
-
 /// ALSA ids of the Maschine+'s own cards: its audio interface, and its USB gadget.
 const BUILT_IN: [&str; 2] = ["Plus", "MAS"];
 const BUILT_IN_AUDIO: &str = "Plus";
@@ -45,9 +42,10 @@ pub fn from_env() -> ApplianceEnv {
     }
 }
 
-/// The library folders under `roots` not in `listed` yet (one copied to the card since).
-pub fn added_libraries(roots: &[PathBuf], listed: &[PathBuf]) -> Vec<PathBuf> {
-    content_folders(roots).into_iter().filter(|f| !listed.contains(f)).collect()
+/// The library folders `listed` that aren't the card's own (those are found as installed
+/// libraries: `deckard_ni_content::folders`).
+pub fn not_on_the_card(roots: &[PathBuf], listed: &[PathBuf]) -> Vec<PathBuf> {
+    listed.iter().filter(|f| !f.parent().is_some_and(|p| roots.iter().any(|r| r == p))).cloned().collect()
 }
 
 impl App {
@@ -66,50 +64,28 @@ impl App {
         }
     }
 
-    /// Libraries copied to the card since the first start, added to the ones DECKARD
-    /// indexes (at a start, and when a desktop's sync asks).
+    /// The card's libraries, found again (at a start, and when a desktop's sync asks):
+    /// each library folder on the card is an installed library, with the card's pictures.
+    /// An earlier version listed them in the settings: those leave them.
     pub(crate) fn rescan_card_libraries(&mut self) {
-        let added = added_libraries(&from_env().content_roots, &self.settings.library_folders);
-        if added.is_empty() {
-            return;
+        let kept = not_on_the_card(&from_env().content_roots, &self.settings.library_folders);
+        if kept != self.settings.library_folders {
+            self.settings.library_folders = kept;
+            self.settings.save();
         }
-        self.settings.library_folders.extend(added);
-        self.settings.save();
-        let roots = self.library_roots();
-        self.browser.rescan(roots);
-        self.remember_libraries();
+        self.refresh_native_libraries(true);
     }
 }
 
-/// The library folders under `roots` (each product's own folder), sorted; a root that
-/// isn't there (no SD card) gives none.
-pub fn content_folders(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = roots
-        .iter()
-        .filter_map(|r| std::fs::read_dir(r).ok())
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter(|e| !NOT_LIBRARIES.iter().any(|n| e.file_name() == *n))
-        .map(|e| e.path())
-        .collect();
-    found.sort();
-    found
-}
-
-/// The first start's settings: a short audio buffer and the libraries found. Written only
-/// when there are no settings yet, so nothing the user changed is ever replaced.
-pub fn seed_settings(dir: &Path, folders: &[PathBuf]) -> std::io::Result<bool> {
+/// The first start's settings: a short audio buffer. Written only when there are no
+/// settings yet, so nothing the user changed is ever replaced.
+pub fn seed_settings(dir: &Path) -> std::io::Result<bool> {
     let file = dir.join("settings.txt");
     if file.exists() {
         return Ok(false);
     }
     std::fs::create_dir_all(dir)?;
-    let mut text = String::from("buffer_frames = 128\n");
-    for f in folders {
-        text.push_str(&format!("library_folder = {}\n", f.display()));
-    }
-    std::fs::write(file, text)?;
+    std::fs::write(file, "buffer_frames = 128\n")?;
     Ok(true)
 }
 
@@ -235,7 +211,7 @@ pub fn run() {
     catch_signals();
     let env = from_env();
     if let Some(dir) = &env.settings_dir
-        && let Err(e) = seed_settings(dir, &content_folders(&env.content_roots))
+        && let Err(e) = seed_settings(dir)
     {
         eprintln!("settings: {e}");
     }

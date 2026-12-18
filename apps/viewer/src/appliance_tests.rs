@@ -4,40 +4,23 @@ use std::sync::atomic::AtomicBool;
 use super::*;
 
 #[test]
-fn content_folders_skip_maschines_own_and_system_folders() {
-    let sd = tempfile::tempdir().unwrap();
-    for d in ["24K Drums", "Maschine 3", "Maschine 2", "Maschine Resources", "NTKDaemon", "VST", "User Content", "Downloads", "Molten Veil"]
-    {
-        std::fs::create_dir(sd.path().join(d)).unwrap();
-    }
-    std::fs::write(sd.path().join("nipkg.db"), b"").unwrap();
-    let got = content_folders(&[sd.path().to_path_buf()]);
-    assert_eq!(got, vec![sd.path().join("24K Drums"), sd.path().join("Molten Veil")]);
-}
-
-#[test]
-fn content_folders_tolerates_missing_dirs() {
-    assert!(content_folders(&[PathBuf::from("/nonexistent/Native Instruments")]).is_empty());
-}
-
-#[test]
 fn defaults_are_only_seeded_once() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(seed_settings(dir.path(), &[PathBuf::from("/sd/24K Drums")]).unwrap());
+    assert!(seed_settings(dir.path()).unwrap());
     let text = std::fs::read_to_string(dir.path().join("settings.txt")).unwrap();
-    assert!(text.contains("buffer_frames = 128") && text.contains("/sd/24K Drums") && !text.contains("output_device"));
+    assert!(text.contains("buffer_frames = 128") && !text.contains("library_folder") && !text.contains("output_device"));
     std::fs::write(dir.path().join("settings.txt"), "buffer_frames = 256\n").unwrap();
-    assert!(!seed_settings(dir.path(), &[]).unwrap());
+    assert!(!seed_settings(dir.path()).unwrap());
     assert_eq!(std::fs::read_to_string(dir.path().join("settings.txt")).unwrap(), "buffer_frames = 256\n");
 }
 
 #[test]
 fn seeded_settings_load_as_the_appliance_wants() {
     let dir = tempfile::tempdir().unwrap();
-    seed_settings(dir.path(), &[PathBuf::from("/sd/24K Drums")]).unwrap();
+    seed_settings(dir.path()).unwrap();
     let s = crate::settings::Settings::parse(&std::fs::read_to_string(dir.path().join("settings.txt")).unwrap());
     assert_eq!((s.output_device.as_deref(), s.buffer_frames), (None, 128));
-    assert_eq!(s.library_folders.len(), 1);
+    assert!(s.library_folders.is_empty(), "the card's libraries are found as installed ones");
 }
 
 fn cards() -> Vec<(String, String, usize)> {
@@ -155,15 +138,11 @@ fn the_question_is_answered_without_a_window() {
     assert_ne!(doc_id(app), before, "DON'T SAVE: on with NEW");
 }
 
-/// A library copied to the card after the first start is found (at a start, or when a
-/// desktop's sync asks): the card's folders not listed yet are added, in order.
+/// The card's libraries are found as installed ones (pictures and previews with them),
+/// so those an earlier version listed in the settings leave them; others stay.
 #[test]
-fn libraries_added_to_the_card_later_are_found() {
-    let card = tempfile::tempdir().unwrap();
-    let ni = card.path().join("Native Instruments");
-    for d in ["Deep Matter", "Maschine 3", "Aquarius Earth"] {
-        std::fs::create_dir_all(ni.join(d)).unwrap();
-    }
-    let listed = vec![ni.join("Aquarius Earth")];
-    assert_eq!(crate::appliance::added_libraries(std::slice::from_ref(&ni), &listed), [ni.join("Deep Matter")]);
+fn card_libraries_leave_the_settings() {
+    let ni = PathBuf::from("/run/media/mmcblk0p1/Native Instruments");
+    let listed = vec![ni.join("Deep Matter"), PathBuf::from("/data/My Kits"), ni.join("Aquarius Earth")];
+    assert_eq!(crate::appliance::not_on_the_card(std::slice::from_ref(&ni), &listed), [PathBuf::from("/data/My Kits")]);
 }
