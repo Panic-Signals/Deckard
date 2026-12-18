@@ -1803,6 +1803,11 @@ fn the_settings_knobs_change_the_settings() {
     assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::Setting("metronome_auto", 0, 1)], "AUTOENABLE");
     assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("metronome_ticks", 0, 1)], "TIMESIGNATURE");
     press(&mut s, &v, "BUTTON_RIGHT");
+    assert_eq!(s.event(&Event::Knob(0, 0.1), &v, now), [Action::Setting("metronome_advanced", 0, 1)], "ADVANCED");
+    assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Setting("metronome_sound", 0, 1)], "SOUND");
+    assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("metronome_eighths", 0, 1)], "8THS");
+    assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::Setting("metronome_swing", 0, 1)], "SWING");
+    press(&mut s, &v, "BUTTON_RIGHT");
     assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("quantize", 0, 1)]);
     for (k, key) in
         [(0, "reload_last"), (1, "auto_backup"), (4, "duplicate"), (5, "link_duplicates"), (6, "pattern_length"), (7, "pattern_grow")]
