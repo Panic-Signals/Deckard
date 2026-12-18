@@ -6439,9 +6439,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 sound_base(app, r),
                 app.meter(app.group, Some(r)),
             );
-            if r < group.sounds.len() {
-                row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-                pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
+            if let Some(sound) = sound {
+                pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
             }
         }
         sampling::panel(ui, app, p, ed, acts);
@@ -7033,10 +7032,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             sound_base(app, r),
             app.meter(app.group, Some(r)),
         );
-        if r < group.sounds.len() {
-            row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-            // Audition: pressing the sound plays it while held (not its mute box).
-            pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
+        if let Some(sound) = sound {
+            pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
         }
     }
     // Read the existing note drag state before painting the piano rows so the
