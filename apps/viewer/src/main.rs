@@ -8025,6 +8025,7 @@ impl App {
             A::Edit(what) => self.surface_edit(what),
             A::StepModAt(at) => self.surface_step_mod_at(at),
             A::StepMod { from, length, pads, knob, inc } => self.surface_step_mod(from, length, pads, knob, inc),
+            A::SelectSteps { from, length, pads } => self.surface_select_steps(from, length, pads),
             A::ResetSound(s) => layout::apply_acts(self, vec![Act::ResetSound(g, s)]),
             A::ProbLock(on) => {
                 if let Some(doc) = &self.doc

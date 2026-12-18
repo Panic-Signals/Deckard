@@ -94,7 +94,9 @@ impl App {
                 let notes = self.shown_events(&all);
                 self.edit_events("Transpose", notes, |x, _, _| Note { pitch: moved(x.pitch, n), ..x });
             }
-            "velocity" => self.edit_events("Velocity", sel, |x, _, _| Note { velocity: (x.velocity + n).clamp(1, 127), ..x }),
+            "velocity" | "velocity_by" => {
+                self.edit_events("Velocity", sel, |x, _, _| Note { velocity: (x.velocity + n).clamp(1, 127), ..x })
+            }
             "probability" => self.edit_events("Probability", sel, |x, _, _| Note { probability: (x.probability + n).clamp(0, 100), ..x }),
             "ratchet" => self.edit_events("Ratchet", sel, |x, _, _| {
                 let repeats = (i64::from(x.ratchet.repeats) + n).clamp(1, i64::from(ratchet::MOST)) as u8;
@@ -218,6 +220,22 @@ impl App {
         let sel = all
             .into_iter()
             .filter(|x| x.sound == self.sound && x.position >= from && x.position <= to && x.pitch >= low && x.pitch <= high)
+            .collect();
+        self.select_events(sel);
+    }
+
+    /// The focused sound's notes starting in any step marked in `pads` (bit `i` = step
+    /// `from + i * length`, `length` long) become the selection
+    /// ([`deckard_surface::Action::SelectSteps`]).
+    pub(crate) fn surface_select_steps(&mut self, from: i64, length: i64, pads: u16) {
+        let Some((all, ..)) = self.event_notes() else { return };
+        let length = length.max(1);
+        let sel = all
+            .into_iter()
+            .filter(|x| {
+                x.sound == self.sound
+                    && (0..16).any(|i| (pads & (1 << i)) != 0 && x.position >= from + i * length && x.position < from + (i + 1) * length)
+            })
             .collect();
         self.select_events(sel);
     }

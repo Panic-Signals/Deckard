@@ -1101,6 +1101,13 @@ pub enum Action {
         knob: usize,
         inc: f64,
     },
+    /// The focused sound's notes starting in any step marked in `pads` (bit 0 the first
+    /// pad's; pad `n` the step at `from + n × length`, `length` long) become the selection.
+    SelectSteps {
+        from: i64,
+        length: i64,
+        pads: u16,
+    },
     /// Touch Auto-write: Control knob `.0` (0..8) is held, Auto-write on, so its value
     /// is written as modulation where the song is (as often as the pages tick).
     TouchWrite(usize),
@@ -2071,6 +2078,12 @@ impl Surface {
                     self.set_error(e);
                 }
             }
+            if let Ok(g) = run.lua.named_registry_value::<Table>("deckard.global")
+                && let Ok(Some(f)) = g.get::<Option<Function>>("after_draw")
+                && let Err(e) = f.call::<()>((ud.clone(), theme.clone()))
+            {
+                self.set_error(e);
+            }
             self.filter_drawn.set(widget::filter_drawn());
             ud.take::<screen::Picture>()
         })();
@@ -2334,6 +2347,8 @@ mod pitch_rows_tests;
 mod sampling_tests;
 #[cfg(test)]
 mod screen_pace_tests;
+#[cfg(test)]
+mod step_velocity_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

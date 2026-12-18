@@ -633,4 +633,8 @@ function global.leds()
   end
 end
 
+function global.after_draw(screen, theme)
+  if quick_edit.draw_overlay then quick_edit.draw_overlay(screen, theme) end
+end
+
 return global

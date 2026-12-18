@@ -967,11 +967,12 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     d.set(
         "events",
         lua.create_function(move |_, (what, n): (String, Option<i64>)| {
-            const WHAT: [&str; 26] = [
+            const WHAT: [&str; 27] = [
                 "nudge",
                 "nudge_fine",
                 "pitch",
                 "velocity",
+                "velocity_by",
                 "length",
                 "length_fine",
                 "probability",
@@ -1002,7 +1003,8 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
             let n = match what {
                 // (Sounds count from 1, as the pages count.)
                 "select_sound" => index(usize::try_from(n).unwrap_or(0), "a sound")? as i64,
-                "transpose" | "transpose_scale" | "select_pitch" | "erase_pitch" | "clear_all" | "velocity_to" | "probability_to" => n,
+                "transpose" | "transpose_scale" | "select_pitch" | "erase_pitch" | "clear_all" | "velocity_by" | "velocity_to"
+                | "probability_to" => n,
                 _ => n.signum(),
             };
             act(&sh, Action::Events(what, n));
@@ -1047,6 +1049,15 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime(format!("no knob {knob} (1-8)")));
             }
             act(&sh, Action::StepMod { from, length: length.max(1), pads, knob: knob - 1, inc });
+            Ok(())
+        })?,
+    )?;
+    let sh = shared.clone();
+    d.set(
+        "select_steps",
+        lua.create_function(move |_, (from, length, held): (i64, i64, Vec<usize>)| {
+            let pads = held.iter().filter(|p| (1..=16).contains(*p)).fold(0u16, |m, p| m | 1 << (p - 1));
+            act(&sh, Action::SelectSteps { from, length: length.max(1), pads });
             Ok(())
         })?,
     )?;
