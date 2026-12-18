@@ -89,12 +89,6 @@ pub fn choose_card(cards: &[(String, String, usize)], saved: Option<&str>) -> Op
         .map(|(name, _, _)| name.clone())
 }
 
-/// The input device after a change: the outputs' new interface when it records too,
-/// else `pick`.
-pub fn input_follows(output: Option<&str>, ins: &[Card], pick: Option<String>) -> Option<String> {
-    output.filter(|o| ins.iter().any(|(n, _, _)| n == o)).map(String::from).or(pick)
-}
-
 /// A sound card: (name, ALSA id, channels).
 type Card = (String, String, usize);
 
@@ -117,14 +111,12 @@ pub fn after_change(before: &[Card], now: &[Card], current: Option<&str>, saved:
     pick.filter(|p| !in_use(p))
 }
 
-/// Follows the sound cards while DECKARD runs: switches the output and input to an
-/// interface plugged in, and back when the one in use is pulled out.
+/// Follows the sound cards while DECKARD runs: switches to an interface plugged in,
+/// and back when the one in use is pulled out.
 struct CardWatch {
     outs: Vec<Card>,
-    ins: Vec<Card>,
-    /// The devices the settings named at start-up, to go back to.
+    /// The interface the settings named at start-up, to go back to.
     saved_out: Option<String>,
-    saved_in: Option<String>,
     at: Instant,
 }
 
@@ -134,40 +126,30 @@ fn present(cards: Vec<(String, String)>) -> Vec<Card> {
 }
 
 impl CardWatch {
-    fn new(saved_out: Option<String>, saved_in: Option<String>) -> CardWatch {
-        use deckard_engine::devices::{input_cards_present, output_cards_present};
-        CardWatch { outs: present(output_cards_present()), ins: present(input_cards_present()), saved_out, saved_in, at: Instant::now() }
+    fn new(saved_out: Option<String>) -> CardWatch {
+        CardWatch { outs: present(deckard_engine::devices::output_cards_present()), saved_out, at: Instant::now() }
     }
 
     fn check(&mut self, app: &mut App) {
-        use deckard_engine::devices::{input_cards_present, output_cards_present};
         if self.at.elapsed() < CARD_CHECK {
             return;
         }
         self.at = Instant::now();
-        let (outs, ins) = (present(output_cards_present()), present(input_cards_present()));
-        if outs == self.outs && ins == self.ins {
+        let outs = present(deckard_engine::devices::output_cards_present());
+        if outs == self.outs {
             return;
         }
-        let out = after_change(&self.outs, &outs, app.settings.output_device.as_deref(), self.saved_out.as_deref());
-        if let Some(d) = &out {
+        // (The interface, its inputs with it.)
+        if let Some(d) = after_change(&self.outs, &outs, app.settings.output_device.as_deref(), self.saved_out.as_deref()) {
             app.settings.set_output_device(Some(d.clone()));
+            app.recorder.release_input();
             app.restart_output();
             app.status = format!("audio: {d}");
-        }
-        let input = input_follows(
-            out.as_deref(),
-            &ins,
-            after_change(&self.ins, &ins, app.settings.input_device.as_deref(), self.saved_in.as_deref()),
-        );
-        if let Some(d) = input.filter(|d| app.settings.input_device.as_ref() != Some(d)) {
-            app.settings.set_input_device(Some(d));
-            app.recorder.release_input();
         }
         // The Settings page lists them again.
         (app.outputs, app.inputs) = (None, None);
         app.channel_names.clear();
-        (self.outs, self.ins) = (outs, ins);
+        self.outs = outs;
     }
 }
 
@@ -244,9 +226,9 @@ pub fn run() {
         app.file_server.set(true);
     }
     app.ssh.refresh();
-    let mut cards = CardWatch::new(app.settings.output_device.clone(), app.settings.input_device.clone());
-    app.settings.output_device = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());
-    app.settings.input_device = choose_card(&deckard_engine::devices::input_card_ids(), app.settings.input_device.as_deref());
+    let mut cards = CardWatch::new(app.settings.output_device.clone());
+    let card = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());
+    app.settings.set_output_device(card);
     app.boot =
         Some(Boot::new(crate::boot::all_steps(None).into_iter().filter(|s| !matches!(s, Step::Settings | Step::UpdateCheck)).collect()));
     app.boot_to_end();

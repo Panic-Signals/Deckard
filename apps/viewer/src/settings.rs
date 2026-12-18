@@ -26,9 +26,6 @@ pub struct Settings {
     pub dirs: Vec<PathBuf>,
     /// Plug-ins switched off in the Manager ([`key`]).
     pub disabled: BTreeSet<String>,
-    /// The audio interface recorded from with Source Ext. Stereo / Ext. Mono
-    /// (Preferences > Audio); `None`: the system's default input.
-    pub input_device: Option<String>,
     /// Preferences > Audio > Routing > Input: the interface channel each of Maschine's
     /// 32 input channels (In 1 L … In 16 R) reads, or not connected (then it isn't
     /// offered anywhere).
@@ -53,7 +50,8 @@ pub struct Settings {
     pub routings: BTreeMap<(String, String), Routing>,
     /// The audio system asked for (Preferences > Audio; what's in use is
     /// [`deckard_engine::devices::driver`]), and the ASIO driver, which serves input and
-    /// output together. `input_device` and `output_device` are the system driver's.
+    /// output together. `output_device` is the system driver's: the interface, whose inputs
+    /// are DECKARD's too (one interface, as Maschine has it).
     pub audio_driver: AudioDriver,
     pub asio_device: Option<String>,
     /// The Sampler pages show the focused zone's waveform (Maschine doesn't).
@@ -504,7 +502,6 @@ impl Default for Settings {
             bridge_windows: true,
             dirs: Vec::new(),
             disabled: BTreeSet::new(),
-            input_device: None,
             input_routing: default_routing(),
             input_levels: [0.75; 2],
             output_device: None,
@@ -716,7 +713,8 @@ impl Settings {
                     }
                 }
                 "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
-                "input_device" => s.input_device = Some(v.to_string()),
+                // (Settings from before named the inputs' device apart: the interface's are used.)
+                "input_device" => {}
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
                 "input_level_2" => s.input_levels[1] = v.parse().unwrap_or(0.75),
                 "output_device" => s.output_device = Some(v.to_string()),
@@ -984,17 +982,13 @@ impl Settings {
         s
     }
 
-    /// Pick the input device: its own routing comes back (the one left is kept).
-    pub fn set_input_device(&mut self, device: Option<String>) {
-        self.keep_routing("in");
-        self.input_device = device;
-        self.load_routing("in");
-    }
-
-    /// Pick the output device, as [`Settings::set_input_device`].
+    /// Pick the interface (its inputs and outputs): its own routing comes back (the
+    /// one left is kept).
     pub fn set_output_device(&mut self, device: Option<String>) {
+        self.keep_routing("in");
         self.keep_routing("out");
         self.output_device = device;
+        self.load_routing("in");
         self.load_routing("out");
     }
 
@@ -1007,7 +1001,7 @@ impl Settings {
         self.load_routing("out");
     }
 
-    /// Pick the ASIO driver, as [`Settings::set_input_device`].
+    /// Pick the ASIO driver, as [`Settings::set_output_device`].
     pub fn set_asio_device(&mut self, device: Option<String>) {
         self.keep_routing("in");
         self.keep_routing("out");
@@ -1016,12 +1010,10 @@ impl Settings {
         self.load_routing("out");
     }
 
-    /// The input device of the driver in use (it can differ from the one asked for).
+    /// The input device of the driver in use (it can differ from the one asked for):
+    /// the interface.
     pub fn input_device_in_use(&self) -> Option<String> {
-        match deckard_engine::devices::driver() {
-            AudioDriver::Asio => self.asio_device.clone(),
-            AudioDriver::System => self.input_device.clone(),
-        }
+        self.output_device_in_use()
     }
 
     /// The output device of the driver in use.
@@ -1035,7 +1027,6 @@ impl Settings {
     fn device_key(&self, side: &str) -> (String, String) {
         let d = match self.audio_driver {
             AudioDriver::Asio => &self.asio_device,
-            AudioDriver::System if side == "in" => &self.input_device,
             AudioDriver::System => &self.output_device,
         };
         (side.to_string(), d.clone().unwrap_or_default())
@@ -1288,9 +1279,6 @@ impl Settings {
             "link = {}\nlink_start_stop = {}\nmidi_sync = {sync}\nclock_send_offset_ms = {}\nclock_receive_offset_ms = {}\n",
             self.link, self.link_start_stop, self.clock_send_offset_ms, self.clock_receive_offset_ms
         );
-        if let Some(d) = &self.input_device {
-            out += &format!("input_device = {d}\n");
-        }
         if let Some(d) = &self.output_device {
             out += &format!("output_device = {d}\n");
         }
@@ -1602,7 +1590,6 @@ mod routing_tests {
         s.output_routing[0] = None;
         s.set_output_device(Some("A".into()));
         assert_eq!((s.output_routing[2], s.output_aliases[2].as_str()), (Some(4), "Monitors"), "A's own");
-        s.set_input_device(Some("Mic box".into()));
         s.input_aliases[1] = "Vocal".into();
         let back = Settings::parse(&s.to_text());
         assert_eq!(back.output_device.as_deref(), Some("A"), "the last device picked");
@@ -1754,7 +1741,6 @@ mod routing_tests {
     #[test]
     fn old_input_routes_are_kept() {
         let s = Settings::parse("input_device = Box\ninput_route = 3:none\n");
-        assert_eq!(s.input_device.as_deref(), Some("Box"));
         assert_eq!(s.input_routing[..5], [Some(0), Some(1), Some(2), None, Some(4)]);
         assert_eq!(s.output_routing, default_routing());
     }

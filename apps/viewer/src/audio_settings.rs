@@ -82,14 +82,9 @@ impl App {
                 }
             }
             AudioEdit::Device(d) => {
-                // (One interface, as Maschine has it: its inputs come with it when it has any.)
-                let wanted = self.settings.audio_driver.usable();
-                let records = self.inputs.get_or_insert_with(|| devices::input_devices_of(wanted)).iter().any(|(n, c)| *n == d && *c > 0);
-                if records && Some(&d) != self.settings.input_device.as_ref() {
-                    self.settings.set_input_device(Some(d.clone()));
-                    self.recorder.release_input();
-                }
+                // (The interface: its inputs come with it.)
                 if Some(&d) != self.settings.output_device.as_ref() {
+                    self.recorder.release_input();
                     self.settings.set_output_device(Some(d));
                     restart = true;
                 }

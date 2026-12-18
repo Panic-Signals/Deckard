@@ -314,6 +314,8 @@ mod session_tests;
 mod session_window;
 mod settings;
 #[cfg(test)]
+mod settings_interface_tests;
+#[cfg(test)]
 mod settings_save_tests;
 mod song_ui;
 #[cfg(test)]
@@ -3358,32 +3360,20 @@ impl App {
         let default_label = |d: &Option<String>| {
             if asio { "None picked".to_string() } else { format!("System default ({})", d.as_deref().unwrap_or("none")) }
         };
-        let (mut input, mut output) = if asio {
-            (self.settings.asio_device.clone(), self.settings.asio_device.clone())
-        } else {
-            (self.settings.input_device.clone(), self.settings.output_device.clone())
-        };
+        let mut output = if asio { self.settings.asio_device.clone() } else { self.settings.output_device.clone() };
         let mut reselect_asio = false;
         egui::Grid::new("audio-interface").num_columns(3).show(ui, |ui| {
-            // The same ASIO driver serves input and output.
-            let rows = if asio {
-                vec![("ASIO driver", &mut output, &outputs, &default_out, "out")]
-            } else {
-                vec![
-                    ("Output device", &mut output, &outputs, &default_out, "out"),
-                    ("Input device", &mut input, &inputs, &default_in, "in"),
-                ]
-            };
+            // One interface, its inputs and outputs (the same ASIO driver serves both).
+            let rows = [(if asio { "ASIO driver" } else { "Interface" }, &mut output, &outputs, &default_out, "out")];
+            let ins_of = |d: &str| inputs.iter().find(|(n, _)| n == d).map_or(0, |(_, c)| *c);
             for (label, pick, devices, default, kind) in rows {
                 ui.label(label);
                 let shown = pick.clone().unwrap_or_else(|| default_label(default));
                 crate::layout::combo(label).selected_text(shown).width(320.0).show_ui(ui, |ui| {
                     ui.selectable_value(pick, None, default_label(default));
                     for (name, ch) in devices {
-                        if ui.selectable_value(pick, Some(name.clone()), format!("{name} ({ch} {kind})")).clicked()
-                            && asio
-                            && self.output_fallback.is_some()
-                        {
+                        let says = format!("{name} ({} in · {ch} out)", ins_of(name));
+                        if ui.selectable_value(pick, Some(name.clone()), says).clicked() && asio && self.output_fallback.is_some() {
                             reselect_asio = true;
                         }
                     }
@@ -3433,14 +3423,9 @@ impl App {
             } else if reselect_asio {
                 self.restart_output();
             }
-        } else {
-            if input != self.settings.input_device {
-                self.settings.set_input_device(input);
-            }
-            if output != self.settings.output_device {
-                self.settings.set_output_device(output);
-                self.restart_output();
-            }
+        } else if output != self.settings.output_device {
+            self.settings.set_output_device(output);
+            self.restart_output();
         }
         if ASIO_BUILT && self.settings.audio_driver == AudioDriver::Asio && self.settings.asio_device.is_none() {
             ui.add(egui::Label::new(egui::RichText::new("Pick the ASIO driver of your interface.").weak()).wrap());
@@ -3450,7 +3435,7 @@ impl App {
         let (in_device, out_device) = if asio {
             (self.settings.asio_device.clone(), self.settings.asio_device.clone())
         } else {
-            (self.settings.input_device.clone().or(default_in), self.settings.output_device.clone().or(default_out))
+            (self.settings.output_device.clone().or(default_in), self.settings.output_device.clone().or(default_out))
         };
         let (in_channels, out_channels) = (channels_of(&inputs, &in_device), channels_of(&outputs, &out_device));
         ui.separator();
