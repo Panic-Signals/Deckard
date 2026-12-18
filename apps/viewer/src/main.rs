@@ -2116,6 +2116,12 @@ impl App {
         self.lock_plugins = Default::default();
         modulation::register();
         self.stop();
+        // (Its engine let go: its sounds, effects and plug-ins would go on running for
+        // the next project, whose own is built when it's needed.)
+        if let Some(Ok(out)) = &self.output {
+            out.release();
+        }
+        self.built = None;
         self.saving = project_save::Saving::default();
         self.lane_of = None;
         self.mod_takes.clear();

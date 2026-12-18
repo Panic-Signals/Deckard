@@ -51,6 +51,21 @@ pub fn added_libraries(roots: &[PathBuf], listed: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 impl App {
+    /// The window's frame loads an opened project's plug-ins, and starts its engine, two
+    /// frames after it opens (src/main.rs); here, the loop does. (Without it the pads
+    /// had no engine for the project until PLAY.)
+    fn preload_tick(&mut self) {
+        if !self.preload_plugins {
+            return;
+        }
+        if self.frames_drawn >= 2 {
+            self.preload_plugins = false;
+            self.load_plugins();
+        } else {
+            self.frames_drawn += 1;
+        }
+    }
+
     /// Libraries copied to the card since the first start, added to the ones DECKARD
     /// indexes (at a start, and when a desktop's sync asks).
     pub(crate) fn rescan_card_libraries(&mut self) {
@@ -203,6 +218,7 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
         app.background(ui.ctx());
         // (The window's frame opens the interface's inputs for the sounds that take them.)
         app.input_sync();
+        app.preload_tick();
         app.sync_tick();
         app.menu_frame(ui.ctx());
     });

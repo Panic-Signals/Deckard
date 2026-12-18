@@ -129,6 +129,8 @@ pub enum Command {
     /// Prehear a sample (`None` stops), at a gain.
     Prehear(Option<Arc<crate::sample::Sample>>, f32),
     Stop,
+    /// Let the engine go (a project left): none plays until the next.
+    Release,
     /// Something played live, and when it happened.
     Live(Instant, Live),
     SetTap(Option<Tap>),
@@ -506,6 +508,15 @@ pub(crate) fn apply(
             }
             None
         }
+        Command::Release => engine.take().map(|mut old| {
+            // As a new engine's Play ends it: its players, plug-in notes, MIDI out and
+            // routes; freed off the audio thread.
+            old.halt_ahead();
+            old.release_plugins();
+            old.end_midi();
+            old.release_routes();
+            Command::Play(old)
+        }),
         Command::Live(at, event) => {
             if let Some(e) = engine.as_mut() {
                 // One block after it happened, at its sample (within this block).
@@ -1042,6 +1053,14 @@ impl Output {
         self.sender.has_engine()
     }
 
+    /// Let the engine go (a project left): none plays, and the audio thread does no
+    /// work for it, until the next [`Output::play`].
+    pub fn release(&self) {
+        if self.sender.send(Command::Release) {
+            self.sender.has_engine.store(false, Ordering::Release);
+        }
+    }
+
     /// Hand the playing engine an edit: `fresh`, built from `project` at the mode
     /// it plays. The timelines it may need are made here, for the mode playing and the
     /// one queued as last published (if playback moved on meanwhile, the engine says
@@ -1452,6 +1471,10 @@ impl Output {
         self.has_engine() && self.telemetry(|t| t.has_engine && !t.finished)
     }
 }
+
+#[cfg(test)]
+#[path = "output_release_tests.rs"]
+mod release_tests;
 
 #[cfg(test)]
 mod tests {
