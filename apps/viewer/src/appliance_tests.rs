@@ -170,3 +170,21 @@ fn a_kit_and_a_sound_load_without_a_window() {
     }
     assert!(app.item_load.is_none(), "the sound is still loading");
 }
+
+/// Switched off or restarted with unsaved changes: nobody was asked about them, so the
+/// next start brings them back.
+#[test]
+fn unsaved_changes_come_back_after_a_power_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = || App { session_dir: Some(tmp.path().to_path_buf()), ..Default::default() };
+    let mut before = app();
+    before.new_project();
+    before.doc.as_ref().unwrap().borrow_mut().rename(deckard_doc::Target::Project, "Unsaved").unwrap();
+    assert!(before.dirty());
+    leave(&mut before);
+
+    let mut next = app();
+    next.start_project();
+    assert_eq!(next.doc.as_ref().unwrap().borrow().project().name, "Unsaved");
+    assert!(next.dirty(), "still to be saved");
+}

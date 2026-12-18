@@ -212,6 +212,17 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
     !stop.load(Ordering::SeqCst)
 }
 
+/// Let go of everything before the process ends. The window asks about unsaved changes
+/// before it quits, so quitting gives them up; switching the Maschine+ off asks nobody:
+/// they're kept, and the next start brings them back.
+fn leave(app: &mut App) {
+    eframe::App::on_exit(app);
+    if app.dirty() && app.settings.auto_backup {
+        app.keep_session();
+        app.session_written();
+    }
+}
+
 /// Run DECKARD windowless until it's told to stop.
 pub fn run() {
     catch_signals();
@@ -268,7 +279,7 @@ pub fn run() {
     while step(&mut app, &ctx, &STOP) {
         cards.check(&mut app);
     }
-    eframe::App::on_exit(&mut app);
+    leave(&mut app);
     drop(app);
     // Everything is saved and let go of. Leave without the exit handlers: Reaktor 6's
     // frees a pointer it doesn't own (`free(): invalid pointer`), and every power-off
