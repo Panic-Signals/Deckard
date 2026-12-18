@@ -249,3 +249,55 @@ fn pictures_go_to_ni_resources() {
     assert!(out.errors.is_empty(), "{:?}", out.errors);
     assert_eq!(std::fs::read(w.card.path().join("Native Instruments/NI Resources/image/deepmatter/MST_artwork.png")).unwrap(), b"PNG");
 }
+
+/// A card that counts how often it's asked to look at what it has again.
+struct Asked(Reader, std::sync::atomic::AtomicUsize);
+
+impl Card for Asked {
+    fn list(&self, dir: &str) -> Result<Listing, String> {
+        self.0.list(dir)
+    }
+    fn folders(&self, dir: &str) -> Result<Vec<String>, String> {
+        self.0.folders(dir)
+    }
+    fn space(&self) -> Result<(u64, u64), String> {
+        self.0.space()
+    }
+    fn open(&self) -> Option<String> {
+        None
+    }
+    fn fetch(&self, path: &str, to: &Path, modified: u64, t: &Tally) -> Result<(), String> {
+        self.0.fetch(path, to, modified, t)
+    }
+    fn send(&self, from: &Path, path: &str, modified: u64, t: &Tally) -> Result<(), String> {
+        self.0.send(from, path, modified, t)
+    }
+    fn rescan(&self) {
+        self.1.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// What was sent shows in the Maschine+'s browser without a restart: it's asked to look
+/// again, once, after a project alone and after a sound alone, and not when nothing went.
+#[test]
+fn projects_and_content_sent_make_the_maschine_look_again() {
+    let w = world();
+    let card = Asked(w.card(), Default::default());
+    let mut projects = w.choice(false);
+    projects.kinds = Vec::new();
+    let out = run(&card, &projects, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(card.1.load(Ordering::Relaxed), 1, "a project");
+
+    let mut sounds = w.choice(false);
+    sounds.kinds = vec![Kind::Sounds];
+    sounds.projects.clear();
+    sounds.records = out.records;
+    let out = run(&card, &sounds, &mut w.files(), &Progress::default());
+    assert!(out.copied > 0 && out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(card.1.load(Ordering::Relaxed), 2, "a sound");
+
+    sounds.records = out.records;
+    let out = run(&card, &sounds, &mut w.files(), &Progress::default());
+    assert_eq!((out.copied, card.1.load(Ordering::Relaxed)), (0, 2), "nothing sent");
+}

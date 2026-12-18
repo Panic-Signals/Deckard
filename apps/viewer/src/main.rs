@@ -280,6 +280,9 @@ mod preferences_tests;
 mod preset_load;
 #[cfg(test)]
 mod print_tests;
+mod project_list;
+#[cfg(test)]
+mod project_list_tests;
 mod project_name;
 #[cfg(test)]
 mod project_name_tests;
@@ -12756,6 +12759,7 @@ impl App {
     fn browse(&mut self, a: browser::BrowseAct) {
         use browser::BrowseAct as B;
         self.browser.touch();
+        self.look_for_projects(&a);
         if self.browser.filter_action(&a) {
             return;
         }

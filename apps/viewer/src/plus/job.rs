@@ -195,6 +195,8 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
         }
     };
     let (fetches, sent): (Vec<_>, Vec<_>) = projects.steps.into_iter().partition(|s| matches!(s.mv, Move::Fetch { .. }));
+    // Something new on the card: the Maschine+ looks again, so its browser shows it.
+    let mut new = false;
     for step in fetches.into_iter().chain(sent) {
         if p.cancelled() {
             out.records.extend(step.old);
@@ -211,6 +213,7 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             }
         };
         if done(ok, &mut out) {
+            new |= matches!(step.mv, Move::Send { .. });
             if let Move::Fetch { to, .. } = &step.mv {
                 let user = c.folders.first().map_or_else(PathBuf::new, |f| f.path.clone());
                 recordings(card, files, to, &user, &mut listings, p, &mut out);
@@ -221,19 +224,16 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             out.records.extend(step.old);
         }
     }
-    let mut new_library = false;
     for (to, (from, s)) in sends {
         if p.cancelled() {
             break;
         }
         p.say(format!("Sending {}", name(&to)));
         let ok = card.send(&from, &to, s.modified, &p.tally);
-        if done(ok, &mut out) && rescans(c, &to) {
-            new_library = true;
-        }
+        new |= done(ok, &mut out);
     }
     out.cancelled = p.cancelled();
-    if new_library {
+    if new {
         card.rescan();
     }
     p.say(if out.cancelled { "Cancelled" } else { "Done" });
@@ -380,13 +380,6 @@ fn plan_projects(card: &dyn Card, c: &Choice, desk: &[Desk], open: Option<&str>)
     // Records under no user folder's Projects (none expected) are kept as they were.
     all.keep.extend(c.records.iter().filter(|r| !c.folders.iter().any(|f| r.card.starts_with(&format!("{}/Projects/", f.card)))).cloned());
     Ok(all)
-}
-
-/// Whether a file a sync sent makes the Maschine+ look at its libraries and plug-ins
-/// again: one in a library or the plug-ins folder.
-fn rescans(c: &Choice, to: &str) -> bool {
-    to.starts_with(&format!("{}/", desk::PLUGINS_ON_CARD))
-        || c.libraries.iter().any(|l| c.chosen_libraries.contains(&l.name) && to.starts_with(&format!("{}/", l.card())))
 }
 
 /// A Maschine file that names samples: a group or a sound.

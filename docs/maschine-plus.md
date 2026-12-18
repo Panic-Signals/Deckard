@@ -81,8 +81,8 @@ Projects go in `Native Instruments/Maschine 3/Projects` on the SD card. If one a
 the name, the page asks before it replaces it.
 
 **FILE ▸ PROJECTS** opens the browser on your projects: the ones you saved and the ones
-copied to the card's Maschine 3 or Maschine 2 folder. Turn to one and press the jog wheel
-to open it. The File page lists the ones you opened lately on the right: turn to one and
+copied to the card's Maschine 3 or Maschine 2 `Projects` folder, also while DECKARD runs.
+Turn to one and press the jog wheel to open it. The File page lists the ones you opened lately on the right: turn to one and
 press **LOAD**.
 
 **FILE ▸ FOLDERS** walks the SD card, for a project copied anywhere on it. The right

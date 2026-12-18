@@ -212,6 +212,13 @@ impl UserIndex {
         Ok(Some(item))
     }
 
+    /// Whether `path` is listed as the file is now.
+    pub(crate) fn is_current(&self, path: &Path) -> bool {
+        self.db
+            .query_row("SELECT mtime FROM items WHERE path = ?1", [path_text(path)], |r| r.get::<_, i64>(0))
+            .is_ok_and(|at| at == mtime(path))
+    }
+
     /// Put `item` in the index as it is.
     pub fn add_entry(&mut self, item: &Item, mtime: i64) -> Result<(), String> {
         if item.vendor.is_empty() && (!item.user || !is_preset(&item.path)) {
@@ -404,7 +411,7 @@ fn sample_types(path: &Path, root: &Path) -> Vec<Vec<String>> {
 }
 
 /// The files under `dir` the index lists; NKS presets too when `presets`.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, presets: bool) {
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, presets: bool) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
