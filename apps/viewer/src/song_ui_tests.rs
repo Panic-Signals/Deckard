@@ -308,3 +308,25 @@ fn the_window() {
         h.render().unwrap().save(out).unwrap();
     }
 }
+
+fn open_scene_menu(h: &mut Harness<'static, App>) {
+    h.state_mut().song_view = false;
+    h.run_steps(3);
+    let tab: egui::Rect = h.ctx.data(|d| d.get_temp(crate::layout::header_rect("scene-tab-0"))).unwrap();
+    click(h, tab.center(), PointerButton::Secondary, 1);
+}
+
+#[test]
+fn scene_menu_appends_after_existing_sections() {
+    let mut h = harness();
+    song(h.state_mut(), SongAct::AppendSection);
+    open_scene_menu(&mut h);
+    press(&mut h, "Append to Song");
+    let p = project(h.state());
+    assert_eq!(p.sections.len(), 2);
+    assert_eq!(p.sections[0].scene, None);
+    assert_eq!(p.sections[1].scene, Some(0));
+    assert!(p.sections[1].auto);
+    h.state_mut().undo();
+    assert_eq!(project(h.state()).sections.len(), 1);
+}

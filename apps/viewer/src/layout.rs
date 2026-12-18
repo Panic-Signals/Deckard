@@ -3778,14 +3778,9 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         });
     }
     ui.separator();
-    if ui.button("Duplicate").clicked() {
-        acts.push(Act::DuplicateScene(s));
-        ui.close();
-    }
-    if ui.button("Insert empty scene after").clicked() {
-        acts.push(Act::InsertScene(s + 1));
-        ui.close();
-    }
+    item(ui, "Append to Song", true, || Act::AddSection(s), acts);
+    item(ui, "Duplicate", true, || Act::DuplicateScene(s), acts);
+    item(ui, "Insert empty scene after", true, || Act::InsertScene(s + 1), acts);
     ui.separator();
     let last = p.scenes.len() <= 1;
     if ui
