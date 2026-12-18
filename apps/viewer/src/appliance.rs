@@ -191,6 +191,9 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         app.wifi.poll();
         app.ssh.poll();
+        // (The libraries discovery found, the card's among them, go to the browser and
+        // the sample search, as the window's `logic` does.)
+        app.poll_native_libraries(ui.ctx());
         app.background(ui.ctx());
         // (The window's frame takes a group or sound the browser loads when it's ready.)
         app.poll_group_load();
