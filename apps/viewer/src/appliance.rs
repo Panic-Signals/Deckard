@@ -287,6 +287,18 @@ pub fn run() {
         cards.check(&mut app);
     }
     eframe::App::on_exit(&mut app);
+    drop(app);
+    // Everything is saved and let go of. Leave without the exit handlers: Reaktor 6's
+    // frees a pointer it doesn't own (`free(): invalid pointer`), and every power-off
+    // would end in an abort.
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        // SAFETY: nothing runs after this; the process ends here.
+        unsafe { libc::_exit(0) };
+    }
 }
 
 #[cfg(test)]
