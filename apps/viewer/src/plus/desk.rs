@@ -1,5 +1,6 @@
-//! What this computer has to send: libraries, Maschine's user folder, projects and their
-//! samples, Linux plug-ins.
+//! What this computer has to send: libraries, the user folders (Maschine 3, Maschine 2,
+//! User Content) by kind, projects and their samples, pictures, Linux plug-ins. Each file
+//! goes to the place on the card it has on the computer, so the Maschine+ browses alike.
 
 use super::card::{stamp, walk};
 use super::plan::{Desk, Listing, Stamp};
@@ -42,27 +43,141 @@ pub(crate) fn size(dir: &Path) -> u64 {
     l.values().map(|s| s.size).sum()
 }
 
-/// Maschine's user folder's files, as on the card (`Native Instruments/Maschine 3/…`),
-/// less its projects (sent one by one) and what came back from the Maschine+.
-pub(crate) fn user_content(user: &Path) -> Vec<(PathBuf, String, Stamp)> {
-    let mut l = Listing::new();
-    walk(user, user, &mut l);
-    l.into_iter()
-        .filter(|(p, _)| !p.starts_with("Projects/") && !p.starts_with(&format!("{}/", super::plan::FROM_MASCHINE)))
-        .map(|(p, s)| (user.join(&p), format!("{USER_ON_CARD}/{p}"), s))
-        .collect()
+/// A user folder the browser shows (`Documents/Native Instruments/<name>`), and where it
+/// goes on the card (`Native Instruments/<name>`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UserFolder {
+    pub path: PathBuf,
+    pub card: String,
 }
+
+impl UserFolder {
+    fn at(path: PathBuf) -> UserFolder {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        UserFolder { path, card: format!("Native Instruments/{name}") }
+    }
+
+    /// Whether Maschine keeps projects in it.
+    pub(crate) fn has_projects(&self) -> bool {
+        !self.card.ends_with("/User Content")
+    }
+}
+
+/// Maschine's user folder `user` (always), and beside it Maschine 2's and NI's User
+/// Content (NKS presets) where they exist: as the browser takes them.
+pub(crate) fn user_folders(user: &Path) -> Vec<UserFolder> {
+    let mut out = vec![UserFolder::at(user.to_path_buf())];
+    if let Some(ni) = user.parent() {
+        for name in ["Maschine 2", "User Content"] {
+            let p = ni.join(name);
+            if p.is_dir() && p != user {
+                out.push(UserFolder::at(p));
+            }
+        }
+    }
+    out
+}
+
+/// What a person picks the user folders' files by, as the browser groups them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    Projects,
+    Groups,
+    Sounds,
+    Samples,
+    Presets,
+    Other,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Kind; 6] = [Kind::Projects, Kind::Groups, Kind::Sounds, Kind::Samples, Kind::Presets, Kind::Other];
+    /// Sent whole (projects are picked one by one).
+    pub(crate) const FILES: [Kind; 5] = [Kind::Groups, Kind::Sounds, Kind::Samples, Kind::Presets, Kind::Other];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Kind::Projects => "projects",
+            Kind::Groups => "groups",
+            Kind::Sounds => "sounds",
+            Kind::Samples => "samples",
+            Kind::Presets => "presets",
+            Kind::Other => "other",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.key() == key)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Kind::Projects => "Projects",
+            Kind::Groups => "Groups",
+            Kind::Sounds => "Sounds",
+            Kind::Samples => "Samples, recordings and exports",
+            Kind::Presets => "Effect & instrument presets",
+            Kind::Other => "Other files",
+        }
+    }
+}
+
+/// The kind of `rel`, a file in user folder `f`: by its first folder, as Maschine files
+/// them; anything in User Content is a plug-in preset.
+pub(crate) fn kind_of(f: &UserFolder, rel: &str) -> Kind {
+    if !f.has_projects() {
+        return Kind::Presets;
+    }
+    match rel.split('/').next().unwrap_or("") {
+        "Projects" => Kind::Projects,
+        "Groups" => Kind::Groups,
+        "Sounds" => Kind::Sounds,
+        "Samples" | "Recordings" | "Exports" => Kind::Samples,
+        "Plug-ins" => Kind::Presets,
+        _ => Kind::Other,
+    }
+}
+
+/// The user folders' files (less projects, sent one by one, and what came back from the
+/// Maschine+), as on the card, with their kinds.
+pub(crate) fn user_files(folders: &[UserFolder]) -> Vec<(PathBuf, String, Stamp, Kind)> {
+    let mut out = Vec::new();
+    for f in folders {
+        let mut l = Listing::new();
+        walk(&f.path, &f.path, &mut l);
+        for (p, s) in l {
+            let kind = kind_of(f, &p);
+            if kind == Kind::Projects || p.starts_with(&format!("{}/", super::plan::FROM_MASCHINE)) {
+                continue;
+            }
+            out.push((f.path.join(&p), format!("{}/{p}", f.card), s, kind));
+        }
+    }
+    out
+}
+
+/// NI's product and preset pictures (`NI Resources/image`), as on the card.
+pub(crate) fn pictures(dir: &Path) -> Vec<(PathBuf, String, Stamp)> {
+    let mut l = Listing::new();
+    walk(dir, dir, &mut l);
+    l.into_iter().map(|(p, s)| (dir.join(&p), format!("{PICTURES_ON_CARD}/{p}"), s)).collect()
+}
+
+pub(crate) const PICTURES_ON_CARD: &str = "Native Instruments/NI Resources/image";
 
 pub(crate) const USER_ON_CARD: &str = "Native Instruments/Maschine 3";
 pub(crate) const PROJECTS_ON_CARD: &str = "Native Instruments/Maschine 3/Projects";
 pub(crate) const PLUGINS_ON_CARD: &str = "Native Instruments/VST";
 
-/// The projects to offer: those under Maschine's Projects folder, and the recent ones.
-pub(crate) fn projects(user: &Path, recent: &[PathBuf]) -> Vec<(PathBuf, Stamp)> {
-    let dir = user.join("Projects");
-    let mut l = Listing::new();
-    walk(&dir, &dir, &mut l);
-    let mut out: Vec<(PathBuf, Stamp)> = l.into_iter().filter(|(p, _)| is_project(p)).map(|(p, s)| (dir.join(p), s)).collect();
+/// The projects to offer: those under each user folder's Projects folder, and the recent
+/// ones.
+pub(crate) fn projects(folders: &[UserFolder], recent: &[PathBuf]) -> Vec<(PathBuf, Stamp)> {
+    let mut out: Vec<(PathBuf, Stamp)> = Vec::new();
+    for f in folders.iter().filter(|f| f.has_projects()) {
+        let dir = f.path.join("Projects");
+        let mut l = Listing::new();
+        walk(&dir, &dir, &mut l);
+        out.extend(l.into_iter().filter(|(p, _)| is_project(p)).map(|(p, s)| (dir.join(p), s)));
+    }
     for r in recent.iter().filter(|r| is_project(&r.to_string_lossy())) {
         if !out.iter().any(|(p, _)| p == r)
             && let Ok(m) = std::fs::metadata(r)
@@ -139,12 +254,17 @@ impl ProjectFiles for Files {
     }
 }
 
-/// A project's samples to send with it: (on this computer, on the card); and the
-/// libraries it takes samples from (by name).
+/// The user folder a project belongs with: the one it's in, else the first (Maschine's).
+pub(crate) fn folder_of<'a>(folders: &'a [UserFolder], project: &Path) -> Option<&'a UserFolder> {
+    folders.iter().find(|f| f.has_projects() && project.starts_with(f.path.join("Projects"))).or(folders.first())
+}
+
+/// The samples a project, group or sound names, to send with it: (on this computer, on
+/// the card); and the libraries it takes samples from (by name).
 pub(crate) fn needs(
     files: &mut dyn ProjectFiles,
     project: &Path,
-    user: &Path,
+    folders: &[UserFolder],
     libraries: &[Library],
 ) -> (Vec<(PathBuf, String)>, Vec<String>) {
     let (mut send, mut libs) = (Vec::new(), Vec::new());
@@ -162,9 +282,9 @@ pub(crate) fn needs(
             if !libs.contains(&l.name) {
                 libs.push(l.name.clone());
             }
-        } else if let Ok(rel) = found.strip_prefix(user) {
+        } else if let Some((f, rel)) = folders.iter().find_map(|f| Some((f, found.strip_prefix(&f.path).ok()?))) {
             let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            send.push((found.clone(), format!("{USER_ON_CARD}/{}", rel.join("/"))));
+            send.push((found.clone(), format!("{}/{}", f.card, rel.join("/"))));
         }
     }
     (send, libs)

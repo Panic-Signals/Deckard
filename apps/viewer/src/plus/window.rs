@@ -172,9 +172,12 @@ impl crate::App {
             }
             return false;
         };
-        let mut sync = false;
+        let (mut sync, mut all) = (false, false);
         ui.horizontal(|ui| {
             sync = ui.add_enabled(!self.plus.busy(), egui::Button::new(egui::RichText::new("Sync now").strong())).clicked();
+            if ui.add_enabled(!self.plus.busy(), egui::Button::new("Sync all")).on_hover_text("Tick everything, then sync").clicked() {
+                all = true;
+            }
             if ui
                 .add_enabled(!self.plus.busy(), egui::Button::new("Refresh"))
                 .on_hover_text("Look again at what's on this computer and on the Maschine+")
@@ -185,6 +188,9 @@ impl crate::App {
             ui.label(format!("Free on the Maschine+: {} of {}", job::bytes(survey.space.0), job::bytes(survey.space.1)));
         });
         ui.label(egui::RichText::new("Sends what's ticked; projects changed on the Maschine+ come back.").weak());
+        if all {
+            self.plus_sync_all();
+        }
         sync
     }
 
@@ -225,17 +231,21 @@ impl crate::App {
             ui.label(egui::RichText::new(format!("Open on the Maschine+: {name} (a sync never replaces it)")).weak());
         }
 
-        egui::CollapsingHeader::new(format!("Libraries ({})", look.libraries.len())).default_open(true).show(ui, |ui| {
-            for l in &look.libraries {
-                let mut on = s.libraries.contains(&l.name);
-                let there = if survey.on_card.contains(&l.name) { ", on the card" } else { "" };
-                if ui.checkbox(&mut on, format!("{} ({}{there})", l.name, job::bytes(l.size))).changed() {
-                    toggle(&mut s.libraries, &l.name, on);
+        egui::CollapsingHeader::new(format!(
+            "Projects ({} of {} ticked)",
+            look.projects.iter().filter(|(p, _)| s.projects.contains(p)).count(),
+            look.projects.len()
+        ))
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button("All").clicked() {
+                    s.projects = look.projects.iter().map(|(p, _)| p.clone()).collect();
                 }
-            }
-        });
-        ui.checkbox(&mut s.user_content, format!("My Maschine content: sounds, groups, samples ({})", job::bytes(survey.user_size)));
-        egui::CollapsingHeader::new(format!("Projects ({})", look.projects.len())).default_open(true).show(ui, |ui| {
+                if ui.small_button("None").clicked() {
+                    s.projects.clear();
+                }
+            });
             for (path, at) in &look.projects {
                 ui.horizontal(|ui| {
                     let mut on = s.projects.contains(path);
@@ -258,7 +268,35 @@ impl crate::App {
                 });
             }
         });
-        egui::CollapsingHeader::new(format!("Linux plug-ins ({})", look.plugins.len())).default_open(true).show(ui, |ui| {
+        ui.label(egui::RichText::new("From your user folders (Maschine 3, Maschine 2, User Content):").weak());
+        for &(kind, count, size) in &survey.kinds {
+            let mut on = s.kinds.iter().any(|k| k == kind.key());
+            if ui.checkbox(&mut on, format!("{} ({count}, {})", kind.label(), job::bytes(size))).changed() {
+                toggle(&mut s.kinds, &kind.key().to_string(), on);
+            }
+        }
+        egui::CollapsingHeader::new(format!(
+            "Libraries ({} of {} ticked)",
+            look.libraries.iter().filter(|l| s.libraries.contains(&l.name)).count(),
+            look.libraries.len()
+        ))
+        .default_open(false)
+        .show(ui, |ui| {
+            for l in &look.libraries {
+                let mut on = s.libraries.contains(&l.name);
+                let there = if survey.on_card.contains(&l.name) { ", on the card" } else { "" };
+                if ui.checkbox(&mut on, format!("{} ({}{there})", l.name, job::bytes(l.size))).changed() {
+                    toggle(&mut s.libraries, &l.name, on);
+                }
+            }
+        });
+        egui::CollapsingHeader::new(format!(
+            "Linux plug-ins ({} of {} ticked)",
+            look.plugins.iter().filter(|p| s.plugins.contains(p)).count(),
+            look.plugins.len()
+        ))
+        .default_open(false)
+        .show(ui, |ui| {
             for b in &look.plugins {
                 let mut on = s.plugins.contains(b);
                 let name = b.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -282,6 +320,8 @@ impl crate::App {
                 .weak(),
             );
         });
+        ui.checkbox(&mut s.pictures, format!("Pictures of libraries and presets ({})", job::bytes(survey.pictures)))
+            .on_hover_text("NI Resources: the artwork the browser shows. Sound previews go with their libraries and presets.");
         if !survey.coming_back.is_empty() {
             ui.strong("Coming back");
             for c in &survey.coming_back {

@@ -146,11 +146,12 @@ impl crate::App {
 
     /// The person's choices, for a sync or a look.
     fn plus_choice(&mut self, look: &Look) -> job::Choice {
-        let user_dir = self.user_dir();
+        let folders = desk::user_folders(&self.user_dir());
         let s = self.plus.store().clone();
         job::Choice {
-            user_dir,
-            user_content: s.user_content,
+            folders,
+            kinds: s.kinds.iter().filter_map(|k| desk::Kind::from_key(k)).collect(),
+            pictures: if s.pictures { crate::plugin_pictures::ni_image_root() } else { None },
             libraries: look.libraries.clone(),
             chosen_libraries: s.libraries.clone(),
             projects: desk::desks(&look.projects, &|p| s.projects.iter().any(|c| c == p)),
@@ -163,26 +164,38 @@ impl crate::App {
     /// Look at this computer's side and the card's (sizes take a while: off the UI thread).
     pub(crate) fn plus_look(&mut self) {
         let Some(target) = self.plus.target.clone() else { return };
-        let folders = self.plus_library_folders();
+        let library_folders = self.plus_library_folders();
         let plugin_dirs = self.plus_plugin_folders();
-        let user = self.user_dir();
+        let folders = desk::user_folders(&self.user_dir());
         let recent = self.recent.clone();
         let mut files = desk::Files { samples: self.samples.empty_with_libraries() };
         let mut choice =
             self.plus_choice(&Look { libraries: Vec::new(), plugins: Vec::new(), projects: Vec::new(), survey: Err(String::new()) });
         self.plus.message = "Looking…".into();
         self.plus.ask(move || {
-            let libraries = desk::libraries(&folders);
+            let libraries = desk::libraries(&library_folders);
             let plugins = desk::linux_plugins(&plugin_dirs);
-            let projects = desk::projects(&user, &recent);
+            let projects = desk::projects(&folders, &recent);
             choice.libraries = libraries.clone();
             choice.projects = desk::desks(&projects, &|_| false);
             // (Every library a project uses that the card hasn't: the window leaves out
             // those chosen.)
             choice.chosen_libraries.clear();
+            // (Sized whether chosen or not.)
+            choice.pictures = crate::plugin_pictures::ni_image_root();
             let survey = job::survey(target.card().as_ref(), &choice, &mut files);
             Answer::Looked(Box::new(Look { libraries, plugins, projects, survey }))
         });
+    }
+
+    /// Everything ticked (every kind, project, library and Linux plug-in, the pictures),
+    /// remembered, then synced.
+    pub(crate) fn plus_sync_all(&mut self) {
+        let Some(look) = self.plus.look.take() else { return };
+        self.plus.store().tick_all(&look);
+        self.plus.look = Some(look);
+        self.plus.save();
+        self.plus_sync();
     }
 
     pub(crate) fn plus_sync(&mut self) {

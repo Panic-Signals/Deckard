@@ -21,7 +21,8 @@ fn render_maschine_plus_window() {
         store: Some(store::Store {
             units: vec![store::Unit { name: "DECKARD on deckard-plus".into(), address: "192.168.1.81".into(), token: "t".into() }],
             libraries: vec!["Maschine 2 Factory Library".into()],
-            user_content: true,
+            kinds: vec!["groups".into(), "sounds".into(), "samples".into()],
+            pictures: true,
             projects: vec![song.clone()],
             ..Default::default()
         }),
@@ -43,7 +44,14 @@ fn render_maschine_plus_window() {
             survey: Ok(job::Survey {
                 coming_back: vec!["Native Instruments/Maschine 3/Projects/Jam 12-18.mxprj".into()],
                 needs: [(song, vec!["Deep Matter".to_string()])].into(),
-                user_size: 1_300_000_000,
+                kinds: vec![
+                    (desk::Kind::Groups, 29, 410_000_000),
+                    (desk::Kind::Sounds, 49, 120_000_000),
+                    (desk::Kind::Samples, 131, 2_900_000_000),
+                    (desk::Kind::Presets, 6, 90_000),
+                    (desk::Kind::Other, 2, 4_000),
+                ],
+                pictures: 121_000_000,
                 space: (41_000_000_000, 63_800_000_000),
                 on_card: vec!["Maschine 2 Factory Library".into()],
                 open: Some("Native Instruments/Maschine 3/Projects/Jam 12-18.mxprj".into()),

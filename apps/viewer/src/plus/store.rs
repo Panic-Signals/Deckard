@@ -18,7 +18,10 @@ pub(crate) struct Store {
     /// Where the person keeps Linux builds of plug-ins.
     pub plugins_folder: Option<PathBuf>,
     pub libraries: Vec<String>,
-    pub user_content: bool,
+    /// The kinds of the user folders' files to send (`desk::Kind::key`s).
+    pub kinds: Vec<String>,
+    /// Send NI's pictures.
+    pub pictures: bool,
     pub projects: Vec<PathBuf>,
     pub plugins: Vec<PathBuf>,
     /// One Maschine+'s card: the projects as the last sync left them.
@@ -35,6 +38,15 @@ fn stamp(v: &Value) -> Stamp {
 }
 
 impl Store {
+    /// Every kind, project, library and Linux plug-in `look` found ticked, and the pictures.
+    pub(crate) fn tick_all(&mut self, look: &super::Look) {
+        self.kinds = super::desk::Kind::FILES.iter().map(|k| k.key().to_string()).collect();
+        self.pictures = true;
+        self.projects = look.projects.iter().map(|(p, _)| p.clone()).collect();
+        self.libraries = look.libraries.iter().map(|l| l.name.clone()).collect();
+        self.plugins = look.plugins.clone();
+    }
+
     pub(crate) fn from_json(text: &str) -> Store {
         let Ok(v) = serde_json::from_str::<Value>(text) else { return Store::default() };
         Store {
@@ -52,7 +64,15 @@ impl Store {
                 .collect(),
             plugins_folder: v["plugins_folder"].as_str().map(PathBuf::from),
             libraries: strings(&v["libraries"]).collect(),
-            user_content: v["user_content"].as_bool().unwrap_or(false),
+            // Before kinds, one "My Maschine content" choice: what it held.
+            kinds: if v["kinds"].is_array() {
+                strings(&v["kinds"]).collect()
+            } else if v["user_content"].as_bool() == Some(true) {
+                ["groups", "sounds", "samples", "presets"].map(String::from).to_vec()
+            } else {
+                Vec::new()
+            },
+            pictures: v["pictures"].as_bool().unwrap_or(false),
             projects: strings(&v["projects"]).map(PathBuf::from).collect(),
             plugins: strings(&v["plugins"]).map(PathBuf::from).collect(),
             records: v["records"]
@@ -73,7 +93,8 @@ impl Store {
             "units": self.units.iter().map(|u| json!({"name": u.name, "address": u.address, "token": u.token})).collect::<Vec<_>>(),
             "plugins_folder": self.plugins_folder.as_ref().map(path),
             "libraries": self.libraries,
-            "user_content": self.user_content,
+            "kinds": self.kinds,
+            "pictures": self.pictures,
             "projects": self.projects.iter().map(path).collect::<Vec<_>>(),
             "plugins": self.plugins.iter().map(path).collect::<Vec<_>>(),
             "records": self.records.iter().map(|r| json!({"desktop": path(&r.desktop), "card": r.card, "size": r.at.size, "modified": r.at.modified})).collect::<Vec<_>>(),

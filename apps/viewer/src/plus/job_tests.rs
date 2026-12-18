@@ -1,5 +1,5 @@
 use super::card::{Card, Reader, Tally};
-use super::desk::{Library, ProjectFiles};
+use super::desk::{Kind, Library, ProjectFiles};
 use super::job::*;
 use super::plan::{Desk, Listing, Stamp};
 use deckard_model::SampleRef;
@@ -84,8 +84,9 @@ impl World {
     fn choice(&self, chosen_library: bool) -> Choice {
         let stamp = super::card::stamp(&std::fs::metadata(&self.song).unwrap());
         Choice {
-            user_dir: self.user.clone(),
-            user_content: true,
+            folders: super::desk::user_folders(&self.user),
+            kinds: Kind::FILES.to_vec(),
+            pictures: None,
             libraries: vec![self.library.clone()],
             chosen_libraries: if chosen_library { vec!["Deep Matter".into()] } else { Vec::new() },
             projects: vec![Desk { path: self.song.clone(), at: stamp, chosen: true }],
@@ -145,7 +146,7 @@ fn a_survey_shows_sizes_what_comes_back_and_libraries_not_chosen() {
     let s = survey(&w.card(), &w.choice(false), &mut w.files()).unwrap();
     assert_eq!(s.coming_back, [format!("{CARD_PROJECTS}/Jam.mxprj")]);
     assert_eq!(s.needs.get(&w.song).map(Vec::as_slice), Some(&["Deep Matter".to_string()][..]), "uses a library not chosen");
-    assert_eq!(s.user_size, 3, "Maschine content, less its projects");
+    assert!(s.kinds.contains(&(Kind::Sounds, 1, 3)), "Maschine content by kind, less its projects: {:?}", s.kinds);
     assert!(s.space.1 > 0);
     let s = survey(&w.card(), &w.choice(true), &mut w.files()).unwrap();
     assert!(s.needs.get(&w.song).is_none_or(Vec::is_empty), "chosen: no warning");
@@ -194,4 +195,57 @@ fn cancel_stops_it_and_what_was_done_is_kept() {
     assert!(out.cancelled);
     assert_eq!(out.copied, 0);
     let _ = Stamp::default();
+}
+
+/// A Maschine 2 project goes to Maschine 2's Projects on the card, and one made there on
+/// the Maschine+ comes back to the desktop's Maschine 2 folder.
+#[test]
+fn a_maschine_2_project_goes_to_maschine_2_and_comes_back_there() {
+    let w = world();
+    let m2 = w.desk.path().join("Maschine 2");
+    let beat = m2.join("Projects/Beat.mxprj");
+    put(&beat, b"beat");
+    put(&w.card.path().join("Native Instruments/Maschine 2/Projects/Made.mxprj"), b"made");
+    let mut c = w.choice(false);
+    c.folders = super::desk::user_folders(&w.user);
+    c.projects.push(Desk { path: beat.clone(), at: super::card::stamp(&std::fs::metadata(&beat).unwrap()), chosen: true });
+    let out = run(&w.card(), &c, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(std::fs::read(w.card.path().join("Native Instruments/Maschine 2/Projects/Beat.mxprj")).unwrap(), b"beat");
+    assert_eq!(std::fs::read(m2.join("Projects/Made.mxprj")).unwrap(), b"made");
+    assert!(!w.card.path().join(format!("{CARD_PROJECTS}/Beat.mxprj")).exists(), "not in Maschine 3's");
+}
+
+/// A group takes the samples it names, as a project does; only the kinds chosen go.
+#[test]
+fn a_group_takes_its_samples_and_only_chosen_kinds_go() {
+    let w = world();
+    let group = w.user.join("Groups/Kit.mxgrp");
+    put(&group, b"kit");
+    let snare = w.desk.path().join("Elsewhere/snare.wav");
+    put(&snare, b"RIFFsnare");
+    let mut files = w.files();
+    files.refs.insert(group.clone(), vec![full(&snare)]);
+    let mut c = w.choice(false);
+    c.kinds = vec![Kind::Groups];
+    let out = run(&w.card(), &c, &mut files, &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    let card = w.card.path();
+    assert!(card.join("Native Instruments/Maschine 3/Groups/Kit.mxgrp").is_file());
+    let snare_card = super::plan::from_desktop(&snare.to_string_lossy()).unwrap();
+    assert_eq!(std::fs::read(card.join(snare_card)).unwrap(), b"RIFFsnare");
+    assert!(!card.join("Native Instruments/Maschine 3/Sounds/Pad.nksf").exists(), "sounds weren't chosen");
+}
+
+/// The pictures go to NI Resources on the card, as on the computer.
+#[test]
+fn pictures_go_to_ni_resources() {
+    let w = world();
+    let pics = w.desk.path().join("NI Resources/image");
+    put(&pics.join("deepmatter/MST_artwork.png"), b"PNG");
+    let mut c = w.choice(false);
+    c.pictures = Some(pics);
+    let out = run(&w.card(), &c, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(std::fs::read(w.card.path().join("Native Instruments/NI Resources/image/deepmatter/MST_artwork.png")).unwrap(), b"PNG");
 }
