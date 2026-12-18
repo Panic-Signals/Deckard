@@ -59,13 +59,17 @@ mount "$LOOP" "$R"
 # DECKARD, its units and the rest of the overlay, owned by root.
 install -D -o 0 -g 0 -m 755 "$BIN" "$R/usr/lib/deckard/deckard"
 tar -C "$HERE/rootfs" --owner=0 --group=0 -cf - . | tar -C "$R" -xpf - --no-overwrite-dir
-chmod 755 "$R/usr/lib/deckard/ssh-keys.sh" "$R/usr/lib/deckard/wifi.sh" "$R/usr/lib/deckard/ssh.sh"
+chmod 755 "$R/usr/lib/deckard/ssh-keys.sh" "$R/usr/lib/deckard/wifi.sh" "$R/usr/lib/deckard/ssh.sh" \
+    "$R/usr/lib/deckard/wifi-stay.sh"
+# Wi-Fi keeps to the access point it joined: NetworkManager's dispatcher runs the hook.
+ln -sf /usr/lib/deckard/wifi-stay.sh "$R/etc/NetworkManager/dispatcher.d/50-deckard-wifi-stay"
 
 # Its user: the panel and screens (video), sound (audio), the SD card (disk).
 useradd --root "$R" --system --home-dir /data/deckard --no-create-home --shell /sbin/nologin \
     --user-group --groups audio,video,disk deckard
 
-systemctl --root="$R" enable deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service
+systemctl --root="$R" enable deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service \
+    deckard-wifi-stay.service
 # NI's demo and root console would take the screens and panel.
 systemctl --root="$R" mask ni-maschine-plus-demo.service ni-mh1071-console.service
 # No network logins or open services by default: SSH comes on with a key on the SD card.

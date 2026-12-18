@@ -38,7 +38,7 @@ bad() {
 state() { systemctl --root="$R" is-enabled "$1" 2>/dev/null || true; }
 member() { awk -F: -v g="$1" '$1 == g { print $4 }' "$R/etc/group" | tr , '\n' | grep -qx "$2"; }
 
-for f in deckard ssh-keys.sh wifi.sh ssh.sh; do
+for f in deckard ssh-keys.sh wifi.sh ssh.sh wifi-stay.sh; do
     [ -x "$R/usr/lib/deckard/$f" ] || bad "/usr/lib/deckard/$f is missing or not executable"
 done
 # (Settings ▸ WI-FI: polkit lets DECKARD's user ask NetworkManager, and start SSH's jobs.)
@@ -47,7 +47,10 @@ for want in 'subject.user != "deckard"' 'deckard-ssh@on.service'; do
     grep -qF "$want" "$rules" 2>/dev/null || bad "$rules lacks $want"
 done
 [ -f "$R/etc/systemd/system/deckard-ssh@.service" ] || bad "deckard-ssh@.service is missing"
-for unit in deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service ni-system-tools-watchdog.service; do
+[ "$(readlink "$R/etc/NetworkManager/dispatcher.d/50-deckard-wifi-stay")" = /usr/lib/deckard/wifi-stay.sh ] \
+    || bad "the Wi-Fi access point hook is missing"
+for unit in deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service deckard-wifi-stay.service \
+    ni-system-tools-watchdog.service; do
     [ "$(state "$unit")" = enabled ] || bad "$unit is not enabled ($(state "$unit"))"
 done
 for unit in ni-maschine-plus-demo.service ni-mh1071-console.service sshd.socket sshd.service \

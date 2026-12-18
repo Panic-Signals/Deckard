@@ -87,12 +87,18 @@ to open it. **RECENT** on the File page lists the ones you opened lately.
 ## Wi-Fi
 
 On the Maschine+, press SETTINGS, then jog wheel ▼ for the WI-FI tab (the second row of
-tabs). DECKARD searches for the networks around and lists them on the right display: turn
+tabs). DECKARD lists the networks around on the right display: turn
 the jog wheel to choose one and press it (or CONNECT). A network with a password that the
 Maschine+ hasn't joined before asks for it first, typed as a project's name is: turn the
 jog wheel for the character, press it to type it, ▲ ▼ for the rows (the last row holds the
 symbols), then CONNECT. The Maschine+ keeps the network and joins it at every start.
 SEARCH looks again.
+
+A network can have several access points under one name (a router's 2.4 and 5 GHz radios,
+a mesh). The Maschine+ keeps to the one it joined, so its address doesn't change while it
+runs; if that one goes away it joins another, and at every start it joins the best one
+again. Your router can still give it a new address at a new start: to keep one address,
+reserve one for the Maschine+ in the router's settings.
 
 ### Hotspot
 
