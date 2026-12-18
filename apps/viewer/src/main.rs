@@ -1963,8 +1963,8 @@ fn coalesce_mk3_events(events: Vec<deckard_mk3::Event>) -> Vec<deckard_mk3::Even
 
 impl App {
     fn open(&mut self, path: &Path) {
-        self.show_document(Document::open(path));
         self.path = Some(path.to_path_buf());
+        self.show_document(Document::open(path));
     }
 
     /// File › New: the default project's content when one is set and there (BUGS #10),
@@ -1972,11 +1972,11 @@ impl App {
     /// Maschine starts one); untitled until saved.
     fn new_project(&mut self) {
         let template = self.settings.default_project.as_ref().and_then(|p| std::fs::read(p).ok());
+        self.path = None;
         self.show_document(match template.map(|bytes| Document::from_bytes(bytes, None)) {
             Some(Ok(d)) => Ok(d),
             _ => Document::new_project(),
         });
-        self.path = None;
         if self.error.is_none() {
             self.status = "new project".into();
         }
@@ -2112,6 +2112,11 @@ impl App {
             self.seen_revision = doc.borrow().revision();
             self.clear_midi_inputs();
             self.midi_input_groups = doc.borrow().project().groups.len();
+            // Stop leaves instruments playable. Replace the live engine before the
+            // first audition, even when the new document hasn't been edited.
+            if matches!(&self.output, Some(Ok(out)) if out.has_engine()) {
+                self.start_idle_engine(&doc);
+            }
             self.doc = Some(doc);
             self.error = None;
             (self.group, self.pattern, self.sound, self.scene) = (0, 0, 0, 0);
@@ -2132,8 +2137,8 @@ impl App {
         }
         let Some((doc, path)) = self.replaced.take() else { return false };
         self.leave_document();
-        self.take_up(doc);
         self.path = path;
+        self.take_up(doc);
         let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("the last project".into(), |n| n.to_string_lossy().to_string());
         self.status = format!("back to {name}");
         true
@@ -2682,8 +2687,8 @@ impl App {
         if dirty {
             d.mark_unsaved();
         }
-        self.show_document(Ok(d));
         self.path = path;
+        self.show_document(Ok(d));
         if let Some(doc) = &self.doc {
             self.session_kept = (self.doc_generation, doc.borrow().revision());
         }
@@ -14929,6 +14934,10 @@ impl App {
         if out.has_engine() {
             return;
         }
+        self.start_idle_engine(&doc);
+    }
+
+    fn start_idle_engine(&mut self, doc: &Shared) {
         self.remember_libraries();
         let d = doc.borrow();
         let Some(Ok(out)) = &self.output else { return };
