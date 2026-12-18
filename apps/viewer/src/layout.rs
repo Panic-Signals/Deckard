@@ -840,7 +840,7 @@ pub enum Act {
     ToggleLoop,
     /// Move or resize the Song-mode loop region.
     SongLoop(i64, i64),
-    ToggleMetronome,
+    Metronome(crate::metronome_menu::Config),
     /// LINK: join or leave the Ableton Link session.
     ToggleLink,
     ToggleKeys,
@@ -1253,7 +1253,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::Restart => app.restart(),
             Act::ToggleLoop => app.set_looping(!app.looping),
             Act::SongLoop(start, end) => app.set_song_loop(start, end),
-            Act::ToggleMetronome => app.set_metronome(!app.metronome),
+            Act::Metronome(c) => crate::metronome_menu::apply(c, app),
             Act::ToggleLink => app.toggle_link(),
             Act::ToggleKeys => app.toggle_keys(),
             Act::Stop => {
@@ -2539,7 +2539,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     acts.push(Act::ToggleLink);
                 }
                 ui.add_space(METRONOME_GAP);
-                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (SHIFT + TAP)", |p, r, c| {
+                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (left-click: on/off, right-click: settings, SHIFT + TAP)", |p, r, c| {
                     // A metronome: its body, and the pendulum leaning over.
                     let (b, w) = (r.center().y + 6.0, r.center().y - 7.0);
                     let body = [Pos2::new(r.center().x - 2.5, w), Pos2::new(r.center().x + 2.5, w)];
@@ -2550,10 +2550,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     p.line_segment([Pos2::new(r.center().x - 6.0, b), Pos2::new(r.center().x + 6.0, b)], s);
                     p.line_segment([Pos2::new(r.center().x, b - 2.0), Pos2::new(r.center().x + 5.0, w + 1.0)], s);
                 });
-                note_rect(ui, "metronome", metronome.rect);
-                if metronome.clicked() {
-                    acts.push(Act::ToggleMetronome);
-                }
+                crate::metronome_menu::handle(ui, &metronome, app, &mut acts);
                 ui.add_space(DISPLAY_GAP);
                 if let Some(doc) = app.doc.clone() {
                     display_box(ui, app, doc.borrow().project(), &mut acts);
@@ -2764,7 +2761,7 @@ pub(crate) fn header_rect(name: &str) -> egui::Id {
     egui::Id::new(("deckard-header", name))
 }
 
-fn note_rect(ui: &Ui, name: &str, rect: Rect) {
+pub(crate) fn note_rect(ui: &Ui, name: &str, rect: Rect) {
     ui.ctx().data_mut(|d| d.insert_temp(header_rect(name), rect));
 }
 

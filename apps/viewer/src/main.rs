@@ -181,6 +181,7 @@ mod master_fader_tests;
 #[cfg(test)]
 mod matrix_panel_tests;
 mod menu;
+mod metronome_menu;
 mod midi_devices;
 mod midi_file;
 mod midi_io;
@@ -4695,6 +4696,11 @@ impl App {
         engine.set_metronome_volume(f32::from(self.settings.metronome_volume) / 100.0);
         engine.metronome_auto = self.settings.metronome_auto;
         engine.metronome_ticks = self.settings.metronome_ticks;
+        engine.set_metronome_options(
+            deckard_engine::MetronomeSound::parse(&self.settings.metronome_sound),
+            self.settings.metronome_eighths,
+            self.settings.metronome_swing,
+        );
         let count_in = std::mem::take(&mut self.count_in_next);
         if count_in > 0 {
             let bar = project.bar_length() as f64 * 60.0 / project.tempo / deckard_model::PPQ as f64 * out.rate as f64;
@@ -11132,6 +11138,11 @@ impl App {
         engine.set_metronome_volume(f32::from(self.settings.metronome_volume) / 100.0);
         engine.metronome_auto = self.settings.metronome_auto;
         engine.metronome_ticks = self.settings.metronome_ticks;
+        engine.set_metronome_options(
+            deckard_engine::MetronomeSound::parse(&self.settings.metronome_sound),
+            self.settings.metronome_eighths,
+            self.settings.metronome_swing,
+        );
         engine
     }
 

@@ -95,6 +95,15 @@ local TABS = {
         },
       },
       {
+        groups = { { text = "Metronome", at = 1 } },
+        knobs = {
+          setting("ADVANCED", "metronome_advanced"),
+          setting("SOUND", "metronome_sound"),
+          setting("8THS", "metronome_eighths"),
+          setting("SWING", "metronome_swing"),
+        },
+      },
+      {
         groups = { { text = "Project", at = 1 }, { text = "Quantize", at = 3 }, { text = "Scene / Section", at = 5 }, { text = "Pattern", at = 7 } },
         knobs = {
           setting("RELOAD", "reload_last"), setting("AUTO BACKUP", "auto_backup"), setting("QUANTIZEMODE", "quantize"), nil,
