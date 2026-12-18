@@ -510,8 +510,7 @@ pub struct SoundView {
     pub selected: bool,
     /// Its Audio plug-in's loop in the focused pattern (focused group only).
     pub audio: Option<LoopView>,
-    /// Its Audio plug-in plays in Loop mode (with the pattern, not with notes): in Pad
-    /// mode its pad switches the loop on or off ([`Action::ToggleAudioLoop`]).
+    /// Its Audio plug-in plays in Loop mode with the pattern.
     pub loop_mode: bool,
     /// A loop on this sound is active now (an enabled Loop-mode Audio plug-in in the
     /// active pattern, or an unmuted looped Sampler / New Sampler voice playing).

@@ -529,8 +529,7 @@ fn controller_stems_separate_the_sample_into_a_new_group() {
     let _ = std::fs::remove_dir_all(settings);
 }
 
-/// A Loop-mode Audio plug-in's pad (MK3 Pad mode) switches its loop off in the
-/// pattern the group plays, and on again with its focused take.
+/// Toggling an Audio loop removes it from the playing pattern or restores its focused take.
 #[test]
 fn toggling_an_audio_loop_switches_it_in_the_playing_pattern() {
     let mut app = App::default();
