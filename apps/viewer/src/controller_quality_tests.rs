@@ -159,3 +159,31 @@ fn profile_real_mk3_jam_led_delivery() {
     std::fs::write(out, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     println!("{report}");
 }
+
+#[test]
+fn mk3_browse_and_settings_open_and_close_the_desktop_views() {
+    use deckard_mk3::Event::Button;
+    let mut app = app();
+    let dir = tempfile::tempdir().unwrap();
+    app.browser.start(None, dir.path().join("library.db3"), Vec::new());
+    let press = |app: &mut App, name| {
+        app.mk3_events(vec![Button(name, true), Button(name, false)], &mut Vec::new());
+    };
+
+    press(&mut app, "BUTTON_BROWSE");
+    assert_eq!(app.surface.page(), "browse");
+    assert!(app.browser.open);
+    press(&mut app, "BUTTON_BROWSE");
+    assert_eq!(app.surface.page(), "control");
+    assert!(!app.browser.open);
+
+    press(&mut app, "BUTTON_SETTINGS");
+    assert_eq!(app.surface.page(), "settings");
+    assert!(app.prefs.is_some());
+    app.prefs = Some(3);
+    app.midi_prefs_shown = true;
+    press(&mut app, "BUTTON_SETTINGS");
+    assert_eq!(app.surface.page(), "control");
+    assert!(app.prefs.is_none());
+    assert!(!app.midi_prefs_shown);
+}

@@ -1173,6 +1173,8 @@ pub enum Action {
     SongView(bool),
     /// MIX shows the software's Mixer view (else closes it).
     MixerView(bool),
+    /// SETTINGS shows or closes the desktop Preferences window.
+    Preferences(bool),
     /// Focus section `.0` (while the song plays, it plays next).
     FocusSection(usize),
     /// The Song view's edits of the focused section: `create` (a new one after it),
