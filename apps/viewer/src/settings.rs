@@ -572,7 +572,7 @@ impl Default for Settings {
             metronome_sound: "click".to_string(),
             metronome_eighths: false,
             metronome_swing: 0,
-            metronome_advanced: true,
+            metronome_advanced: false,
             reload_last: true,
             default_project: None,
             session_dir: None,
