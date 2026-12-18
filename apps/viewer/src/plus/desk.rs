@@ -150,11 +150,15 @@ pub(crate) fn needs(
     let (mut send, mut libs) = (Vec::new(), Vec::new());
     for r in files.refs(project) {
         let Some(found) = files.resolve(project, &r) else { continue };
-        if r.kind != 2 {
-            if let Some(card) = super::plan::from_desktop(&r.path) {
-                send.push((found, card));
-            }
-        } else if let Some(l) = libraries.iter().find(|l| found.starts_with(&l.path)) {
+        // A full path goes where the Maschine+ mirrors full paths; one relative to the
+        // user folder (kind 1, as Maschine saves a sampler's samples) or to a library
+        // goes by where it was found.
+        let full = if r.kind == 2 { None } else { super::plan::from_desktop(&r.path) };
+        if let Some(card) = full {
+            send.push((found, card));
+        } else if r.kind == 2
+            && let Some(l) = libraries.iter().find(|l| found.starts_with(&l.path))
+        {
             if !libs.contains(&l.name) {
                 libs.push(l.name.clone());
             }

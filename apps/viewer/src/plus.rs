@@ -8,6 +8,9 @@ pub(crate) mod card;
 #[path = "plus/card_tests.rs"]
 mod card_tests;
 pub(crate) mod desk;
+#[cfg(test)]
+#[path = "plus/desk_tests.rs"]
+mod desk_tests;
 pub(crate) mod find;
 pub(crate) mod job;
 #[cfg(test)]
