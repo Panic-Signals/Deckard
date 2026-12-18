@@ -53,3 +53,38 @@ fn a_maschine_over_wifi_paired_with_its_code() {
 fn paths_are_encoded_for_urls() {
     assert_eq!(encode("Native Instruments/Maschine 3/Song #1.mxprj"), "Native%20Instruments/Maschine%203/Song%20%231.mxprj");
 }
+
+/// The Maschine+'s USB stick is the folder `USB stick` beside the card's: what goes there
+/// lands on it, and it has its own space. A Maschine+ without one (an earlier DECKARD, or
+/// a card in a reader) says so.
+#[test]
+fn the_usb_stick_beside_the_card() {
+    let (card, stick) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut f = FileServer::with(card.path().to_path_buf(), vec![0]).and_stick(stick.path().to_path_buf());
+    f.set(true);
+    let address = format!("127.0.0.1:{}", f.port());
+    let code = f.sync().lock().unwrap().ask_code(Instant::now());
+    let token = pair(&address, &code, "Studio Mac").unwrap();
+    let wifi = Wifi::new(&address, &token);
+    assert!(wifi.stick().unwrap().is_some_and(|(free, total)| free > 0 && free < total));
+    let src = card.path().join("k.wav");
+    std::fs::write(&src, b"RIFFkick").unwrap();
+    let t = Tally::default();
+    let to = format!("{STICK}/Native Instruments/Utopia/k.wav");
+    wifi.send(&src, &to, 1_700_000_000, &t).unwrap();
+    assert_eq!(std::fs::read(stick.path().join("Native Instruments/Utopia/k.wav")).unwrap(), b"RIFFkick");
+    assert_eq!(wifi.folders(&format!("{STICK}/Native Instruments")).unwrap(), ["Utopia"]);
+    assert_eq!(wifi.list(&format!("{STICK}/Native Instruments/Utopia")).unwrap()[&to].size, 8);
+    let back = card.path().join("back.wav");
+    wifi.fetch(&to, &back, 1_700_000_000, &t).unwrap();
+    assert_eq!(std::fs::read(&back).unwrap(), b"RIFFkick");
+    assert!(wifi.folders("").unwrap().is_empty(), "nothing on the card");
+
+    let mut old = FileServer::with(card.path().to_path_buf(), vec![0]);
+    old.set(true);
+    let address = format!("127.0.0.1:{}", old.port());
+    let code = old.sync().lock().unwrap().ask_code(Instant::now());
+    let token = pair(&address, &code, "Studio Mac").unwrap();
+    assert_eq!(Wifi::new(&address, &token).stick(), Ok(None));
+    assert_eq!(Reader { root: card.path().to_path_buf() }.stick(), Ok(None));
+}

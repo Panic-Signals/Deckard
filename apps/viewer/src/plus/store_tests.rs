@@ -8,6 +8,8 @@ fn what_the_sync_remembers_comes_back_as_it_was() {
     let s = Store {
         units: vec![Unit { name: "DECKARD on deckard-plus".into(), address: "192.168.1.81".into(), token: "ab12".into() }],
         plugins_folder: Some(PathBuf::from("/Users/a/Linux plug-ins")),
+        libraries_to_card: true,
+        sample_folders: vec![PathBuf::from("/Volumes/music/Waves")],
         libraries: vec!["Deep Matter".into()],
         kinds: vec!["groups".into(), "samples".into()],
         pictures: true,
@@ -41,7 +43,7 @@ fn a_volume_is_a_maschine_card_when_it_has_both_folders() {
 #[test]
 fn an_old_choice_of_my_content_becomes_its_kinds() {
     let s = Store::from_json(r#"{"user_content": true}"#);
-    assert_eq!(s.kinds, ["groups", "sounds", "samples", "presets"]);
+    assert_eq!(s.kinds, ["groups", "sounds", "samples", "recordings", "exports", "presets"]);
     assert!(!s.pictures);
     assert!(Store::from_json(r#"{"user_content": false}"#).kinds.is_empty());
 }
@@ -58,7 +60,7 @@ fn sync_all_ticks_everything() {
     };
     let mut s = Store::default();
     s.tick_all(&look);
-    assert_eq!(s.kinds, ["groups", "sounds", "samples", "presets", "other"]);
+    assert_eq!(s.kinds, ["groups", "sounds", "samples", "recordings", "exports", "presets", "other"]);
     assert!(s.pictures);
     assert_eq!(s.projects, [PathBuf::from("/U/Projects/Song.mxprj")]);
     assert_eq!(s.libraries, ["Deep Matter"]);

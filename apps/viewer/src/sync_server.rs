@@ -21,7 +21,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::file_server::{reply, resolve};
+use crate::file_server::{Roots, reply};
 
 /// How long a pairing code is good for, and the wrong tries it takes.
 const CODE_LIFE: Duration = Duration::from_secs(120);
@@ -160,9 +160,12 @@ fn json(s: &mut TcpStream, status: &str, v: &serde_json::Value) -> io::Result<()
     reply(s, status, "application/json", v.to_string().as_bytes())
 }
 
+/// Bytes of the stick kept back, for the settings and the session.
+const KEPT_BACK: u64 = 1_000_000_000;
+
 /// A `/_deckard/` request, answered.
 pub(crate) fn handle(
-    root: &Path,
+    root: &Roots,
     state: &std::sync::Mutex<SyncState>,
     req: &Request,
     body: &mut impl BufRead,
@@ -200,15 +203,19 @@ pub(crate) fn handle(
         }
         _ if !state.lock().unwrap().authorized(req.token()) => reply(s, "401 Unauthorized", "text/plain", b"pair first"),
         ("GET", "space") => {
-            let (free, total) = space(root);
+            let (free, total) = space(&root.card);
             json(s, "200 OK", &serde_json::json!({ "free": free, "total": total }))
+        }
+        ("GET", "space/stick") if root.stick.is_some() => {
+            let (free, total) = root.stick.as_deref().map_or((0, 0), space);
+            json(s, "200 OK", &serde_json::json!({ "free": free.saturating_sub(KEPT_BACK), "total": total }))
         }
         ("POST", "rescan") => {
             state.lock().unwrap().rescan = true;
             reply(s, "202 Accepted", "text/plain", b"looking")
         }
         ("GET", r) if r.starts_with("list/") || r == "list" => {
-            let Some(dir) = resolve(root, r.strip_prefix("list").unwrap_or("")) else {
+            let Some(dir) = root.resolve(r.strip_prefix("list").unwrap_or("")) else {
                 return reply(s, "404 Not Found", "text/plain", b"not found");
             };
             let mut files = Vec::new();
@@ -216,7 +223,8 @@ pub(crate) fn handle(
             json(s, "200 OK", &serde_json::json!({ "files": files }))
         }
         ("GET", r) if r.starts_with("folders/") || r == "folders" => {
-            let mut folders: Vec<String> = resolve(root, r.strip_prefix("folders").unwrap_or(""))
+            let mut folders: Vec<String> = root
+                .resolve(r.strip_prefix("folders").unwrap_or(""))
                 .and_then(|dir| std::fs::read_dir(dir).ok())
                 .into_iter()
                 .flatten()
@@ -229,7 +237,7 @@ pub(crate) fn handle(
             json(s, "200 OK", &serde_json::json!({ "folders": folders }))
         }
         ("GET" | "HEAD", r) if r.starts_with("files/") => {
-            let Some(file) = resolve(root, &r["files".len()..]).filter(|p| p.is_file()) else {
+            let Some(file) = root.resolve(&r["files".len()..]).filter(|p| p.is_file()) else {
                 return reply(s, "404 Not Found", "text/plain", b"not found");
             };
             let mut f = std::fs::File::open(&file)?;
@@ -241,7 +249,7 @@ pub(crate) fn handle(
             Ok(())
         }
         ("PUT", r) if r.starts_with("files/") => {
-            let Some(file) = resolve(root, &r["files".len()..]).filter(|p| p != root && !path.ends_with('/')) else {
+            let Some(file) = root.resolve(&r["files".len()..]).filter(|p| !root.is_root(p) && !path.ends_with('/')) else {
                 return reply(s, "404 Not Found", "text/plain", b"not found");
             };
             let modified = req.header("x-deckard-modified").and_then(|v| v.trim().parse::<u64>().ok());
@@ -282,7 +290,7 @@ fn receive(file: &Path, body: &mut impl BufRead, length: u64, modified: Option<u
 }
 
 /// Every file under `dir` (not hidden ones, nor ones still arriving), as paths on the card.
-fn list(root: &Path, dir: &Path, out: &mut Vec<serde_json::Value>) {
+fn list(root: &Roots, dir: &Path, out: &mut Vec<serde_json::Value>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -292,10 +300,9 @@ fn list(root: &Path, dir: &Path, out: &mut Vec<serde_json::Value>) {
         let Ok(meta) = e.metadata() else { continue };
         if meta.is_dir() {
             list(root, &e.path(), out);
-        } else if let Ok(rel) = e.path().strip_prefix(root) {
+        } else if let Some(path) = root.name(&e.path()) {
             let modified = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            let path: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            out.push(serde_json::json!({ "path": path.join("/"), "size": meta.len(), "modified": modified }));
+            out.push(serde_json::json!({ "path": path, "size": meta.len(), "modified": modified }));
         }
     }
 }

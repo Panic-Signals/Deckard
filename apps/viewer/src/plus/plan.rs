@@ -213,12 +213,19 @@ pub(crate) fn from_desktop(path: &str) -> Option<String> {
 pub(crate) const FROM_DESKTOP: &str = "DECKARD/From Desktop";
 /// Where the Maschine+'s SD card is mounted there: projects name its samples so.
 pub(crate) const CARD_MOUNT: &str = "/run/media/mmcblk0p1/";
+/// Where its USB stick keeps files (the drive's `DECKARD_STORAGE`).
+pub(crate) const STICK_MOUNT: &str = "/data/deckard/files/";
 /// Where samples recorded on the Maschine+ go on the desktop, in Maschine's user folder.
 pub(crate) const FROM_MASCHINE: &str = "From Maschine+";
 
 /// A sample a project from the Maschine+ names on its card: its path on the card, and
 /// where it goes on the desktop (`<user>/From Maschine+/<path on the card>`).
 pub(crate) fn from_maschine(path: &str, user: &Path) -> Option<(String, PathBuf)> {
-    let rest = path.strip_prefix(CARD_MOUNT)?.trim_start_matches('/');
-    (!rest.is_empty()).then(|| (rest.to_string(), user.join(FROM_MASCHINE).join(rest)))
+    let (rest, stick) = match path.strip_prefix(STICK_MOUNT) {
+        Some(rest) => (rest, true),
+        None => (path.strip_prefix(CARD_MOUNT)?, false),
+    };
+    let rest = rest.trim_start_matches('/');
+    let there = if stick { format!("{}/{rest}", super::card::STICK) } else { rest.to_string() };
+    (!rest.is_empty()).then(|| (there.clone(), user.join(FROM_MASCHINE).join(there)))
 }

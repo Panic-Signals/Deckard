@@ -2,8 +2,9 @@
 //! out (src/plus/plan.rs), the free space checked, then projects brought back and
 //! everything chosen sent. Progress and Cancel go through [`Progress`].
 
-use super::card::{Card, Tally, stamp, walk};
+use super::card::{Card, STICK, Tally, stamp, walk};
 use super::desk::{self, Kind, Library, ProjectFiles, UserFolder};
+use super::places::Places;
 use super::plan::{self, Desk, Inputs, Listing, Move, Record, Stamp};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,10 @@ pub(crate) struct Choice {
     /// The desktop's libraries, and the names of those to send.
     pub libraries: Vec<Library>,
     pub chosen_libraries: Vec<String>,
+    /// New libraries, pictures and plug-ins to the SD card, not the stick.
+    pub libraries_to_card: bool,
+    /// Folders of the person's own samples to send.
+    pub sample_folders: Vec<PathBuf>,
     pub projects: Vec<Desk>,
     /// Linux plug-in bundles to send.
     pub plugins: Vec<PathBuf>,
@@ -59,10 +64,11 @@ pub(crate) struct Outcome {
     pub cancelled: bool,
 }
 
-/// Where on the card a path's listing comes from (its first two folders), so each is
+/// Where a path's listing comes from (its first two folders on the card or the stick), so each is
 /// listed once.
 fn listing_root(card: &str) -> String {
-    card.splitn(3, '/').take(2).collect::<Vec<_>>().join("/")
+    let folders = if card.starts_with(STICK) { 3 } else { 2 };
+    card.splitn(folders + 1, '/').take(folders).collect::<Vec<_>>().join("/")
 }
 
 /// A card's listings, each fetched once.
@@ -91,6 +97,14 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             return out;
         }
     };
+    let places = match Places::look(card) {
+        Ok(places) => places,
+        Err(e) => {
+            out.records = c.records.clone();
+            out.errors.push(e);
+            return out;
+        }
+    };
     out.records = projects.keep.clone();
 
     // Everything else to send: the sent projects' samples, Maschine content, libraries, plug-ins.
@@ -99,8 +113,8 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
     let mut add = |from: PathBuf, to: String, s: Stamp| {
         sends.entry(to).or_insert((from, s));
     };
-    let sending: Vec<&PathBuf> =
-        projects.steps.iter().filter_map(|s| if let Move::Send { from, .. } = &s.mv { Some(from) } else { None }).collect();
+    // (Those already there too: their samples may not be.)
+    let sending: Vec<&PathBuf> = c.projects.iter().filter(|d| d.chosen).map(|d| &d.path).collect();
     for (i, from) in sending.iter().enumerate() {
         if p.cancelled() {
             break;
@@ -111,9 +125,9 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             i + 1,
             sending.len()
         ));
-        for (f, to) in desk::needs(files, from, &c.folders, &c.libraries).0 {
+        for (f, to) in desk::needs(files, from, &c.folders, &c.libraries).send {
             if let Ok(m) = std::fs::metadata(&f) {
-                add(f, to, stamp(&m));
+                add(f, places.sample(to, c.libraries_to_card), stamp(&m));
             }
         }
     }
@@ -124,33 +138,39 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             break;
         }
         p.say(format!("Finding the samples of {} ({} of {})", name(&f.to_string_lossy()), i + 1, items.len()));
-        for (f, to) in desk::needs(files, f, &c.folders, &c.libraries).0 {
+        for (f, to) in desk::needs(files, f, &c.folders, &c.libraries).send {
             if let Ok(m) = std::fs::metadata(&f) {
-                add(f, to, stamp(&m));
+                add(f, places.sample(to, c.libraries_to_card), stamp(&m));
             }
         }
     }
     for (f, to, s, _) in chosen {
         add(f, to, s);
     }
+    for folder in &c.sample_folders {
+        for (f, to, s) in desk::sample_files(folder, &c.folders) {
+            add(f, places.sample(to, c.libraries_to_card), s);
+        }
+    }
     if let Some(dir) = &c.pictures {
         for (f, to, s) in desk::pictures(dir) {
-            add(f, to, s);
+            add(f, places.path(&to, c.libraries_to_card), s);
         }
     }
     for l in c.libraries.iter().filter(|l| c.chosen_libraries.contains(&l.name) && !l.built_in()) {
         let mut found = Listing::new();
         walk(&l.path, &l.path, &mut found);
         // (One the Maschine+ downloaded has the same files with other times.)
-        let there = card.list(&l.card()).unwrap_or_default();
-        found.retain(|rel, s| there.get(&format!("{}/{rel}", l.card())).is_none_or(|t| t.size != s.size));
+        let to = places.path(&l.card(), c.libraries_to_card);
+        let there = card.list(&to).unwrap_or_default();
+        found.retain(|rel, s| there.get(&format!("{to}/{rel}")).is_none_or(|t| t.size != s.size));
         for (rel, s) in found {
-            add(l.path.join(&rel), format!("{}/{rel}", l.card()), s);
+            add(l.path.join(&rel), format!("{to}/{rel}"), s);
         }
     }
     for b in &c.plugins {
         for (f, to, s) in desk::plugin_files(b) {
-            add(f, to, s);
+            add(f, places.path(&to, c.libraries_to_card), s);
         }
     }
     p.say("Comparing with what's on the Maschine+…");
@@ -167,21 +187,31 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
     let needed: u64 =
         sends.values().map(|(_, s)| s.size).sum::<u64>() + projects.steps.iter().map(|s| step_bytes(&s.mv, s.record.at)).sum::<u64>();
     match card.space() {
-        Ok((free, _)) if needed > free => {
-            out.records = c.records.clone();
-            out.errors.push(format!(
-                "Nothing was copied: what's ticked needs {} but the card has {} free. Untick some libraries, or use a larger card",
-                bytes(needed),
-                bytes(free)
-            ));
-            return out;
+        Ok((card_free, _)) => {
+            let on_stick: u64 = sends.iter().filter(|(to, _)| to.starts_with(STICK)).map(|(_, (_, s))| s.size).sum();
+            let stick_free = places.stick.map_or(0, |s| s.0);
+            let full = if on_stick > stick_free {
+                Some(("USB stick", on_stick, stick_free, "send new ones to the SD card"))
+            } else if needed - on_stick > card_free {
+                Some(("SD card", needed - on_stick, card_free, "use a larger card"))
+            } else {
+                None
+            };
+            if let Some((place, needs, free, or)) = full {
+                out.records = c.records.clone();
+                out.errors.push(format!(
+                    "Nothing was copied: what's ticked needs {} on the {place}, which has {} free. Untick some libraries, or {or}",
+                    bytes(needs),
+                    bytes(free)
+                ));
+                return out;
+            }
         }
         Err(e) => {
             out.records = c.records.clone();
             out.errors.push(e);
             return out;
         }
-        _ => {}
     }
     p.files_total.store(projects.steps.len() + sends.len(), Ordering::Relaxed);
     let fetched: u64 = projects.steps.iter().filter(|s| matches!(s.mv, Move::Fetch { .. })).map(|s| s.record.at.size).sum();
@@ -300,20 +330,25 @@ pub(crate) struct Survey {
     pub coming_back: Vec<String>,
     /// Per desktop project, the libraries it uses that are neither on the card nor chosen.
     pub needs: BTreeMap<PathBuf, Vec<String>>,
+    /// Per desktop project, how many samples go with it, and those not on this computer.
+    pub samples: BTreeMap<PathBuf, (usize, Vec<String>)>,
+    /// The person's own sample folders: (folder, how many audio files, bytes).
+    pub sample_folders: Vec<(PathBuf, usize, u64)>,
     /// The user folders' files by kind: (kind, how many, bytes).
     pub kinds: Vec<(Kind, usize, u64)>,
     /// NI's pictures folder's size.
     pub pictures: u64,
     /// Free and total bytes on the card.
     pub space: (u64, u64),
-    /// The library folders on the card.
-    pub on_card: Vec<String>,
+    /// The stick, and the library folders on it and on the card.
+    pub places: Places,
     pub open: Option<String>,
 }
 
 pub(crate) fn survey(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles) -> Result<Survey, String> {
     let space = card.space()?;
-    let on_card = card.folders("Native Instruments")?;
+    let places = Places::look(card)?;
+    let there = places.there();
     let open = card.open();
     let none: Vec<Desk> = c.projects.iter().map(|d| Desk { chosen: false, ..d.clone() }).collect();
     let back = plan_projects(card, c, &none, open.as_deref())?;
@@ -325,17 +360,27 @@ pub(crate) fn survey(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles) 
             Move::Send { .. } => None,
         })
         .collect();
-    let mut needs = BTreeMap::new();
+    let (mut needs, mut samples) = (BTreeMap::new(), BTreeMap::new());
     for d in &c.projects {
-        let libs: Vec<String> = desk::needs(files, &d.path, &c.folders, &c.libraries)
-            .1
+        let n = desk::needs(files, &d.path, &c.folders, &c.libraries);
+        let libs: Vec<String> = n
+            .libraries
             .into_iter()
-            .filter(|l| !c.chosen_libraries.contains(l) && !c.libraries.iter().any(|x| x.name == *l && x.is_there(&on_card)))
+            .filter(|l| !c.chosen_libraries.contains(l) && !c.libraries.iter().any(|x| x.name == *l && x.is_there(&there)))
             .collect();
         if !libs.is_empty() {
             needs.insert(d.path.clone(), libs);
         }
+        samples.insert(d.path.clone(), (n.send.len(), n.missing));
     }
+    let sample_folders = c
+        .sample_folders
+        .iter()
+        .map(|f| {
+            let files = desk::sample_files(f, &c.folders);
+            (f.clone(), files.len(), files.iter().map(|(_, _, s)| s.size).sum())
+        })
+        .collect();
     let mut kinds: Vec<(Kind, usize, u64)> = Kind::FILES.iter().map(|&k| (k, 0, 0)).collect();
     for (_, _, s, k) in desk::user_files(&c.folders) {
         if let Some(e) = kinds.iter_mut().find(|e| e.0 == k) {
@@ -344,7 +389,7 @@ pub(crate) fn survey(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles) 
         }
     }
     let pictures = c.pictures.as_deref().map_or(0, desk::size);
-    Ok(Survey { coming_back, needs, kinds, pictures, space, on_card, open })
+    Ok(Survey { coming_back, needs, samples, sample_folders, kinds, pictures, space, places, open })
 }
 
 /// The projects' copies for every user folder that keeps projects: each planned against

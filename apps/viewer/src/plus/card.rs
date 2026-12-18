@@ -15,6 +15,8 @@ pub(crate) struct Tally {
     pub cancel: AtomicBool,
 }
 
+pub(crate) use crate::file_server::STICK;
+
 pub(crate) trait Card: Send + Sync {
     /// Every file under `dir` (a path on the card, `/`s; "" the whole card).
     fn list(&self, dir: &str) -> Result<Listing, String>;
@@ -22,6 +24,11 @@ pub(crate) trait Card: Send + Sync {
     fn folders(&self, dir: &str) -> Result<Vec<String>, String>;
     /// Free and total bytes.
     fn space(&self) -> Result<(u64, u64), String>;
+    /// Free and total bytes on the Maschine+'s USB stick (its files under [`STICK`]), if
+    /// files go there.
+    fn stick(&self) -> Result<Option<(u64, u64)>, String> {
+        Ok(None)
+    }
     /// The project open on the Maschine+ (its path on the card), if it says.
     fn open(&self) -> Option<String>;
     /// The card's `path` into `to` (its folders made), modified at `modified`.
@@ -269,6 +276,18 @@ impl Card for Wifi {
     fn space(&self) -> Result<(u64, u64), String> {
         let v = self.get_json(&format!("http://{}/_deckard/space", self.address))?;
         Ok((v["free"].as_u64().unwrap_or(0), v["total"].as_u64().unwrap_or(0)))
+    }
+
+    fn stick(&self) -> Result<Option<(u64, u64)>, String> {
+        let url = format!("http://{}/_deckard/space/stick", self.address);
+        match self.agent.get(&url).header("Authorization", format!("Bearer {}", self.token)).call() {
+            // (An earlier DECKARD's, or one without storage of its own.)
+            Err(ureq::Error::StatusCode(404)) => return Ok(None),
+            Err(e) => return Err(failed(e)),
+            Ok(_) => {}
+        }
+        let v = self.get_json(&url)?;
+        Ok(Some((v["free"].as_u64().unwrap_or(0), v["total"].as_u64().unwrap_or(0))))
     }
 
     fn open(&self) -> Option<String> {

@@ -18,6 +18,10 @@ pub(crate) struct Store {
     /// Where the person keeps Linux builds of plug-ins.
     pub plugins_folder: Option<PathBuf>,
     pub libraries: Vec<String>,
+    /// New libraries, pictures and plug-ins go to the SD card, not the USB stick.
+    pub libraries_to_card: bool,
+    /// Folders of the person's own samples, anywhere on this computer, to send.
+    pub sample_folders: Vec<PathBuf>,
     /// The kinds of the user folders' files to send (`desk::Kind::key`s).
     pub kinds: Vec<String>,
     /// Send NI's pictures.
@@ -64,11 +68,13 @@ impl Store {
                 .collect(),
             plugins_folder: v["plugins_folder"].as_str().map(PathBuf::from),
             libraries: strings(&v["libraries"]).collect(),
+            sample_folders: strings(&v["sample_folders"]).map(PathBuf::from).collect(),
+            libraries_to_card: v["libraries_to_card"].as_bool().unwrap_or(false),
             // Before kinds, one "My Maschine content" choice: what it held.
             kinds: if v["kinds"].is_array() {
                 strings(&v["kinds"]).collect()
             } else if v["user_content"].as_bool() == Some(true) {
-                ["groups", "sounds", "samples", "presets"].map(String::from).to_vec()
+                ["groups", "sounds", "samples", "recordings", "exports", "presets"].map(String::from).to_vec()
             } else {
                 Vec::new()
             },
@@ -90,6 +96,8 @@ impl Store {
     pub(crate) fn to_json(&self) -> String {
         let path = |p: &PathBuf| p.to_string_lossy().into_owned();
         let v = json!({
+            "libraries_to_card": self.libraries_to_card,
+            "sample_folders": self.sample_folders,
             "units": self.units.iter().map(|u| json!({"name": u.name, "address": u.address, "token": u.token})).collect::<Vec<_>>(),
             "plugins_folder": self.plugins_folder.as_ref().map(path),
             "libraries": self.libraries,

@@ -234,3 +234,19 @@ fn pads_record_without_a_window() {
     app.stop();
     assert_eq!(notes, 1, "{}", app.status);
 }
+
+/// Samples a desktop sent are listed in the browser under your own, by the folder they
+/// share: not by the path to it on that computer.
+#[test]
+fn samples_a_desktop_sent_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("Volumes/extended/music");
+    for f in ["Waves/saw.wav", "Drums/kick.wav"] {
+        std::fs::create_dir_all(music.join(f).parent().unwrap()).unwrap();
+        std::fs::write(music.join(f), b"RIFF").unwrap();
+    }
+    let m = |prefix: &str, to: &std::path::Path| deckard_engine::library::Mirror { prefix: prefix.into(), to: to.into() };
+    let roots = crate::appliance::sent_samples(&[m("", dir.path()), m("/run/", &music), m("", &dir.path().join("none"))]);
+    assert_eq!(roots.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), [music]);
+    assert!(!roots[0].factory);
+}

@@ -32,10 +32,44 @@ struct Running {
     thread: Option<JoinHandle<()>>,
 }
 
+/// What's served: the SD card, with the drive's own storage as its folder [`STICK`].
+#[derive(Clone)]
+pub(crate) struct Roots {
+    pub card: PathBuf,
+    pub stick: Option<PathBuf>,
+}
+
+/// The stick's folder in paths on the Maschine+, beside the card's.
+pub(crate) const STICK: &str = "USB stick";
+
+impl Roots {
+    /// The file or folder a URL path names ([`resolve`]).
+    pub(crate) fn resolve(&self, url: &str) -> Option<PathBuf> {
+        let path = resolve(&self.card, url)?;
+        match (&self.stick, path.strip_prefix(self.card.join(STICK))) {
+            (Some(stick), Ok(rest)) => Some(stick.join(rest)),
+            _ => Some(path),
+        }
+    }
+
+    pub(crate) fn is_root(&self, path: &Path) -> bool {
+        path == self.card || self.stick.as_deref() == Some(path)
+    }
+
+    /// `path` as it's named here, `/`s between ([`Roots::resolve`]'s other way).
+    pub(crate) fn name(&self, path: &Path) -> Option<String> {
+        let names = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+        if let Some(rel) = self.stick.as_ref().and_then(|s| path.strip_prefix(s).ok()) {
+            return Some(format!("{STICK}/{}", names(rel)));
+        }
+        path.strip_prefix(&self.card).ok().map(names)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FileServer {
-    /// The folder served, and the ports to try; none: no files to serve here.
-    root: Option<(PathBuf, Vec<u16>)>,
+    /// What's served, and the ports to try; none: no files to serve here.
+    root: Option<(Roots, Vec<u16>)>,
     running: Option<Running>,
     status: String,
     /// FILES: the browser pages on.
@@ -99,7 +133,7 @@ pub(crate) fn reply(s: &mut TcpStream, status: &str, kind: &str, body: &[u8]) ->
 }
 
 /// A folder's page: its folders, then its files, and the upload and new-folder controls.
-fn page(dir: &Path, url: &str) -> io::Result<String> {
+fn page(dir: &Path, url: &str, stick: bool) -> io::Result<String> {
     let mut entries: Vec<(bool, String, u64)> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
         .filter_map(|e| {
@@ -114,6 +148,9 @@ fn page(dir: &Path, url: &str) -> io::Result<String> {
     let mut rows = String::new();
     if here != "/" {
         rows += r#"<tr><td><a href="../">⬑ Up</a></td><td></td></tr>"#;
+    }
+    if here == "/" && stick {
+        rows += &format!("<tr><td><a href=\"/{}/\">📁 {STICK}</a></td><td></td></tr>", encode(STICK));
     }
     for (is_dir, name, len) in &entries {
         let href = format!("{}{}{}", encode(&decode(&base).unwrap_or_default()), encode(name), if *is_dir { "/" } else { "" });
@@ -130,7 +167,7 @@ table{{width:100%;border-collapse:collapse}} td{{padding:6px 4px;border-bottom:1
 td+td{{text-align:right;color:#999;white-space:nowrap}} .bar{{display:flex;gap:8px;margin:0 0 12px;flex-wrap:wrap}}
 button,label{{background:#333;color:#eee;border:0;border-radius:4px;padding:8px 12px;font:inherit;cursor:pointer}}
 #note{{color:#9c9;margin:0 0 12px}}</style></head><body>
-<h1>DECKARD Plus — SD card{title}</h1>
+<h1>DECKARD Plus — {place}{title}</h1>
 <div class="bar"><label>Upload files<input id="up" type="file" multiple hidden></label><button id="mk">New folder</button></div>
 <div id="note"></div><table>{rows}</table>
 <script>
@@ -152,6 +189,7 @@ document.getElementById('mk').onclick=async()=>{{
   if(r.ok)location.reload();else note.textContent=await r.text();
 }};
 </script></body></html>"#,
+        place = if here.trim_start_matches('/').starts_with(STICK) { "files" } else { "SD card" },
         title = if here == "/" { String::new() } else { escape(&format!(" › {}", here.trim_matches('/'))) },
     ))
 }
@@ -166,7 +204,7 @@ fn size(n: u64) -> String {
 }
 
 /// One connection: a request read, answered, closed.
-fn serve(root: &Path, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpStream) -> io::Result<()> {
+fn serve(root: &Roots, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpStream) -> io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut r = BufReader::new(s.try_clone()?);
     let mut head = Vec::new();
@@ -191,7 +229,7 @@ fn serve(root: &Path, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpSt
     if !browse.load(Ordering::Relaxed) {
         return reply(&mut s, "404 Not Found", "text/plain", b"not found");
     }
-    let Some(path) = resolve(root, url) else {
+    let Some(path) = root.resolve(url) else {
         return reply(&mut s, "404 Not Found", "text/plain", b"not found");
     };
     match method {
@@ -201,7 +239,7 @@ fn serve(root: &Path, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpSt
                 write!(s, "HTTP/1.1 301 Moved\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
                 return Ok(());
             }
-            let body = page(&path, url.split('?').next().unwrap_or("/"))?;
+            let body = page(&path, url.split('?').next().unwrap_or("/"), root.stick.is_some())?;
             reply(&mut s, "200 OK", "text/html; charset=utf-8", body.as_bytes())
         }
         "GET" | "HEAD" if path.is_file() => {
@@ -219,7 +257,7 @@ fn serve(root: &Path, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpSt
             Err(_) => reply(&mut s, "404 Not Found", "text/plain", b"no such folder"),
         },
         "PUT" => {
-            if !path.parent().is_some_and(Path::is_dir) || path == root {
+            if !path.parent().is_some_and(Path::is_dir) || root.is_root(&path) {
                 return reply(&mut s, "404 Not Found", "text/plain", b"no such folder");
             }
             let mut part = path.clone().into_os_string();
@@ -262,14 +300,22 @@ impl FileServer {
     /// Serving `root`, on the first of `ports` free (0: any).
     pub(crate) fn with(root: PathBuf, ports: Vec<u16>) -> FileServer {
         let mut f = FileServer::default();
-        f.root = Some((root, ports));
+        f.root = Some((Roots { card: root, stick: None }, ports));
         f
+    }
+
+    /// With the drive's own storage, at `stick` (made if it's not there).
+    pub(crate) fn and_stick(mut self, stick: PathBuf) -> FileServer {
+        let made = std::fs::create_dir_all(&stick).is_ok();
+        if let Some((roots, _)) = self.root.as_mut().filter(|_| made) {
+            roots.stick = Some(stick);
+        }
+        self
     }
 
     /// `path` as a path on the card ("Native Instruments/…/x.mxprj"), if it's on it.
     pub(crate) fn card_path(&self, path: &Path) -> Option<String> {
-        let rel = path.strip_prefix(&self.root.as_ref()?.0).ok()?;
-        Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+        self.root.as_ref()?.0.name(path)
     }
 
     /// The desktops' sync, shared with the server's threads.
@@ -277,9 +323,14 @@ impl FileServer {
         &self.sync
     }
 
-    /// The SD card (`DECKARD_FILES`, the Maschine+ drive's), if there is one to serve.
+    /// The SD card (`DECKARD_FILES`, the Maschine+ drive's), if there is one to serve, and
+    /// the drive's own storage (`DECKARD_STORAGE`).
     pub(crate) fn from_system() -> FileServer {
-        std::env::var_os("DECKARD_FILES").map(|r| FileServer::with(PathBuf::from(r), PORTS.to_vec())).unwrap_or_default()
+        let card = std::env::var_os("DECKARD_FILES").map(|r| FileServer::with(PathBuf::from(r), PORTS.to_vec())).unwrap_or_default();
+        match std::env::var_os("DECKARD_STORAGE") {
+            Some(stick) => card.and_stick(PathBuf::from(stick)),
+            None => card,
+        }
     }
 
     pub(crate) fn available(&self) -> bool {

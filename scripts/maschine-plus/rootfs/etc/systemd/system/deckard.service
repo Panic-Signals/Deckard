@@ -11,12 +11,13 @@ User=deckard
 SupplementaryGroups=audio video disk
 Environment=DECKARD_SETTINGS=/data/deckard/settings
 Environment="DECKARD_USER_DIR=/run/media/mmcblk0p1/Native Instruments/Maschine 3"
-Environment="DECKARD_CONTENT=/run/media/mmcblk0p1/Native Instruments:/ni/content/Native Instruments"
-Environment="DECKARD_VST3_PATH=/ni/plugins/vst:/run/media/mmcblk0p1/Native Instruments/VST"
-Environment="VST_PATH=/ni/plugins/vst:/run/media/mmcblk0p1/Native Instruments/VST"
+Environment="DECKARD_CONTENT=/data/deckard/files/Native Instruments:/run/media/mmcblk0p1/Native Instruments:/ni/content/Native Instruments"
+Environment="DECKARD_VST3_PATH=/ni/plugins/vst:/data/deckard/files/Native Instruments/VST:/run/media/mmcblk0p1/Native Instruments/VST"
+Environment="VST_PATH=/ni/plugins/vst:/data/deckard/files/Native Instruments/VST:/run/media/mmcblk0p1/Native Instruments/VST"
 Environment=HOME=/data/deckard
-# Settings ▸ WI-FI ▸ FILES serves the SD card, on port 80.
+# Settings ▸ WI-FI ▸ FILES serves the SD card and the stick's own storage, on port 80.
 Environment=DECKARD_FILES=/run/media/mmcblk0p1
+Environment=DECKARD_STORAGE=/data/deckard/files
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 # The kernel's text console would draw over the screens: detach it, as root (the "+").
 ExecStartPre=+/bin/sh -c 'for vt in /sys/class/vtconsole/vtcon*; do grep -q "frame buffer" $vt/name && echo 0 > $vt/bind; done; true'

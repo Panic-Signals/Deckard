@@ -107,3 +107,18 @@ fn the_settings_remember_it_on() {
     assert!(crate::settings::Settings::parse(&s.to_text()).file_server);
     assert!(!crate::settings::Settings::parse("").file_server, "off at first");
 }
+
+/// The stick is a folder of the pages beside the card's.
+#[test]
+fn the_usb_stick_is_a_folder_of_the_pages() {
+    let (card, stick) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(stick.path().join("a.txt"), b"hello").unwrap();
+    let mut f = FileServer::with(card.path().to_path_buf(), vec![0]).and_stick(stick.path().to_path_buf());
+    f.set(true);
+    let (_, page) = ask(f.port(), "GET / HTTP/1.1", b"");
+    assert!(page.contains(r#"href="/USB%20stick/""#), "{page}");
+    let (_, page) = ask(f.port(), "GET /USB%20stick/ HTTP/1.1", b"");
+    assert!(page.contains(r#"href="/USB%20stick/a.txt""#) && !page.contains("SD card"), "{page}");
+    assert_eq!(ask(f.port(), "GET /USB%20stick/a.txt HTTP/1.1", b""), (200, "hello".into()));
+    assert_eq!(ask(f.port(), "GET /USB%20stick/../../etc/hosts HTTP/1.1", b"").0, 404);
+}

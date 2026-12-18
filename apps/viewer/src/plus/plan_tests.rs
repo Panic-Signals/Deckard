@@ -196,3 +196,12 @@ fn a_card_path_comes_back_under_from_maschine() {
     assert_eq!(from_maschine("/Users/a/k.wav", user), None);
     let _ = BTreeMap::<String, Stamp>::new();
 }
+
+#[test]
+fn a_stick_path_comes_back_under_from_maschine() {
+    let user = Path::new("/Users/a/Maschine 3");
+    assert_eq!(
+        from_maschine("/data/deckard/files/Native Instruments/Utopia/k.wav", user),
+        Some(("USB stick/Native Instruments/Utopia/k.wav".into(), user.join("From Maschine+/USB stick/Native Instruments/Utopia/k.wav")))
+    );
+}

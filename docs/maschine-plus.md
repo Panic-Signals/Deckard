@@ -185,10 +185,12 @@ libraries, sounds, groups and presets, in the same order, with the same pictures
    minutes. Type it in and click *Pair*. Once paired, your computer can sync even with
    FILES off; SETTINGS ▸ WI-FI shows PAIRED, and SHIFT+FILES forgets every computer.
 3. **Choose** what goes, by kind: projects (each, or *All*); from your user folders
-   (Maschine 3, Maschine 2 and NI's User Content) groups, sounds, samples (with recordings
-   and exports), effect and instrument presets, and other files; libraries (each, as
+   (Maschine 3, Maschine 2 and NI's User Content) groups, sounds, samples, recordings,
+   exports, effect and instrument presets, and other files; your own sample folders,
+   anywhere on the computer (*Add a sample folder…*); libraries (each, as
    they're large); Linux plug-ins; and the pictures of libraries and presets. Each shows
-   how many and how large. A project that uses a library that's neither on the card nor
+   how many and how large. Each project says how many samples go with it, wherever they are
+   on the computer, and which it can't find. A project that uses a library that's neither on the card nor
    chosen says so, with ADD to choose it; without it the project still goes and plays
    without those samples.
 4. **Sync now** (below the list) sends what's ticked; **Sync all** ticks everything first.
@@ -197,7 +199,14 @@ libraries, sounds, groups and presets, in the same order, with the same pictures
    everything chosen is sent. Cancel keeps what was copied, and the next sync goes on from
    there. Only files that are missing or different are copied, and nothing is ever deleted.
 
-Where things go, and what comes back:
+**USB stick or SD card:** libraries, samples from outside your user folders, pictures and
+plug-ins go to DECKARD's USB stick, in the space its system doesn't use; choose *SD card*
+to send new ones there (it reads about twice as fast as the stick, whose port is USB 2).
+What one of them has already stays and grows there. Both are one list in the browser.
+Projects and your user folders go to the SD card, as **writing a new DECKARD image erases
+the stick**: libraries can be synced again. The window shows the free space on each.
+
+Where things go, and what comes back (the same folders on either):
 
 - **Projects** go to `Native Instruments/Maschine 3/Projects`, or `Maschine 2/Projects` for
   your Maschine 2 ones, and come back to the same folder (a second project of the same
@@ -207,8 +216,9 @@ Where things go, and what comes back:
   the Maschine+ is never replaced: yours goes beside it as "(Desktop)".
 - **Your user folders** go to `Native Instruments/Maschine 3`, `Maschine 2` and
   `User Content`. Groups and sounds take the samples they use with them, as projects do.
-- **Samples a project names by their full path** go to `DECKARD/From Desktop` on the card,
-  where the Maschine+ looks for them. Samples recorded on the Maschine+ come back with
+- **Samples a project names by their full path**, and **your own sample folders**, go to
+  `DECKARD/From Desktop`, where the Maschine+ looks for them and its browser lists them
+  under USER. Samples recorded on the Maschine+ come back with
   their project into `From Maschine+` in your Maschine 3 user folder, where DECKARD looks
   for them. Neither project file is changed.
 - **Libraries** the Maschine+ has (built in, or downloaded on it with Maschine) aren't sent

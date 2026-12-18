@@ -1,4 +1,4 @@
-use super::card::{Card, Reader, Tally};
+use super::card::{Card, Reader, STICK, Tally};
 use super::desk::{Kind, Library, ProjectFiles};
 use super::job::*;
 use super::plan::{Desk, Listing, Stamp};
@@ -50,7 +50,8 @@ struct World {
 /// content and a library; a card with a project made on the Maschine+, which names a
 /// recording there.
 fn world() -> World {
-    let desk = tempfile::tempdir().unwrap();
+    // (Not a hidden folder, as tempdir's are: those aren't listed.)
+    let desk = tempfile::Builder::new().prefix("desk").tempdir().unwrap();
     let card = tempfile::tempdir().unwrap();
     let user = desk.path().join("Maschine 3");
     let song = user.join("Projects/Song.mxprj");
@@ -88,6 +89,8 @@ impl World {
             kinds: Kind::FILES.to_vec(),
             pictures: None,
             libraries: vec![self.library.clone()],
+            libraries_to_card: false,
+            sample_folders: Vec::new(),
             chosen_libraries: if chosen_library { vec!["Deep Matter".into()] } else { Vec::new() },
             projects: vec![Desk { path: self.song.clone(), at: stamp, chosen: true }],
             plugins: Vec::new(),
@@ -324,4 +327,137 @@ fn a_library_the_maschine_has_is_not_sent_again() {
     assert!(!w.card.path().join("Native Instruments/Deep Matter Library").exists(), "under the Maschine+'s name");
     let at = std::fs::metadata(&downloaded).unwrap().modified().unwrap();
     assert_eq!(at, std::time::UNIX_EPOCH, "left as it was");
+}
+
+/// A Maschine+ with its USB stick: its files under the card's `USB stick`, and the space
+/// on each.
+struct WithStick {
+    card: Reader,
+    card_free: u64,
+    stick_free: u64,
+}
+
+impl Card for WithStick {
+    fn list(&self, dir: &str) -> Result<Listing, String> {
+        self.card.list(dir)
+    }
+    fn folders(&self, dir: &str) -> Result<Vec<String>, String> {
+        self.card.folders(dir).or(Ok(Vec::new()))
+    }
+    fn space(&self) -> Result<(u64, u64), String> {
+        Ok((self.card_free, 1 << 40))
+    }
+    fn stick(&self) -> Result<Option<(u64, u64)>, String> {
+        Ok(Some((self.stick_free, 1 << 40)))
+    }
+    fn open(&self) -> Option<String> {
+        None
+    }
+    fn fetch(&self, path: &str, to: &Path, modified: u64, t: &Tally) -> Result<(), String> {
+        self.card.fetch(path, to, modified, t)
+    }
+    fn send(&self, from: &Path, path: &str, modified: u64, t: &Tally) -> Result<(), String> {
+        self.card.send(from, path, modified, t)
+    }
+    fn rescan(&self) {}
+}
+
+/// Libraries and pictures go to the stick, unless the card is chosen for them or has the
+/// library already; the person's own files stay on the card.
+#[test]
+fn libraries_go_to_the_stick_and_your_own_files_to_the_card() {
+    let pictures = tempfile::tempdir().unwrap();
+    put(&pictures.path().join("deepmatter/MST_artwork.png"), b"PNG");
+    let x = "Native Instruments/Deep Matter/Samples/x.wav";
+    let png = "Native Instruments/NI Resources/image/deepmatter/MST_artwork.png";
+    let sync = |w: &World, to_card: bool| {
+        let card = WithStick { card: w.card(), card_free: 1 << 30, stick_free: 1 << 30 };
+        let choice = Choice { pictures: Some(pictures.path().to_path_buf()), libraries_to_card: to_card, ..w.choice(true) };
+        let out = run(&card, &choice, &mut w.files(), &Progress::default());
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+    };
+    let w = world();
+    sync(&w, false);
+    let (card, stick) = (w.card.path().to_path_buf(), w.card.path().join(STICK));
+    assert!(stick.join(x).exists() && stick.join(png).exists());
+    assert!(!card.join(x).exists() && !card.join(png).exists(), "not twice");
+    assert!(stick.join("DECKARD/From Desktop").exists(), "a project's samples");
+    assert!(!stick.join(CARD_PROJECTS).exists(), "projects stay on the card");
+    // On the stick already: it stays there whatever is chosen now.
+    sync(&w, true);
+    assert!(!card.join(x).exists());
+
+    let w = world();
+    sync(&w, true);
+    assert!(w.card.path().join(x).exists(), "the card chosen");
+
+    let w = world();
+    put(&w.card.path().join("Native Instruments/Deep Matter/half.wav"), b"RIFF");
+    sync(&w, false);
+    assert!(w.card.path().join(x).exists(), "goes on where it was begun");
+}
+
+/// Each is checked for room: a full stick is no matter to what goes to the card.
+#[test]
+fn the_stick_and_the_card_are_each_checked_for_room() {
+    let w = world();
+    let full_stick = || WithStick { card: w.card(), card_free: 1 << 30, stick_free: 2 };
+    let out = run(&full_stick(), &w.choice(true), &mut w.files(), &Progress::default());
+    assert_eq!(out.copied, 0);
+    assert!(out.errors[0].contains("USB stick") && out.errors[0].contains("2 bytes free"), "{:?}", out.errors);
+    let full_card = WithStick { card: w.card(), card_free: 1, stick_free: 1 << 30 };
+    let out = run(&full_card, &w.choice(true), &mut w.files(), &Progress::default());
+    assert!(out.copied == 0 && out.errors[0].contains("SD card"), "{:?}", out.errors);
+    let recordings = Choice { projects: Vec::new(), ..w.choice(false) };
+    let out = run(&full_stick(), &recordings, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+}
+
+/// A library on the stick is there for the projects that use it.
+#[test]
+fn a_library_on_the_stick_is_there() {
+    let w = world();
+    put(&w.card.path().join(STICK).join("Native Instruments/Deep Matter/Samples/x.wav"), b"RIFFx");
+    let card = WithStick { card: w.card(), card_free: 1, stick_free: 5 };
+    let s = survey(&card, &w.choice(false), &mut w.files()).unwrap();
+    assert!(s.needs.is_empty(), "{:?}", s.needs);
+    assert_eq!(s.places.stick.map(|s| s.0), Some(5));
+}
+
+/// A project already on the Maschine+ whose samples aren't (copied there by hand, or a
+/// sync cancelled between the two): they go all the same.
+#[test]
+fn a_project_already_there_still_gets_its_samples() {
+    let w = world();
+    let mut first = w.choice(false);
+    first.kinds.clear();
+    let out = run(&w.card(), &first, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    std::fs::remove_dir_all(w.card.path().join("DECKARD")).unwrap();
+    first.records = out.records;
+    let out = run(&w.card(), &first, &mut w.files(), &Progress::default());
+    assert_eq!((out.copied, out.errors.len()), (1, 0), "{:?}", out.errors);
+    let kick = super::plan::from_desktop(&w.kick.to_string_lossy()).unwrap();
+    assert_eq!(std::fs::read(w.card.path().join(kick)).unwrap(), b"RIFFkick");
+}
+
+/// Before a sync each project says how many samples go with it and which aren't found on
+/// this computer; and a sample folder added goes whole.
+#[test]
+fn projects_tell_their_samples_and_sample_folders_go() {
+    let w = world();
+    let gone = full(Path::new("/nowhere/lost.wav"));
+    let mut files = w.files();
+    files.refs.get_mut(&w.song).unwrap().push(gone);
+    let waves = w.desk.path().join("Waves");
+    put(&waves.join("saw.wav"), b"RIFFsaw");
+    let mut c = w.choice(false);
+    c.sample_folders = vec![waves.clone()];
+    let s = survey(&w.card(), &c, &mut files).unwrap();
+    assert_eq!(s.samples[&w.song], (1, vec!["/nowhere/lost.wav".to_string()]));
+    assert_eq!(s.sample_folders, [(waves.clone(), 1, 7)]);
+    let out = run(&w.card(), &c, &mut files, &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    let saw = super::plan::from_desktop(&waves.join("saw.wav").to_string_lossy()).unwrap();
+    assert_eq!(std::fs::read(w.card.path().join(saw)).unwrap(), b"RIFFsaw");
 }

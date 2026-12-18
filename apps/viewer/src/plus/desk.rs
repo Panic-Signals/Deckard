@@ -38,9 +38,9 @@ impl Library {
         BUILT_IN.contains(&self.card_name())
     }
 
-    /// Whether the Maschine+ has it: built in, or among the card's folders `on_card`.
-    pub(crate) fn is_there(&self, on_card: &[String]) -> bool {
-        self.built_in() || on_card.iter().any(|n| n == self.card_name())
+    /// Whether the Maschine+ has it: built in, or among the folders `there`.
+    pub(crate) fn is_there(&self, there: &[String]) -> bool {
+        self.built_in() || there.iter().any(|n| n == self.card_name())
     }
 }
 
@@ -107,14 +107,18 @@ pub(crate) enum Kind {
     Groups,
     Sounds,
     Samples,
+    Recordings,
+    Exports,
     Presets,
     Other,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 6] = [Kind::Projects, Kind::Groups, Kind::Sounds, Kind::Samples, Kind::Presets, Kind::Other];
+    pub(crate) const ALL: [Kind; 8] =
+        [Kind::Projects, Kind::Groups, Kind::Sounds, Kind::Samples, Kind::Recordings, Kind::Exports, Kind::Presets, Kind::Other];
     /// Sent whole (projects are picked one by one).
-    pub(crate) const FILES: [Kind; 5] = [Kind::Groups, Kind::Sounds, Kind::Samples, Kind::Presets, Kind::Other];
+    pub(crate) const FILES: [Kind; 7] =
+        [Kind::Groups, Kind::Sounds, Kind::Samples, Kind::Recordings, Kind::Exports, Kind::Presets, Kind::Other];
 
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -122,6 +126,8 @@ impl Kind {
             Kind::Groups => "groups",
             Kind::Sounds => "sounds",
             Kind::Samples => "samples",
+            Kind::Recordings => "recordings",
+            Kind::Exports => "exports",
             Kind::Presets => "presets",
             Kind::Other => "other",
         }
@@ -136,7 +142,9 @@ impl Kind {
             Kind::Projects => "Projects",
             Kind::Groups => "Groups",
             Kind::Sounds => "Sounds",
-            Kind::Samples => "Samples, recordings and exports",
+            Kind::Samples => "Samples",
+            Kind::Recordings => "Recordings",
+            Kind::Exports => "Exports",
             Kind::Presets => "Effect & instrument presets",
             Kind::Other => "Other files",
         }
@@ -153,7 +161,9 @@ pub(crate) fn kind_of(f: &UserFolder, rel: &str) -> Kind {
         "Projects" => Kind::Projects,
         "Groups" => Kind::Groups,
         "Sounds" => Kind::Sounds,
-        "Samples" | "Recordings" | "Exports" => Kind::Samples,
+        "Samples" => Kind::Samples,
+        "Recordings" => Kind::Recordings,
+        "Exports" => Kind::Exports,
         "Plug-ins" => Kind::Presets,
         _ => Kind::Other,
     }
@@ -281,35 +291,74 @@ pub(crate) fn folder_of<'a>(folders: &'a [UserFolder], project: &Path) -> Option
     folders.iter().find(|f| f.has_projects() && project.starts_with(f.path.join("Projects"))).or(folders.first())
 }
 
-/// The samples a project, group or sound names, to send with it: (on this computer, on
-/// the card); and the libraries it takes samples from (by name).
-pub(crate) fn needs(
-    files: &mut dyn ProjectFiles,
-    project: &Path,
-    folders: &[UserFolder],
-    libraries: &[Library],
-) -> (Vec<(PathBuf, String)>, Vec<String>) {
-    let (mut send, mut libs) = (Vec::new(), Vec::new());
+/// What a project, group or sound takes with it.
+#[derive(Debug, Default)]
+pub(crate) struct Needs {
+    /// Its samples: (on this computer, on the card).
+    pub send: Vec<(PathBuf, String)>,
+    /// The libraries it takes samples from (by name).
+    pub libraries: Vec<String>,
+    /// The samples it names that aren't on this computer.
+    pub missing: Vec<String>,
+}
+
+pub(crate) fn needs(files: &mut dyn ProjectFiles, project: &Path, folders: &[UserFolder], libraries: &[Library]) -> Needs {
+    let mut out = Needs::default();
     for r in files.refs(project) {
-        let Some(found) = files.resolve(project, &r) else { continue };
+        let Some(found) = files.resolve(project, &r) else {
+            if !r.path.is_empty() && !out.missing.contains(&r.path) {
+                out.missing.push(r.path.clone());
+            }
+            continue;
+        };
         // A full path goes where the Maschine+ mirrors full paths; one relative to the
         // user folder (kind 1, as Maschine saves a sampler's samples) or to a library
         // goes by where it was found.
         let full = if r.kind == 2 { None } else { super::plan::from_desktop(&r.path) };
-        if let Some(card) = full {
-            send.push((found, card));
+        let to = if let Some(card) = full {
+            card
         } else if r.kind == 2
             && let Some(l) = libraries.iter().find(|l| found.starts_with(&l.path))
         {
-            if !libs.contains(&l.name) {
-                libs.push(l.name.clone());
+            if !out.libraries.contains(&l.name) {
+                out.libraries.push(l.name.clone());
             }
-        } else if let Some((f, rel)) = folders.iter().find_map(|f| Some((f, found.strip_prefix(&f.path).ok()?))) {
-            let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            send.push((found.clone(), format!("{}/{}", f.card, rel.join("/"))));
+            continue;
+        } else if let Some(card) = in_user_folder(&found, folders) {
+            card
+        } else {
+            continue;
+        };
+        if !out.send.iter().any(|(_, t)| *t == to) {
+            out.send.push((found, to));
         }
     }
-    (send, libs)
+    out
+}
+
+/// Where `file` goes if it's in one of the user folders: the same place on the card.
+fn in_user_folder(file: &Path, folders: &[UserFolder]) -> Option<String> {
+    let (f, rel) = folders.iter().find_map(|f| Some((f, file.strip_prefix(&f.path).ok()?)))?;
+    let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    Some(format!("{}/{}", f.card, rel.join("/")))
+}
+
+/// The audio files in `folder`, one of the person's own anywhere on this computer, and
+/// where they go: where a project that names them by full path has them.
+pub(crate) fn sample_files(folder: &Path, folders: &[UserFolder]) -> Vec<(PathBuf, String, Stamp)> {
+    let mut l = Listing::new();
+    walk(folder, folder, &mut l);
+    l.into_iter()
+        .filter(|(p, _)| {
+            let ext = Path::new(p).extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+            ext.is_some_and(|e| deckard_engine::sample::EXTENSIONS.contains(&e.as_str()))
+        })
+        .filter_map(|(p, s)| {
+            let file = folder.join(&p);
+            let to = in_user_folder(&file, folders).or_else(|| super::plan::from_desktop(&file.to_string_lossy()))?;
+            Some((file, to, s))
+        })
+        .collect()
 }
 
 /// The desktop's projects as the sync takes them, `chosen` saying which go.

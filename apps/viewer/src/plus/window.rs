@@ -5,12 +5,41 @@ use super::{Answer, Target, card, find, job, store};
 use eframe::egui;
 use std::sync::atomic::Ordering;
 
-/// About how many bytes what's ticked comes to, less the libraries the Maschine+ has.
-pub(crate) fn ticked(look: &super::Look, survey: &job::Survey, s: &super::store::Store) -> u64 {
+/// About how many bytes what's ticked comes to on the USB stick and on the SD card, less
+/// the libraries the Maschine+ has.
+pub(crate) fn ticked(look: &super::Look, survey: &job::Survey, s: &super::store::Store) -> (u64, u64) {
+    let there = survey.places.there();
+    let (mut stick, mut card) = (0, 0);
+    let mut add = |path: &str, size: u64| {
+        *(if survey.places.to_stick(path, s.libraries_to_card) { &mut stick } else { &mut card }) += size;
+    };
+    for l in look.libraries.iter().filter(|l| s.libraries.contains(&l.name) && !l.is_there(&there)) {
+        add(&l.card(), l.size);
+    }
+    if s.pictures {
+        add(super::desk::PICTURES_ON_CARD, survey.pictures);
+    }
     let kinds = survey.kinds.iter().filter(|(k, ..)| s.kinds.iter().any(|x| x == k.key())).map(|k| k.2);
     let projects = look.projects.iter().filter(|(p, _)| s.projects.contains(p)).map(|(_, at)| at.size);
-    let libraries = look.libraries.iter().filter(|l| s.libraries.contains(&l.name) && !l.is_there(&survey.on_card)).map(|l| l.size);
-    kinds.chain(projects).chain(libraries).sum::<u64>() + if s.pictures { survey.pictures } else { 0 }
+    let samples: u64 = survey.sample_folders.iter().map(|f| f.2).sum();
+    if survey.places.stick.is_some() && !s.libraries_to_card {
+        stick += samples;
+    } else {
+        card += samples;
+    }
+    card += kinds.chain(projects).sum::<u64>();
+    (stick, card)
+}
+
+/// "Ticked: about 4.0 GB for the SD card, with 56.0 GB free", in red when it's more.
+fn room(ui: &mut egui::Ui, place: &str, ticked: u64, free: u64) {
+    let (ticked_, free_) = (job::bytes(ticked), job::bytes(free));
+    if ticked > free {
+        let text = format!("{place}: about {ticked_} ticked, more than is free ({free_}). Untick some libraries.");
+        ui.label(egui::RichText::new(text).color(egui::Color32::LIGHT_RED));
+    } else {
+        ui.label(format!("{place}: about {ticked_} ticked, {free_} free"));
+    }
 }
 
 impl crate::App {
@@ -197,19 +226,16 @@ impl crate::App {
             {
                 self.plus_look();
             }
-            ui.label(format!("Free on the Maschine+: {} of {}", job::bytes(survey.space.0), job::bytes(survey.space.1)));
         });
-        let ticked = self.plus.look.take().map_or(0, |look| {
+        let ticked = self.plus.look.take().map_or((0, 0), |look| {
             let size = ticked(&look, &survey, self.plus.store());
             self.plus.look = Some(look);
             size
         });
-        if ticked > survey.space.0 {
-            let text = format!("Ticked: about {}, more than is free. Untick some libraries, or use a larger card.", job::bytes(ticked));
-            ui.label(egui::RichText::new(text).color(egui::Color32::LIGHT_RED));
-        } else {
-            ui.label(format!("Ticked: about {}", job::bytes(ticked)));
+        if let Some((free, _)) = survey.places.stick {
+            room(ui, "USB stick", ticked.0, free);
         }
+        room(ui, "SD card", ticked.1, survey.space.0);
         ui.label(egui::RichText::new("Sends what's ticked; projects changed on the Maschine+ come back.").weak());
         if all {
             self.plus_sync_all();
@@ -277,6 +303,16 @@ impl crate::App {
                     {
                         toggle(&mut s.projects, path, on);
                     }
+                    if let Some((with, missing)) = survey.samples.get(path) {
+                        if *with > 0 {
+                            ui.label(egui::RichText::new(format!("with its {with} sample{}", if *with == 1 { "" } else { "s" })).weak());
+                        }
+                        if !missing.is_empty() {
+                            let n = missing.len();
+                            let text = format!("{n} sample{} not found on this computer", if n == 1 { "" } else { "s" });
+                            ui.label(egui::RichText::new(text).color(ui.visuals().warn_fg_color)).on_hover_text(missing.join("\n"));
+                        }
+                    }
                     // A library it uses that's neither on the card nor chosen.
                     let missing: Vec<&String> = survey.needs.get(path).into_iter().flatten().filter(|l| !s.libraries.contains(l)).collect();
                     for lib in missing {
@@ -298,6 +334,32 @@ impl crate::App {
                 toggle(&mut s.kinds, &kind.key().to_string(), on);
             }
         }
+        ui.label(egui::RichText::new("Your own sample folders, anywhere on this computer:").weak());
+        for folder in s.sample_folders.clone() {
+            ui.horizontal(|ui| {
+                let size = survey.sample_folders.iter().find(|f| f.0 == folder);
+                let size = size.map_or("looking…".into(), |(_, n, size)| format!("{n} samples, {}", job::bytes(*size)));
+                ui.label(format!("{} ({size})", folder.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())))
+                    .on_hover_text(folder.display().to_string());
+                if ui.small_button("Remove").on_hover_text("Stop sending it; nothing is deleted").clicked() {
+                    s.sample_folders.retain(|f| *f != folder);
+                }
+            });
+        }
+        if ui.small_button("Add a sample folder…").clicked()
+            && let Some(dir) = rfd::FileDialog::new().set_title("A folder of samples for the Maschine+").pick_folder()
+            && !s.sample_folders.contains(&dir)
+        {
+            s.sample_folders.push(dir);
+        }
+        if survey.places.stick.is_some() {
+            ui.horizontal(|ui| {
+                ui.label("New libraries, samples, pictures and plug-ins go to:");
+                ui.radio_value(&mut s.libraries_to_card, false, "USB stick");
+                ui.radio_value(&mut s.libraries_to_card, true, "SD card (loads faster)");
+            });
+        }
+        let there = survey.places.there();
         egui::CollapsingHeader::new(format!(
             "Libraries ({} of {} ticked)",
             look.libraries.iter().filter(|l| s.libraries.contains(&l.name)).count(),
@@ -307,7 +369,7 @@ impl crate::App {
         .show(ui, |ui| {
             for l in &look.libraries {
                 let mut on = s.libraries.contains(&l.name);
-                let there = if l.is_there(&survey.on_card) { ", on the Maschine+" } else { "" };
+                let there = if l.is_there(&there) { ", on the Maschine+" } else { "" };
                 if ui.checkbox(&mut on, format!("{} ({}{there})", l.name, job::bytes(l.size))).changed() {
                     toggle(&mut s.libraries, &l.name, on);
                 }
@@ -352,7 +414,7 @@ impl crate::App {
             }
         }
 
-        let refound = s.plugins_folder != before.plugins_folder;
+        let refound = s.plugins_folder != before.plugins_folder || s.sample_folders != before.sample_folders;
         if s != before {
             *self.plus.store() = s;
             self.plus.save();

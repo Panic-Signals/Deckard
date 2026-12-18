@@ -18,8 +18,9 @@ use crate::boot::{Boot, Step};
 /// One frame of the loop: about 60 a second, as the window's.
 const FRAME: Duration = Duration::from_millis(16);
 
-/// The SD card's NI folder and the unit's own (its `ni` partition, mounted read-only).
-const DEFAULT_CONTENT: &str = "/run/media/mmcblk0p1/Native Instruments:/ni/content/Native Instruments";
+/// The stick's NI folder, the SD card's and the unit's own (its `ni` partition, mounted read-only).
+const DEFAULT_CONTENT: &str =
+    "/data/deckard/files/Native Instruments:/run/media/mmcblk0p1/Native Instruments:/ni/content/Native Instruments";
 const DEFAULT_USER_DIR: &str = "/run/media/mmcblk0p1/Native Instruments/Maschine 3";
 
 /// ALSA ids of the Maschine+'s own cards: its audio interface, and its USB gadget.
@@ -94,6 +95,24 @@ impl App {
         }
         self.refresh_native_libraries(true);
     }
+}
+
+/// The samples desktops sent (`mirrors` of any path), as the person's own in the browser:
+/// each from the folder they share, not the path to it on the desktop.
+pub(crate) fn sent_samples(mirrors: &[deckard_engine::library::Mirror]) -> Vec<deckard_library::user::Root> {
+    let shared = |dir: &Path| {
+        let mut dir = dir.to_path_buf();
+        loop {
+            let mut inside = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path());
+            match (inside.next(), inside.next()) {
+                (None, _) => return None,
+                (Some(only), None) if only.is_dir() => dir = only,
+                _ => return Some(dir),
+            }
+        }
+    };
+    let roots = mirrors.iter().filter(|m| m.prefix.is_empty()).filter_map(|m| shared(&m.to));
+    roots.map(|path| deckard_library::user::Root { path, factory: false, product: None }).collect()
 }
 
 /// The first start's settings: a short audio buffer. Written only when there are no
@@ -286,7 +305,8 @@ pub fn run() {
     app.rescan_card_libraries();
     let _ = std::fs::create_dir_all(card.join("DECKARD"));
     // (Samples a desktop's project names by full path, where its sync puts them.)
-    app.samples.mirrors = vec![deckard_engine::library::Mirror { prefix: String::new(), to: card.join("DECKARD").join("From Desktop") }];
+    let sent = |root: PathBuf| deckard_engine::library::Mirror { prefix: String::new(), to: root.join(crate::plus::plan::FROM_DESKTOP) };
+    app.samples.mirrors = std::env::var_os("DECKARD_STORAGE").map(PathBuf::from).into_iter().chain([card.clone()]).map(sent).collect();
     app.ssh.refresh();
     let mut cards = CardWatch::new(app.settings.output_device.clone());
     let card = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());

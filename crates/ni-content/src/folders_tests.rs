@@ -20,3 +20,15 @@ fn a_cards_library_folders_are_installations() {
     assert!(i.image_roots.contains(&ni.join("Deep Matter/PAResources/image")), "its own pictures too");
     assert_eq!(report.complete_sources, [SOURCE]);
 }
+
+/// The pictures sent to one folder (the stick's) show for the other's libraries (the
+/// card's) too.
+#[test]
+fn pictures_show_for_every_folders_libraries() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stick, card) = (dir.path().join("stick"), dir.path().join("card"));
+    std::fs::create_dir_all(stick.join("NI Resources/image")).unwrap();
+    std::fs::create_dir_all(card.join("Molten Veil")).unwrap();
+    let report = discover(&[stick.clone(), card]);
+    assert!(report.installations[0].image_roots.contains(&stick.join("NI Resources/image")));
+}

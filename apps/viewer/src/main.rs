@@ -12382,6 +12382,7 @@ impl App {
             .flatten()
             .filter(|p| p.is_dir())
             .map(|path| Root { path, factory: false, product: None })
+            .chain(appliance::sent_samples(&self.samples.mirrors))
             .collect();
         for d in &self.settings.library_folders {
             let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

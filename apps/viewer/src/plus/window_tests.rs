@@ -1,4 +1,5 @@
 use super::desk::Library;
+use super::places::Places;
 use super::plan::Stamp;
 use super::*;
 use crate::App;
@@ -21,6 +22,7 @@ fn render_maschine_plus_window() {
         store: Some(store::Store {
             units: vec![store::Unit { name: "DECKARD on deckard-plus".into(), address: "192.168.1.81".into(), token: "t".into() }],
             libraries: vec!["Maschine 2 Factory Library".into()],
+            sample_folders: vec!["/Volumes/music/Single Cycle Waves".into()],
             kinds: vec!["groups".into(), "sounds".into(), "samples".into()],
             pictures: true,
             projects: vec![song.clone()],
@@ -43,17 +45,25 @@ fn render_maschine_plus_window() {
             ],
             survey: Ok(job::Survey {
                 coming_back: vec!["Native Instruments/Maschine 3/Projects/Jam 12-18.mxprj".into()],
-                needs: [(song, vec!["Deep Matter".to_string()])].into(),
+                needs: [(song.clone(), vec!["Deep Matter".to_string()])].into(),
+                samples: [(song, (6, vec!["/Volumes/old/kick.wav".to_string()]))].into(),
+                sample_folders: vec![("/Volumes/music/Single Cycle Waves".into(), 4300, 41_000_000)],
                 kinds: vec![
                     (desk::Kind::Groups, 29, 410_000_000),
                     (desk::Kind::Sounds, 49, 120_000_000),
-                    (desk::Kind::Samples, 131, 2_900_000_000),
+                    (desk::Kind::Samples, 64, 1_600_000_000),
+                    (desk::Kind::Recordings, 67, 266_000_000),
+                    (desk::Kind::Exports, 29, 123_000_000),
                     (desk::Kind::Presets, 6, 90_000),
                     (desk::Kind::Other, 2, 4_000),
                 ],
                 pictures: 121_000_000,
                 space: (41_000_000_000, 63_800_000_000),
-                on_card: vec!["Maschine 2 Factory Library".into()],
+                places: Places {
+                    stick: Some((94_000_000_000, 99_000_000_000)),
+                    on_card: vec!["Maschine 2 Factory Library".into()],
+                    ..Default::default()
+                },
                 open: Some("Native Instruments/Maschine 3/Projects/Jam 12-18.mxprj".into()),
             }),
         }),
@@ -121,11 +131,18 @@ fn a_sync_too_large_says_so_and_goes_on_saying_it() {
         libraries: vec![library(names[0], 73_000_000_000), library(names[1], 5), library(names[2], 7)],
         plugins: Vec::new(),
         projects: Vec::new(),
-        survey: Ok(job::Survey { space: (60_000_000_000, 63_800_000_000), on_card: vec!["Molten Veil".into()], ..Default::default() }),
+        survey: Ok(job::Survey {
+            space: (60_000_000_000, 63_800_000_000),
+            places: Places { on_card: vec!["Molten Veil".into()], ..Default::default() },
+            ..Default::default()
+        }),
     };
     let s = store::Store { units: vec![unit.clone()], libraries: names.map(String::from).to_vec(), ..Default::default() };
     let l = look();
-    assert_eq!(super::window::ticked(&l, l.survey.as_ref().unwrap(), &s), 73_000_000_000, "less what's there");
+    assert_eq!(super::window::ticked(&l, l.survey.as_ref().unwrap(), &s), (0, 73_000_000_000), "less what's there");
+    let mut l = look();
+    l.survey.as_mut().unwrap().places.stick = Some((94_000_000_000, 99_000_000_000));
+    assert_eq!(super::window::ticked(&l, l.survey.as_ref().unwrap(), &s), (73_000_000_000, 0), "to the stick");
     let (tx, rx) = std::sync::mpsc::channel();
     app.plus =
         Plus { open: true, store: Some(s), target: Some(Target::Wifi(unit)), look: Some(look()), pending: vec![rx], ..Default::default() };

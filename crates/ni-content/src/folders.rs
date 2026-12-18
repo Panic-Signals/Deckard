@@ -14,9 +14,10 @@ pub const NOT_LIBRARIES: [&str; 8] =
 
 pub fn discover(folders: &[PathBuf]) -> DiscoveryReport {
     let mut report = DiscoveryReport { sources: Some(vec![SOURCE.into()]), ..Default::default() };
+    // (The folder's own pictures first, then the others'.)
+    let pictures: Vec<PathBuf> = folders.iter().map(|f| f.join("NI Resources/image")).filter(|p| p.is_dir()).collect();
     for folder in folders {
         let Ok(entries) = std::fs::read_dir(folder) else { continue };
-        let pictures = folder.join("NI Resources/image");
         let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         found.sort();
         for dir in found {
@@ -25,9 +26,8 @@ pub fn discover(folders: &[PathBuf]) -> DiscoveryReport {
                 continue;
             }
             let mut i = Installation::registered(SOURCE, &name, Some(dir), None);
-            if pictures.is_dir() {
-                i.image_roots.push(pictures.clone());
-            }
+            let (own, others): (Vec<_>, Vec<_>) = pictures.iter().cloned().partition(|p| p.starts_with(folder));
+            i.image_roots.extend(own.into_iter().chain(others));
             report.installations.push(i);
         }
     }

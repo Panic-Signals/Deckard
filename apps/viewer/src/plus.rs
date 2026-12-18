@@ -16,6 +16,7 @@ pub(crate) mod job;
 #[cfg(test)]
 #[path = "plus/job_tests.rs"]
 mod job_tests;
+pub(crate) mod places;
 pub(crate) mod plan;
 #[cfg(test)]
 #[path = "plus/plan_tests.rs"]
@@ -156,6 +157,8 @@ impl crate::App {
             pictures: if s.pictures { crate::plugin_pictures::ni_image_root() } else { None },
             libraries: look.libraries.clone(),
             chosen_libraries: s.libraries.clone(),
+            libraries_to_card: s.libraries_to_card,
+            sample_folders: s.sample_folders.clone(),
             projects: desk::desks(&look.projects, &|p| s.projects.iter().any(|c| c == p)),
             plugins: s.plugins.iter().filter(|p| look.plugins.contains(p)).cloned().collect(),
             records: s.records.clone(),
@@ -275,9 +278,12 @@ impl crate::App {
     /// `From Maschine+` (the project still names them on the Maschine+'s card).
     pub(crate) fn plus_mirror(&mut self) {
         let to = self.user_dir().join(plan::FROM_MASCHINE);
-        let m = deckard_engine::library::Mirror { prefix: plan::CARD_MOUNT.into(), to };
-        if !self.samples.mirrors.contains(&m) {
-            self.samples.mirrors.push(m);
+        let stick = deckard_engine::library::Mirror { prefix: plan::STICK_MOUNT.into(), to: to.join(card::STICK) };
+        let card = deckard_engine::library::Mirror { prefix: plan::CARD_MOUNT.into(), to };
+        for m in [card, stick] {
+            if !self.samples.mirrors.contains(&m) {
+                self.samples.mirrors.push(m);
+            }
         }
     }
 }
