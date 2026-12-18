@@ -10,6 +10,7 @@
 //! With `Authorization: Bearer <token>` only:
 //!
 //!   GET  /_deckard/list/<folder>  every file under it: `{files: [{path, size, modified}]}`
+//!   GET  /_deckard/folders/<folder>  its subfolders' names: `{folders: [name]}`
 //!   GET  /_deckard/space          `{free, total}` bytes on the card
 //!   GET  /_deckard/files/<path>   a file
 //!   PUT  /_deckard/files/<path>   a file sent (folders made; `X-Deckard-Modified` its time)
@@ -213,6 +214,19 @@ pub(crate) fn handle(
             let mut files = Vec::new();
             list(root, &dir, &mut files);
             json(s, "200 OK", &serde_json::json!({ "files": files }))
+        }
+        ("GET", r) if r.starts_with("folders/") || r == "folders" => {
+            let mut folders: Vec<String> = resolve(root, r.strip_prefix("folders").unwrap_or(""))
+                .and_then(|dir| std::fs::read_dir(dir).ok())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.starts_with('.'))
+                .collect();
+            folders.sort();
+            json(s, "200 OK", &serde_json::json!({ "folders": folders }))
         }
         ("GET" | "HEAD", r) if r.starts_with("files/") => {
             let Some(file) = resolve(root, &r["files".len()..]).filter(|p| p.is_file()) else {

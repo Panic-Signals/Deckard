@@ -1,0 +1,98 @@
+//! What the sync remembers between launches, in the settings folder's
+//! `maschine_plus.json`: the paired units, the choices made, and what the last sync left.
+
+use super::plan::{Record, Stamp};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Unit {
+    pub name: String,
+    pub address: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Store {
+    pub units: Vec<Unit>,
+    /// Where the person keeps Linux builds of plug-ins.
+    pub plugins_folder: Option<PathBuf>,
+    pub libraries: Vec<String>,
+    pub user_content: bool,
+    pub projects: Vec<PathBuf>,
+    pub plugins: Vec<PathBuf>,
+    /// One Maschine+'s card: the projects as the last sync left them.
+    pub records: Vec<Record>,
+    pub left: Vec<(String, Stamp)>,
+}
+
+fn strings(v: &Value) -> impl Iterator<Item = String> + '_ {
+    v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string))
+}
+
+fn stamp(v: &Value) -> Stamp {
+    Stamp { size: v["size"].as_u64().unwrap_or(0), modified: v["modified"].as_u64().unwrap_or(0) }
+}
+
+impl Store {
+    pub(crate) fn from_json(text: &str) -> Store {
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return Store::default() };
+        Store {
+            units: v["units"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|u| {
+                    Some(Unit {
+                        name: u["name"].as_str()?.into(),
+                        address: u["address"].as_str()?.into(),
+                        token: u["token"].as_str()?.into(),
+                    })
+                })
+                .collect(),
+            plugins_folder: v["plugins_folder"].as_str().map(PathBuf::from),
+            libraries: strings(&v["libraries"]).collect(),
+            user_content: v["user_content"].as_bool().unwrap_or(false),
+            projects: strings(&v["projects"]).map(PathBuf::from).collect(),
+            plugins: strings(&v["plugins"]).map(PathBuf::from).collect(),
+            records: v["records"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| {
+                    Some(Record { desktop: PathBuf::from(r["desktop"].as_str()?), card: r["card"].as_str()?.into(), at: stamp(r) })
+                })
+                .collect(),
+            left: v["left"].as_array().into_iter().flatten().filter_map(|r| Some((r["card"].as_str()?.to_string(), stamp(r)))).collect(),
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> String {
+        let path = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let v = json!({
+            "units": self.units.iter().map(|u| json!({"name": u.name, "address": u.address, "token": u.token})).collect::<Vec<_>>(),
+            "plugins_folder": self.plugins_folder.as_ref().map(path),
+            "libraries": self.libraries,
+            "user_content": self.user_content,
+            "projects": self.projects.iter().map(path).collect::<Vec<_>>(),
+            "plugins": self.plugins.iter().map(path).collect::<Vec<_>>(),
+            "records": self.records.iter().map(|r| json!({"desktop": path(&r.desktop), "card": r.card, "size": r.at.size, "modified": r.at.modified})).collect::<Vec<_>>(),
+            "left": self.left.iter().map(|(c, s)| json!({"card": c, "size": s.size, "modified": s.modified})).collect::<Vec<_>>(),
+        });
+        serde_json::to_string_pretty(&v).unwrap_or_default()
+    }
+
+    pub(crate) fn load(dir: &Path) -> Store {
+        std::fs::read_to_string(dir.join(FILE)).map(|t| Store::from_json(&t)).unwrap_or_default()
+    }
+
+    /// Written beside and renamed into place (a power cut leaves the old one).
+    pub(crate) fn save(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let part = dir.join(format!("{FILE}.part"));
+        std::fs::write(&part, self.to_json())?;
+        std::fs::rename(part, dir.join(FILE))
+    }
+}
+
+const FILE: &str = "maschine_plus.json";

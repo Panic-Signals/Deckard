@@ -202,3 +202,21 @@ fn forgotten_and_files_off_the_server_stops() {
     f.refresh();
     assert_eq!(f.port(), 0);
 }
+
+#[test]
+fn a_folders_subfolders_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    for d in ["Native Instruments/Deep Matter/Samples", "Native Instruments/Maschine 3", "Native Instruments/.Trash"] {
+        std::fs::create_dir_all(dir.path().join(d)).unwrap();
+    }
+    std::fs::write(dir.path().join("Native Instruments/readme.txt"), b"x").unwrap();
+    let (f, token) = paired(dir.path());
+    let auth = format!("Authorization: Bearer {token}");
+    let (status, body) = ask(f.port(), &format!("GET /_deckard/folders/Native%20Instruments HTTP/1.1\r\n{auth}"), b"");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["folders"], serde_json::json!(["Deep Matter", "Maschine 3"]), "sorted, not hidden ones nor files");
+    let (status, body) = ask(f.port(), &format!("GET /_deckard/folders/Nowhere HTTP/1.1\r\n{auth}"), b"");
+    assert_eq!((status, json(&body)["folders"].as_array().unwrap().len()), (200, 0));
+    let (status, _) = ask(f.port(), "GET /_deckard/folders/Native%20Instruments HTTP/1.1", b"");
+    assert_eq!(status, 401);
+}

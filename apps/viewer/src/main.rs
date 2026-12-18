@@ -274,6 +274,7 @@ mod plugin_pages_tests;
 mod plugin_panel_tests;
 mod plugin_pictures;
 mod plugin_spectrum;
+mod plus;
 #[cfg(test)]
 mod preferences_tests;
 mod preset_load;
@@ -1805,6 +1806,7 @@ pub struct App {
     wifi: wifi::Wifi,
     folders: folders::Folders,
     notice: notice::Notice,
+    plus: plus::Plus,
     /// Settings ▸ WI-FI ▸ SSH on the controller: the Maschine+'s.
     ssh: ssh::Ssh,
     /// Settings ▸ WI-FI ▸ FILES on the controller: the SD card in a browser.
@@ -2942,6 +2944,7 @@ impl App {
             }
             C::SessionRecord => self.toggle_session_record(),
             C::SessionRecorderWindow => self.session_window_open = !self.session_window_open,
+            C::MaschinePlus => self.plus.open = true,
             C::ShowController => self.show_controller = !self.show_controller,
             C::ShowMk3Panel(place) => {
                 let open = !matches!(place, menu::PanelPlace::Hidden);
@@ -12360,6 +12363,7 @@ impl App {
     /// The sample search uses the same folders the library browser scans.
     fn remember_libraries(&mut self) {
         self.samples.library_dirs = self.library_roots().into_iter().map(|r| r.path).collect();
+        self.plus_mirror();
     }
 
     /// The folders DECKARD's library indexes: Maschine's user folders (Maschine 3's,
@@ -15999,6 +16003,7 @@ impl App {
         if self.export.open {
             self.export_window(ctx);
         }
+        self.plus_window(ctx);
         if self.session_window_open {
             match session_window::show(ctx, &self.session.view, self.session_window_pin.on()) {
                 session_window::WindowAction::TogglePlay => self.toggle_session_play(),
