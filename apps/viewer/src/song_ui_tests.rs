@@ -308,3 +308,26 @@ fn the_window() {
         h.render().unwrap().save(out).unwrap();
     }
 }
+
+fn open_scene_menu(h: &mut Harness<'static, App>) {
+    h.state_mut().song_view = false;
+    h.run_steps(3);
+    let tab: egui::Rect = h.ctx.data(|d| d.get_temp(crate::layout::header_rect("scene-tab-0"))).unwrap();
+    click(h, tab.center(), PointerButton::Secondary, 1);
+}
+
+#[test]
+fn scene_menu_resets_the_scene_color() {
+    let mut h = harness();
+    // Keep the initial color out of the undo step for a rapid second color pick.
+    let doc = h.state().doc.clone().unwrap();
+    doc.borrow_mut().transaction("Setup", |d| d.set_color(&[Target::Scene(0)], Color::Palette(7))).unwrap();
+    assert_eq!(project(h.state()).scenes[0].color, Color::Palette(7));
+    open_scene_menu(&mut h);
+    h.get_by_label("Color ⏵").hover();
+    h.run_steps(5);
+    press(&mut h, "Default");
+    assert_eq!(project(h.state()).scenes[0].color, Color::Default);
+    h.state_mut().undo();
+    assert_eq!(project(h.state()).scenes[0].color, Color::Palette(7));
+}
