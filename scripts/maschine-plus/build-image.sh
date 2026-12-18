@@ -69,7 +69,7 @@ useradd --root "$R" --system --home-dir /data/deckard --no-create-home --shell /
     --user-group --groups audio,video,disk deckard
 
 systemctl --root="$R" enable deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service \
-    deckard-wifi-stay.service
+    deckard-wifi-stay.service deckard-ni-lock.service
 # NI's demo and root console would take the screens and panel.
 systemctl --root="$R" mask ni-maschine-plus-demo.service ni-mh1071-console.service
 # No network logins or open services by default: SSH comes on with a key on the SD card.

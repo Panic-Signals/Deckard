@@ -49,7 +49,7 @@ done
 [ -f "$R/etc/systemd/system/deckard-ssh@.service" ] || bad "deckard-ssh@.service is missing"
 [ "$(readlink "$R/etc/NetworkManager/dispatcher.d/50-deckard-wifi-stay")" = /usr/lib/deckard/wifi-stay.sh ] \
     || bad "the Wi-Fi access point hook is missing"
-for unit in deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service deckard-wifi-stay.service \
+for unit in deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service deckard-wifi-stay.service deckard-ni-lock.service \
     ni-system-tools-watchdog.service; do
     [ "$(state "$unit")" = enabled ] || bad "$unit is not enabled ($(state "$unit"))"
 done

@@ -309,15 +309,35 @@ mod platform {
             let get = *lib
                 .get::<unsafe extern "C" fn() -> *mut IPluginFactory>(b"GetPluginFactory\0")
                 .map_err(|_| "the plug-in has no GetPluginFactory".to_string())?;
-            let entry = lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"ModuleEntry\0").ok().map(|f| *f);
+            let entry = lib.get::<unsafe extern "C" fn(*const c_void) -> bool>(b"ModuleEntry\0").ok().map(|f| *f);
             // Never unloaded (`into_raw` is also the handle `ModuleEntry` is owed).
             let handle = lib.into_raw();
-            if let Some(entry) = entry
-                && !entry(handle)
-            {
-                return Err("the plug-in's ModuleEntry failed".into());
+            if let Some(entry) = entry {
+                call_entry(entry, handle as *const c_void)?;
             }
-            Ok(get())
+            let factory = deckard_call_factory(get);
+            if factory.is_null() {
+                return Err("the plug-in's GetPluginFactory failed".into());
+            }
+            Ok(factory)
+        }
+    }
+
+    unsafe extern "C" {
+        // src/entry_guard.cpp: the calls, with a C++ exception caught.
+        fn deckard_call_entry(entry: unsafe extern "C" fn(*const c_void) -> bool, arg: *const c_void) -> i32;
+        fn deckard_call_factory(get: unsafe extern "C" fn() -> *mut IPluginFactory) -> *mut IPluginFactory;
+        #[cfg(test)]
+        pub(crate) fn deckard_entry_that_throws(arg: *const c_void) -> bool;
+    }
+
+    /// Run `ModuleEntry`. A C++ exception it throws is caught (NI's plug-ins throw one
+    /// when they can't write their registry lock) and the load fails, not the process.
+    pub(crate) unsafe fn call_entry(entry: unsafe extern "C" fn(*const c_void) -> bool, arg: *const c_void) -> Result<(), String> {
+        match unsafe { deckard_call_entry(entry, arg) } {
+            1 => Ok(()),
+            -1 => Err("the plug-in's ModuleEntry threw an exception (can it write its files?)".into()),
+            _ => Err("the plug-in's ModuleEntry failed".into()),
         }
     }
 }
@@ -389,7 +409,7 @@ pub fn plugin_file(bundle: &Path) -> Option<PathBuf> {
     platform::plugin_file(bundle)
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[path = "entry_guard_tests.rs"]
 mod entry_guard_tests;
 
