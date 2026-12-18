@@ -180,6 +180,8 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
         app.wifi.poll();
         app.ssh.poll();
         app.background(ui.ctx());
+        // (The window's frame opens the interface's inputs for the sounds that take them.)
+        app.input_sync();
         app.menu_frame(ui.ctx());
     });
     out.textures_delta.clear();
