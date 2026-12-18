@@ -617,11 +617,6 @@ fn set_agent_holding(s: &mut Shared, holding: bool) {
 /// Keep the displays showing the latest picture (the displays are their own USB
 /// interface, written apart from the buttons and LEDs).
 fn run_displays(shared: &Mutex<Shared>, wake: &std::sync::Condvar) {
-    // The Maschine+'s own Linux: its displays are framebuffers.
-    #[cfg(target_os = "linux")]
-    if let Ok(fb) = deckard_mk3::framebuffer::Framebuffers::open() {
-        return fb::run(fb, shared, wake);
-    }
     use deckard_mk3::display::{Displays, HEIGHT, WIDTH, rgb565_dithered, rgb565_rounded};
     // (A picture's pixels, marked by the surface, rounded rather than dithered.)
     let to565 = |x: usize, y: usize, [r, g, b, a]: [u8; 4]| {
@@ -672,9 +667,16 @@ fn run_displays(shared: &Mutex<Shared>, wake: &std::sync::Condvar) {
                 continue;
             }
         }
+        // Over USB as NI's Maschine draws them, on the Maschine+ too: a frame is one
+        // transfer of only what changed (its framebuffers sent whole rows, out of step).
         let mut d = match Displays::open() {
             Ok(d) => d,
             Err(e) => {
+                // The Maschine+'s own Linux, when USB can't have them: its framebuffers.
+                #[cfg(target_os = "linux")]
+                if let Ok(fb) = deckard_mk3::framebuffer::Framebuffers::open() {
+                    return fb::run(fb, shared, wake);
+                }
                 let holding = crate::ni_agent::holding(&e);
                 let mut s = shared.lock().unwrap();
                 s.display_status = e;
