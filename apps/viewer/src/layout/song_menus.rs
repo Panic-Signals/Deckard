@@ -20,6 +20,8 @@ pub enum SongAct {
     InsertAsClips(usize, usize),
     /// Section ▸ Clear (Select ▸ None): the section plays no scene.
     ClearSection(usize),
+    /// Give the scene independent copies of its patterns in place.
+    UniqueScene(usize),
     /// Section ▸ Unique: a scene (and patterns) of the section's own.
     UniqueSection(usize),
     /// Section ▸ Rename: pick the section and edit its scene's name in place.
@@ -69,6 +71,11 @@ fn scenes_menu(
     if p.scenes.is_empty() {
         ui.add_enabled(false, egui::Button::new(format!("(no scenes to {title})")));
     }
+}
+
+/// Pattern indices are local to a group, so compare both parts of each assignment.
+pub(super) fn shares_patterns(p: &Project, s: usize) -> bool {
+    p.scenes.iter().enumerate().any(|(i, other)| i != s && other.patterns.iter().any(|pair| p.scenes[s].patterns.contains(pair)))
 }
 
 /// A section header's menu (docs/context-menus.md §5), then DECKARD's own Length and

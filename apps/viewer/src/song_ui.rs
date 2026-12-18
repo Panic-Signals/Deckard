@@ -44,6 +44,16 @@ impl App {
                 }
             }
             SongAct::ClearSection(i) => doc.borrow_mut().clear_section(i),
+            SongAct::UniqueScene(s) => {
+                if s == self.scene {
+                    self.settle_active_grow();
+                }
+                let result = doc.borrow_mut().make_scene_unique(s);
+                if result.is_ok() && s == self.scene {
+                    self.focus_scene(s);
+                }
+                result
+            }
             SongAct::UniqueSection(i) => {
                 let r = doc.borrow_mut().make_section_unique(i);
                 r.map(|s| {

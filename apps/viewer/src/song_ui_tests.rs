@@ -7,7 +7,7 @@ use deckard_doc::{CLIP, Target};
 use deckard_model::{Clip, Color, Note, PPQ, Project};
 use eframe::egui::{self, Event, PointerButton, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 const SIZE: egui::Vec2 = egui::vec2(1400.0, 900.0);
 /// Where the Song view's lanes start (margin 3, strip 33, column 163, a line), and the
@@ -307,4 +307,34 @@ fn the_window() {
         h.run_steps(2);
         h.render().unwrap().save(out).unwrap();
     }
+}
+
+fn open_scene_menu(h: &mut Harness<'static, App>) {
+    h.state_mut().song_view = false;
+    h.run_steps(3);
+    let tab: egui::Rect = h.ctx.data(|d| d.get_temp(crate::layout::header_rect("scene-tab-0"))).unwrap();
+    click(h, tab.center(), PointerButton::Secondary, 1);
+}
+
+#[test]
+fn scene_menu_makes_shared_patterns_independent() {
+    let mut h = harness();
+    let doc = h.state().doc.clone().unwrap();
+    let other = doc.borrow_mut().duplicate_scene(0).unwrap();
+    doc.borrow_mut().add_section(0).unwrap();
+    open_scene_menu(&mut h);
+    press(&mut h, "Unique");
+    let p = project(h.state());
+    assert_eq!(p.scenes.len(), 2);
+    assert_eq!(p.sections[0].scene, Some(0));
+    assert_eq!(p.scenes[other].patterns, vec![(0, 0)]);
+    assert_eq!(p.scenes[0].patterns, vec![(0, 1)]);
+    assert_eq!(h.state().pattern, 1);
+    assert_eq!(p.groups[0].patterns[1].notes, p.groups[0].patterns[0].notes);
+    open_scene_menu(&mut h);
+    assert!(h.get_by_label("Unique").accesskit_node().is_disabled());
+    h.state_mut().undo();
+    let p = project(h.state());
+    assert_eq!(p.scenes[0].patterns, p.scenes[other].patterns);
+    assert_eq!(p.groups[0].patterns.len(), 1);
 }
