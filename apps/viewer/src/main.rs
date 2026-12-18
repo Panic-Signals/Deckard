@@ -129,6 +129,9 @@ mod expression_record_tests;
 mod file_server;
 #[cfg(test)]
 mod file_server_tests;
+mod folders;
+#[cfg(test)]
+mod folders_tests;
 #[cfg(test)]
 mod group_edit_tests;
 #[cfg(test)]
@@ -1792,6 +1795,7 @@ pub struct App {
     menu_commands: Vec<menu::Command>,
     /// Settings ▸ WI-FI on the controller: the Maschine+'s Wi-Fi.
     wifi: wifi::Wifi,
+    folders: folders::Folders,
     /// Settings ▸ WI-FI ▸ SSH on the controller: the Maschine+'s.
     ssh: ssh::Ssh,
     /// Settings ▸ WI-FI ▸ FILES on the controller: the SD card in a browser.
@@ -7296,6 +7300,7 @@ impl App {
         v.project_file = self.doc.as_ref().is_some_and(|d| d.borrow().path().is_some());
         v.naming = self.saving.named.clone();
         v.wifi = self.network_view();
+        v.folders = self.folders.view();
         v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
         v.master_meter = self.master_meter;
         v.cue_meter = self.cue_meter;
@@ -8119,6 +8124,9 @@ impl App {
             A::SaveNamed { copy, replace } => self.save_typed_name(copy, replace),
             A::WifiScan => self.wifi_refresh(true),
             A::WifiLook => self.wifi_refresh(false),
+            A::FolderLook => self.folders.look(),
+            A::FolderOpen(n) => self.folder_open(n),
+            A::FolderUp => self.folders.up(),
             A::Ssh(on) => self.ssh_set(on),
             A::Files(on) => self.files_set(on),
             A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),

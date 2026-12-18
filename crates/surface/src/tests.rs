@@ -3475,6 +3475,7 @@ fn shift_group_buttons_work_on_every_page() {
         "pattern",
         "sampling",
         "save",
+        "folders",
         "scene",
         "settings",
         "song",

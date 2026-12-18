@@ -86,6 +86,28 @@ pub struct WifiView {
     pub files_port: u16,
 }
 
+/// FILE ▸ FOLDERS: one folder's folders and projects, under the top one (the SD card
+/// on the Maschine+, the home folder elsewhere).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FolderView {
+    /// The top folder's name, as shown ("SD card").
+    pub root: String,
+    /// The folder shown, under the top one ("old songs/2019"; empty at the top).
+    pub path: String,
+    /// It's the top one: nothing further up.
+    pub top: bool,
+    /// Its folders, then its projects (without ".mxprj").
+    pub entries: Vec<FolderEntry>,
+    /// The folder just come back up from, to be chosen again.
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FolderEntry {
+    pub name: String,
+    pub folder: bool,
+}
+
 /// The app's question about unsaved changes (before New, Open, Revert or Quit).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AskView {
@@ -163,6 +185,8 @@ pub struct View {
     pub project_file: bool,
     pub wifi: WifiView,
     pub naming: NamingView,
+    /// FILE ▸ FOLDERS.
+    pub folders: FolderView,
     /// What the Settings page (SETTINGS) shows.
     pub settings: SettingsView,
     /// Lock's snapshots and settings.
@@ -1078,6 +1102,13 @@ pub enum Action {
         copy: bool,
         replace: bool,
     },
+    /// FILE ▸ FOLDERS shown: read the folder again.
+    FolderLook,
+    /// FILE ▸ FOLDERS: open entry `n` (from 0, as [`FolderView::entries`]): into a
+    /// folder, or load a project.
+    FolderOpen(usize),
+    /// FILE ▸ FOLDERS: back up a folder.
+    FolderUp,
     /// Search for Wi-Fi networks.
     WifiScan,
     /// List the Wi-Fi networks seen last, without a search (opening the tab: a search lets
@@ -2490,6 +2521,8 @@ mod chord_tests;
 mod cpu_meter_tests;
 #[cfg(test)]
 mod device_tests;
+#[cfg(test)]
+mod folders_page_tests;
 #[cfg(test)]
 mod jam_tests;
 #[cfg(test)]

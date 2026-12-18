@@ -4,8 +4,9 @@
 --   display 4         SAVE COPY: name the copy, then save it
 --   display 5         EXPORT AUDIO
 --   display 6         PROJECTS: the browser, on your projects
---   display 7 / 8     RECENT (the projects opened lately, on the right), LOAD the
---                     chosen one
+--   display 7         FOLDERS: the SD card's folders and projects (pages/folders.lua)
+--   display 8         LOAD the chosen recent project (the ones opened lately, on the
+--                     right)
 --   jog wheel, knob 8 choose a recent project; the wheel's push loads it
 
 local widgets = require("lib.widgets")
@@ -53,6 +54,9 @@ function file.button(name, down)
   elseif n == 5 then
     back.go()
     deckard.file("export_audio")
+  elseif n == 7 then
+    deckard.folder_look()
+    deckard.show_page("folders")
   elseif n == 8 then
     load()
   end
@@ -77,7 +81,7 @@ function file.leds()
   deckard.led("SCREEN_1", "on")
   for i = 2, 5 do deckard.led("SCREEN_" .. i, "dim") end
   deckard.led("SCREEN_6", "dim")
-  deckard.led("SCREEN_7", any and "on" or "off")
+  deckard.led("SCREEN_7", "dim")
   deckard.led("SCREEN_8", any and "dim" or "off")
   deckard.led("LEFT", "off")
   deckard.led("RIGHT", "off")
@@ -101,7 +105,7 @@ function file.draw(screen, theme)
     [4] = { text = "SAVE COPY" },
     [5] = { text = "EXPORT AUDIO" },
     [6] = { text = "PROJECTS" },
-    [7] = { text = "RECENT", selected = any, disabled = not any },
+    [7] = { text = "FOLDERS" },
     [8] = { text = "LOAD", disabled = not any },
   })
   widgets.info_bar(screen, theme, file.project_info(s))

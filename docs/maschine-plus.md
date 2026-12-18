@@ -82,7 +82,13 @@ the name, the page asks before it replaces it.
 
 **FILE ▸ PROJECTS** opens the browser on your projects: the ones you saved and the ones
 copied to the card's Maschine 3 or Maschine 2 folder. Turn to one and press the jog wheel
-to open it. **RECENT** on the File page lists the ones you opened lately.
+to open it. The File page lists the ones you opened lately on the right: turn to one and
+press **LOAD**.
+
+**FILE ▸ FOLDERS** walks the SD card, for a project copied anywhere on it. The right
+display lists the folder's folders, then its projects. Turn the jog wheel to one and
+press it (or **OPEN**): a folder opens, a project loads. **UP** (or LEFT) goes back a
+folder, **FILE** back to the File page.
 
 ## Wi-Fi
 

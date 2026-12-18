@@ -201,6 +201,7 @@ pub fn run() {
     {
         eprintln!("settings: {e}");
     }
+    let card = env.user_dir.ancestors().nth(2).map_or_else(|| env.user_dir.clone(), PathBuf::from);
     let mut app = App {
         midi_devices: crate::midi_devices::MidiDevices::new(env.settings_dir.as_ref().map(|d| d.join("controller"))),
         scripts: std::env::var_os("DECKARD_SCRIPTS").map(PathBuf::from),
@@ -208,6 +209,8 @@ pub fn run() {
         user_dir_override: Some(env.user_dir),
         // (Settings ▸ WI-FI: the Maschine+'s own network, which only the appliance sets.)
         wifi: crate::wifi::Wifi::from_system(),
+        // (FILE ▸ FOLDERS: the SD card, two up from Maschine 3's folder.)
+        folders: crate::folders::Folders::new(card),
         ssh: crate::ssh::Ssh::from_system(std::env::var_os("HOME").map(PathBuf::from)),
         file_server: crate::file_server::FileServer::from_system(),
         show_controller: false,

@@ -302,6 +302,9 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         }};
     }
     request!("play", () => Action::Play);
+    request!("folder_look", () => Action::FolderLook);
+    request!("folder_open", (n: usize) => Action::FolderOpen(index(n, "folder_open(n)")?));
+    request!("folder_up", () => Action::FolderUp);
     request!("stop", () => Action::Stop);
     request!("record", (on: bool, count_in: Option<bool>) => Action::Record { on, count_in: count_in.unwrap_or(false) });
     request!("restart", () => Action::Restart);
@@ -1542,6 +1545,20 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     }
     wifi.set("networks", nets)?;
     t.raw_set("wifi", wifi)?;
+    let folders = lua.create_table()?;
+    folders.set("root", v.folders.root.as_str())?;
+    folders.set("path", v.folders.path.as_str())?;
+    folders.set("top", v.folders.top)?;
+    folders.set("from", v.folders.from.as_deref())?;
+    let entries = lua.create_table()?;
+    for e in &v.folders.entries {
+        let et = lua.create_table()?;
+        et.set("name", e.name.as_str())?;
+        et.set("folder", e.folder)?;
+        entries.push(et)?;
+    }
+    folders.set("entries", entries)?;
+    t.raw_set("folders", folders)?;
     let naming = lua.create_table()?;
     naming.set("taken", v.naming.taken.as_str())?;
     naming.set("saved", v.naming.saved)?;
@@ -2261,6 +2278,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         ask,
         project_file,
         naming,
+        folders,
         wifi,
         settings,
         lock,
@@ -2337,6 +2355,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         || *ask != new.ask
         || *project_file != new.project_file
         || *naming != new.naming
+        || *folders != new.folders
         || *wifi != new.wifi
         || *lfo_focus != new.lfo_focus
         || *numerator != new.numerator
