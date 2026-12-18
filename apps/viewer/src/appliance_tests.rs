@@ -146,3 +146,27 @@ fn card_libraries_leave_the_settings() {
     let listed = vec![ni.join("Deep Matter"), PathBuf::from("/data/My Kits"), ni.join("Aquarius Earth")];
     assert_eq!(crate::appliance::not_on_the_card(std::slice::from_ref(&ni), &listed), [PathBuf::from("/data/My Kits")]);
 }
+
+/// A group or sound picked in the browser loads windowless too: the loop takes what the
+/// load prepared (the Maschine+ otherwise shows its loading screen for good).
+#[test]
+fn a_kit_and_a_sound_load_without_a_window() {
+    use std::time::{Duration, Instant};
+    let (ctx, stop) = (egui::Context::default(), AtomicBool::new(false));
+    let (mut app, _dir, item) = crate::preset_load::tests::fixture();
+    app.queue_group_load(&item, 0).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.group_load.is_some() {
+        assert!(step(&mut app, &ctx, &stop));
+        assert!(Instant::now() < deadline, "the kit is still loading: {}", app.status);
+    }
+    assert_eq!(app.doc.as_ref().unwrap().borrow().project().groups[0].name, item.name);
+
+    let (mut app, _dir, mut item) = crate::preset_load::tests::fixture();
+    item.kind = deckard_library::Kind::Sound;
+    app.queue_item_load(&item, None).unwrap();
+    for _ in 0..4 {
+        assert!(step(&mut app, &ctx, &stop));
+    }
+    assert!(app.item_load.is_none(), "the sound is still loading");
+}

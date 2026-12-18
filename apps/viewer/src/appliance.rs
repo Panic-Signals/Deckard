@@ -192,6 +192,9 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
         app.wifi.poll();
         app.ssh.poll();
         app.background(ui.ctx());
+        // (The window's frame takes a group or sound the browser loads when it's ready.)
+        app.poll_group_load();
+        app.poll_item_load();
         // (The window's frame opens the interface's inputs for the sounds that take them.)
         app.input_sync();
         app.preload_tick();
