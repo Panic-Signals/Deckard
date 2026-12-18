@@ -1766,12 +1766,17 @@ impl Surface {
         let r = self.with(v, Some(now), |run| match *ev {
             Event::Button(hw, down) => {
                 let name = names::button(hw);
+                // A shortcut such as SHIFT + MUTE consumes the press before it becomes a held modifier.
+                let shift = run.shared.borrow().held.contains("SHIFT");
+                if down && shift && self.call_global(run, "shift_button", name.as_str()) {
+                    return;
+                }
                 {
                     let mut sh = run.shared.borrow_mut();
                     if down {
                         sh.held.insert(name.clone());
-                    } else {
-                        sh.held.remove(&name);
+                    } else if !sh.held.remove(&name) {
+                        return; // The shortcut consumed the press, even if SHIFT was released first.
                     }
                 }
                 self.dispatch(run, "button", (name, down));
