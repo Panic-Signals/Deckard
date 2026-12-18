@@ -807,13 +807,7 @@ impl Galois {
         let pdr = pr.read_frac(pd);
         pr.w = pr.w.wrapping_add(1) & pr.mask;
         // Feedback matrix.
-        for r in 0..W {
-            let mut acc = 0.0f32;
-            for j in 0..W {
-                acc = self.m[r + W * j].madd(self.x[j], acc);
-            }
-            self.y[r] = acc + 0.0;
-        }
+        self.y = feedback(&self.m, &self.x);
         let mut inj = [0.0f32; W];
         for i in 0..W {
             inj[i] = self.in_r[i].madd(pdr, self.in_l[i] * pdl);
@@ -854,3 +848,21 @@ impl Galois {
         (yl, yr)
     }
 }
+
+/// The feedback matrix `m` (column-major: `m[r + W·j]`) times `x`. Each row's terms are
+/// summed in column order, as Maschine sums them, so the result is the same bit for bit;
+/// running the rows side by side, a column at a time, lets them go through SIMD lanes.
+fn feedback(m: &[f32], x: &[f32; W]) -> [f32; W] {
+    let mut acc = [0.0f32; W];
+    for (j, col) in m.chunks_exact(W).take(W).enumerate() {
+        let col: &[f32; W] = col.try_into().unwrap();
+        for r in 0..W {
+            acc[r] = col[r].madd(x[j], acc[r]);
+        }
+    }
+    acc.map(|a| a + 0.0)
+}
+
+#[cfg(test)]
+#[path = "galois_tests.rs"]
+mod galois_tests;
