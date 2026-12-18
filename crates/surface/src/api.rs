@@ -596,7 +596,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         d.set(
             "setting",
             lua.create_function(move |_, (name, step, index): (String, i64, Option<usize>)| {
-                const NAMES: [&str; 42] = [
+                const NAMES: [&str; 43] = [
                     "count_in",
                     "numerator",
                     "denominator",
@@ -639,6 +639,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "jam_iso_dir",
                     "theme",
                     "device_at",
+                    "out_cv",
                 ];
                 let Some(&name) = NAMES.iter().find(|n| **n == name) else {
                     return Err(mlua::Error::runtime(format!("no setting \"{name}\" ({})", NAMES.join(", "))));

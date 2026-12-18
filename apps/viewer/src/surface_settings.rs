@@ -104,6 +104,9 @@ impl App {
                 set(&format!("{key}_{}", ch + 1), a.clone());
             }
         }
+        for ch in s.cv_channels() {
+            set(&format!("out_cv_{}", ch + 1), "On".into());
+        }
         for (key, map, names) in [("in_route", &audio.input_map, &audio.inputs), ("out_route", &audio.output_map, &audio.outputs)] {
             for ch in 0..crate::settings::CHANNELS {
                 let to = map.get(ch).copied().flatten().and_then(|c| names.get(c).cloned());
@@ -325,6 +328,7 @@ impl App {
                     self.settings.controller_theme = self.surface.theme().to_string();
                 }
             }
+            "out_cv" => self.cv_toggle(index),
             "display_brightness" => {
                 self.settings.display_brightness = (i64::from(self.settings.display_brightness) + step).clamp(0, 100) as u8;
                 if let Some(m) = &self.mk3 {

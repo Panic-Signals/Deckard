@@ -139,3 +139,37 @@ fn a_name_cleared_is_the_inputs_own_again() {
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::ChannelName { input: true, channel: 2 }]);
     assert_eq!(s.take_channel_name().as_deref(), Some(""));
 }
+
+/// The AUDIO tab's first output routing page (OUT 1 … OUT 2: knob 3 is OUT 2L).
+fn on_output_routing() -> (Surface, View) {
+    let (mut s, v) = on_audio_tab();
+    for _ in 0..5 {
+        press(&mut s, &v, "BUTTON_RIGHT");
+    }
+    assert!(shows(&s, &v, "Output Routings (1-4)"), "{:?}", s.screen_text(&v));
+    (s, v)
+}
+
+/// An output carries control voltage or audio: the touched one's CV button switches it,
+/// lit while it's CV.
+#[test]
+fn the_touched_output_is_switched_to_cv() {
+    let (mut s, mut v) = on_output_routing();
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    hold(&mut s, &v, "BUTTON_CAP_3", false);
+    assert!(shows(&s, &v, "CV OUT 2L"), "{:?}", s.screen_text(&v));
+    let off = s.leds(&v).get("LED_SCREEN_BUTTON_7");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_7"), [Action::Setting("out_cv", 2, 1)]);
+    v.settings.values.insert("out_cv_3".into(), "On".into());
+    assert_ne!(s.leds(&v).get("LED_SCREEN_BUTTON_7"), off, "lit while it's CV");
+}
+
+/// Inputs carry no CV: their pages have no CV button.
+#[test]
+fn inputs_have_no_cv_button() {
+    let (mut s, v) = on_input_routing();
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    hold(&mut s, &v, "BUTTON_CAP_3", false);
+    assert!(!s.screen_text(&v).iter().any(|t| t.starts_with("CV ")), "{:?}", s.screen_text(&v));
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_7").is_empty());
+}

@@ -70,6 +70,22 @@ impl App {
         self.settings.save();
     }
 
+    /// Settings ▸ AUDIO's CV: output `channel` (from 0, Out 1 L) carries control voltage
+    /// or audio, as Preferences ▸ Audio ▸ Routing's CV only; not while the project's
+    /// master or cue plays on it.
+    pub(crate) fn cv_toggle(&mut self, channel: usize) {
+        let Some(&marked) = self.settings.output_cv_only.get(channel) else { return };
+        let may = self.doc.as_ref().is_some_and(|d| self.settings.may_mark_cv_only(d.borrow().project(), channel));
+        if !marked && !may {
+            self.status = "The master or cue plays on this output: it can't be CV".into();
+            return;
+        }
+        self.settings.output_cv_only[channel] = !marked;
+        if let Some(Ok(out)) = &self.output {
+            out.set_routing(&self.settings.output_routing, self.settings.cv_mask());
+        }
+    }
+
     /// A change from the Audio tab, into the settings (saved); the output opens again
     /// with it if it was open.
     pub fn audio_edit(&mut self, e: AudioEdit) {

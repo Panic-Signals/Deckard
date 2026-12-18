@@ -138,6 +138,13 @@ knob shows it, and it's the name wherever the input is offered, as a name given 
 Preferences ▸ Audio ▸ Routing is. Save an empty name to go back to IN 1L. Outputs are
 named the same way on their routing pages.
 
+## CV outputs
+
+An output that drives a modular or other control-voltage input is marked CV, as
+Preferences ▸ Audio ▸ Routing's *CV only* does: on an output routing page, touch the
+output's knob and press CV OUT 1L (display button 7). It's lit while the output is CV,
+and audio isn't offered it. The project's master or cue output can't be CV.
+
 ## The controller's theme
 
 The colours of the displays, pads and groups: SETTINGS ▸ HARDWARE, knob 8 (THEME), a theme

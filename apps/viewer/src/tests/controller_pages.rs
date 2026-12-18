@@ -1140,3 +1140,21 @@ fn an_input_named_on_the_controller_is_the_settings_alias() {
     app.surface_act(A::ChannelName { input: true, channel: 40 });
     assert_eq!(app.settings.input_aliases.len(), crate::settings::CHANNELS, "a channel past the last is passed over");
 }
+
+/// Settings ▸ AUDIO's CV button marks an output CV only, as Preferences ▸ Audio ▸ Routing's
+/// checkbox does: not while the project's master plays on it.
+#[test]
+fn an_output_is_marked_cv_on_the_controller() {
+    use deckard_surface::Action as A;
+    let Some(mut h) = harness(false, true) else { return };
+    let app = h.state_mut();
+    app.surface_act(A::Setting("out_cv", 4, 1));
+    assert!(app.settings.output_cv_only[4], "Out 3 L marked");
+    assert_eq!(app.settings_view().values.get("out_cv_5").map(String::as_str), Some("On"));
+    app.surface_act(A::Setting("out_cv", 4, 1));
+    assert!(!app.settings.output_cv_only[4], "and back");
+    // (The master plays on Ext. 1: channels 1-2.)
+    app.doc.as_ref().unwrap().borrow_mut().set_master_output(false, deckard_model::AudioDest::Ext(0)).unwrap();
+    app.surface_act(A::Setting("out_cv", 0, 1));
+    assert!(!app.settings.output_cv_only[0], "the master's output isn't CV");
+}

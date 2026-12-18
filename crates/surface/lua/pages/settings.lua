@@ -320,6 +320,17 @@ local function naming_knob()
   return k and k.dir and k or nil
 end
 
+-- The output knob CV would switch (the last touched), if this page routes outputs.
+local function cv_knob()
+  local k = naming_knob()
+  return k and k.dir == "out" and k or nil
+end
+
+-- Whether that output carries control voltage rather than audio.
+local function is_cv(k)
+  return value("out_cv_" .. k.index) == "On"
+end
+
 local function name_channel()
   local k = naming_knob()
   if not k then return end
@@ -397,6 +408,7 @@ function settings.button(name, down)
   if down and on_wifi and n == 7 and wifi().available then deckard.wifi_scan() end
   if down and on_wifi and n == 8 then connect() end
   if down and not on_wifi and n == 8 then name_channel() end
+  if down and not on_wifi and n == 7 and cv_knob() then deckard.setting("out_cv", 1, cv_knob().index) end
   if down and on_wifi and n == 2 then ssh() end
   if down and on_wifi and n == 3 and wifi().files_available then deckard.files(not wifi().files) end
   if down and on_wifi and n == 4 and wifi().available then deckard.wifi_hotspot(not wifi().hotspot) end
@@ -450,6 +462,8 @@ function settings.leds()
     deckard.led("SCREEN_7", "dim")
     deckard.led("SCREEN_8", #wifi().networks > 0 and "dim" or "off")
   end
+  local cv = not TABS[tab].wifi and cv_knob()
+  if cv then deckard.led("SCREEN_7", is_cv(cv) and "on" or "dim") end
   paged.leds(pages)
 end
 
@@ -662,6 +676,8 @@ function settings.draw(screen, theme)
   }
   local k = naming_knob()
   if k then buttons[8] = { text = "NAME " .. k.own } end
+  local cv = cv_knob()
+  if cv then buttons[7] = { text = "CV " .. cv.own, selected = is_cv(cv) } end
   if t.wifi and s.wifi.available then
     buttons[4] = { text = "HOTSPOT", selected = s.wifi.hotspot }
     if s.wifi.ssh_available then buttons[2] = { text = "SSH", selected = s.wifi.ssh } end
