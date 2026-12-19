@@ -24,6 +24,9 @@
 
 mod about;
 mod arp_ui;
+mod asio_retry;
+#[cfg(test)]
+mod asio_retry_tests;
 mod audio_settings;
 mod audio_ui;
 mod blink;
@@ -181,6 +184,7 @@ mod master_fader_tests;
 #[cfg(test)]
 mod matrix_panel_tests;
 mod menu;
+mod metronome_menu;
 mod midi_devices;
 mod midi_file;
 mod midi_io;
@@ -344,6 +348,7 @@ mod tablet_view_tests;
 mod tempo_drag;
 #[cfg(test)]
 mod tempo_drag_tests;
+mod transport_keys;
 mod transport_sync;
 mod update;
 mod user_chords;
@@ -1051,17 +1056,31 @@ fn open_output(settings: &settings::Settings, fallback: &mut Option<String>) -> 
     Ok(set_up_output(out?, settings))
 }
 
+/// Open the system fallback output (WASAPI / CoreAudio / ALSA) without trying ASIO again.
+/// Preserves an existing ASIO reason in `fallback` if one is already set.
+pub(crate) fn open_system_output(settings: &settings::Settings, fallback: &mut Option<String>) -> Result<Output, String> {
+    use deckard_engine::devices::{self, AudioDriver};
+    devices::set_driver(AudioDriver::System);
+    let out = Output::with_device(settings.output_device.as_deref(), settings.buffer_frames, settings.multicore).or_else(|e| {
+        if settings.output_device.is_some() {
+            if fallback.is_none() {
+                *fallback = Some(e);
+            }
+            Output::with_options(settings.buffer_frames, settings.multicore)
+        } else {
+            Err(e)
+        }
+    })?;
+    Ok(set_up_output(out, settings))
+}
+
 /// An output just opened, with the settings' routing and timing.
-fn set_up_output(out: Output, settings: &settings::Settings) -> Output {
+pub(crate) fn set_up_output(out: Output, settings: &settings::Settings) -> Output {
     out.set_routing(&settings.output_routing, settings.cv_mask());
     out.set_sample_accurate(settings.exact_timing);
     out.set_render_ahead(settings.render_ahead_ms as f64 / 1000.0);
     out
 }
-
-/// ASIO tried again after it didn't open: this often, this many times.
-const ASIO_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(3);
-const ASIO_RETRIES: u32 = 5;
 
 /// The interface input as Maschine's 32 input channels (Preferences ▸ Audio ▸
 /// Routing), frame by frame into `live`.
@@ -1588,14 +1607,8 @@ pub struct App {
     /// Why the output device picked couldn't be opened (the default plays instead), or
     /// why ASIO couldn't be had (the system's driver plays instead).
     output_fallback: Option<String>,
-    /// The ASIO fallback the status line last told of; whether the driver asked for its
-    /// streams to be opened afresh, and when they last were.
-    fallback_told: Option<String>,
-    asio_reopen_due: bool,
-    asio_reopened: Option<std::time::Instant>,
-    /// ASIO wanted but not playing (often just after the computer wakes): when it was
-    /// last tried again, and how many times since the output was opened.
-    asio_retry: Option<(std::time::Instant, u32)>,
+    /// ASIO reset watching and wake-from-sleep retry (`crate::asio_retry`).
+    asio: asio_retry::AsioWatch,
     /// The stem separation model offered at start-up: the question, then the install.
     stems_offer: Option<StemsOffer>,
     /// TYPE: a mode asked for the sound (group, sound) that waits for its
@@ -1962,8 +1975,8 @@ fn coalesce_mk3_events(events: Vec<deckard_mk3::Event>) -> Vec<deckard_mk3::Even
 
 impl App {
     fn open(&mut self, path: &Path) {
-        self.show_document(Document::open(path));
         self.path = Some(path.to_path_buf());
+        self.show_document(Document::open(path));
     }
 
     /// File › New: the default project's content when one is set and there (BUGS #10),
@@ -1971,11 +1984,11 @@ impl App {
     /// Maschine starts one); untitled until saved.
     fn new_project(&mut self) {
         let template = self.settings.default_project.as_ref().and_then(|p| std::fs::read(p).ok());
+        self.path = None;
         self.show_document(match template.map(|bytes| Document::from_bytes(bytes, None)) {
             Some(Ok(d)) => Ok(d),
             _ => Document::new_project(),
         });
-        self.path = None;
         if self.error.is_none() {
             self.status = "new project".into();
         }
@@ -2111,6 +2124,11 @@ impl App {
             self.seen_revision = doc.borrow().revision();
             self.clear_midi_inputs();
             self.midi_input_groups = doc.borrow().project().groups.len();
+            // Stop leaves instruments playable. Replace the live engine before the
+            // first audition, even when the new document hasn't been edited.
+            if matches!(&self.output, Some(Ok(out)) if out.has_engine()) {
+                self.start_idle_engine(&doc);
+            }
             self.doc = Some(doc);
             self.error = None;
             (self.group, self.pattern, self.sound, self.scene) = (0, 0, 0, 0);
@@ -2131,8 +2149,8 @@ impl App {
         }
         let Some((doc, path)) = self.replaced.take() else { return false };
         self.leave_document();
-        self.take_up(doc);
         self.path = path;
+        self.take_up(doc);
         let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("the last project".into(), |n| n.to_string_lossy().to_string());
         self.status = format!("back to {name}");
         true
@@ -2681,8 +2699,8 @@ impl App {
         if dirty {
             d.mark_unsaved();
         }
-        self.show_document(Ok(d));
         self.path = path;
+        self.show_document(Ok(d));
         if let Some(doc) = &self.doc {
             self.session_kept = (self.doc_generation, doc.borrow().revision());
         }
@@ -3273,7 +3291,8 @@ impl App {
         self.output = None;
         self.midi_wired = false;
         self.live_input = None;
-        self.asio_retry = None;
+        self.settings_input_failed = None;
+        self.asio.clear_retry();
         if deckard_engine::devices::driver() == deckard_engine::devices::AudioDriver::Asio {
             self.recorder.release_input();
         }
@@ -3301,78 +3320,6 @@ impl App {
         self.open_output_now();
     }
 
-    /// What ASIO asks of the app, off its callbacks, each pass: to have its absence told,
-    /// and to be opened afresh with what the driver is set to now (its control panel is
-    /// the usual reason). A driver that keeps asking is only obeyed now and then, so it
-    /// gets to play in between.
-    fn watch_audio_driver(&mut self) {
-        use deckard_engine::devices::{self, AudioDriver};
-        let asio_wanted = self.settings.audio_driver == AudioDriver::Asio;
-        if asio_wanted && self.output_fallback != self.fallback_told {
-            self.fallback_told = self.output_fallback.clone();
-            if let Some(why) = &self.fallback_told {
-                self.status = format!("audio: ASIO isn't in use ({why}); playing through {}", AudioDriver::System.name());
-            }
-        }
-        if let Some(Ok(out)) = &self.output
-            && out.take_invalidated()
-        {
-            self.asio_reopen_due = true;
-        }
-        let now = std::time::Instant::now();
-        if !self.asio_reopen_due || self.asio_reopened.is_some_and(|t| now.duration_since(t) < ASIO_REOPEN_GAP) {
-            return;
-        }
-        self.asio_reopen_due = false;
-        self.asio_reopened = Some(now);
-        self.close_output();
-        devices::rescan();
-        self.open_output_now();
-    }
-
-    /// ASIO wanted but the system's driver standing in (or nothing playing): the driver
-    /// often isn't ready yet when the computer wakes, so try it again a few times, a few
-    /// seconds apart, keeping what plays until it opens. Not while the song plays or
-    /// anything records, which the switch would stop. An interface that stays away is
-    /// left alone after that (loading its driver holds the screen up a moment) until the
-    /// output is opened again.
-    fn retry_asio(&mut self) {
-        use deckard_engine::devices::{self, ASIO_BUILT, AudioDriver};
-        let missing = ASIO_BUILT
-            && self.settings.audio_driver == AudioDriver::Asio
-            && self.settings.asio_device.is_some()
-            && self.output.is_some()
-            && self.output_fallback.is_some();
-        if !missing {
-            self.asio_retry = None;
-            return;
-        }
-        let now = std::time::Instant::now();
-        let (last, tries) = *self.asio_retry.get_or_insert((now, 0));
-        if tries >= ASIO_RETRIES
-            || now.duration_since(last) < ASIO_RETRY_GAP
-            || self.asio_reopen_due
-            || self.playing.is_some()
-            || self.recorder.busy()
-            || self.session.active()
-        {
-            return;
-        }
-        self.asio_retry = Some((now, tries + 1));
-        devices::set_driver(AudioDriver::Asio);
-        match Output::with_device(self.settings.asio_device.as_deref(), self.settings.buffer_frames, self.settings.multicore) {
-            Ok(out) => {
-                // close_output lets the recorder's input go too, as ASIO is the driver now.
-                self.close_output();
-                self.output = Some(Ok(set_up_output(out, &self.settings)));
-                self.output_fallback = None;
-                self.asio_retry = None;
-                self.open_output_now();
-            }
-            Err(_) => devices::set_driver(AudioDriver::System),
-        }
-    }
-
     fn audio_preferences(&mut self, ui: &mut egui::Ui) {
         use deckard_engine::devices::{self, ASIO_BUILT, AudioDriver};
         self.audio_engine_preferences(ui);
@@ -3392,6 +3339,7 @@ impl App {
         } else {
             (self.settings.input_device.clone(), self.settings.output_device.clone())
         };
+        let mut reselect_asio = false;
         egui::Grid::new("audio-interface").num_columns(3).show(ui, |ui| {
             // The same ASIO driver serves input and output.
             let rows = if asio {
@@ -3408,7 +3356,12 @@ impl App {
                 crate::layout::combo(label).selected_text(shown).width(320.0).show_ui(ui, |ui| {
                     ui.selectable_value(pick, None, default_label(default));
                     for (name, ch) in devices {
-                        ui.selectable_value(pick, Some(name.clone()), format!("{name} ({ch} {kind})"));
+                        if ui.selectable_value(pick, Some(name.clone()), format!("{name} ({ch} {kind})")).clicked()
+                            && asio
+                            && self.output_fallback.is_some()
+                        {
+                            reselect_asio = true;
+                        }
                     }
                 });
                 let trouble = egui::Color32::from_rgb(0xff, 0x80, 0x60);
@@ -3429,23 +3382,31 @@ impl App {
                 ui.end_row();
             }
             ui.label("");
-            if ui.button("Rescan").clicked() {
-                (self.inputs, self.outputs) = (None, None);
-                self.channel_names.clear();
-                if asio {
-                    devices::rescan();
-                    // Asked for, and not what plays (the driver may be free now): try again.
-                    if matches!(&self.output, Some(Ok(o)) if o.driver != AudioDriver::Asio) {
-                        self.restart_output();
+            ui.horizontal(|ui| {
+                if ui.button("Rescan").clicked() {
+                    (self.inputs, self.outputs) = (None, None);
+                    self.channel_names.clear();
+                    if asio {
+                        devices::rescan();
+                        // Asked for, and not what plays (the driver may be free now): try again.
+                        if !matches!(&self.output, Some(Ok(o)) if o.driver == AudioDriver::Asio) && self.output.is_some() {
+                            self.restart_output();
+                        }
                     }
                 }
-            }
+                if asio && self.output_fallback.is_some() && ui.button(if self.asio.probing() { "Retrying…" } else { "Retry" }).clicked()
+                {
+                    self.restart_output();
+                }
+            });
             ui.end_row();
         });
         // Another device: its own routing comes back.
         if asio {
             if output != self.settings.asio_device {
                 self.settings.set_asio_device(output);
+                self.restart_output();
+            } else if reselect_asio {
                 self.restart_output();
             }
         } else {
@@ -4257,12 +4218,7 @@ impl App {
             }
             self.browse(browser::BrowseAct::LibraryFolder(dir, on));
         }
-        self.prefs = open.then_some(tab);
-        self.midi_prefs_shown = open && tab == 3;
-        if !open {
-            // Looked at again when the window next opens.
-            self.wine_status = None;
-        }
+        self.set_preferences_tab(open.then_some(tab));
         if let Some(a) = wine_action {
             self.start_wine(a);
         }
@@ -4694,6 +4650,11 @@ impl App {
         engine.set_metronome_volume(f32::from(self.settings.metronome_volume) / 100.0);
         engine.metronome_auto = self.settings.metronome_auto;
         engine.metronome_ticks = self.settings.metronome_ticks;
+        engine.set_metronome_options(
+            deckard_engine::MetronomeSound::parse(&self.settings.metronome_sound),
+            self.settings.metronome_eighths,
+            self.settings.metronome_swing,
+        );
         let count_in = std::mem::take(&mut self.count_in_next);
         if count_in > 0 {
             let bar = project.bar_length() as f64 * 60.0 / project.tempo / deckard_model::PPQ as f64 * out.rate as f64;
@@ -6860,12 +6821,6 @@ impl App {
         )
     }
 
-    /// Maschine's scripts are showing their Mixer page, when that page id exists.
-    fn hardware_shows_mixer(host: &deckard_lua_host::Host) -> Option<bool> {
-        let page = host.constant("NI.HW.PAGE_MIXER").ok()?;
-        Some(host.state.borrow().hw.page_stack.last().copied() == Some(page))
-    }
-
     /// The Jam panel's own window, if it should exist this frame: a panel the user has not closed,
     /// in the window presentation.
     ///
@@ -6920,16 +6875,14 @@ impl App {
             }
             k
         };
-        let mut mixer_on = None;
+        let mut desktop_actions = Vec::new();
         let mut out = if let Some(Ok(c)) = &mut self.controller {
             for e in events {
                 match e {
                     Event::Button(name, down) => {
                         c.hold(name, down, requests);
-                        // Maschine's own scripts: MIX shows their mixer page. Follow it
-                        // in the window. DECKARD's layer does this with MixerView.
-                        if down && name == "BUTTON_MIX" {
-                            mixer_on = Self::hardware_shows_mixer(&c.host);
+                        if down {
+                            desktop_actions.extend(c.desktop_action(name));
                         }
                         if log_knobs() {
                             let top = c.host.state.borrow().hw.page_stack.last().copied();
@@ -7063,8 +7016,8 @@ impl App {
             }
         };
         out.turns = self.snapshot_turns();
-        if let Some(on) = mixer_on {
-            self.set_mixer(on);
+        for action in desktop_actions {
+            self.surface_act(action);
         }
         out
     }
@@ -7831,6 +7784,7 @@ impl App {
             }
             A::SongView(on) => self.song_view = on,
             A::MixerView(on) => self.set_mixer(on),
+            A::Preferences(on) => self.set_preferences_tab(on.then_some(self.prefs.unwrap_or(7))),
             A::FocusSection(i) => {
                 if project(self).is_some_and(|p| i < p.sections.len()) {
                     self.launch_section(i);
@@ -8449,6 +8403,9 @@ impl App {
                 };
                 let pos = pos.min(7);
                 self.knob_turned[pos] = Some(std::time::Instant::now());
+                if fine && matches!(edit, Edit::Param(deckard_doc::Target::Sampler(..), "tune", ..)) {
+                    self.knob_acc[pos] = 0.0;
+                }
                 self.knob_acc[pos] += inc * if fine { 0.1 } else { 1.0 };
                 // Auto-write while the song plays: the turn moves the knob's modulation.
                 if self.auto_write && self.playing.is_some() && modulation::mod_target(edit).is_some() {
@@ -8456,6 +8413,12 @@ impl App {
                     let to = (from + self.knob_acc[pos]).clamp(0.0, 1.0);
                     self.knob_acc[pos] = 0.0;
                     self.modulate(edit, to as f32, false);
+                    return;
+                }
+                if !fine && let Edit::Param(t @ deckard_doc::Target::Sampler(..), "tune", ..) = edit {
+                    if let Some(act) = sampler_ui::turn_tune(t, value, &mut self.knob_acc[pos]) {
+                        layout::apply_acts(self, vec![act]);
+                    }
                     return;
                 }
                 // A routing choice: the next or previous one, a step every ROUTE_STEP.
@@ -8738,6 +8701,7 @@ impl App {
                 let to = (cur + steps).clamp(0, (count - 1) as i64);
                 edit.to_act(to as f32 / (count - 1) as f32)
             }
+            Edit::Param(t @ deckard_doc::Target::Sampler(..), "tune", ..) => sampler_ui::step_tune(t, value, steps, fine),
             Edit::Param(t, f, lo, hi, _) if (f.starts_with("sequence_") || f == "base_key") && hi - lo >= 2.0 => {
                 let span = hi - lo;
                 let per_step = if fine || span < 20.0 { 1.0 } else { 5.0 };
@@ -11121,6 +11085,11 @@ impl App {
         engine.set_metronome_volume(f32::from(self.settings.metronome_volume) / 100.0);
         engine.metronome_auto = self.settings.metronome_auto;
         engine.metronome_ticks = self.settings.metronome_ticks;
+        engine.set_metronome_options(
+            deckard_engine::MetronomeSound::parse(&self.settings.metronome_sound),
+            self.settings.metronome_eighths,
+            self.settings.metronome_swing,
+        );
         engine
     }
 
@@ -12752,17 +12721,7 @@ impl App {
         let b = &mut self.browser;
         match a {
             B::Toggle => {
-                b.open = !b.open;
-                if b.open {
-                    self.refresh_native_libraries(false);
-                }
-                if self.browser.open && !self.browser.started() {
-                    let own = menu::settings_dir().map(|d| d.join("library.db3"));
-                    let roots = self.library_roots();
-                    if let Some(own) = own {
-                        self.browser.start(deckard_library::ni::default_path(), own, roots);
-                    }
-                }
+                self.toggle_library_browser();
                 return;
             }
             B::Tab(t) => {
@@ -14928,6 +14887,10 @@ impl App {
         if out.has_engine() {
             return;
         }
+        self.start_idle_engine(&doc);
+    }
+
+    fn start_idle_engine(&mut self, doc: &Shared) {
         self.remember_libraries();
         let d = doc.borrow();
         let Some(Ok(out)) = &self.output else { return };
@@ -15316,7 +15279,7 @@ impl App {
         self.frame_surface_view = None;
         self.handle(requests);
         self.sync_selection();
-        self.sync_audio_settings();
+        self.sync_audio_settings_with_ctx(ctx, true);
         self.update_sampling();
         self.sync_sampling_page();
         self.sync_browse_page();
@@ -15348,9 +15311,6 @@ pub(crate) fn store_chunk(doc: &mut deckard_doc::Document, slot: deckard_plugins
         deckard_plugins::Slot::Master { slot } => doc.set_chain_plugin_chunk(deckard_doc::Chain::Master, slot, chunk),
     }
 }
-
-/// The least time between opening an ASIO driver afresh at its request and the next.
-const ASIO_REOPEN_GAP: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A repaint delay for a pass that draws nothing (the window covered): egui takes a
 /// frame's predicted time off every delay, which a drawn frame spends, but here that
@@ -15606,19 +15566,7 @@ impl App {
         }
 
         self.follow_engine(ctx, BACKGROUND_PACE);
-        if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            let mods = ctx.input(|i| i.modifiers);
-            if mods.ctrl || mods.alt {
-                self.restart();
-            } else {
-                // SHIFT+Space on the Sampling page: its sample's PLAY / STOP.
-                let zone_key = (self.sampling_open && mods.shift).then(|| self.audition_key()).flatten();
-                match zone_key {
-                    Some(pitch) => self.audition_toggle(pitch),
-                    None => self.toggle_play(),
-                }
-            }
-        }
+        self.transport_keys(ctx);
         // The mouse modes' keys (not while the keys play notes).
         if !ctx.egui_wants_keyboard_input() && !self.keys.on && ctx.input(|i| i.modifiers.is_none()) {
             use layout::MouseMode as M;
@@ -15765,7 +15713,7 @@ impl App {
         self.handle(requests);
         self.follow_edits();
         self.sync_selection();
-        self.sync_audio_settings();
+        self.sync_audio_settings_with_ctx(ctx, false);
         self.sync_browse_page();
         self.update_slot_view();
         self.control_bridge();

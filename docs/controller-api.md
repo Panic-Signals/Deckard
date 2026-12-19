@@ -88,6 +88,7 @@ optional.
 | `wheel(steps)` | The jog wheel turns by `steps` clicks. |
 | `tick()` | As often as DECKARD updates (while anything is held, at least every 30 ms): for what's timed, as Step mode's hold. The page first, then `global.lua`. |
 | `touch(finger, kind, pos)` | The Smart Strip: finger `finger` (1 or 2) went `"down"`, `"move"`d or came `"up"` at `pos` (0 left .. 1 right). DECKARD's global.lua hands it to `lib/strip.lua`. |
+| `shift_button(name)` | `global.lua` only, before a button pressed with SHIFT becomes held. Return `true` to consume both press and release. SHIFT + MUTE calls `deckard.choke_all()` to end sounding voices and sample previews without stopping transport. |
 | `shift_pad(n, velocity)` | `global.lua` only: pad `n` is hit with SHIFT held. Called before any page; return `true` and the page doesn't get the pad. DECKARD's does the shortcuts printed on the pads (Maschine's SHIFT + pad), and with ERASE held in Pad mode removes the pad's sound. |
 | `wheel_mode(steps)` | `global.lua` only: the jog wheel turns by `steps` clicks. Called before any page; return `true` and the page doesn't get the wheel. DECKARD's takes it while TEMPO, SWING or VOLUME is on. |
 | `restore(page, mode)` | `global.lua` only: a project opened that was saved on `page` with the pads in `mode` (`"pad"`, `"keyboard"`, `"chords"`, `"step"`). DECKARD's switches the pad mode and shows the page, unless it's a dialog or a page shown while a button is held (docs/deckard-block.md, the screen). |

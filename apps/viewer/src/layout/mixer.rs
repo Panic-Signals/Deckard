@@ -843,14 +843,22 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     }
     // Header clicks: focus; double-click the ID: mute; the name: rename; elsewhere:
     // switch between groups and sounds.
-    if !master && extra.is_none() {
+    if master {
+        if ui.interact(vis(head), id.with("head"), Sense::click()).on_hover_text("Show Master plug-ins").clicked() {
+            acts.push(Act::ChainTab(ChainTab::Master));
+        }
+    } else if extra.is_none() {
         let resp = ui
             .interact(vis(head), id.with("head"), Sense::click())
             .on_hover_text("Click: focus. Double-click the ID: mute, the name: rename, elsewhere: show the group's sounds (or the groups)");
         if resp.clicked() {
             match st.ch {
-                Channel::Group(g) => acts.push(Act::FocusGroup(g)),
+                Channel::Group(g) => {
+                    acts.push(Act::FocusGroup(g));
+                    acts.push(Act::ChainTab(ChainTab::Group));
+                }
                 Channel::Sound(g, s) => {
+                    acts.push(Act::ChainTab(ChainTab::Sound));
                     if g == app.group {
                         let (shift, toggle) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
                         acts.push(Act::ClickSound { sound: s, shift, toggle });

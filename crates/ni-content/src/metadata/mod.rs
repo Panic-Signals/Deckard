@@ -12,9 +12,11 @@ mod xml_fields;
 use crate::msgpack::{Mp, Reader};
 pub use nks::{NksSoundInfo, read_nks_description};
 pub use reaktor::reaktor_snapshot_reference;
-pub use reaktor_ensemble::{ReaktorSnapshot, ReaktorSnapshotRef, read_reaktor_ensemble, reaktor_saved_selector};
+pub use reaktor_ensemble::{
+    ReaktorEnsembleError, ReaktorSnapshot, ReaktorSnapshotRef, inspect_reaktor_ensemble, read_reaktor_ensemble, reaktor_saved_selector,
+};
 use std::path::Path;
-pub const READER_VERSION: u32 = 4;
+pub const READER_VERSION: u32 = 5;
 pub(crate) const BLOCK: usize = 4 * 1024 * 1024;
 pub(crate) const TOTAL: usize = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +104,29 @@ impl ContentMetadata {
 pub struct MetadataRead {
     pub metadata: ContentMetadata,
     pub warnings: Vec<String>,
+}
+
+enum ReadError {
+    Io(std::io::Error),
+    Format(String),
+}
+
+impl From<std::io::Error> for ReadError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<String> for ReadError {
+    fn from(message: String) -> Self {
+        Self::Format(message)
+    }
+}
+
+impl From<&str> for ReadError {
+    fn from(message: &str) -> Self {
+        Self::Format(message.into())
+    }
 }
 fn nonempty(s: String) -> Option<String> {
     (!s.is_empty()).then_some(s)
@@ -200,9 +225,10 @@ fn nisound_metadata(info: mxprj::sound_info::SoundInfo, preset: bool) -> Content
         ..Default::default()
     }
 }
+/// Read usable metadata and format warnings. Failed filesystem operations return an error.
 pub fn read_content(path: &Path) -> Result<MetadataRead, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    let len = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     let mut result = MetadataRead::default();
     let r = match ext.as_str() {
@@ -214,8 +240,10 @@ pub fn read_content(path: &Path) -> Result<MetadataRead, String> {
         "ngrr" => guitar_rig::read(&mut file, len, &mut result),
         _ => Ok(()),
     };
-    if let Err(e) = r {
-        result.warnings.push(e);
+    match r {
+        Ok(()) => {}
+        Err(ReadError::Format(warning)) => result.warnings.push(warning),
+        Err(ReadError::Io(error)) => return Err(format!("{}: {error}", path.display())),
     }
     Ok(result)
 }

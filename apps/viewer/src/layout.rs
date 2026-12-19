@@ -34,6 +34,8 @@ mod small_screen;
 #[cfg(test)]
 pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
+#[cfg(test)]
+mod sampler_tune_tests;
 pub mod sampling;
 pub mod save_dialog;
 mod song;
@@ -838,7 +840,7 @@ pub enum Act {
     ToggleLoop,
     /// Move or resize the Song-mode loop region.
     SongLoop(i64, i64),
-    ToggleMetronome,
+    Metronome(crate::metronome_menu::Config),
     /// LINK: join or leave the Ableton Link session.
     ToggleLink,
     ToggleKeys,
@@ -1073,8 +1075,6 @@ pub enum Act {
     /// Mute every other channel of the same level (again: unmute them all).
     Solo(Channel),
     ResetHeadroom(Channel),
-    /// Bypass or enable slot `.2` of sound `.1` in group `.0`.
-    SlotActiveOf(usize, usize, usize, bool),
     /// Focus sound `.1` of group `.0` and show slot `.2` in the SOUND tab (`usize::MAX`:
     /// its channel).
     FocusSlot(usize, usize, usize),
@@ -1251,7 +1251,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::Restart => app.restart(),
             Act::ToggleLoop => app.set_looping(!app.looping),
             Act::SongLoop(start, end) => app.set_song_loop(start, end),
-            Act::ToggleMetronome => app.set_metronome(!app.metronome),
+            Act::Metronome(c) => crate::metronome_menu::apply(c, app),
             Act::ToggleLink => app.toggle_link(),
             Act::ToggleKeys => app.toggle_keys(),
             Act::Stop => {
@@ -1749,13 +1749,6 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             }
             Act::ResetHeadroom(ch) => {
                 app.headroom.remove(&ch);
-            }
-            Act::SlotActiveOf(g, s, i, on) => {
-                if let Some(doc) = app.doc.clone()
-                    && let Err(e) = doc.borrow_mut().set_slot_active(g, s, i, on)
-                {
-                    app.status = format!("can't switch it: {e}");
-                }
             }
             Act::FocusSlot(g, s, i) => {
                 if g != app.group {
@@ -2267,17 +2260,6 @@ pub fn fit_dialog<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// Draws the browser header icon (three equidistant shelf lines on the left and a magnifying glass on the right).
-fn draw_browser_icon(p: &Painter, r: Rect, c: Color32) {
-    let x0 = (r.center().x - 9.0).floor() + 0.5;
-    for i in 0..3 {
-        let x = x0 + i as f32 * 3.0;
-        p.vline(x, (r.center().y - 6.0)..=(r.center().y + 6.0), Stroke::new(1.0, c));
-    }
-    p.circle_stroke(r.center() + Vec2::new(5.5, -1.0), 3.5, Stroke::new(1.2, c));
-    p.line_segment([r.center() + Vec2::new(8.0, 1.5), r.center() + Vec2::new(10.0, 4.5)], Stroke::new(1.5, c));
-}
-
 /// Draws the mixer header icon (three vertical fader tracks with pixel-centred fader caps).
 fn draw_mixer_icon(p: &Painter, r: Rect, c: Color32) {
     for i in 0..3 {
@@ -2390,7 +2372,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 app.menu_commands.extend(chosen);
                 ui.add_space(2.0);
                 // The browser (F4): a magnifier over a shelf.
-                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", draw_browser_icon)
+                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", browser::draw_browser_icon)
                     .clicked()
                 {
                     acts.push(Act::Browse(crate::browser::BrowseAct::Toggle));
@@ -2456,7 +2438,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 let ui = &mut mid;
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
                 let playing = app.playing.is_some();
-                let restart = icon_button(ui, t, false, PLAY_ON, "Restart: play from the beginning (Ctrl+Space / Alt+Space)", |p, r, c| {
+                let restart = icon_button(ui, t, false, PLAY_ON, "Restart: play from the beginning (Ctrl+Space)", |p, r, c| {
                     p.rect_filled(Rect::from_center_size(r.center() - Vec2::new(6.0, 0.0), Vec2::new(2.0, 10.0)), 0.0, c);
                     triangle(p, r.center() + Vec2::new(2.0, 0.0), 5.0, c);
                 });
@@ -2486,7 +2468,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     t,
                     app.recording,
                     REC_ON,
-                    "Record: notes played go into the patterns playing. Stopped, it arms (PLAY starts it); shift-click counts in first",
+                    "Record: notes played go into the patterns playing. Stopped, it arms (PLAY starts it); Shift+Space starts or toggles recording. Shift-click or Ctrl+Shift+Space counts in first",
                     |p, r, c| {
                         p.circle_filled(r.center(), 5.5, c);
                     },
@@ -2537,7 +2519,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     acts.push(Act::ToggleLink);
                 }
                 ui.add_space(METRONOME_GAP);
-                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (SHIFT + TAP)", |p, r, c| {
+                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (left-click: on/off, right-click: settings, SHIFT + TAP)", |p, r, c| {
                     // A metronome: its body, and the pendulum leaning over.
                     let (b, w) = (r.center().y + 6.0, r.center().y - 7.0);
                     let body = [Pos2::new(r.center().x - 2.5, w), Pos2::new(r.center().x + 2.5, w)];
@@ -2548,10 +2530,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     p.line_segment([Pos2::new(r.center().x - 6.0, b), Pos2::new(r.center().x + 6.0, b)], s);
                     p.line_segment([Pos2::new(r.center().x, b - 2.0), Pos2::new(r.center().x + 5.0, w + 1.0)], s);
                 });
-                note_rect(ui, "metronome", metronome.rect);
-                if metronome.clicked() {
-                    acts.push(Act::ToggleMetronome);
-                }
+                crate::metronome_menu::handle(ui, &metronome, app, &mut acts);
                 ui.add_space(DISPLAY_GAP);
                 if let Some(doc) = app.doc.clone() {
                     display_box(ui, app, doc.borrow().project(), &mut acts);
@@ -2762,7 +2741,7 @@ pub(crate) fn header_rect(name: &str) -> egui::Id {
     egui::Id::new(("deckard-header", name))
 }
 
-fn note_rect(ui: &Ui, name: &str, rect: Rect) {
+pub(crate) fn note_rect(ui: &Ui, name: &str, rect: Rect) {
     ui.ctx().data_mut(|d| d.insert_temp(header_rect(name), rect));
 }
 
@@ -3104,7 +3083,7 @@ pub fn body(app: &mut App, ui: &mut Ui) {
         let mut acts = Vec::new();
         if app.mixer {
             // The Mixer replaces the work views; the chain area stays, below it.
-            // The Mixer, and under it the focused sound's plug-ins as panels.
+            // The Mixer, and under it the focused chain's plug-ins as panels.
             let strip = Rect::from_min_max(Pos2::new(all.left(), all.bottom() - strip::STRIP_H), all.max);
             let mix = Rect::from_min_max(all.min, Pos2::new(all.right(), strip.top() - GAP));
             mixer::mixer(ui, app, &d, mix, &mut acts);
@@ -3641,11 +3620,19 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         } else if resp.hovered() {
             tp.rect_filled(tile, 2.0, white(20));
         }
-        let ink = if focused { lcd_readable(gcol).unwrap_or(black(245)) } else { gcol };
         let letter = Pos2::new(tile.center().x, tile.top() + 12.0);
+        let area = group_badge::on_tile(letter);
+        let badge = group_badge::input(ui, g, area, tiles, acts);
+        let ink = if badge.hovered {
+            tp.rect_filled(area, 4.0, Color32::BLACK);
+            group_color(p, g)
+        } else if focused {
+            lcd_readable(gcol).unwrap_or(black(245))
+        } else {
+            gcol
+        };
         let id = group_tab(g);
         tp.text(letter, Align2::CENTER_CENTER, &id, bold_font(ui.ctx(), 16.0), ink);
-        let badge = group_badge::input(ui, g, group_badge::on_tile(letter), tiles, acts);
         let name_rect = Rect::from_min_size(Pos2::new(tile.left() + 6.0, tile.top() + 20.0), Vec2::new(86.0, 20.0));
         let name_ink = if focused {
             lcd_readable(gcol).unwrap_or(black(245))
@@ -3677,7 +3664,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             }
         }
         // (Its badge mutes and solos it; renaming is in its menu.)
-        if !badge && (resp.clicked() || resp.secondary_clicked()) {
+        if !badge.clicked && (resp.clicked() || resp.secondary_clicked()) {
             acts.push(Act::FocusGroup(g));
         }
         resp.menu_on_right_click(|ui| group_menu(ui, app, p, g, acts));
@@ -3921,7 +3908,7 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         return;
     }
     if let Target::Group(g) = target
-        && group_badge::input(ui, g, group_badge::in_row(row), clip, acts)
+        && group_badge::input(ui, g, group_badge::in_row(row), clip, acts).clicked
     {
         return;
     }
@@ -4308,6 +4295,14 @@ pub enum SwingField {
 }
 
 impl Edit {
+    fn drag_act(self, amount: f32, fine: bool) -> Act {
+        let act = self.to_act(amount);
+        if !fine && let Act::SetParam(t @ Target::Sampler(..), "tune", value) = act {
+            return Act::SetParam(t, "tune", (value * 36.0).round() / 36.0);
+        }
+        act
+    }
+
     /// The action for knob position `amount` (0..1), using the knob's scale.
     pub(crate) fn to_act(self, amount: f32) -> Act {
         let a = amount as f64;
@@ -5398,7 +5393,7 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
                 } else {
                     amount = to;
                     if dy != 0.0 {
-                        acts.push(edit.to_act(amount));
+                        acts.push(edit.drag_act(amount, fine));
                     }
                 }
             }
@@ -6421,9 +6416,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 sound_base(app, r),
                 app.meter(app.group, Some(r)),
             );
-            if r < group.sounds.len() {
-                row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-                pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
+            if let Some(sound) = sound {
+                pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
             }
         }
         sampling::panel(ui, app, p, ed, acts);
@@ -7015,10 +7009,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             sound_base(app, r),
             app.meter(app.group, Some(r)),
         );
-        if r < group.sounds.len() {
-            row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-            // Audition: pressing the sound plays it while held (not its mute box).
-            pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
+        if let Some(sound) = sound {
+            pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
         }
     }
     // Read the existing note drag state before painting the piano rows so the
@@ -8879,7 +8871,7 @@ mod header_icon_tests {
         let ctx = super::egui::Context::default();
         let rect = Rect::from_min_size(Pos2::new(100.0, 8.0), Vec2::new(32.0, 24.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw_browser_icon(ui.painter(), rect, ink());
+            browser::draw_browser_icon(ui.painter(), rect, ink());
         });
         out.textures_delta.clear();
         let shapes = out.shapes;

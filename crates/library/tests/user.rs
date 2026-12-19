@@ -154,9 +154,9 @@ fn a_factory_folder_lists_under_factory_with_its_product() {
 }
 
 /// A stand-in for the app's NKS reader: the file's text is the preset's name.
-fn read_preset(p: &Path) -> Option<deckard_library::Item> {
-    let name = String::from_utf8(std::fs::read(p).ok()?).ok()?;
-    Some(deckard_library::Item { kind: Kind::Effect, name, types: vec![vec!["Reverb".into()]], ..Default::default() })
+fn read_preset(p: &Path) -> std::io::Result<Option<deckard_library::Item>> {
+    let name = std::fs::read_to_string(p)?;
+    Ok(Some(deckard_library::Item { kind: Kind::Effect, name, types: vec![vec!["Reverb".into()]], ..Default::default() }))
 }
 
 /// Files the index can't read itself (NKS presets) are read by the reader it's given,

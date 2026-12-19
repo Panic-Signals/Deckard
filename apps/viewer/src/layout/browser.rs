@@ -14,6 +14,17 @@ use eframe::egui::{self, Align2, Color32, ColorImage, Id, Rect, RichText, Sense,
 #[path = "browser_desktop_tests.rs"]
 mod browser_desktop_tests;
 
+/// Draws the browser header icon (three equidistant shelf lines on the left and a magnifying glass on the right).
+pub(super) fn draw_browser_icon(p: &egui::Painter, r: Rect, c: Color32) {
+    let x0 = (r.center().x - 9.0).floor() + 0.5;
+    for i in 0..3 {
+        let x = x0 + i as f32 * 3.0;
+        p.vline(x, (r.center().y - 6.0)..=(r.center().y + 6.0), egui::Stroke::new(1.0, c));
+    }
+    p.circle_stroke(r.center() + Vec2::new(5.5, -1.0), 3.5, egui::Stroke::new(1.2, c));
+    p.line_segment([r.center() + Vec2::new(8.0, 1.5), r.center() + Vec2::new(10.0, 4.5)], egui::Stroke::new(1.5, c));
+}
+
 pub const WIDTH: f32 = 300.0;
 const ACCENT: Color32 = Color32::from_rgb(0xF3, 0x9C, 0x12);
 const RESULT_ROW: f32 = 20.0;

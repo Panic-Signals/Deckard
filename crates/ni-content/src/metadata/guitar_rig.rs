@@ -1,13 +1,13 @@
 //! Reads the Guitar Rig rack's XML description resource and skips rack state.
 use super::xml_fields::{self, children, skip, text};
-use super::{BLOCK, ContentKind, ContentMetadata, MetadataRead};
+use super::{BLOCK, ContentKind, ContentMetadata, MetadataRead, ReadError};
 use quick_xml::{Reader, events::Event, name::QName};
 use std::{
     collections::BTreeSet,
     io::{Read, Seek, SeekFrom},
 };
 
-pub(super) fn read<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), String> {
+pub(super) fn read<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) -> Result<(), ReadError> {
     let root = item_end(r, 0, len)?;
     let (_, list) = frame(r, 40, root)?;
     let header = fixed::<8>(r, list, root)?;
@@ -42,14 +42,14 @@ pub(super) fn read<R: Read + Seek>(r: &mut R, len: u64, out: &mut MetadataRead) 
         }
         span_end(chunk + 20, n as u64, end)?;
         let mut xml = vec![0; n];
-        r.read_exact(&mut xml).map_err(|e| e.to_string())?;
+        r.read_exact(&mut xml)?;
         out.metadata = xml_description(&xml)?;
         return Ok(());
     }
     Ok(())
 }
 
-fn item_end<R: Read + Seek>(r: &mut R, at: u64, limit: u64) -> Result<u64, String> {
+fn item_end<R: Read + Seek>(r: &mut R, at: u64, limit: u64) -> Result<u64, ReadError> {
     let header = fixed::<40>(r, at, limit)?;
     let n = u64_at(&header, 0);
     if &header[12..16] != b"hsin" || n < 60 {
@@ -58,7 +58,7 @@ fn item_end<R: Read + Seek>(r: &mut R, at: u64, limit: u64) -> Result<u64, Strin
     span_end(at, n, limit)
 }
 
-fn frame<R: Read + Seek>(r: &mut R, at: u64, limit: u64) -> Result<(u32, u64), String> {
+fn frame<R: Read + Seek>(r: &mut R, at: u64, limit: u64) -> Result<(u32, u64), ReadError> {
     let header = fixed::<20>(r, at, limit)?;
     let n = u64_at(&header, 0);
     if &header[8..12] != b"DSIN" || n < 20 {
@@ -67,15 +67,15 @@ fn frame<R: Read + Seek>(r: &mut R, at: u64, limit: u64) -> Result<(u32, u64), S
     Ok((u32_at(&header, 12), span_end(at, n, limit)?))
 }
 
-fn span_end(at: u64, n: u64, limit: u64) -> Result<u64, String> {
+fn span_end(at: u64, n: u64, limit: u64) -> Result<u64, ReadError> {
     at.checked_add(n).filter(|end| *end <= limit).ok_or_else(|| "truncated Guitar Rig resource".into())
 }
 
-fn fixed<const N: usize>(r: &mut (impl Read + Seek), at: u64, limit: u64) -> Result<[u8; N], String> {
+fn fixed<const N: usize>(r: &mut (impl Read + Seek), at: u64, limit: u64) -> Result<[u8; N], ReadError> {
     span_end(at, N as u64, limit)?;
-    r.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+    r.seek(SeekFrom::Start(at))?;
     let mut bytes = [0; N];
-    r.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    r.read_exact(&mut bytes)?;
     Ok(bytes)
 }
 

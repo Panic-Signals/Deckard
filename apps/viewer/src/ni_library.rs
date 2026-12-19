@@ -24,6 +24,7 @@ pub struct NiLibrary {
     pub status: String,
     worker: Option<(mpsc::Sender<(u64, Vec<PathBuf>)>, mpsc::Receiver<CatalogSnapshot>)>,
     requested: u64,
+    force_pending: bool,
     last: Option<Instant>,
     sample_retry: Option<SampleRetry>,
 }
@@ -80,6 +81,7 @@ impl NiLibrary {
             self.worker = Some((tx, ready));
         }
         self.requested += 1;
+        self.force_pending |= force;
         self.last = Some(Instant::now());
         self.status = "Discovering installed libraries…".into();
         let _ = self.worker.as_ref().unwrap().0.send((self.requested, prefixes));
@@ -90,7 +92,7 @@ impl NiLibrary {
     pub fn pending(&self) -> bool {
         self.snapshot.as_ref().is_none_or(|s| s.revision != self.requested)
     }
-    pub fn poll(&mut self) -> Option<CatalogSnapshot> {
+    pub fn poll(&mut self) -> Option<(CatalogSnapshot, bool)> {
         let (_, rx) = self.worker.as_ref()?;
         let mut latest = None;
         while let Ok(s) = rx.try_recv() {
@@ -101,7 +103,7 @@ impl NiLibrary {
         let s = latest?;
         self.status = format!("{} installed libraries", deckard_ni_content::select_installations(&s.report).len());
         self.snapshot = Some(s.clone());
-        Some(s)
+        Some((s, std::mem::take(&mut self.force_pending)))
     }
 }
 impl crate::App {
@@ -115,7 +117,7 @@ impl crate::App {
         if !self.ni_library.started() {
             return;
         }
-        if let Some(snapshot) = self.ni_library.poll() {
+        if let Some((snapshot, force)) = self.ni_library.poll() {
             let roots = deckard_ni_content::select_installations(&snapshot.report)
                 .into_iter()
                 .filter(|i| i.availability == deckard_ni_content::Availability::Available)
@@ -123,13 +125,9 @@ impl crate::App {
                 .collect::<Vec<_>>();
             self.samples.set_installed_content(snapshot.revision, &roots);
             self.remember_libraries();
+            self.connect_library_browser();
             let manual = self.library_roots();
-            self.browser.set_content_catalog(snapshot.report, manual.clone());
-            if !self.browser.started()
-                && let Some(own) = crate::menu::settings_dir().map(|d| d.join("library.db3"))
-            {
-                self.browser.start(deckard_library::ni::default_path(), own, manual);
-            }
+            self.browser.set_content_catalog(snapshot.report, manual, force);
             self.retry_project_samples();
             ctx.request_repaint();
         }
@@ -152,6 +150,22 @@ impl crate::App {
         }
         if self.ni_library.pending() || self.ni_library.sample_retry.is_some() || self.browser.scanning {
             ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    pub(crate) fn toggle_library_browser(&mut self) {
+        self.browser.open = !self.browser.open;
+        if self.browser.open {
+            self.refresh_native_libraries(false);
+            self.connect_library_browser();
+        }
+    }
+
+    fn connect_library_browser(&mut self) {
+        if !self.browser.started()
+            && let Some(own) = crate::menu::settings_dir().map(|dir| dir.join("library.db3"))
+        {
+            self.browser.connect(deckard_library::ni::default_path(), own, None);
         }
     }
 

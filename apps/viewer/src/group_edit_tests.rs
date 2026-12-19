@@ -91,3 +91,22 @@ fn the_group_badge_mutes_and_solos() {
         assert!(!muted(&h, 1) && muted(&h, 0), "{what}: a right-click solos it");
     }
 }
+
+#[test]
+fn group_tile_highlights_only_the_mute_badge_on_hover() {
+    use eframe::egui::{Color32, Rect, Shape, vec2};
+    use egui_kittest::Harness;
+    let mut h = Harness::builder().with_size(vec2(1500.0, 930.0)).build_ui_state(|ui, app: &mut crate::App| app.frame(ui), app(1));
+    h.state_mut().song_view = false;
+    h.run_steps(4);
+    let rect = |name| h.ctx.data(|d| d.get_temp::<Rect>(crate::layout::header_rect(name))).unwrap();
+    let badge = rect("group badge 0");
+    let tile = rect("group tile 0");
+    for (pos, expected) in [(badge.center(), true), (tile.right_center() - vec2(6.0, 0.0), false)] {
+        h.hover_at(pos);
+        h.run_steps(2);
+        let highlighted =
+            h.output().shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == badge && r.fill == Color32::BLACK));
+        assert_eq!(highlighted, expected);
+    }
+}

@@ -16,6 +16,7 @@ mod native_index;
 mod native_scan;
 mod native_tag_sources;
 mod preset_tags;
+mod scan_manifest;
 pub use browser_facets::{BrowserCatalog, BrowserContext, BrowserProjection, EffectiveFilters, FacetChoice, FilterSelection, TypeFacet};
 pub use native_scan::{ScanProgress, ScanRequest};
 pub mod names;

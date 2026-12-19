@@ -1,4 +1,6 @@
-use crate::{native_index as index, native_tag_sources::NativeTagSources, *};
+use crate::{
+    browser_index_store::scan_revision, native_index as index, native_tag_sources::NativeTagSources, scan_manifest::ScanManifest, *,
+};
 use deckard_ni_content::{
     Availability, DiscoveryReport, Installation,
     metadata::{self, ContentKind, ContentMetadata},
@@ -19,6 +21,7 @@ pub struct ScanProgress {
     pub generation: u64,
     pub processed: usize,
     pub finished: bool,
+    pub unchanged: bool,
     pub issues: Vec<String>,
     pub product_status: std::collections::BTreeMap<String, String>,
 }
@@ -54,22 +57,56 @@ pub(crate) struct Scanner {
     saved: HashSet<String>,
     changed: bool,
     revoked: bool,
+    manifest: Option<ScanManifest>,
+    revision: i64,
+    discovery_issues: usize,
 }
 impl Library {
     pub fn begin_scan(&mut self, request: ScanRequest) -> Result<(), String> {
+        self.start_scan(request, true).map(|_| ())
+    }
+
+    /// Check the last completed scan, or start a new one if its inputs changed.
+    pub fn begin_scan_if_changed(&mut self, request: ScanRequest) -> Result<Option<ScanProgress>, String> {
+        self.start_scan(request, false)
+    }
+
+    fn start_scan(&mut self, request: ScanRequest, force: bool) -> Result<Option<ScanProgress>, String> {
         self.cancel_scan()?;
         self.refresh_external_sources()?;
         let before = index::browser_installations(&self.own.db)?;
-        let installations = index::catalog(&self.own.db, &request.discovery)?;
+        let (installations, revision) = index::catalog(&self.own.db, &request.discovery)?;
         if index::browser_installations(&self.own.db)? != before {
             self.invalidate_browser(true);
         }
+        let mut issues: Vec<_> = request.discovery.issues.iter().map(|e| format!("{}: {}", e.source, e.message)).collect();
+        let scope = ScanManifest::scope(&installations, &request.manual, self.own.has_reader());
+        if !force
+            && let Some(warnings) = ScanManifest::matching_warnings(&self.own.db, revision, &scope)?
+            && scan_revision(&self.own.db).map_err(|e| e.to_string())? == revision
+        {
+            issues.extend(warnings);
+            return Ok(Some(ScanProgress {
+                generation: request.generation,
+                finished: true,
+                unchanged: true,
+                issues,
+                product_status: index::scan_status(&self.own.db)?,
+                ..Default::default()
+            }));
+        }
+
+        // A stopped walk can already have published some roots. Only its last
+        // successful batch may install a new record for the whole library.
+        self.own.db.execute("DELETE FROM scan_manifest", []).map_err(|e| e.to_string())?;
+        let owned_roots = index::owned_roots(&self.own.db);
+        let manifest = ScanManifest::new(scope, &installations, &owned_roots).ok();
+        let owned = owned_roots.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect();
         let mut roots: VecDeque<_> =
             installations.into_iter().filter(|i| i.availability == Availability::Available && i.root.is_some()).map(Root::Native).collect();
+        let known = if request.manual.is_empty() { Default::default() } else { self.own.known_mtimes()? };
         roots.extend(request.manual.into_iter().map(Root::Manual));
         self.canonical_paths.clear();
-        let owned = index::owned_roots(&self.own.db).into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect();
-        let known = self.own.known_mtimes()?;
         self.scan = Some(Scanner {
             roots,
             changed: false,
@@ -79,13 +116,12 @@ impl Library {
             known,
             tags: NativeTagSources::default(),
             saved: HashSet::new(),
-            progress: ScanProgress {
-                generation: request.generation,
-                issues: request.discovery.issues.iter().map(|e| format!("{}: {}", e.source, e.message)).collect(),
-                ..Default::default()
-            },
+            manifest,
+            revision,
+            discovery_issues: issues.len(),
+            progress: ScanProgress { generation: request.generation, issues, ..Default::default() },
         });
-        Ok(())
+        Ok(None)
     }
     pub fn cancel_scan(&mut self) -> Result<(), String> {
         self.scan = None;
@@ -94,7 +130,7 @@ impl Library {
     pub fn scan_step(&mut self, max_files: usize) -> Result<ScanProgress, String> {
         let Some(mut scan) = self.scan.take() else { return Ok(ScanProgress { finished: true, ..Default::default() }) };
         self.own.db.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
-        let result = scan.step(self, max_files.max(1));
+        let result = scan.step_and_record(self, max_files.max(1));
         match &result {
             Ok(()) => {
                 if let Err(error) = self.own.db.execute_batch("COMMIT") {
@@ -124,6 +160,30 @@ impl Scanner {
         self.saved.insert(path.to_string_lossy().into_owned());
     }
 
+    fn step_and_record(&mut self, lib: &mut Library, budget: usize) -> Result<(), String> {
+        if self.manifest.is_some() && self.revision != scan_revision(&lib.own.db).map_err(|e| e.to_string())? {
+            // Another writer may have replaced already indexed rows between batches.
+            self.manifest = None;
+        }
+        self.step(lib, budget)?;
+        if let Some(manifest) = &self.manifest {
+            self.revision = scan_revision(&lib.own.db).map_err(|e| e.to_string())?;
+            // Only observations from a completed walk without scan failures are reusable.
+            if self.progress.finished && self.progress.issues.len() == self.discovery_issues + manifest.warnings.len() {
+                manifest.store(&lib.own.db, self.revision)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn observe(observations: &mut Option<ScanManifest>, path: &Path, meta: &std::fs::Metadata, canonical: Option<PathBuf>) {
+        if let Some(manifest) = observations
+            && manifest.record(path, meta, canonical).is_err()
+        {
+            *observations = None;
+        }
+    }
+
     fn step(&mut self, lib: &mut Library, budget: usize) -> Result<(), String> {
         // Budget includes directory entries, not only supported files; empty trees yield too.
         let started = std::time::Instant::now();
@@ -136,9 +196,14 @@ impl Scanner {
                     self.progress.finished = true;
                     return Ok(());
                 };
+                let metadata = root.path().metadata();
                 match std::fs::read_dir(root.path()) {
                     Ok(rd) => {
                         let canonical = root.path().canonicalize().unwrap_or_else(|_| root.path().to_path_buf());
+                        match metadata {
+                            Ok(meta) => Self::observe(&mut self.manifest, root.path(), &meta, Some(canonical.clone())),
+                            Err(_) => self.manifest = None,
+                        }
                         if let Root::Native(i) = &root {
                             self.progress.product_status.insert(i.id.clone(), "Indexing…".into());
                         }
@@ -254,21 +319,32 @@ impl Scanner {
                 continue;
             }
             let path = entry.path();
-            if entry.file_type().is_ok_and(|t| t.is_file()) && kind(&path).is_none() {
+            let entry_type = entry.file_type().ok();
+            if entry_type.is_some_and(|t| t.is_file()) && kind(&path).is_none() {
                 continue;
             }
             let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if matches!(walk.root, Root::Manual(_)) && self.owned.iter().any(|r| canonical.starts_with(r)) {
+            let track_target = entry_type.is_none_or(|t| t.is_symlink());
+            let owned = matches!(walk.root, Root::Manual(_)) && self.owned.iter().any(|r| canonical.starts_with(r));
+            if owned && !track_target {
                 continue;
             }
             let meta = match std::fs::metadata(&path) {
                 Ok(m) => m,
+                Err(_) if owned => {
+                    self.manifest = None;
+                    continue;
+                }
                 Err(e) => {
                     self.progress.issues.push(format!("{}: {e}", path.display()));
                     walk.unread.push(path);
                     continue;
                 }
             };
+            Self::observe(&mut self.manifest, &path, &meta, track_target.then(|| canonical.clone()));
+            if owned {
+                continue;
+            }
             if meta.is_dir() {
                 let canonical = match path.canonicalize() {
                     Ok(p) => p,
@@ -300,15 +376,24 @@ impl Scanner {
                             .and_then(|s| s.to_str())
                             .is_some_and(|s| ["nksf", "nksfx"].iter().any(|e| s.eq_ignore_ascii_case(e)))
                     {
-                        if self.known.get(&path.to_string_lossy().into_owned()) != Some(&user::mtime(&path)) {
-                            let before = lib.own.db.total_changes();
-                            lib.own.add_file(&path, root)?;
-                            if lib.own.db.total_changes() != before {
-                                self.changed = true;
-                                self.revoked |= self.known.contains_key(path.to_string_lossy().as_ref());
+                        let key = path.to_string_lossy();
+                        let known = self.known.get(key.as_ref());
+                        if known != Some(&user::mtime(&path)) {
+                            match lib.own.read_item(&path, root) {
+                                Ok(Some(item)) => {
+                                    lib.own.add_entry(&item, user::mtime(&path))?;
+                                    self.changed = true;
+                                    self.revoked |= known.is_some();
+                                }
+                                Ok(None) => {}
+                                Err(e) => {
+                                    self.progress.issues.push(format!("{}: {e}", path.display()));
+                                    walk.unread.push(path);
+                                    continue;
+                                }
                             }
                         }
-                        walk.seen.insert(path.to_string_lossy().into_owned());
+                        walk.seen.insert(key.into_owned());
                         self.progress.processed += 1;
                     }
                 }
@@ -327,10 +412,17 @@ impl Scanner {
                             i.version.as_deref().unwrap_or("")
                         );
                         if !index::stage_cached_ensemble(&lib.own.db, &i.product_id, &path, &key, &fingerprint)? {
-                            let snapshots = match metadata::read_reaktor_ensemble(&path) {
+                            let snapshots = match metadata::inspect_reaktor_ensemble(&path) {
                                 Ok(snapshots) => snapshots,
                                 Err(e) => {
-                                    self.progress.issues.push(format!("{}: {e}", path.display()));
+                                    let issue = format!("{}: {e}", path.display());
+                                    if matches!(e, metadata::ReaktorEnsembleError::NoSupportedSnapshotBank)
+                                        && let Some(manifest) = &mut self.manifest
+                                    {
+                                        // The file was read and its stamp will detect later edits.
+                                        manifest.warnings.push(issue.clone());
+                                    }
+                                    self.progress.issues.push(issue);
                                     continue;
                                 }
                             };
@@ -367,7 +459,7 @@ impl Scanner {
                     let preset_policy = if matches!(kind, Kind::Instrument | Kind::Effect) { ":browser-preset-v2" } else { "" };
                     let ext = path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
                     let browser_metadata_policy = ":browser-metadata-v1";
-                    let fingerprint = format!(
+                    let mut fingerprint = format!(
                         "{}:{}:{:?}:{}:{}:{fallback:?}{sample_policy}{preset_policy}{browser_metadata_policy}",
                         metadata::READER_VERSION,
                         meta.len(),
@@ -388,8 +480,16 @@ impl Scanner {
                         };
                         match metadata::read_content(&path) {
                             Ok(read) => {
+                                if !read.warnings.is_empty() {
+                                    // A full walk must reproduce these warnings even when the item was indexed before.
+                                    fingerprint.push_str(":metadata-warning");
+                                }
                                 for warning in read.warnings {
-                                    self.progress.issues.push(format!("{}: {warning}", path.display()));
+                                    let issue = format!("{}: {warning}", path.display());
+                                    if let Some(manifest) = &mut self.manifest {
+                                        manifest.warnings.push(issue.clone());
+                                    }
+                                    self.progress.issues.push(issue);
                                 }
                                 let mut m = read.metadata;
                                 if matches!(ext.as_str(), "nifx" | "nksr") {

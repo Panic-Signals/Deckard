@@ -27,6 +27,7 @@ mod lfo_rt;
 pub mod library;
 pub mod meters;
 mod metronome;
+pub use metronome::Sound as MetronomeSound;
 pub mod midi;
 pub mod midi_input;
 mod mod_rt;
@@ -5664,6 +5665,13 @@ impl Engine {
     /// The metronome's volume, 0..1.
     pub fn set_metronome_volume(&mut self, volume: f32) {
         self.click.volume = volume.clamp(0.0, 1.0);
+    }
+
+    /// The metronome's sound, eighth-note off-beats, and off-beat swing (-100..=100).
+    pub fn set_metronome_options(&mut self, sound: metronome::Sound, eighths: bool, swing: i8) {
+        self.click.sound = sound;
+        self.click.eighths = eighths;
+        self.click.swing = swing.clamp(-100, 100);
     }
 
     /// Count in for `frames` (the metronome clicks, the song waits), then play.
