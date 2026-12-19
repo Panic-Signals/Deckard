@@ -13,11 +13,51 @@ const BUILT_IN: [&str; 5] =
 
 /// A content library (an NI library or expansion, or a folder from Preferences): on the
 /// card at `Native Instruments/<name there>`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Library {
     pub name: String,
     pub path: PathBuf,
     pub size: u64,
+    pub shelf: Shelf,
+}
+
+/// What plays a library on the Maschine+.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Shelf {
+    /// Maschine's groups, sounds or projects.
+    #[default]
+    Maschine,
+    Kontakt,
+    Reaktor,
+    Massive,
+    /// Audio files alone.
+    Samples,
+    /// Nothing: presets of plug-ins the Maschine+ can't run.
+    None,
+}
+
+impl Shelf {
+    pub(crate) const PLAYED: [Shelf; 5] = [Shelf::Maschine, Shelf::Kontakt, Shelf::Reaktor, Shelf::Massive, Shelf::Samples];
+}
+
+/// The shelf of a library holding `files`.
+pub(crate) fn shelf_of<'a>(files: impl Iterator<Item = &'a str>) -> Shelf {
+    let kinds: std::collections::BTreeSet<String> =
+        files.filter_map(|f| Path::new(f).extension().map(|e| e.to_string_lossy().to_ascii_lowercase())).collect();
+    let any = |of: &[&str]| of.iter().any(|e| kinds.contains(*e));
+    if any(&["mxgrp", "mxsnd", "mxprj"]) {
+        Shelf::Maschine
+    } else if any(&["nki", "nkm", "nksn", "nkx"]) {
+        Shelf::Kontakt
+    } else if any(&["ens", "nrkt", "ism", "nksr", "rkplr"]) {
+        Shelf::Reaktor
+    } else if any(&["nmsv"]) {
+        Shelf::Massive
+    } else if any(&["wav", "aif", "aiff", "flac"]) {
+        Shelf::Samples
+    } else {
+        Shelf::None
+    }
 }
 
 impl Library {
@@ -38,13 +78,18 @@ impl Library {
         BUILT_IN.contains(&self.card_name())
     }
 
+    /// Its name without " Library".
+    pub(crate) fn title(&self) -> &str {
+        self.name.strip_suffix(" Library").unwrap_or(&self.name)
+    }
+
     /// Whether the Maschine+ has it: built in, or among the folders `there`.
     pub(crate) fn is_there(&self, there: &[String]) -> bool {
         self.built_in() || there.iter().any(|n| n == self.card_name())
     }
 }
 
-/// The libraries in `folders` (each once, by its folder's name), with their sizes.
+/// The libraries in `folders` (each once, by its folder's name), with their sizes and shelves.
 pub(crate) fn libraries(folders: &[PathBuf]) -> Vec<Library> {
     let mut out: Vec<Library> = Vec::new();
     for f in folders {
@@ -52,7 +97,14 @@ pub(crate) fn libraries(folders: &[PathBuf]) -> Vec<Library> {
         if !f.is_dir() || out.iter().any(|l| l.name == name) {
             continue;
         }
-        out.push(Library { size: size(f), name, path: f.clone() });
+        let mut files = Listing::new();
+        walk(f, f, &mut files);
+        out.push(Library {
+            size: files.values().map(|s| s.size).sum(),
+            shelf: shelf_of(files.keys().map(String::as_str)),
+            name,
+            path: f.clone(),
+        });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out

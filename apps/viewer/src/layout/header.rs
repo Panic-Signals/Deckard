@@ -96,6 +96,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     acts.push(Act::Browse(crate::browser::BrowseAct::Toggle));
                 }
                 ui.add_space(2.0);
+                app.plus_header_button(ui);
                 if app.doc.is_some() {
                     let on = app.mixer;
                     if icon_button(ui, Vec2::new(32.0, 24.0), on, white(245), "Show or hide the Mixer", draw_mixer_icon).clicked() {

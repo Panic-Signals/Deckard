@@ -3,7 +3,7 @@
 //! everything chosen sent. Progress and Cancel go through [`Progress`].
 
 use super::card::{Card, STICK, Tally, stamp, walk};
-use super::desk::{self, Kind, Library, ProjectFiles, UserFolder};
+use super::desk::{self, Kind, Library, ProjectFiles, Shelf, UserFolder};
 use super::places::Places;
 use super::plan::{self, Desk, Inputs, Listing, Move, Record, Stamp};
 use std::collections::{BTreeMap, HashMap};
@@ -85,27 +85,70 @@ impl Listings<'_> {
     }
 }
 
-pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: &Progress) -> Outcome {
-    let mut out = Outcome { left: c.left.clone(), ..Outcome::default() };
+/// What a sync copies, worked out with nothing copied yet ([`prepare`]).
+pub(crate) struct Prepared {
+    projects: plan::Projects,
+    /// By where it goes: the file here, and its size and date.
+    sends: BTreeMap<String, (PathBuf, Stamp)>,
+    /// Free bytes on the stick (0: there's none) and on the card.
+    free: (u64, u64),
+}
+
+/// What a sync would copy, for people.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Totals {
+    /// Files sent, and projects brought back.
+    pub send: usize,
+    pub back: usize,
+    pub bytes: u64,
+    /// It's more than there's room for: what it says.
+    pub refused: Option<String>,
+}
+
+impl Prepared {
+    /// Bytes for the stick, for the card, and brought back.
+    fn sizes(&self) -> (u64, u64, u64) {
+        let (mut stick, mut to_card, mut back) = (0, 0, 0);
+        for (to, (_, s)) in &self.sends {
+            *(if to.starts_with(STICK) { &mut stick } else { &mut to_card }) += s.size;
+        }
+        for s in &self.projects.steps {
+            *(if matches!(s.mv, Move::Fetch { .. }) { &mut back } else { &mut to_card }) += s.record.at.size;
+        }
+        (stick, to_card, back)
+    }
+
+    pub(crate) fn totals(&self) -> Totals {
+        let (stick, to_card, bytes_back) = self.sizes();
+        let full = if stick > self.free.0 {
+            Some(("USB stick", stick, self.free.0, "send new ones to the SD card"))
+        } else if to_card > self.free.1 {
+            Some(("SD card", to_card, self.free.1, "use a larger card"))
+        } else {
+            None
+        };
+        let back = self.projects.steps.iter().filter(|s| matches!(s.mv, Move::Fetch { .. })).count();
+        Totals {
+            send: self.sends.len() + self.projects.steps.len() - back,
+            back,
+            bytes: stick + to_card + bytes_back,
+            refused: full.map(|(place, needs, free, or)| {
+                format!(
+                    "what's ticked needs {} on the {place}, which has {} free. Untick some libraries, or {or}",
+                    bytes(needs),
+                    bytes(free)
+                )
+            }),
+        }
+    }
+}
+
+/// Work out what a sync copies: both sides looked at and compared.
+pub(crate) fn prepare(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: &Progress) -> Result<Prepared, String> {
     p.say("Looking at the Maschine+…");
     let open = card.open();
-    let projects = match plan_projects(card, c, &c.projects, open.as_deref()) {
-        Ok(projects) => projects,
-        Err(e) => {
-            out.records = c.records.clone();
-            out.errors.push(e);
-            return out;
-        }
-    };
-    let places = match Places::look(card) {
-        Ok(places) => places,
-        Err(e) => {
-            out.records = c.records.clone();
-            out.errors.push(e);
-            return out;
-        }
-    };
-    out.records = projects.keep.clone();
+    let projects = plan_projects(card, c, &c.projects, open.as_deref())?;
+    let places = Places::look(card)?;
 
     // Everything else to send: the sent projects' samples, Maschine content, libraries, plug-ins.
     p.say("Comparing…");
@@ -157,7 +200,7 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             add(f, places.path(&to, c.libraries_to_card), s);
         }
     }
-    for l in c.libraries.iter().filter(|l| c.chosen_libraries.contains(&l.name) && !l.built_in()) {
+    for l in c.libraries.iter().filter(|l| c.chosen_libraries.contains(&l.name) && !l.built_in() && l.shelf != Shelf::None) {
         let mut found = Listing::new();
         walk(&l.path, &l.path, &mut found);
         // (One the Maschine+ downloaded has the same files with other times.)
@@ -180,42 +223,28 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
     let changed = plan::differing(&ours, &theirs);
     sends.retain(|to, _| changed.binary_search(to).is_ok());
 
-    let step_bytes = |m: &Move, s: Stamp| match m {
-        Move::Send { .. } => s.size,
-        Move::Fetch { .. } => 0,
-    };
-    let needed: u64 =
-        sends.values().map(|(_, s)| s.size).sum::<u64>() + projects.steps.iter().map(|s| step_bytes(&s.mv, s.record.at)).sum::<u64>();
-    match card.space() {
-        Ok((card_free, _)) => {
-            let on_stick: u64 = sends.iter().filter(|(to, _)| to.starts_with(STICK)).map(|(_, (_, s))| s.size).sum();
-            let stick_free = places.stick.map_or(0, |s| s.0);
-            let full = if on_stick > stick_free {
-                Some(("USB stick", on_stick, stick_free, "send new ones to the SD card"))
-            } else if needed - on_stick > card_free {
-                Some(("SD card", needed - on_stick, card_free, "use a larger card"))
-            } else {
-                None
-            };
-            if let Some((place, needs, free, or)) = full {
-                out.records = c.records.clone();
-                out.errors.push(format!(
-                    "Nothing was copied: what's ticked needs {} on the {place}, which has {} free. Untick some libraries, or {or}",
-                    bytes(needs),
-                    bytes(free)
-                ));
-                return out;
-            }
-        }
+    let (card_free, _) = card.space()?;
+    Ok(Prepared { projects, sends, free: (places.stick.map_or(0, |s| s.0), card_free) })
+}
+
+pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: &Progress) -> Outcome {
+    let mut out = Outcome { left: c.left.clone(), ..Outcome::default() };
+    let prepared = prepare(card, c, files, p).and_then(|x| match x.totals() {
+        Totals { refused: Some(why), .. } => Err(format!("Nothing was copied: {why}")),
+        t => Ok((x, t)),
+    });
+    let (Prepared { projects, sends, .. }, totals) = match prepared {
+        Ok(x) => x,
         Err(e) => {
             out.records = c.records.clone();
             out.errors.push(e);
             return out;
         }
-    }
-    p.files_total.store(projects.steps.len() + sends.len(), Ordering::Relaxed);
-    let fetched: u64 = projects.steps.iter().filter(|s| matches!(s.mv, Move::Fetch { .. })).map(|s| s.record.at.size).sum();
-    p.bytes_total.store(needed + fetched, Ordering::Relaxed);
+    };
+    out.records = projects.keep;
+    let mut listings = Listings { card, got: HashMap::new() };
+    p.files_total.store(totals.send + totals.back, Ordering::Relaxed);
+    p.bytes_total.store(totals.bytes, Ordering::Relaxed);
 
     // Back first, then sent.
     let done = |ok: Result<(), String>, out: &mut Outcome| match ok {

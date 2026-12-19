@@ -1,4 +1,4 @@
-use super::desk::{Kind, Library, Needs, ProjectFiles, kind_of, needs, sample_files, user_files, user_folders};
+use super::desk::{Kind, Library, Needs, ProjectFiles, Shelf, kind_of, needs, sample_files, user_files, user_folders};
 use deckard_model::SampleRef;
 use std::path::{Path, PathBuf};
 
@@ -113,7 +113,7 @@ fn a_maschine_2_projects_user_folder_sample_goes_to_maschine_2() {
 /// of its own (and "Maschine 2" is the user folder).
 #[test]
 fn a_library_goes_where_the_maschine_keeps_it() {
-    let on_card = |name: &str| Library { name: name.into(), path: PathBuf::new(), size: 0 }.card();
+    let on_card = |name: &str| Library { name: name.into(), path: PathBuf::new(), size: 0, ..Default::default() }.card();
     assert_eq!(on_card("Body Mechanik Library"), "Native Instruments/Body Mechanik");
     assert_eq!(on_card("24K Drums"), "Native Instruments/24K Drums");
     assert_eq!(on_card("Maschine 2 Library"), "Native Instruments/Maschine 2 Factory Library");
@@ -136,4 +136,29 @@ fn a_sample_folder_goes_where_projects_look() {
     let at = |f: &str| super::plan::from_desktop(&music.join(f).to_string_lossy()).unwrap();
     assert_eq!(sent(&music), [at("Waves/saw.WAV"), at("kick.aif")]);
     assert_eq!(sent(&m3.join("Samples/Mine")), ["Native Instruments/Maschine 3/Samples/Mine/x.wav"]);
+}
+
+/// A library's shelf is what plays it; one only for plug-ins the Maschine+ can't run has none.
+#[test]
+fn a_library_is_shelved_by_what_plays_it() {
+    let shelf = |files: &[&str]| super::desk::shelf_of(files.iter().copied());
+    assert_eq!(shelf(&["Groups/a.mxgrp", "Samples/a.wav", "Presets/a.nrkt", "Presets/b.nmsv"]), Shelf::Maschine);
+    assert_eq!(shelf(&["a.nksn", "b.NKX", "p/a.ogg"]), Shelf::Kontakt);
+    assert_eq!(shelf(&["Monark.ens", "p/a.ogg"]), Shelf::Reaktor);
+    assert_eq!(shelf(&["a.nksr", "b.ism"]), Shelf::Reaktor);
+    assert_eq!(shelf(&["a.nmsv", "p/a.ogg"]), Shelf::Massive);
+    assert_eq!(shelf(&["Samples/a.wav", "x.nkl"]), Shelf::Samples);
+    assert_eq!(shelf(&["a.nksf", "p/a.ogg"]), Shelf::None, "Massive X's presets");
+    assert_eq!(shelf(&["read me.rtf"]), Shelf::None);
+}
+
+/// A library read from its folder has its size and its shelf.
+#[test]
+fn libraries_are_sized_and_shelved() {
+    let dir = tempfile::Builder::new().prefix("libs").tempdir().unwrap();
+    let lib = dir.path().join("Nacht Library");
+    put(&lib.join("Instruments/Nacht.nki"));
+    put(&lib.join("Samples/a.wav"));
+    let found = super::desk::libraries(&[lib]);
+    assert_eq!((found[0].size, found[0].shelf), (2, Shelf::Kontakt));
 }

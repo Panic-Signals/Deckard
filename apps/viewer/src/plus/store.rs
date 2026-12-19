@@ -1,6 +1,7 @@
 //! What the sync remembers between launches, in the settings folder's
 //! `maschine_plus.json`: the paired units, the choices made, and what the last sync left.
 
+use super::desk::{Kind, Shelf};
 use super::plan::{Record, Stamp};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ pub(crate) struct Store {
     /// One Maschine+'s card: the projects as the last sync left them.
     pub records: Vec<Record>,
     pub left: Vec<(String, Stamp)>,
+    /// The last sync's speed, in bytes a second (0: none yet).
+    pub speed: u64,
 }
 
 fn strings(v: &Value) -> impl Iterator<Item = String> + '_ {
@@ -42,12 +45,32 @@ fn stamp(v: &Value) -> Stamp {
 }
 
 impl Store {
-    /// Every kind, project, library and Linux plug-in `look` found ticked, and the pictures.
-    pub(crate) fn tick_all(&mut self, look: &super::Look) {
-        self.kinds = super::desk::Kind::FILES.iter().map(|k| k.key().to_string()).collect();
+    /// Whether anything was chosen or synced before.
+    pub(crate) fn chosen(&self) -> bool {
+        !(self.kinds.is_empty()
+            && self.projects.is_empty()
+            && self.libraries.is_empty()
+            && self.plugins.is_empty()
+            && self.sample_folders.is_empty()
+            && self.records.is_empty())
+    }
+
+    /// What a first sync starts with: the person's own things, and no library (they're
+    /// tens of GB).
+    pub(crate) fn tick_first(&mut self, look: &super::Look) {
+        let kinds = [Kind::Groups, Kind::Sounds, Kind::Samples, Kind::Recordings, Kind::Presets];
+        self.kinds = kinds.iter().map(|k| k.key().to_string()).collect();
         self.pictures = true;
         self.projects = look.projects.iter().map(|(p, _)| p.clone()).collect();
-        self.libraries = look.libraries.iter().map(|l| l.name.clone()).collect();
+        self.plugins = look.plugins.clone();
+    }
+
+    /// Every kind, project, library and Linux plug-in `look` found ticked, and the pictures.
+    pub(crate) fn tick_all(&mut self, look: &super::Look) {
+        self.kinds = Kind::FILES.iter().map(|k| k.key().to_string()).collect();
+        self.pictures = true;
+        self.projects = look.projects.iter().map(|(p, _)| p.clone()).collect();
+        self.libraries = look.libraries.iter().filter(|l| l.shelf != Shelf::None).map(|l| l.name.clone()).collect();
         self.plugins = look.plugins.clone();
     }
 
@@ -78,6 +101,7 @@ impl Store {
             } else {
                 Vec::new()
             },
+            speed: v["speed"].as_u64().unwrap_or(0),
             pictures: v["pictures"].as_bool().unwrap_or(false),
             projects: strings(&v["projects"]).map(PathBuf::from).collect(),
             plugins: strings(&v["plugins"]).map(PathBuf::from).collect(),
@@ -103,6 +127,7 @@ impl Store {
             "libraries": self.libraries,
             "kinds": self.kinds,
             "pictures": self.pictures,
+            "speed": self.speed,
             "projects": self.projects.iter().map(path).collect::<Vec<_>>(),
             "plugins": self.plugins.iter().map(path).collect::<Vec<_>>(),
             "records": self.records.iter().map(|r| json!({"desktop": path(&r.desktop), "card": r.card, "size": r.at.size, "modified": r.at.modified})).collect::<Vec<_>>(),

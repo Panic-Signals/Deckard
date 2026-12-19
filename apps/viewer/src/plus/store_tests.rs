@@ -1,3 +1,4 @@
+use super::desk::Library;
 use super::find::cards;
 use super::plan::{Record, Stamp};
 use super::store::*;
@@ -21,6 +22,7 @@ fn what_the_sync_remembers_comes_back_as_it_was() {
             at: Stamp { size: 9, modified: 7 },
         }],
         left: vec![("Native Instruments/Maschine 3/Projects/Old.mxprj".into(), Stamp { size: 3, modified: 4 })],
+        speed: 4_200_000,
     };
     let dir = tempfile::tempdir().unwrap();
     s.save(dir.path()).unwrap();
@@ -51,9 +53,8 @@ fn an_old_choice_of_my_content_becomes_its_kinds() {
 /// Sync all: everything found ticked.
 #[test]
 fn sync_all_ticks_everything() {
-    use super::desk::Library;
     let look = super::Look {
-        libraries: vec![Library { name: "Deep Matter".into(), path: "/L/Deep Matter".into(), size: 1 }],
+        libraries: vec![Library { name: "Deep Matter".into(), path: "/L/Deep Matter".into(), size: 1, ..Default::default() }],
         plugins: vec![PathBuf::from("/P/Surge XT.vst3")],
         projects: vec![(PathBuf::from("/U/Projects/Song.mxprj"), Stamp::default())],
         survey: Err(String::new()),
@@ -65,4 +66,39 @@ fn sync_all_ticks_everything() {
     assert_eq!(s.projects, [PathBuf::from("/U/Projects/Song.mxprj")]);
     assert_eq!(s.libraries, ["Deep Matter"]);
     assert_eq!(s.plugins, [PathBuf::from("/P/Surge XT.vst3")]);
+}
+
+/// The first time, everything small is ticked and no library; choices made are left alone.
+#[test]
+fn a_first_sync_starts_with_the_persons_own_things() {
+    let look = super::Look {
+        libraries: vec![Library { name: "Deep Matter".into(), ..Default::default() }],
+        plugins: vec!["/p/Surge XT.vst3".into()],
+        projects: vec![("/Song.mxprj".into(), Stamp { size: 1, modified: 1 })],
+        survey: Err(String::new()),
+    };
+    let mut s = Store::default();
+    assert!(!s.chosen());
+    s.tick_first(&look);
+    assert_eq!(s.kinds, ["groups", "sounds", "samples", "recordings", "presets"]);
+    assert_eq!(s.projects, [PathBuf::from("/Song.mxprj")]);
+    assert_eq!(s.plugins, [PathBuf::from("/p/Surge XT.vst3")]);
+    assert!(s.pictures && s.libraries.is_empty() && s.chosen());
+    let again = Store::from_json(&Store { speed: 5_000_000, ..s.clone() }.to_json());
+    assert_eq!((again.speed, again.projects), (5_000_000, s.projects));
+}
+
+/// Everything ticked leaves out what nothing on the Maschine+ plays.
+#[test]
+fn ticking_everything_leaves_out_what_cannot_play_there() {
+    let library = |name: &str, shelf| Library { name: name.into(), shelf, ..Default::default() };
+    let look = super::Look {
+        libraries: vec![library("Moebius Library", super::desk::Shelf::None), library("Monark", super::desk::Shelf::Reaktor)],
+        plugins: Vec::new(),
+        projects: Vec::new(),
+        survey: Err(String::new()),
+    };
+    let mut s = Store::default();
+    s.tick_all(&look);
+    assert_eq!(s.libraries, ["Monark"]);
 }

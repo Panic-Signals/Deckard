@@ -173,34 +173,43 @@ DECKARD on your computer copies what you choose to the Maschine+, and brings bac
 projects you made or changed on it. Everything goes to the same folder on the card as on
 your computer, so the Maschine+'s browser shows what your computer's does: the same
 libraries, sounds, groups and presets, in the same order, with the same pictures. Open
-**File ▸ Maschine+…**:
+the sync with the two arrows in DECKARD's header (beside the browser's button; a
+narrow window has no room for them), or with **File ▸ Sync with Maschine+…**. It goes a step at a time; *Next* and *Back* go through
+them, and a click on a step along the top goes straight to it. Your choices are kept: the
+next time, it opens at *Review*.
 
-1. **Find it.** Maschine+ units on the same network are listed by themselves. If yours
-   isn't (some routers keep computers and the Maschine+ on separate networks), type its
-   address under *Address* (the one SETTINGS ▸ WI-FI shows) and click *Connect*. With the
-   SD card in your computer's card reader instead, it's listed under *Or: its SD card*;
-   if it isn't, click *Check for the card again*, or *Pick the card myself…* and choose
-   the card. Click *Select* beside the one to sync with.
-2. **Pair.** Click *Pair…*: the Maschine+ shows a six-digit code on its display for two
-   minutes. Type it in and click *Pair*. Once paired, your computer can sync even with
-   FILES off; SETTINGS ▸ WI-FI shows PAIRED, and SHIFT+FILES forgets every computer.
-3. **Choose** what goes, by kind: projects (each, or *All*); from your user folders
-   (Maschine 3, Maschine 2 and NI's User Content) groups, sounds, samples, recordings,
-   exports, effect and instrument presets, and other files; your own sample folders,
-   anywhere on the computer (*Add a sample folder…*); libraries (each, as
-   they're large); Linux plug-ins; and the pictures of libraries and presets. Each shows
-   how many and how large. Each project says how many samples go with it, wherever they are
-   on the computer, and which it can't find. A project that uses a library that's neither on the card nor
-   chosen says so, with ADD to choose it; without it the project still goes and plays
-   without those samples.
-4. **Sync now** (below the list) sends what's ticked; **Sync all** ticks everything first.
-   *Refresh* looks again at both sides. What's ticked is sized as you choose: more than the
-   card has free, and nothing is copied until you untick something. Projects come back first, then
-   everything chosen is sent. Cancel keeps what was copied, and the next sync goes on from
-   there. Only files that are missing or different are copied, and nothing is ever deleted.
+1. **Connect.** Maschine+ units on the same network are listed by themselves. The first
+   time, click *Pair*: the Maschine+ shows a six-digit code on its display for two minutes.
+   Type it in and click *Pair*. Once paired, your computer connects by itself, even with
+   FILES off; SETTINGS ▸ WI-FI shows PAIRED, and SHIFT+FILES forgets every computer. If
+   yours isn't listed (some routers keep computers and the Maschine+ on separate networks),
+   open *Other ways to connect*: type its address (the one SETTINGS ▸ WI-FI shows), or put
+   its SD card in your computer's card reader.
+2. **Projects.** Your projects, and the groups, sounds, presets and other files in your user
+   folders (Maschine 3, Maschine 2 and NI's User Content). Each project says how many
+   samples go with it, wherever they are on the computer, and which it can't find (point at
+   it for their names).
+3. **Samples.** The samples, recordings and exports in your user folders, and your own
+   sample folders, anywhere on the computer (*Add a folder…*).
+4. **Libraries.** The Native Instruments libraries on your computer, by what plays them on
+   the Maschine+: Maschine expansions, Kontakt and Reaktor instruments, Massive presets, and
+   plain samples. Those it has already say so. Libraries only for plug-ins the Maschine+
+   can't run (Massive X, for one) are left out, and named at the end. Where a project you
+   chose uses a library you didn't, *Select* adds it; without it the project still goes and
+   plays without those samples.
+5. **Plug-ins.** Linux builds of VST3 plug-ins (a `.vst3` holding `Contents/x86_64-linux`),
+   from the folder you keep them in and your usual plug-in folders.
+6. **Review.** What you chose, which projects come back, and what this sync copies: only
+   files that are missing or different, how large they are and about how long they take. More
+   than there's room for, and it says so instead of starting. *Start sync* goes.
+
+While it syncs you can hide the window and go on working; the header's button shows how far
+it is. Projects come back first, then everything chosen is sent. *Cancel sync* keeps what was
+copied, and the next sync goes on from there. Nothing is ever deleted. At the end it says
+what was copied, and lists anything that wasn't.
 
 **USB stick or SD card:** libraries, samples from outside your user folders, pictures and
-plug-ins go to DECKARD's USB stick, in the space its system doesn't use; choose *SD card*
+plug-ins go to DECKARD's USB stick, in the space its system doesn't use; choose *SD card* at the Review
 to send new ones there (it reads about twice as fast as the stick, whose port is USB 2).
 What one of them has already stays and grows there. Both are one list in the browser.
 Projects and your user folders go to the SD card, as **writing a new DECKARD image erases

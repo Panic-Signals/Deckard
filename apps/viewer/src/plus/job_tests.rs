@@ -61,7 +61,7 @@ fn world() -> World {
     put(&kick, b"RIFFkick");
     let lib = desk.path().join("Libs/Deep Matter");
     put(&lib.join("Samples/x.wav"), b"RIFFx");
-    let library = Library { name: "Deep Matter".into(), path: lib, size: 5 };
+    let library = Library { name: "Deep Matter".into(), path: lib, size: 5, ..Default::default() };
     put(&card.path().join(format!("{CARD_PROJECTS}/Jam.mxprj")), b"jam");
     put(&card.path().join("Native Instruments/Maschine 3/Recordings/r.wav"), b"RIFFr");
     World { desk, card, user, song, kick, library }
@@ -317,7 +317,7 @@ fn a_library_the_maschine_has_is_not_sent_again() {
     put(&monark.join("a.nrkt"), b"monark");
     w.library.name = "Deep Matter Library".into();
     let mut c = w.choice(true);
-    c.libraries.push(Library { name: "Monark".into(), path: monark, size: 6 });
+    c.libraries.push(Library { name: "Monark".into(), path: monark, size: 6, ..Default::default() });
     c.chosen_libraries = vec!["Deep Matter Library".into(), "Monark".into()];
     c.projects.clear();
     c.kinds.clear();
@@ -460,4 +460,31 @@ fn projects_tell_their_samples_and_sample_folders_go() {
     assert!(out.errors.is_empty(), "{:?}", out.errors);
     let saw = super::plan::from_desktop(&waves.join("saw.wav").to_string_lossy()).unwrap();
     assert_eq!(std::fs::read(w.card.path().join(saw)).unwrap(), b"RIFFsaw");
+}
+
+/// What a sync would copy is known beforehand, and nothing is copied finding out.
+#[test]
+fn a_sync_can_be_worked_out_without_copying() {
+    let w = world();
+    let plan = prepare(&w.card(), &w.choice(true), &mut w.files(), &Progress::default()).unwrap();
+    let t = plan.totals();
+    // Song, its kick, the pad and the library's one file go; Jam comes back.
+    assert_eq!((t.send, t.back, t.bytes), (4, 1, 4 + 8 + 3 + 5 + 3), "{t:?}");
+    assert_eq!(t.refused, None);
+    assert!(!w.card.path().join("Native Instruments/Deep Matter").exists());
+    assert!(!w.user.join("Projects/Jam.mxprj").exists());
+    let out = run(&w.card(), &w.choice(true), &mut w.files(), &Progress::default());
+    // (And the recording Jam names, which is only known once Jam is here.)
+    assert_eq!(out.copied, t.send + t.back + 1);
+}
+
+/// A library only for plug-ins the Maschine+ can't run isn't sent, ticked or not.
+#[test]
+fn a_library_nothing_there_plays_stays() {
+    let w = world();
+    let mut c = w.choice(true);
+    c.libraries[0].shelf = super::desk::Shelf::None;
+    let out = run(&w.card(), &c, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty());
+    assert!(!w.card.path().join("Native Instruments/Deep Matter").exists());
 }

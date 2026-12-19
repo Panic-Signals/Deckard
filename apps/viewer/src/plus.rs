@@ -7,10 +7,12 @@ pub(crate) mod card;
 #[cfg(test)]
 #[path = "plus/card_tests.rs"]
 mod card_tests;
+pub(crate) mod covers;
 pub(crate) mod desk;
 #[cfg(test)]
 #[path = "plus/desk_tests.rs"]
 mod desk_tests;
+pub(crate) mod draw;
 pub(crate) mod find;
 pub(crate) mod job;
 #[cfg(test)]
@@ -21,14 +23,15 @@ pub(crate) mod plan;
 #[cfg(test)]
 #[path = "plus/plan_tests.rs"]
 mod plan_tests;
+pub(crate) mod steps;
 pub(crate) mod store;
 #[cfg(test)]
 #[path = "plus/store_tests.rs"]
 mod store_tests;
-pub(crate) mod window;
+pub(crate) mod wizard;
 #[cfg(test)]
-#[path = "plus/window_tests.rs"]
-mod window_tests;
+#[path = "plus/wizard_tests.rs"]
+mod wizard_tests;
 
 use card::Card;
 use desk::Library;
@@ -62,6 +65,8 @@ pub(crate) enum Answer {
     Paired(store::Unit),
     /// The desktop's side and the card's, looked at.
     Looked(Box<Look>),
+    /// What a sync would copy now.
+    Checked(Arc<job::Progress>, Result<job::Totals, String>),
     Synced(job::Outcome),
     Failed(String),
 }
@@ -73,7 +78,7 @@ pub(crate) struct Look {
     pub survey: Result<job::Survey, String>,
 }
 
-/// The Maschine+ window's state (menu ▸ File ▸ Maschine+…).
+/// The sync window's state (the header's SYNC, or menu ▸ File ▸ Sync with Maschine+…).
 #[derive(Default)]
 pub(crate) struct Plus {
     pub open: bool,
@@ -90,8 +95,7 @@ pub(crate) struct Plus {
     running: Option<Arc<job::Progress>>,
     readers: Vec<PathBuf>,
     message: String,
-    /// How the last sync went (whether well, and in words), until the next.
-    result: Option<(bool, String)>,
+    wizard: wizard::Wizard,
 }
 
 impl Plus {
@@ -176,7 +180,7 @@ impl crate::App {
         let mut files = desk::Files { samples: self.samples.empty_with_libraries() };
         let mut choice =
             self.plus_choice(&Look { libraries: Vec::new(), plugins: Vec::new(), projects: Vec::new(), survey: Err(String::new()) });
-        self.plus.message = "Looking…".into();
+        self.plus.message = "Looking at this computer's libraries and at the Maschine+. The first time can take a minute.".into();
         self.plus.ask(move || {
             let libraries = desk::libraries(&library_folders);
             let plugins = desk::linux_plugins(&plugin_dirs);
@@ -193,16 +197,6 @@ impl crate::App {
         });
     }
 
-    /// Everything ticked (every kind, project, library and Linux plug-in, the pictures),
-    /// remembered, then synced.
-    pub(crate) fn plus_sync_all(&mut self) {
-        let Some(look) = self.plus.look.take() else { return };
-        self.plus.store().tick_all(&look);
-        self.plus.look = Some(look);
-        self.plus.save();
-        self.plus_sync();
-    }
-
     pub(crate) fn plus_sync(&mut self) {
         let (Some(target), Some(look)) = (self.plus.target.clone(), self.plus.look.take()) else { return };
         let choice = self.plus_choice(&look);
@@ -210,7 +204,7 @@ impl crate::App {
         let mut files = desk::Files { samples: self.samples.empty_with_libraries() };
         let progress = Arc::new(job::Progress::default());
         self.plus.running = Some(progress.clone());
-        self.plus.result = None;
+        self.plus_go(wizard::Step::Syncing);
         self.plus.ask(move || Answer::Synced(job::run(target.card().as_ref(), &choice, &mut files, &progress)));
     }
 
@@ -232,7 +226,7 @@ impl crate::App {
                     self.plus.message = format!("found {}", f.name);
                     self.plus.typed.push(f);
                 }
-                Answer::CodeShown => self.plus.message = "Type the code the Maschine+ shows.".into(),
+                Answer::CodeShown => self.plus.message.clear(),
                 Answer::Paired(u) => {
                     let s = self.plus.store();
                     s.units.retain(|x| x.address != u.address);
@@ -249,24 +243,19 @@ impl crate::App {
                         Err(e) => e.clone(),
                     };
                     self.plus.look = Some(*l);
+                    self.plus_looked();
+                }
+                Answer::Checked(of, totals) => {
+                    if let Some(c) = self.plus.wizard.check.as_mut().filter(|c| Arc::ptr_eq(&c.progress, &of)) {
+                        c.totals = Some(totals);
+                    }
                 }
                 Answer::Synced(o) => {
-                    self.plus.running = None;
+                    self.plus_finished(&o);
                     let s = self.plus.store();
                     s.records = o.records;
                     s.left = o.left;
                     self.plus.save();
-                    let text = if o.cancelled {
-                        format!("Cancelled: {} files copied (the next sync goes on from there)", o.copied)
-                    } else if o.errors.is_empty() {
-                        format!("Synced: {} files copied", o.copied)
-                    } else if o.copied == 0 {
-                        o.errors.join("; ")
-                    } else {
-                        format!("{} files copied; {}", o.copied, o.errors.join("; "))
-                    };
-                    // (Beside the messages, which the look that follows replaces.)
-                    self.plus.result = Some((o.errors.is_empty(), text));
                     self.plus_look();
                 }
                 Answer::Failed(e) => self.plus.message = e,
