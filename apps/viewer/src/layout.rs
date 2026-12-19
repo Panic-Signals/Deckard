@@ -841,7 +841,7 @@ pub enum Act {
     ToggleLoop,
     /// Move or resize the Song-mode loop region.
     SongLoop(i64, i64),
-    ToggleMetronome,
+    Metronome(crate::metronome_menu::Config),
     /// LINK: join or leave the Ableton Link session.
     ToggleLink,
     ToggleKeys,
@@ -1076,8 +1076,6 @@ pub enum Act {
     /// Mute every other channel of the same level (again: unmute them all).
     Solo(Channel),
     ResetHeadroom(Channel),
-    /// Bypass or enable slot `.2` of sound `.1` in group `.0`.
-    SlotActiveOf(usize, usize, usize, bool),
     /// Focus sound `.1` of group `.0` and show slot `.2` in the SOUND tab (`usize::MAX`:
     /// its channel).
     FocusSlot(usize, usize, usize),
@@ -1254,7 +1252,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::Restart => app.restart(),
             Act::ToggleLoop => app.set_looping(!app.looping),
             Act::SongLoop(start, end) => app.set_song_loop(start, end),
-            Act::ToggleMetronome => app.set_metronome(!app.metronome),
+            Act::Metronome(c) => crate::metronome_menu::apply(c, app),
             Act::ToggleLink => app.toggle_link(),
             Act::ToggleKeys => app.toggle_keys(),
             Act::Stop => {
@@ -1752,13 +1750,6 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             }
             Act::ResetHeadroom(ch) => {
                 app.headroom.remove(&ch);
-            }
-            Act::SlotActiveOf(g, s, i, on) => {
-                if let Some(doc) = app.doc.clone()
-                    && let Err(e) = doc.borrow_mut().set_slot_active(g, s, i, on)
-                {
-                    app.status = format!("can't switch it: {e}");
-                }
             }
             Act::FocusSlot(g, s, i) => {
                 if g != app.group {
@@ -2295,7 +2286,7 @@ pub(crate) fn header_rect(name: &str) -> egui::Id {
     egui::Id::new(("deckard-header", name))
 }
 
-fn note_rect(ui: &Ui, name: &str, rect: Rect) {
+pub(crate) fn note_rect(ui: &Ui, name: &str, rect: Rect) {
     ui.ctx().data_mut(|d| d.insert_temp(header_rect(name), rect));
 }
 
@@ -2445,7 +2436,7 @@ pub fn body(app: &mut App, ui: &mut Ui) {
         let mut acts = Vec::new();
         if app.mixer {
             // The Mixer replaces the work views; the chain area stays, below it.
-            // The Mixer, and under it the focused sound's plug-ins as panels.
+            // The Mixer, and under it the focused chain's plug-ins as panels.
             let strip = Rect::from_min_max(Pos2::new(all.left(), all.bottom() - strip::STRIP_H), all.max);
             let mix = Rect::from_min_max(all.min, Pos2::new(all.right(), strip.top() - GAP));
             mixer::mixer(ui, app, &d, mix, &mut acts);
@@ -5778,9 +5769,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 sound_base(app, r),
                 app.meter(app.group, Some(r)),
             );
-            if r < group.sounds.len() {
-                row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-                pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
+            if let Some(sound) = sound {
+                pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
             }
         }
         sampling::panel(ui, app, p, ed, acts);
@@ -6372,10 +6362,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             sound_base(app, r),
             app.meter(app.group, Some(r)),
         );
-        if r < group.sounds.len() {
-            row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-            // Audition: pressing the sound plays it while held (not its mute box).
-            pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
+        if let Some(sound) = sound {
+            pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
         }
     }
     // Read the existing note drag state before painting the piano rows so the

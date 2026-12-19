@@ -501,7 +501,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         d.set(
             "setting",
             lua.create_function(move |_, (name, step, index): (String, i64, Option<usize>)| {
-                const NAMES: [&str; 36] = [
+                const NAMES: [&str; 40] = [
                     "count_in",
                     "numerator",
                     "denominator",
@@ -527,6 +527,10 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "touch_auto_write",
                     "pad_pictures",
                     "metronome_ticks",
+                    "metronome_sound",
+                    "metronome_eighths",
+                    "metronome_swing",
+                    "metronome_advanced",
                     "reload_last",
                     "auto_backup",
                     "duplicate",
@@ -670,6 +674,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("browse_patterns", (on: bool) => Action::Browse(Browse::Patterns(on)));
     request!("song_view", (on: bool) => Action::SongView(on));
     request!("mixer_view", (on: bool) => Action::MixerView(on));
+    request!("preferences", (on: bool) => Action::Preferences(on));
     request!("move_section", (next: bool) => Action::SectionMove(next));
     request!("section_scene", (next: bool) => Action::SectionScene(next));
     request!("section_length", (ticks: i64) => Action::SectionLength(ticks.max(1)));

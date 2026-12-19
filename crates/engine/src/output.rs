@@ -115,12 +115,16 @@ pub enum Command {
     Record(bool),
     /// Note Repeat / the Arp on (with its settings) or off.
     Repeat(Option<(deckard_model::Arp, crate::repeat::RepeatMode)>),
-    /// The metronome's volume (0..1), whether it clicks while recording, and the note
-    /// value it clicks on (0: the song's beats).
+    /// The metronome's volume (0..1), whether it clicks while recording, the note
+    /// value it clicks on (0: the song's beats), its sound, optional eighth-note
+    /// off-beats, and off-beat swing (50..=75).
     MetronomeSettings {
         volume: f32,
         auto: bool,
         ticks: u32,
+        sound: crate::metronome::Sound,
+        eighths: bool,
+        swing: i8,
     },
     /// Prehear a sample (`None` stops), at a gain.
     Prehear(Option<Arc<crate::sample::Sample>>, f32),
@@ -463,11 +467,14 @@ pub(crate) fn apply(
             }
             None
         }
-        Command::MetronomeSettings { volume, auto, ticks } => {
+        Command::MetronomeSettings { volume, auto, ticks, sound, eighths, swing } => {
             if let Some(e) = engine.as_mut() {
                 e.set_metronome_volume(volume);
                 e.metronome_auto = auto;
                 e.metronome_ticks = ticks;
+                e.click.sound = sound;
+                e.click.eighths = eighths;
+                e.click.swing = swing.clamp(-100, 100);
             }
             None
         }
@@ -1176,9 +1183,10 @@ impl Output {
     }
 
     /// The metronome's volume (0..1), whether it clicks while recording (AUTOENABLE),
-    /// and the note value it clicks on (TIMESIGNATURE; 0: the song's beats).
-    pub fn set_metronome_settings(&self, volume: f32, auto: bool, ticks: u32) {
-        self.sender.send(Command::MetronomeSettings { volume, auto, ticks });
+    /// the note value it clicks on (TIMESIGNATURE; 0: the song's beats), its sound,
+    /// optional eighth-note off-beats, and off-beat swing (-100..=100).
+    pub fn set_metronome_settings(&self, volume: f32, auto: bool, ticks: u32, sound: crate::metronome::Sound, eighths: bool, swing: i8) {
+        self.sender.send(Command::MetronomeSettings { volume, auto, ticks, sound, eighths, swing });
     }
 
     /// Click on the beats of what plays (or not).

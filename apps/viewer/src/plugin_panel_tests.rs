@@ -231,3 +231,24 @@ fn store_finished_tunes_skips_non_zhora_without_locking() {
     let _audio = shared.park(deckard_plugins::Why::Test);
     assert!(!app.store_finished_tunes(|_| true, true));
 }
+
+#[test]
+fn mixer_panels_follow_group_and_master_focus() {
+    let mut h = strip_with_two_plugins();
+    let class = &deckard_plugins::tuner::CLASS;
+    let new = deckard_doc::NewModule::Plugin { id: class.plugin_id(), name: class.name.into(), chunk: Vec::new() };
+    for chain in [Chain::Group(0), Chain::Master] {
+        h.state().doc.as_ref().unwrap().borrow_mut().add_slot_in(chain, 0, &new).unwrap();
+        h.state_mut().arrange_act(Act::FocusChainSlot(chain, 0));
+        h.run_steps(4);
+        let panels = shown(&h);
+        assert_eq!(panels.len(), 1, "{chain:?} should show only its own plug-in");
+        assert!(!panels[0].2.is_empty());
+        let view = &h.state().plugin_views[&(chain, 0)];
+        let labels: Vec<_> = view.pages[0].knobs.iter().flatten().map(|(_, label, _)| label.to_uppercase()).collect();
+        assert_eq!(panels[0].2, labels);
+        h.state().doc.as_ref().unwrap().borrow_mut().remove_slot_in(chain, 0).unwrap();
+        h.run_steps(3);
+        assert!(shown(&h).is_empty());
+    }
+}

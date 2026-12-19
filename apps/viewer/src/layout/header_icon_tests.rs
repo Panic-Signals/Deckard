@@ -5,7 +5,7 @@ fn browser_icon_separates_magnifying_glass_from_shelf_lines() {
     let ctx = super::egui::Context::default();
     let rect = Rect::from_min_size(Pos2::new(100.0, 8.0), Vec2::new(32.0, 24.0));
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        draw_browser_icon(ui.painter(), rect, ink());
+        crate::layout::browser::draw_browser_icon(ui.painter(), rect, ink());
     });
     out.textures_delta.clear();
     let shapes = out.shapes;

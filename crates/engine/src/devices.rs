@@ -103,6 +103,19 @@ pub fn rescan() {
     asio::rescan();
 }
 
+/// Refresh cached driver handles before reopening the chosen ASIO driver after a reset.
+/// On native ASIO the target driver is probed directly when opening, so every other
+/// installed driver is left alone.
+pub fn rescan_for_reopen() {
+    asio::rescan_for_reopen();
+}
+
+/// Check whether the named ASIO driver can be opened right now, without starting a stream
+/// or changing [`driver`]. Safe to call from a background thread.
+pub fn probe_asio(name: &str) -> Result<(), String> {
+    asio::probe(name)
+}
+
 /// At the end of the process, after the streams are closed: let a native ASIO driver go, so it
 /// isn't left initialized. Nothing to do for the others.
 pub fn shut_down() {
@@ -515,6 +528,15 @@ mod asio {
         }
     }
 
+    pub fn rescan_for_reopen() {
+        rescan();
+    }
+
+    pub fn probe(name: &str) -> Result<(), String> {
+        rescan();
+        open(Some(name), Dir::Out).map(|_| ())
+    }
+
     fn devices(dir: Dir) -> Vec<cpal::Device> {
         let all = kept().get_or_insert_with(scan).clone();
         all.into_iter().filter(|d| default_config(d, dir).is_ok()).collect()
@@ -557,6 +579,12 @@ mod asio {
         crate::native_asio::rescan();
     }
 
+    pub fn rescan_for_reopen() {}
+
+    pub fn probe(name: &str) -> Result<(), String> {
+        crate::native_asio::plan(Some(name)).map(|_| ())
+    }
+
     pub fn list(dir: Dir) -> Vec<(String, usize)> {
         crate::native_asio::list(dir == Dir::In)
     }
@@ -572,6 +600,12 @@ mod asio {
     use super::{Dir, Opened};
 
     pub fn rescan() {}
+
+    pub fn rescan_for_reopen() {}
+
+    pub fn probe(_: &str) -> Result<(), String> {
+        Err("this build of DECKARD has no ASIO".into())
+    }
 
     pub fn list(_: Dir) -> Vec<(String, usize)> {
         Vec::new()

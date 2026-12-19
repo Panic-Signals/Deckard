@@ -1,9 +1,10 @@
 //! The plug-in strip of the Mix view: under the faders, a panel for each plug-in of the
-//! focused sound, side by side, as Maschine 3 shows them. Maschine's own effects have
+//! focused chain, side by side, as Maschine 3 shows them. Maschine's own effects have
 //! their own layouts (the Compressor with its input, gain-reduction and output meters, the
 //! EQ by band); other effects, the Sampler and hosted plug-ins show their parameter pages.
 
 use super::*;
+use deckard_doc::Chain;
 
 mod drum;
 pub(crate) mod editor;
@@ -322,15 +323,13 @@ fn compressor(
     painter: &Painter,
     body: Rect,
     slot: &deckard_model::SlotInfo,
-    g: usize,
-    s: usize,
-    i: usize,
+    target: Target,
     meters: (f32, f32, f32),
     color: Color32,
     acts: &mut Vec<Act>,
 ) {
-    let pg = crate::module_ui::page(slot, g, s, i, 0);
-    let id = ui.id().with(("strip-comp", g, s, i));
+    let pg = crate::module_ui::page_for(slot, target, 0);
+    let id = ui.id().with(("strip-comp", target));
     if let Some(k) = &pg.slots[0] {
         choice_at(ui, painter, Pos2::new(body.right() - 60.0, body.top() + 18.0), k, id.with("mode"), acts);
     }
@@ -374,19 +373,9 @@ fn compressor(
 /// The EQ by band, as Maschine's strip shows it: the output Gain, then per band its Gain
 /// above its Freq (and Width).
 #[allow(clippy::too_many_arguments)]
-fn eq(
-    ui: &mut Ui,
-    painter: &Painter,
-    body: Rect,
-    slot: &deckard_model::SlotInfo,
-    g: usize,
-    s: usize,
-    i: usize,
-    color: Color32,
-    acts: &mut Vec<Act>,
-) {
-    let (a, b) = (crate::module_ui::page(slot, g, s, i, 0), crate::module_ui::page(slot, g, s, i, 1));
-    let id = ui.id().with(("strip-eq", g, s, i));
+fn eq(ui: &mut Ui, painter: &Painter, body: Rect, slot: &deckard_model::SlotInfo, target: Target, color: Color32, acts: &mut Vec<Act>) {
+    let (a, b) = (crate::module_ui::page_for(slot, target, 0), crate::module_ui::page_for(slot, target, 1));
+    let id = ui.id().with(("strip-eq", target));
     let (top_y, low_y) = (body.top() + 72.0, body.top() + 150.0);
     if let Some(k) = &b.slots[7] {
         knob_at(ui, painter, Pos2::new(body.left() + 40.0, low_y), 16.0, k, id.with("out"), color, acts);
@@ -486,15 +475,21 @@ const STRIP_PLUGINS: &str = "deckard-strip-plugins";
 /// A hosted plug-in's panel as drawn: (slot, page, its knobs' labels).
 type PluginShown = (usize, usize, Vec<String>);
 
-/// The plug-in strip of the focused sound, in `rect`.
+/// The plug-in strip of the focused chain, in `rect`.
 pub fn plugin_strip(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, acts: &mut Vec<Act>) {
     let p = doc.project();
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, crate::layout::grey(0x1b));
     let (g, s) = (app.group, app.sound);
-    let Some(snd) = p.groups.get(g).and_then(|x| x.sounds.get(s)) else { return };
-    let color = if app.settings.group_sound_auto_color { sound_colors::auto_color(s) } else { group_color(p, g) };
-    let widths: Vec<f32> = snd.slots.iter().map(panel_width).collect();
+    // The LFO view shares the strip but always edits the selected sound.
+    let chain = if app.mixer { app.chain() } else { Chain::Sound(g, s) };
+    let Some(slots) = doc.chain_slots(chain) else { return };
+    let color = match chain {
+        Chain::Master => ink(),
+        Chain::Sound(_, s) if app.settings.group_sound_auto_color => sound_colors::auto_color(s),
+        _ => group_color(p, g),
+    };
+    let widths: Vec<f32> = slots.iter().map(panel_width).collect();
     let content = widths.iter().map(|w| w + PANEL_GAP).sum::<f32>() + ADD_W + 2.0 * PANEL_GAP;
     let area = rect.shrink2(Vec2::new(4.0, 0.0));
     let off = hscroll(ui, "plugin-strip", area, content);
@@ -502,33 +497,30 @@ pub fn plugin_strip(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: R
     let mut x = area.left() + PANEL_GAP - off;
     let mut panels = Vec::new();
     ui.data_mut(|d| d.insert_temp(egui::Id::new(STRIP_PLUGINS), Vec::<PluginShown>::new()));
-    for (i, slot) in snd.slots.iter().enumerate() {
+    for (i, slot) in slots.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(x, area.top() + PANEL_TOP), Vec2::new(widths[i], area.height() - PANEL_TOP - 10.0));
         x += widths[i] + PANEL_GAP;
         if r.right() < area.left() || r.left() > area.right() {
             continue;
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.intersect(area)));
-        panel(&mut child, app, &clip, r, snd, slot, g, s, i, color, acts);
+        panel(&mut child, app, &clip, r, p, slot, chain, i, color, acts);
         panels.push((i, r));
     }
     // "+": add a plug-in at the end of the chain, kept in view when the chain runs past
     // the right edge.
     let add_x = x.min(area.right() - ADD_W - PANEL_GAP);
     let add = Rect::from_min_size(Pos2::new(add_x, area.top() + PANEL_TOP), Vec2::new(ADD_W, area.height() - PANEL_TOP - 10.0));
-    let resp = ui.interact(add.intersect(area), ui.id().with("strip-add"), Sense::click()).on_hover_text("Add a plug-in");
+    let resp = ui.interact(add.intersect(area), ui.id().with(("strip-add", chain)), Sense::click()).on_hover_text("Add a plug-in");
     // Over the panels it's pinned above.
     clip.rect_filled(add, 3.0, crate::layout::grey(0x1b));
     clip.rect_stroke(add, 3.0, Stroke::new(1.0, if resp.hovered() { white(120) } else { white(50) }), StrokeKind::Inside);
     super::plus_glyph(&clip, add.center(), 20.0, white(if resp.hovered() { 230 } else { 150 }));
-    // The "+" menu adds to the focused chain: this strip shows the sound's, whatever tab
-    // is focused.
-    let chain = deckard_doc::Chain::Sound(g, s);
     if resp.clicked() && app.chain() != chain {
         acts.push(Act::FocusChainSlot(chain, usize::MAX));
     }
     // A sound has one instrument, in its first slot.
-    let instruments = snd.slots.is_empty();
+    let instruments = matches!(chain, Chain::Sound(..)) && slots.is_empty();
     egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| add_menu_in(ui, app, chain, instruments, acts));
     ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-strip-add"), (add, area)));
     ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-strip-panels"), panels));
@@ -541,16 +533,15 @@ fn panel(
     app: &App,
     painter: &Painter,
     r: Rect,
-    snd: &deckard_model::Sound,
+    project: &deckard_model::Project,
     slot: &deckard_model::SlotInfo,
-    g: usize,
-    s: usize,
+    chain: Chain,
     i: usize,
     color: Color32,
     acts: &mut Vec<Act>,
 ) {
-    let id = ui.id().with(("strip-panel", g, s, i));
-    let focused = app.slot == Some(i);
+    let id = ui.id().with(("strip-panel", chain, i));
+    let focused = app.chain() == chain && app.slot == Some(i);
     // The header bar.
     let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), BAR_H));
     painter.rect_filled(bar, 2.0, crate::layout::grey(0x2a));
@@ -561,10 +552,10 @@ fn panel(
     painter.circle_stroke(power.center(), 5.0, Stroke::new(1.5, ink));
     painter.line_segment([power.center() + Vec2::new(0.0, -7.0), power.center() + Vec2::new(0.0, -1.0)], Stroke::new(1.5, ink));
     if pr.clicked() {
-        acts.push(Act::SlotActiveOf(g, s, i, !slot.active));
+        acts.push(Act::ChainSlotActive(chain, i, !slot.active));
     }
     let name_r = Rect::from_min_max(Pos2::new(power.right() + 6.0, bar.top()), bar.max);
-    let nr = ui.interact(name_r, id.with("name"), Sense::click()).on_hover_text("Focus (its pages in the SOUND tab)");
+    let nr = ui.interact(name_r, id.with("name"), Sense::click()).on_hover_text("Focus this plug-in");
     painter.text(
         Pos2::new(name_r.left(), bar.center().y),
         Align2::LEFT_CENTER,
@@ -573,9 +564,12 @@ fn panel(
         white(if nr.hovered() { 245 } else { 180 }),
     );
     if nr.clicked() {
-        acts.push(Act::FocusSlot(g, s, i));
+        acts.push(match chain {
+            Chain::Sound(g, s) => Act::FocusSlot(g, s, i),
+            _ => Act::FocusChainSlot(chain, i),
+        });
     }
-    nr.menu_on_right_click(|ui| super::slot_menu(ui, app, deckard_doc::Chain::Sound(g, s), i, slot.is_instrument(), acts));
+    nr.menu_on_right_click(|ui| super::slot_menu(ui, app, chain, i, slot.is_instrument(), acts));
     // The body.
     let body = Rect::from_min_max(Pos2::new(r.left(), bar.bottom() + 4.0), r.max);
     painter.rect_filled(body, 3.0, crate::layout::grey(0x22));
@@ -597,41 +591,48 @@ fn panel(
     }
     // Its knobs where its routes have them now (a plug-in's show that themselves); their
     // edits start from their own values.
-    let (live, mut bases) = app.live_slot_bases((g, s, i), snd, slot, Target::Module(g, s, i));
-    if slot.module == "Sampler"
-        && let Some(smp) = &snd.sampler
-    {
-        bases = app.live_sampler_bases(g, s, snd, smp).1;
-    }
+    // Sound modulation and meters are keyed by pad. A bus at the same slot index
+    // must never pick up that pad's values.
+    let (target, live, bases, meters) = match chain {
+        Chain::Sound(g, s) => {
+            let snd = &project.groups[g].sounds[s];
+            let target = Target::Module(g, s, i);
+            let (live, mut bases) = app.live_slot_bases((g, s, i), snd, slot, target);
+            if slot.module == "Sampler"
+                && let Some(smp) = &snd.sampler
+            {
+                bases = app.live_sampler_bases(g, s, snd, smp).1;
+            }
+            (target, live, bases, app.fx_meter_view.get(&(g, s, i)).copied().unwrap_or_default())
+        }
+        _ => (Target::ChainModule(chain, i), Cow::Borrowed(slot), Vec::new(), Default::default()),
+    };
     super::mod_routes::set_bases(ui, bases);
     let slot: &deckard_model::SlotInfo = &live;
-    match (slot.module.as_str(), &slot.plugin) {
-        ("Compressor", None) => {
-            let m = app.fx_meter_view.get(&(g, s, i)).copied().unwrap_or_default();
-            compressor(ui, painter, inner, slot, g, s, i, m, color, acts)
+    match (slot.module.as_str(), &slot.plugin, chain) {
+        ("Compressor", None, _) => compressor(ui, painter, inner, slot, target, meters, color, acts),
+        ("EQ", None, _) => eq(ui, painter, inner, slot, target, color, acts),
+        (m, None, Chain::Sound(g, s)) if crate::drum_ui::is_drum(m) => drum::draw(ui, painter, inner, slot, (g, s, i), color, acts),
+        ("PolySynth", None, Chain::Sound(g, s)) => drum::poly_draw(ui, painter, inner, slot, (g, s, i), color, acts),
+        (m, None, _) if editor::editor(m).is_some() => {
+            editor::draw(ui, painter, inner, editor::editor(&slot.module).unwrap(), slot, target, meters, color, acts)
         }
-        ("EQ", None) => eq(ui, painter, inner, slot, g, s, i, color, acts),
-        (m, None) if crate::drum_ui::is_drum(m) => drum::draw(ui, painter, inner, slot, (g, s, i), color, acts),
-        ("PolySynth", None) => drum::poly_draw(ui, painter, inner, slot, (g, s, i), color, acts),
-        (m, None) if editor::editor(m).is_some() => {
-            let m = app.fx_meter_view.get(&(g, s, i)).copied().unwrap_or_default();
-            editor::draw(ui, painter, inner, editor::editor(&slot.module).unwrap(), slot, (g, s, i), m, color, acts)
-        }
-        (m, None) if crate::module_ui::pages(m).is_some() => {
-            let pg = crate::module_ui::page(slot, g, s, i, 0);
+        (m, None, _) if crate::module_ui::pages(m).is_some() => {
+            let pg = crate::module_ui::page_for(slot, target, 0);
             grid(ui, painter, inner, &pg.slots, id, color, acts);
         }
-        ("Sampler", None) => {
+        ("Sampler", None, Chain::Sound(g, s)) => {
+            let snd = &project.groups[g].sounds[s];
             if let Some(smp) = &snd.sampler {
                 let live = app.live_sampler(g, s, snd, smp);
                 sampler::panel(ui, app, painter, body, &live, g, s, color, acts);
             }
         }
-        (_, Some(_)) => {
+        (_, Some(_), _) => {
             // A hosted plug-in: its pages, their values read from the instance while the
             // panel is drawn (the view comes the frame after it's first drawn), or why it
             // didn't load.
-            let key = (deckard_doc::Chain::Sound(g, s), i);
+            let key = (chain, i);
             app.plugin_drawn.borrow_mut().push(key);
             match app.plugin_views.get(&key) {
                 Some(v) if v.error.is_some() => {

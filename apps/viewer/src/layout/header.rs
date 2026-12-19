@@ -90,7 +90,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 app.menu_commands.extend(chosen);
                 ui.add_space(2.0);
                 // The browser (F4): a magnifier over a shelf.
-                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", draw_browser_icon)
+                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", super::browser::draw_browser_icon)
                     .clicked()
                 {
                     acts.push(Act::Browse(crate::browser::BrowseAct::Toggle));
@@ -237,7 +237,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     acts.push(Act::ToggleLink);
                 }
                 ui.add_space(METRONOME_GAP);
-                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (SHIFT + TAP)", |p, r, c| {
+                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (left-click: on/off, right-click: settings, SHIFT + TAP)", |p, r, c| {
                     // A metronome: its body, and the pendulum leaning over.
                     let (b, w) = (r.center().y + 6.0, r.center().y - 7.0);
                     let body = [Pos2::new(r.center().x - 2.5, w), Pos2::new(r.center().x + 2.5, w)];
@@ -248,10 +248,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     p.line_segment([Pos2::new(r.center().x - 6.0, b), Pos2::new(r.center().x + 6.0, b)], s);
                     p.line_segment([Pos2::new(r.center().x, b - 2.0), Pos2::new(r.center().x + 5.0, w + 1.0)], s);
                 });
-                note_rect(ui, "metronome", metronome.rect);
-                if metronome.clicked() {
-                    acts.push(Act::ToggleMetronome);
-                }
+                crate::metronome_menu::handle(ui, &metronome, app, &mut acts);
                 ui.add_space(DISPLAY_GAP);
                 if let Some(doc) = app.doc.clone() {
                     display_box(ui, app, doc.borrow().project(), &mut acts);
@@ -417,17 +414,6 @@ fn master_fader(ui: &mut Ui, level: f64, meter: (f32, f32), acts: &mut Vec<Act>)
         }
     }
     resp
-}
-
-/// Draws the browser header icon (three equidistant shelf lines on the left and a magnifying glass on the right).
-fn draw_browser_icon(p: &Painter, r: Rect, c: Color32) {
-    let x0 = (r.center().x - 9.0).floor() + 0.5;
-    for i in 0..3 {
-        let x = x0 + i as f32 * 3.0;
-        p.vline(x, (r.center().y - 6.0)..=(r.center().y + 6.0), Stroke::new(1.0, c));
-    }
-    p.circle_stroke(r.center() + Vec2::new(5.5, -1.0), 3.5, Stroke::new(1.2, c));
-    p.line_segment([r.center() + Vec2::new(8.0, 1.5), r.center() + Vec2::new(10.0, 4.5)], Stroke::new(1.5, c));
 }
 
 /// Draws the mixer header icon (three vertical fader tracks with pixel-centred fader caps).

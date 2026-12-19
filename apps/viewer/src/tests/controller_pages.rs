@@ -343,7 +343,7 @@ fn tap_tempo_and_the_metronome() {
     hw(&mut h, "BUTTON_TAP", false);
     hw(&mut h, "BUTTON_SHIFT", false);
     assert!(h.state().metronome, "SHIFT + TAP: the metronome on");
-    layout::apply_acts(h.state_mut(), vec![layout::Act::ToggleMetronome]);
+    layout::apply_acts(h.state_mut(), vec![layout::Act::Metronome(crate::metronome_menu::Config::Toggle)]);
     assert!(!h.state().metronome);
     let scripts = match &h.state().controller {
         Some(Ok(c)) => c.host.state.borrow().transport.metronome,
