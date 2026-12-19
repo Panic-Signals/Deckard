@@ -156,6 +156,9 @@ mod jam_panel_shots;
 mod jam_server;
 #[cfg(test)]
 mod jam_server_tests;
+mod jam_share;
+#[cfg(test)]
+mod jam_share_tests;
 mod jam_strip;
 #[cfg(test)]
 mod jam_tests;
@@ -7332,6 +7335,7 @@ impl App {
         v.project_file = self.doc.as_ref().is_some_and(|d| d.borrow().path().is_some());
         v.naming = self.saving.named.clone();
         v.wifi = self.network_view();
+        v.jam_share = self.jam_share_view();
         v.folders = self.folders.view();
         v.notice = self.pairing_notice().or_else(|| self.notice.at(std::time::Instant::now()).map(str::to_string));
         v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
@@ -8163,6 +8167,7 @@ impl App {
             A::SyncForget => self.sync_forget(),
             A::Ssh(on) => self.ssh_set(on),
             A::Files(on) => self.files_set(on),
+            A::JamShare(on) => self.jam_share_set(on),
             A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),
             A::WifiConnect => self.wifi_connect_typed(),
             A::WifiHotspot(on) => self.wifi.hotspot(on),
@@ -16002,6 +16007,7 @@ impl App {
                 &mut self.settings.tablet_port,
                 &mut self.settings.tablet_port_mk3,
                 &mut self.settings.tablet_panel,
+                &mut self.settings.tablet_by_ip,
             );
             // The port and the panel are remembered for the next launch: a saved tablet icon
             // depends on the port surviving, so an unsaved change is a broken promise.

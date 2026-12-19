@@ -91,6 +91,22 @@ pub struct WifiView {
     pub paired: Vec<String>,
 }
 
+/// The Jam's page, shared with a tablet or phone (Settings ▸ VIRTUAL JAM).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct JamShareView {
+    pub on: bool,
+    /// Where the page is ("192.168.1.82:8787"), and the code it asks for when it's typed.
+    pub address: String,
+    pub code: String,
+    /// How many are on it.
+    pub connected: usize,
+    /// What's wrong, if something is.
+    pub note: String,
+    /// The QR code that joins it, its quiet zone included: a row of '1' (black) and '0'
+    /// each. Empty: no address to join at.
+    pub qr: std::sync::Arc<Vec<String>>,
+}
+
 /// FILE ▸ FOLDERS: one folder's folders and projects, under the top one (the SD card
 /// on the Maschine+, the home folder elsewhere).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -189,6 +205,7 @@ pub struct View {
     /// The project has a file: SAVE saves it there (else it's named first).
     pub project_file: bool,
     pub wifi: WifiView,
+    pub jam_share: JamShareView,
     pub naming: NamingView,
     /// FILE ▸ FOLDERS.
     pub folders: FolderView,
@@ -1135,6 +1152,8 @@ pub enum Action {
     /// The file server on (with the password the page typed, if one was:
     /// [`Surface::take_files_password`]) or off.
     Files(bool),
+    /// Share the Jam's page with a tablet or phone, or stop.
+    JamShare(bool),
     /// Name one of DECKARD's input (or output) channels, from 0 (In 1 L), as the page
     /// typed it ([`Surface::take_channel_name`]; empty: its own name again).
     ChannelName {
@@ -2543,6 +2562,8 @@ mod cpu_meter_tests;
 mod device_tests;
 #[cfg(test)]
 mod folders_page_tests;
+#[cfg(test)]
+mod jam_share_page_tests;
 #[cfg(test)]
 mod jam_tests;
 #[cfg(test)]

@@ -1,7 +1,8 @@
 -- The Settings page (SETTINGS): the app's preferences, a tab at a time.
 --
 --   display 1         SETTINGS
---   display 5 / 6     the tab before / after (GENERAL, AUDIO, MIDI, HARDWARE; WI-FI)
+--   display 5 / 6     the tab before / after (GENERAL, AUDIO, MIDI, HARDWARE; WI-FI,
+--                     VIRTUAL JAM)
 --   jog wheel ◀ ▶     the same
 --   jog wheel ▲ ▼     the row of tabs above / below (four a row)
 --   LEFT / RIGHT      the tab's knob pages
@@ -226,6 +227,9 @@ local TABS = {
 
 -- (WI-FI: no knobs; the networks fill the right display.)
 table.insert(TABS, { name = "WI-FI", wifi = true, pages = { { groups = {}, knobs = {} } } })
+-- (VIRTUAL JAM: the Jam's page for a tablet or phone, its QR code on the right display;
+-- display 8 starts and stops it.)
+table.insert(TABS, { name = "VIRTUAL JAM", jam = true, pages = { { groups = {}, knobs = {} } } })
 local ROW = 4
 
 -- (The tab and the network chosen are kept across a reload: a new theme reloads the
@@ -428,6 +432,10 @@ function settings.button(name, down)
     return true
   end
   local on_wifi = TABS[tab].wifi
+  if down and TABS[tab].jam and name == "SCREEN_8" then
+    deckard.jam_share(not deckard.state().jam_share.on)
+    return true
+  end
   if name == "WHEEL" then
     if down and on_wifi then connect() end
     return true
@@ -502,6 +510,7 @@ function settings.leds()
     deckard.led("SCREEN_7", "dim")
     deckard.led("SCREEN_8", #wifi().networks > 0 and "dim" or "off")
   end
+  if TABS[tab].jam then deckard.led("SCREEN_8", deckard.state().jam_share.on and "on" or "dim") end
   local cv = not TABS[tab].wifi and cv_knob()
   if cv then deckard.led("SCREEN_7", is_cv(cv) and "on" or "dim") end
   paged.leds(pages)
@@ -714,6 +723,52 @@ local function draw_wifi(screen, theme)
   end
 end
 
+-- VIRTUAL JAM: how to join it on the left display, the QR code on the right.
+local function draw_jam(screen, theme, s)
+  local j, w = s.jam_share, s.wifi
+  local style, small = theme.styles.default, theme.styles.info_title or theme.styles.default
+  if not j.on then
+    local says = j.note ~= "" and j.note or "Play the Jam on a tablet or phone"
+    screen:label(480, 100, 480, 24, says, style, "center", "center")
+    screen:label(480, 128, 480, 18, "Press START, then scan the code with its camera", small, "center", "center")
+    return
+  end
+  local joined = j.connected > 0 and (j.connected .. " connected") or "Waiting for a tablet or phone"
+  screen:label(12, 150, 456, 24, joined, style, "left", "center")
+  local y = 176
+  local function row(title, text, more)
+    screen:label(12, y, 100, 20, title, small, "left", "center")
+    screen:label(112, y, more and 200 or 356, 20, text, style, "left", "center")
+    if more then screen:label(312, y, 156, 20, more, style, "left", "center") end
+    y = y + 23
+  end
+  -- (On the Maschine+'s own network, that's joined first.)
+  if w.hotspot then row("JOIN FIRST", w.hotspot_name, w.hotspot_password) end
+  if j.address ~= "" then
+    row("ADDRESS", j.address)
+    row("CODE", j.code)
+  end
+  local n = #j.qr
+  if n == 0 then
+    screen:label(480, 112, 480, 24, j.note, style, "center", "center")
+    return
+  end
+  -- (Black on white in every theme, each module a whole number of pixels: cameras need both.)
+  local each = 236 // n
+  local side = n * each
+  local left, top = 480 + (480 - side) // 2, 32 + (238 - side) // 2
+  screen:rect(left, top, side, side, { 255, 255, 255 })
+  for r, line in ipairs(j.qr) do
+    local from = 1
+    while true do
+      local a, b = line:find("1+", from)
+      if not a then break end
+      screen:rect(left + (a - 1) * each, top + (r - 1) * each, (b - a + 1) * each, each, { 0, 0, 0 })
+      from = b + 1
+    end
+  end
+end
+
 function settings.draw(screen, theme)
   local s = deckard.state()
   local t = TABS[tab]
@@ -738,11 +793,16 @@ function settings.draw(screen, theme)
     buttons[7] = { text = s.wifi.busy and "SEARCHING" or "SEARCH" }
     buttons[8] = { text = "CONNECT", disabled = #s.wifi.networks == 0 }
   end
+  if t.jam then buttons[8] = { text = s.jam_share.on and "STOP" or "START", selected = s.jam_share.on } end
   widgets.buttons(screen, theme, buttons)
   widgets.info_bar(screen, theme, widgets.focus_info(s))
   draw_categories(screen, theme)
   if t.wifi then
     draw_wifi(screen, theme)
+    return
+  end
+  if t.jam then
+    draw_jam(screen, theme, s)
     return
   end
   draw_tab(screen, theme, s)

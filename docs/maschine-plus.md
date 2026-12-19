@@ -171,6 +171,20 @@ until you change it: press PASSWORDS (display button 1), then FILES PASSWORD (di
 asks every browser again. The pages aren't encrypted (`http`, not `https`): on a network with
 people you don't trust, turn FILES off.
 
+## The virtual Jam on a tablet or phone
+
+Play and edit on a Maschine Jam drawn on a tablet or phone, beside the Maschine+'s own pads.
+The tablet has to be on the same network, or joined to the Maschine+'s [hotspot](#hotspot).
+
+1. SETTINGS, then jog wheel ▼ and ▶ for the VIRTUAL JAM tab.
+2. Press START (display button 8): the right display shows a QR code.
+3. Scan it with the tablet's camera and open the page. It's the same Jam as the one
+   DECKARD on a computer shares with *View ▸ Tablet View…*.
+
+Without a camera, open the address on the left display in a browser and type the code under
+it. Several tablets can join; the left display says how many are on it. STOP ends it for
+all of them, and so does switching the Maschine+ off: the next START makes a new code to scan.
+
 ## Syncing with DECKARD on your computer
 
 DECKARD on your computer copies what you choose to the Maschine+, and brings back the

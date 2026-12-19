@@ -305,6 +305,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("folder_look", () => Action::FolderLook);
     request!("sync_forget", () => Action::SyncForget);
     request!("folder_open", (n: usize) => Action::FolderOpen(index(n, "folder_open(n)")?));
+    request!("jam_share", (on: bool) => Action::JamShare(on));
     request!("folder_up", () => Action::FolderUp);
     request!("stop", () => Action::Stop);
     request!("record", (on: bool, count_in: Option<bool>) => Action::Record { on, count_in: count_in.unwrap_or(false) });
@@ -1512,6 +1513,7 @@ const STATE_PARTS: &[&str] = &[
     "note_repeat",
     "groups",
     "control",
+    "jam_share",
 ];
 
 /// The parts of a group's table made only when a script reads them.
@@ -1689,6 +1691,16 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
 fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
     let rgb = |c: [u8; 3]| lua.create_sequence_from(c);
     let t = match part {
+        "jam_share" => {
+            let j = lua.create_table()?;
+            j.set("on", v.jam_share.on)?;
+            j.set("address", v.jam_share.address.as_str())?;
+            j.set("code", v.jam_share.code.as_str())?;
+            j.set("connected", v.jam_share.connected)?;
+            j.set("note", v.jam_share.note.as_str())?;
+            j.set("qr", lua.create_sequence_from(v.jam_share.qr.iter().map(String::as_str))?)?;
+            j
+        }
         "scenes" => {
             let scenes = lua.create_table()?;
             for (i, sc) in v.scenes.iter().enumerate() {
@@ -2295,6 +2307,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         folders,
         notice,
         wifi,
+        jam_share,
         settings,
         lock,
         lfos,
@@ -2402,6 +2415,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         (*notes != new.notes || *pattern_start != new.pattern_start || *pattern_length != new.pattern_length, bit("notes")),
         (*browser != new.browser, bit("browser") | bit("browser_window")),
         (*recent != new.recent, bit("recent")),
+        (*jam_share != new.jam_share, bit("jam_share")),
         (*settings != new.settings, bit("settings")),
         (*lock != new.lock, bit("lock")),
         (*sampling != new.sampling, bit("sampling")),

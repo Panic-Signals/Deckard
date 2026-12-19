@@ -114,6 +114,8 @@ pub struct Settings {
     /// What the tablet shows: the Tablet View window's one choice, kept between sessions so the
     /// daily path is Start, not Start-and-choose-again.
     pub tablet_panel: crate::tablet_view::Panel,
+    /// The tablet view's address is this computer's IP address, not `deckard.local`.
+    pub tablet_by_ip: bool,
     /// Preferences ▸ Library: folders of sound packs listed under Factory.
     pub library_folders: Vec<PathBuf>,
     pub ni_wine_prefixes: Vec<PathBuf>,
@@ -500,6 +502,7 @@ impl Default for Settings {
             tablet_port: DEFAULT_TABLET_PORT,
             tablet_port_mk3: DEFAULT_TABLET_MK3_PORT,
             tablet_panel: crate::tablet_view::Panel::default(),
+            tablet_by_ip: false,
             scan_on_start: false,
             bridge_windows: true,
             dirs: Vec::new(),
@@ -715,6 +718,7 @@ impl Settings {
                         saw_tablet_port_mk3 = true;
                     }
                 }
+                "tablet_by_ip" => s.tablet_by_ip = v == "true",
                 "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
                 // (Settings from before named the inputs' device apart: the interface's are used.)
                 "input_device" => {}
@@ -1149,6 +1153,9 @@ impl Settings {
             out += "tablet_ports = 2\n";
             out += &format!("tablet_port = {}\n", self.tablet_port);
             out += &format!("tablet_port_mk3 = {}\n", self.tablet_port_mk3);
+        }
+        if self.tablet_by_ip {
+            out += "tablet_by_ip = true\n";
         }
         if self.tablet_panel != crate::tablet_view::Panel::default() {
             out += &format!("tablet_panel = {}\n", self.tablet_panel.key());

@@ -219,6 +219,21 @@ impl Wifi {
         Wifi { nmcli: Some(nmcli), ..Default::default() }
     }
 
+    /// Wi-Fi is set here (the Maschine+).
+    pub(crate) fn available(&self) -> bool {
+        self.nmcli.is_some()
+    }
+
+    /// The address on the network it's on (empty: none).
+    pub(crate) fn address(&self) -> &str {
+        &self.address
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_address(&mut self, address: &str) {
+        self.address = address.into();
+    }
+
     /// Wi-Fi through the system's nmcli, if it has one.
     pub(crate) fn from_system() -> Wifi {
         ["/usr/bin/nmcli", "/bin/nmcli"].iter().map(PathBuf::from).find(|p| p.is_file()).map(Wifi::with).unwrap_or_default()
