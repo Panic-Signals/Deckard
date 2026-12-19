@@ -1784,33 +1784,6 @@ fn lit(s: &Surface, v: &View, led: &str) -> bool {
 }
 
 #[test]
-fn settings_shows_the_settings_tabs() {
-    let (mut s, v) = (Surface::new(), view());
-    press(&mut s, &v, "BUTTON_SETTINGS");
-    assert_eq!(s.page(), "settings");
-    let leds = s.leds(&v);
-    assert_eq!((leds.get("LED_SETTINGS"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
-    // GENERAL, the first of GENERAL, AUDIO, MIDI, HARDWARE, WI-FI and VIRTUAL JAM; three knob pages.
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"));
-    assert!(!lit(&s, &v, "LED_WHEEL_BUTTON_LEFT") && lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"));
-    assert!(!lit(&s, &v, "LED_LEFT") && lit(&s, &v, "LED_RIGHT"));
-    press(&mut s, &v, "BUTTON_SCREEN_6");
-    assert!(lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"), "AUDIO");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    assert!(lit(&s, &v, "LED_RIGHT"), "HARDWARE: two knob pages, the second Pad mode's");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_6") && !lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"), "VIRTUAL JAM, the last");
-    press(&mut s, &v, "BUTTON_SCREEN_5");
-    press(&mut s, &v, "BUTTON_SCREEN_5");
-    press(&mut s, &v, "BUTTON_SCREEN_5");
-    assert!(lit(&s, &v, "LED_RIGHT"), "MIDI: two knob pages");
-    press(&mut s, &v, "BUTTON_SETTINGS");
-    assert_eq!(s.page(), "control", "SETTINGS again: back");
-}
-
-#[test]
 fn the_settings_knobs_change_the_settings() {
     let (mut s, v) = (Surface::new(), view());
     let now = Instant::now();

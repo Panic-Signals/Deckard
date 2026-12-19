@@ -2581,6 +2581,8 @@ mod sampling_tests;
 #[cfg(test)]
 mod screen_pace_tests;
 #[cfg(test)]
+mod settings_page_tests;
+#[cfg(test)]
 mod step_velocity_tests;
 #[cfg(test)]
 mod tests;
