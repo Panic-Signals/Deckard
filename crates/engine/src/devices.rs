@@ -249,9 +249,70 @@ mod first_usable_tests {
     }
 }
 
+/// Whether a card is the one `wanted` names: by the name settings keep, or by ALSA's id
+/// for it (`Plus`, the Maschine+'s own interface), exactly.
+pub fn card_matches(wanted: &str, name: &str, id: &str) -> bool {
+    wanted == name || wanted == id
+}
+
+/// The sound cards that play, with ALSA's id for each and their channels; none off Linux.
+pub fn output_card_ids() -> Vec<(String, String, usize)> {
+    card_ids(Dir::Out)
+}
+
+/// The sound cards that capture, as [`output_card_ids`].
+pub fn input_card_ids() -> Vec<(String, String, usize)> {
+    card_ids(Dir::In)
+}
+
+/// The sound cards that play, by name and ALSA id, without opening them (so the one in
+/// use is listed too): for noticing one plugged in or pulled out. None off Linux.
+pub fn output_cards_present() -> Vec<(String, String)> {
+    cards_present(Dir::Out)
+}
+
+/// The sound cards that capture, as [`output_cards_present`].
+pub fn input_cards_present() -> Vec<(String, String)> {
+    cards_present(Dir::In)
+}
+
+fn cards_present(dir: Dir) -> Vec<(String, String)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::cards(dir).into_iter().map(|c| (c.name, c.id)).collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        Vec::new()
+    }
+}
+
+fn card_ids(dir: Dir) -> Vec<(String, String, usize)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::cards(dir)
+            .into_iter()
+            .map(|c| {
+                let ch = known_caps(&c.hw, dir, linux::hw_caps(&c.hw, dir)).map_or(0, |(_, ch)| ch as usize);
+                (c.name, c.id, ch)
+            })
+            .filter(|(_, _, ch)| *ch > 0)
+            .collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        Vec::new()
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn devices(dir: Dir) -> Vec<(String, usize)> {
-    linux::cards(dir).into_iter().map(|c| (c.name, linux::hw_caps(&c.hw, dir).map_or(0, |(_, ch)| ch as usize))).collect()
+    linux::cards(dir)
+        .into_iter()
+        .map(|c| (c.name, known_caps(&c.hw, dir, linux::hw_caps(&c.hw, dir)).map_or(0, |(_, ch)| ch as usize)))
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -262,8 +323,11 @@ fn open(name: Option<&str>, dir: Dir) -> Result<Opened, String> {
         let config = default_config(&device, dir)?;
         return Ok((device, config));
     };
-    let card = linux::cards(dir).into_iter().find(|c| c.name == name).ok_or_else(|| format!("\"{name}\" isn't connected"))?;
+    let card =
+        linux::cards(dir).into_iter().find(|c| card_matches(name, &c.name, &c.id)).ok_or_else(|| format!("\"{name}\" isn't connected"))?;
     let (rate, channels) = linux::hw_caps(&card.hw, dir).map_err(|e| format!("\"{name}\": {e}"))?;
+    // (Remembered for the lists, which find it busy while it plays.)
+    let _ = known_caps(&card.hw, dir, Ok((rate, channels)));
     let device = host
         .device_by_id(&cpal::DeviceId::new(cpal::HostId::Alsa, &card.pcm))
         .ok_or_else(|| format!("\"{name}\" isn't connected ({} is missing)", card.pcm))?;
@@ -616,6 +680,32 @@ mod asio {
         Err("this build of DECKARD has no ASIO".into())
     }
 }
+
+/// `found`, a device's (rate, channels) just asked for, remembered; when asking failed
+/// (a device DECKARD holds open answers "busy"), what it last answered, if anything.
+#[cfg(any(target_os = "linux", test))]
+fn known_caps(hw: &str, dir: Dir, found: Result<(u32, u32), String>) -> Result<(u32, u32), String> {
+    static KNOWN: std::sync::Mutex<Vec<(String, bool, (u32, u32))>> = std::sync::Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let out = dir == Dir::Out;
+    let at = known.iter().position(|(h, o, _)| h == hw && *o == out);
+    match (found, at) {
+        (Ok(caps), Some(i)) => {
+            known[i].2 = caps;
+            Ok(caps)
+        }
+        (Ok(caps), None) => {
+            known.push((hw.to_string(), out, caps));
+            Ok(caps)
+        }
+        (Err(_), Some(i)) => Ok(known[i].2),
+        (Err(e), None) => Err(e),
+    }
+}
+
+#[cfg(test)]
+#[path = "devices_caps_tests.rs"]
+mod caps_tests;
 
 #[cfg(target_os = "linux")]
 mod linux {

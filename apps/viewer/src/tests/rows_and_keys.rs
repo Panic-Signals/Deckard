@@ -463,6 +463,8 @@ fn mk3_touchstrip_move_burst_lights_pitch_and_mod_without_redrawing_screens() {
     let mut app = App::default();
     app.new_project();
     app.controller = None;
+    // (The first touch opens the audio output, which the CPU meter on the screens shows.)
+    app.ensure_engine();
     let mut req = Vec::new();
     let (_, frame) = app.mk3_events(Vec::new(), &mut req).screens.expect("initial screen draw");
     assert!(matches!(&frame, mk3_io::ScreenFrame::Picture(p) if p.px.is_empty()), "UI thread records DrawOps without rasterizing");

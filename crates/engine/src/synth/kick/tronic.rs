@@ -10,6 +10,7 @@ use super::env::{Attack, Decay, FreeEnv, Release};
 use super::smooth::Smooth;
 use super::sub::{exp2_poly, log_time, pitch_hz, tan_approx};
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 const PI: f32 = std::f32::consts::PI;
 
@@ -50,14 +51,14 @@ impl OnePole {
     }
     #[inline]
     fn lp(&mut self, x: f32) -> f32 {
-        let y = self.a * (-self.b).mul_add(self.z, x);
+        let y = self.a * (-self.b).madd(self.z, x);
         let o = self.g * (self.z + y);
         self.z = y;
         o
     }
     #[inline]
     fn hp(&mut self, x: f32) -> f32 {
-        let y = self.a * (-self.b).mul_add(self.z, x);
+        let y = self.a * (-self.b).madd(self.z, x);
         let o = y - self.z;
         self.z = y;
         o
@@ -84,26 +85,26 @@ impl Svf {
         self.hz = hz;
         let g = tan_approx(inv_sr * (hz * PI));
         self.g = g;
-        self.d = 1.0 / g.mul_add(self.k + g, 1.0);
+        self.d = 1.0 / g.madd(self.k + g, 1.0);
     }
     fn set_res(&mut self, r: f32) {
         self.res = r;
         let r = if r < 0.0 { 0.0 } else { r };
         self.k = if r > 0.99 { f32::from_bits(0x3ca3_d700) } else { (1.0 - r) + (1.0 - r) };
-        self.d = 1.0 / self.g.mul_add(self.k + self.g, 1.0);
+        self.d = 1.0 / self.g.madd(self.k + self.g, 1.0);
     }
     /// Returns (band-pass, low-pass).
     #[inline]
     fn process(&mut self, x: f32) -> (f32, f32) {
         let (g, k, z1, z2) = (self.g, self.k, self.z1, self.z2);
         let s4 = z1 + z1;
-        let s6 = z2.mul_add(2.0, g * s4);
-        let gg = g.mul_add(k, g * g);
-        let s4 = s4.mul_add(k, s6);
-        let hp = x - self.d * x.mul_add(gg, s4);
-        let v1 = g.mul_add(hp, z1);
+        let s6 = z2.madd(2.0, g * s4);
+        let gg = g.madd(k, g * g);
+        let s4 = s4.madd(k, s6);
+        let hp = x - self.d * x.madd(gg, s4);
+        let v1 = g.madd(hp, z1);
         let bp = z1 + v1;
-        let v2 = g.mul_add(bp, z2);
+        let v2 = g.madd(bp, z2);
         self.z1 = v1;
         self.z2 = v2;
         (bp, z2 + v2)
@@ -126,8 +127,8 @@ impl Clip {
             let d = x - self.thr;
             let k = self.knee + self.knee;
             let d = if k < d { k } else { d };
-            let s = (d * -0.25).mul_add(self.sat, 1.0);
-            self.gain * d.mul_add(s, self.thr)
+            let s = (d * -0.25).madd(self.sat, 1.0);
+            self.gain * d.madd(s, self.thr)
         } else {
             self.gain * x
         }
@@ -181,7 +182,7 @@ impl Xfade {
             let p = self.pos - self.rate;
             self.pos = p;
             let s = p + -0.5;
-            let s = (-s).mul_add(s.abs(), s).mul_add(2.0, 0.5);
+            let s = (-s).madd(s.abs(), s).madd(2.0, 0.5);
             let acc = self.acc;
             self.acc = acc + self.step;
             o += (self.start + acc) * s;
@@ -430,7 +431,7 @@ impl Tronic {
         // The click envelope: 0.8 ms.
         self.pd = 0.0;
         let ln_half = inv * f32::from_bits(0xbf31_7215);
-        let e = exp_e((ln_half / f32::from_bits(0x3a51_b717)).mul_add(f32::from_bits(0x42ad_1f97), 1200.0));
+        let e = exp_e((ln_half / f32::from_bits(0x3a51_b717)).madd(f32::from_bits(0x42ad_1f97), 1200.0));
         self.pd_coef = e.clamp(0.0, 1.0);
         self.env_b.set_samplerate(sr);
         self.env_b.set_decay(f32::from_bits(0x3b03_126f));
@@ -450,35 +451,35 @@ impl Tronic {
     /// `1/(sweep time · 2^((31 − pitch)/12) · sr + 1e-30)`: the sweep's rate.
     fn bend_rate(&mut self) {
         let e = exp2_poly((self.pitch + -31.0) / -12.0);
-        self.sm.target[RATE] = 1.0 / (self.bend_t * e).mul_add(self.sr, f32::from_bits(0x0da2_4260));
+        self.sm.target[RATE] = 1.0 / (self.bend_t * e).madd(self.sr, f32::from_bits(0x0da2_4260));
     }
 
     /// The drive amount's derived targets (`calcRatGainParams`, 0x1018d4ad8).
     fn rat_gain(&mut self) {
         let d = self.drive_amt;
-        let a = d.mul_add(f32::from_bits(0x3f8a_3d71), f32::from_bits(0xbedc_28f6));
+        let a = d.madd(f32::from_bits(0x3f8a_3d71), f32::from_bits(0xbedc_28f6));
         let a = if a < 0.0 { 0.0 } else { a };
         self.sm.target[RES] = a;
-        let e = exp_e((d * 60.0).mul_add(f32::from_bits(0x411f_73da), 1200.0));
-        self.sm.target[BP_MIX] = a.mul_add(-2.0, 2.0) * (e + -1.0);
+        let e = exp_e((d * 60.0).madd(f32::from_bits(0x411f_73da), 1200.0));
+        self.sm.target[BP_MIX] = a.madd(-2.0, 2.0) * (e + -1.0);
         let c = d.clamp(0.0, 1.0);
-        self.sm.target[GAIN] = exp_e(c.mul_add(-4.0, 0.0).mul_add(f32::from_bits(0x411f_73da), 1200.0));
-        self.sm.target[BIAS] = self.raw[6].clamp(0.0, 1.0).mul_add(4.0, 0.0);
+        self.sm.target[GAIN] = exp_e(c.madd(-4.0, 0.0).madd(f32::from_bits(0x411f_73da), 1200.0));
+        self.sm.target[BIAS] = self.raw[6].clamp(0.0, 1.0).madd(4.0, 0.0);
         self.sm.touch();
     }
 
     /// `calcRatFreqParams()` (0x1018d4858).
     fn rat_freq(&mut self) {
         let t = self.tone;
-        self.sm.target[LPA] = pitch_hz(t.mul_add(0.25, 80.0));
+        self.sm.target[LPA] = pitch_hz(t.madd(0.25, 80.0));
         let c = ((t + -125.0) / 25.0).clamp(0.0, 1.0);
-        self.sm.target[HP1] = pitch_hz(c.mul_add(20.0, 10.0));
+        self.sm.target[HP1] = pitch_hz(c.madd(20.0, 10.0));
         self.sm.touch();
         let c = ((t + -140.0) / -60.0).clamp(0.0, 1.0);
         let g = self.drive;
-        self.drive_amt = (g * f32::from_bits(0x3f19_999a) - g).mul_add(c, g);
+        self.drive_amt = (g * f32::from_bits(0x3f19_999a) - g).madd(c, g);
         self.rat_gain();
-        let f = self.drive_amt.mul_add(-35.0, self.tone);
+        let f = self.drive_amt.madd(-35.0, self.tone);
         let hi = f + 40.0;
         let f = if f > 100.0 { 100.0 } else { f };
         self.sm.target[SVF3] = pitch_hz(f);
@@ -489,13 +490,13 @@ impl Tronic {
     /// The sustain target from the sweep amount and the decay.
     fn sustain(&mut self) {
         let s = (self.bend_amt / f32::from_bits(0x3f33_3333)).clamp(0.0, 1.0);
-        let s = s * s.abs().mul_add(0.5, 0.5);
+        let s = s * s.abs().madd(0.5, 0.5);
         let s = s.clamp(0.0, 1.0);
-        let s = s.mul_add(f32::from_bits(0x3f59_999a), f32::from_bits(0x3e19_999a));
+        let s = s.madd(f32::from_bits(0x3f59_999a), f32::from_bits(0x3e19_999a));
         let d = ((self.decay + -46.5) / 6.5).clamp(0.0, 1.0);
-        let d = d.mul_add(0.5, 0.0).clamp(0.0, 1.0);
-        let s = (1.0 - s).mul_add(d, s).clamp(0.0, 1.0);
-        self.sm.target[SUS] = s.mul_add(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3e4c_cccd));
+        let d = d.madd(0.5, 0.0).clamp(0.0, 1.0);
+        let s = (1.0 - s).madd(d, s).clamp(0.0, 1.0);
+        self.sm.target[SUS] = s.madd(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3e4c_cccd));
     }
 
     /// `setParameter(i, v)` (0x1018d40a8): 0 tune, 1 decay, 2 bend, 3 impact, 4 gain,
@@ -508,14 +509,14 @@ impl Tronic {
         let c = v.clamp(0.0, 1.0);
         match i {
             0 => {
-                let p = c.mul_add(24.0, 19.0) + (self.note as f32 + -60.0);
+                let p = c.madd(24.0, 19.0) + (self.note as f32 + -60.0);
                 self.pitch = p.clamp(19.0, 43.0);
                 self.sm.target[PITCH] = self.pitch;
                 self.bend_rate();
                 self.sm.touch();
             }
             1 => {
-                let d = c.mul_add(18.0, 42.0);
+                let d = c.madd(18.0, 42.0);
                 self.decay = d;
                 self.sm.target[REL] = log_time(d);
                 self.sm.target[DEC] = log_time(d + -17.0);
@@ -524,7 +525,7 @@ impl Tronic {
                 self.sm.touch();
             }
             2 => {
-                self.bend_t = c.mul_add(f32::from_bits(0x3f38_51ec), f32::from_bits(0x3da3_d70a));
+                self.bend_t = c.madd(f32::from_bits(0x3f38_51ec), f32::from_bits(0x3da3_d70a));
                 self.bend_rate();
                 self.bend_amt = ((self.bend_t + f32::from_bits(0xbda3_d70a)) / f32::from_bits(0x3eb8_51ec)).clamp(0.0, 1.0);
                 self.sustain();
@@ -532,13 +533,13 @@ impl Tronic {
             }
             3 => {}
             4 => {
-                self.drive = c.mul_add(f32::from_bits(0x3fc6_6666), f32::from_bits(0x3dcc_cccd)).sqrt();
+                self.drive = c.madd(f32::from_bits(0x3fc6_6666), f32::from_bits(0x3dcc_cccd)).sqrt();
                 self.rat_freq();
                 self.level();
                 self.sm.touch();
             }
             5 => {
-                self.tone = c.mul_add(72.0, 80.0);
+                self.tone = c.madd(72.0, 80.0);
                 self.rat_freq();
             }
             6 => {
@@ -556,9 +557,9 @@ impl Tronic {
     /// The drive envelope's release factor.
     fn level(&mut self) {
         let g = ((self.raw[4] + f32::from_bits(0xbe4c_cccd)) + (self.raw[4] + f32::from_bits(0xbe4c_cccd))).clamp(0.0, 1.0);
-        let k = g.mul_add(-4.5, 6.0);
+        let k = g.madd(-4.5, 6.0);
         let b = self.raw[6].clamp(0.0, 1.0);
-        self.sm.target[REL_K] = k.mul_add(b, 0.0) + 1.0;
+        self.sm.target[REL_K] = k.madd(b, 0.0) + 1.0;
     }
 
     /// Whether anything sounds (`processAudio`, 0x1018d5ac8).
@@ -586,12 +587,12 @@ impl Tronic {
         }
         self.note = note;
         let c = self.raw[0].clamp(0.0, 1.0);
-        let p = (note as f32 + -60.0) + c.mul_add(24.0, 19.0);
+        let p = (note as f32 + -60.0) + c.madd(24.0, 19.0);
         let p = p.clamp(19.0, 43.0);
         self.pitch = p;
         self.sm.target[PITCH] = p;
         let e = exp2_poly((p + -31.0) / -12.0);
-        let rate = 1.0 / (self.bend_t * e).mul_add(self.sr, f32::from_bits(0x0da2_4260));
+        let rate = 1.0 / (self.bend_t * e).madd(self.sr, f32::from_bits(0x0da2_4260));
         self.sm.target[RATE] = rate;
         self.sm.touch();
         if (self.env_a.stage != 0 || self.env_e.stage != 0) && self.gate != 0 {
@@ -608,19 +609,19 @@ impl Tronic {
         // Impact shapes the attack, click, noise and modulation.
         let im = self.raw[3];
         let a = (im / f32::from_bits(0x3f26_6666)).clamp(0.0, 1.0);
-        self.att = log_time(a.mul_add(-30.0, 15.0));
+        self.att = log_time(a.madd(-30.0, 15.0));
         let h = ((im + -0.5) + (im + -0.5)).clamp(0.0, 1.0);
-        let k = h.mul_add(40.0, im * 16.0);
+        let k = h.madd(40.0, im * 16.0);
         let v = vel.clamp(0.0, 1.0);
         let n = ((im + f32::from_bits(0xbf19_999a)) / f32::from_bits(0x3ecc_cccc)).clamp(0.0, 1.0);
         let m = (self.raw[7] / f32::from_bits(0x3eb3_3333)).clamp(0.0, 1.0);
         let q = ((im + f32::from_bits(0xbee6_6666)) / f32::from_bits(0x3f0c_cccd)).clamp(0.0, 1.0);
-        let w = q.abs().mul_add(f32::from_bits(0x3e4c_cccd), f32::from_bits(0x3f4c_cccd));
-        let vv = v.mul_add(f32::from_bits(0x3f19_999a), f32::from_bits(0x3f19_999a));
+        let w = q.abs().madd(f32::from_bits(0x3e4c_cccd), f32::from_bits(0x3f4c_cccd));
+        let vv = v.madd(f32::from_bits(0x3f19_999a), f32::from_bits(0x3f19_999a));
         self.click = vv * k;
         self.noise_lvl = n * m;
-        self.pm_depth = v.mul_add(0.5, 0.5) * ((q * w) * 0.5);
-        let s = q.mul_add(7.0, self.bend_amt.mul_add(6.0, p + 49.0));
+        self.pm_depth = v.madd(0.5, 0.5) * ((q * w) * 0.5);
+        let s = q.madd(7.0, self.bend_amt.madd(6.0, p + 49.0));
         self.click_dec = f32::from_bits(0x3d4c_cccd) / exp2_poly(s / 12.0);
         let f = pitch_hz(s);
         self.pm_freq = f;
@@ -724,10 +725,10 @@ impl Tronic {
         }
         let cur = self.sm.cur;
         // The pitch sweep: a ramp through an asymmetric soft clip, then 2^(−2.4·x).
-        let x = cur[RATE].mul_add(f32::from_bits(0x401a_b50b), self.sweep);
+        let x = cur[RATE].madd(f32::from_bits(0x401a_b50b), self.sweep);
         self.sweep = x;
         let s = if x > 0.0 { self.sweep_pos.side(x) } else { self.sweep_neg.side(-x) };
-        let s = s.mul_add(f32::from_bits(0xc01a_b50b), f32::from_bits(0x40a4_05fb));
+        let s = s.madd(f32::from_bits(0xc01a_b50b), f32::from_bits(0x40a4_05fb));
         let e = exp2_poly(s) + f32::from_bits(0xc0d0_51ec);
         let f = pitch_hz(cur[PITCH] + e);
         self.freq = f;
@@ -759,7 +760,7 @@ impl Tronic {
         let nz = self.noise_scale * hp;
         let ec = self.env_c.process();
         let ec = if ec > 0.2 { 0.2 } else { ec };
-        let nz = nz * self.noise_lvl.mul_add(0.5, self.click * ec);
+        let nz = nz * self.noise_lvl.madd(0.5, self.click * ec);
         let (bp, _) = self.svf1.process(nz);
         // The click envelope fires 1 ms in.
         if !self.fired {
@@ -801,17 +802,17 @@ impl Tronic {
         }
         let ea = self.env_a.process();
         self.a_last = ea;
-        let click = pdv * (c * (c.abs() * -0.25).mul_add(self.sat1, 1.0));
+        let click = pdv * (c * (c.abs() * -0.25).madd(self.sat1, 1.0));
         let ed = self.env_d.process();
         let body = bp * (ed * (ed * ed));
         let k = if ea < 0.0 { 0.0 } else { ea };
         let k = if k > 1.0 { 1.0 } else { k + 0.0 };
         let k = if k > 1.0 { 1.0 } else { k };
         self.d_last = ed;
-        let body = click + body * (1.0 - osc).mul_add(k, osc);
-        let ya = (ea * self.a_start).mul_add(osc, (ea * self.vel) * body);
+        let body = click + body * (1.0 - osc).madd(k, osc);
+        let ya = (ea * self.a_start).madd(osc, (ea * self.vel) * body);
         let ya = self.xf_a.process(ya);
-        let yb = (ed * self.d_start).mul_add(osc, (ed * self.vel) * body);
+        let yb = (ed * self.d_start).madd(osc, (ed * self.vel) * body);
         let yb = self.xf_b.process(yb);
         // The drive.
         if self.sm.check(first, SVF2) {
@@ -827,7 +828,7 @@ impl Tronic {
                 self.hp1.set(self.inv_sr, f);
             }
         }
-        let h = self.hp1.hp(yb.mul_add(f32::from_bits(0x3dcc_cccd), lp));
+        let h = self.hp1.hp(yb.madd(f32::from_bits(0x3dcc_cccd), lp));
         if self.sm.check(first, SVF3) {
             let f = cur[SVF3];
             if self.svf3.hz != f {
@@ -841,9 +842,9 @@ impl Tronic {
             }
         }
         let (bp3, _) = self.svf3.process(h);
-        let d = cur[BP_MIX].mul_add(bp3, h) + cur[BIAS];
+        let d = cur[BP_MIX].madd(bp3, h) + cur[BIAS];
         let d = d.clamp(-self.clip2, self.clip2);
-        let d = d * (d.abs() * -0.25).mul_add(self.sat2, 1.0);
+        let d = d * (d.abs() * -0.25).madd(self.sat2, 1.0);
         let d = self.hp2.hp(d);
         if self.sm.check(first, LPA) {
             let f = cur[LPA];
@@ -873,10 +874,10 @@ impl Tronic {
         self.a_last *= self.vel;
         self.d_last *= self.vel;
         let dry = ya * 0.5;
-        let wet = cur[GAIN] * la.mul_add(f32::from_bits(0x3ea3_d70a), lb * 0.25);
+        let wet = cur[GAIN] * la.madd(f32::from_bits(0x3ea3_d70a), lb * 0.25);
         let wet = (wet * ee) * (m * (2.0 - m));
         let im = 1.0 - m;
-        let out = (im * (2.0 - im)).mul_add(dry, wet);
+        let out = (im * (2.0 - im)).madd(dry, wet);
         out * f32::from_bits(0x3ee3_d1ee) * gate
     }
 
@@ -892,11 +893,11 @@ impl Tronic {
         let d = if k2 < d { k2 } else { d };
         let y = (self.shape_k * d) / c.knee;
         let y2 = y * y;
-        let q = y2.mul_add(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
-        let q = q.mul_add(y2, f32::from_bits(0xb950_0c03));
-        let q = q.mul_add(y2, f32::from_bits(0x3c08_8885));
-        let q = q.mul_add(y2, f32::from_bits(0xbe2a_aac1));
-        let s = y * q.mul_add(y2, 1.0);
+        let q = y2.madd(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
+        let q = q.madd(y2, f32::from_bits(0xb950_0c03));
+        let q = q.madd(y2, f32::from_bits(0x3c08_8885));
+        let q = q.madd(y2, f32::from_bits(0xbe2a_aac1));
+        let s = y * q.madd(y2, 1.0);
         c.gain * (c.thr + (c.knee * s) / self.shape_k)
     }
 }

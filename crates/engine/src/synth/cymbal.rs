@@ -18,6 +18,7 @@
 
 #![allow(dead_code)]
 
+use crate::madd::Madd;
 mod attached;
 mod attack;
 mod body;
@@ -196,7 +197,7 @@ impl Synth for Cymbal {
         self.mode = self.pending;
         let s = self.shared[5];
         let x = if s < 0.0 { v } else { 1.0 - v };
-        let g = (-x).mul_add(s.abs(), 1.0);
+        let g = (-x).madd(s.abs(), 1.0);
         self.velocity = v;
         self.vel_gain = g * (g * g);
         self.update_global();

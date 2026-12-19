@@ -12,6 +12,15 @@ use deckard_model::SampleRef;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// Where a sample named by a full path may have been copied: a path starting with
+/// `prefix` is also looked for as `to/<the rest>` (`prefix` empty: any full path, its
+/// leading `/` dropped and a drive's `C:` as `C`). Desktop sync puts samples there.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mirror {
+    pub prefix: String,
+    pub to: PathBuf,
+}
+
 #[derive(Clone, Default)]
 pub struct Resolver {
     /// Directory of the project file (for relative paths and its own library).
@@ -21,6 +30,7 @@ pub struct Resolver {
     roots: HashMap<String, Vec<PathBuf>>,
     installed: Vec<PathBuf>,
     revision: u64,
+    mirrors: Vec<Mirror>,
 }
 
 impl Resolver {
@@ -31,7 +41,13 @@ impl Resolver {
             roots: HashMap::new(),
             installed: Vec::new(),
             revision: 0,
+            mirrors: Vec::new(),
         }
+    }
+
+    /// Also look for full paths in `mirrors`.
+    pub fn set_mirrors(&mut self, mirrors: &[Mirror]) {
+        self.mirrors = mirrors.to_vec();
     }
 
     pub(crate) fn for_project(&self, project_path: Option<&Path>) -> Self {
@@ -61,8 +77,12 @@ impl Resolver {
         // Library-relative paths (kind 2) are sometimes written with leading slashes.
         let rel = if s.kind == 2 { path.trim_start_matches('/') } else { path.as_str() };
         let p = Path::new(rel);
-        if p.is_absolute() {
-            return p.exists().then(|| p.to_path_buf());
+        let drive = rel.as_bytes().get(1) == Some(&b':') && rel.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+        if p.is_absolute() || (s.kind != 2 && drive) {
+            if p.is_absolute() && p.exists() {
+                return Some(p.to_path_buf());
+            }
+            return self.mirrors.iter().find_map(|m| mirrored(&path, &m.prefix).map(|rest| m.to.join(rest)).filter(|c| c.is_file()));
         }
         let mut candidates = self.library_roots(&s.library).clone();
         candidates.extend(self.extra.iter().cloned());
@@ -98,6 +118,16 @@ impl Resolver {
     }
 }
 
+/// `path` (with `/`s) under a mirror for `prefix`: the rest after the prefix, or, with
+/// no prefix, the whole path less its leading `/` (a drive's `C:` as `C`).
+fn mirrored(path: &str, prefix: &str) -> Option<String> {
+    let rest = path.strip_prefix(prefix)?;
+    let rest =
+        if prefix.is_empty() && rest.as_bytes().get(1) == Some(&b':') { format!("{}{}", &rest[..1], &rest[2..]) } else { rest.to_string() };
+    let rest = rest.trim_start_matches('/');
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
 impl SampleCache {
     /// Use the discovered installations as last-resort sample roots. Retry failed decodes on refresh.
     pub fn set_installed_content(&mut self, revision: u64, roots: &[std::path::PathBuf]) {
@@ -113,6 +143,7 @@ impl SampleCache {
     pub fn empty_with_libraries(&self) -> Self {
         Self {
             library_dirs: self.library_dirs.clone(),
+            mirrors: self.mirrors.clone(),
             installed_dirs: self.installed_dirs.clone(),
             content_revision: self.content_revision,
             ..Default::default()
@@ -122,6 +153,7 @@ impl SampleCache {
     pub fn resolver(&self, project_path: Option<&Path>) -> Resolver {
         let mut resolver = Resolver::new(project_path);
         resolver.set_extra(&self.library_dirs);
+        resolver.set_mirrors(&self.mirrors);
         resolver.set_installed_content(self.content_revision, &self.installed_dirs);
         resolver
     }
@@ -406,6 +438,10 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "library_mirror_tests.rs"]
+mod mirror_tests;
 
 #[cfg(test)]
 mod catalog_tests {

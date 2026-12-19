@@ -4,6 +4,7 @@
 //! where the original fuses (`fmadd`), so the output can match bit for bit.
 
 use super::exp_e;
+use crate::madd::Madd;
 
 use super::{Effect, param};
 
@@ -34,7 +35,7 @@ impl ExpConv {
     }
 
     fn to(&self, v: f32) -> f32 {
-        let f = 10f32.powf(v.mul_add(self.range, self.lmin));
+        let f = 10f32.powf(v.madd(self.range, self.lmin));
         let f = if f < self.min { self.min } else { f };
         if f > self.max { self.max } else { f }
     }
@@ -51,11 +52,11 @@ fn sin_cos(w: f32) -> (f32, f32, bool, f32) {
     let red = HALF_PI - (w + -HALF_PI);
     let x = if gt { red } else { w };
     let x2 = x * x;
-    let p = (x2 * f32::from_bits(0xbdaa_aaab)).mul_add(x2.mul_add(f32::from_bits(0xbd08_8889), 1.0), 1.0);
-    let q = (x2 * f32::from_bits(0xbd4c_cccd)).mul_add(x2.mul_add(f32::from_bits(0xbcc3_0c30), 1.0), 1.0);
+    let p = (x2 * f32::from_bits(0xbdaa_aaab)).madd(x2.madd(f32::from_bits(0xbd08_8889), 1.0), 1.0);
+    let q = (x2 * f32::from_bits(0xbd4c_cccd)).madd(x2.madd(f32::from_bits(0xbcc3_0c30), 1.0), 1.0);
     let h = x2 * -0.5;
-    let sin = x * (x2 * f32::from_bits(0xbe2a_aaab)).mul_add(q, 1.0);
-    let c = h.mul_add(p, 1.0);
+    let sin = x * (x2 * f32::from_bits(0xbe2a_aaab)).madd(q, 1.0);
+    let c = h.madd(p, 1.0);
     (sin, if gt { -c } else { c }, gt, red)
 }
 
@@ -98,8 +99,8 @@ fn peak(w: f32, g: f32, bw: f32) -> Coefs {
     let (sin, cos, gt, red) = sin_cos(w);
     let w2 = if gt { HALF_PI - (red + -HALF_PI) } else { w };
     let y = ((bw * w2) * LN2_HALF) / sin;
-    let ep = exp_e(y.mul_add(K_E, 1200.0));
-    let em = exp_e(y.mul_add(-K_E, 1200.0));
+    let ep = exp_e(y.madd(K_E, 1200.0));
+    let em = exp_e(y.madd(-K_E, 1200.0));
     let al = (sin * 0.5) * (ep - em);
     let al = if al < bw { al } else { bw };
     let a1 = cos * -2.0;
@@ -211,7 +212,7 @@ impl Eq {
         let v = self.vals[idx];
         let inv_sr = self.inv_sr;
         let w = |f: f32| (inv_sr * (f * TWO_PI)).max(W_MIN);
-        let gain = |db: f32, k: f32| exp_e((db * k).mul_add(K_DB, 1200.0));
+        let gain = |db: f32, k: f32| exp_e((db * k).madd(K_DB, 1200.0));
         match idx {
             0 => self.tgt[W_LO] = w(self.lf.to(v)),
             1 => self.tgt[G_LO] = gain(v * 20.0, 0.25),
@@ -222,8 +223,8 @@ impl Eq {
             5 => self.tgt[G_M2] = gain(v * 20.0, 0.5),
             6 => self.tgt[W_HI] = w(self.hf.to(v)),
             7 => self.tgt[G_HI] = gain(v * 20.0, 0.25),
-            8 => self.tgt[BW_M1] = v.mul_add(WIDTH_SCALE, WIDTH_MIN),
-            9 => self.tgt[BW_M2] = v.mul_add(WIDTH_SCALE, WIDTH_MIN),
+            8 => self.tgt[BW_M1] = v.madd(WIDTH_SCALE, WIDTH_MIN),
+            9 => self.tgt[BW_M2] = v.madd(WIDTH_SCALE, WIDTH_MIN),
             _ => self.tgt[G_OUT] = gain(v * 20.0, 1.0),
         }
     }
@@ -462,7 +463,7 @@ mod tests {
     #[test]
     fn exp_table_is_ten_to_the_db() {
         assert!((exp_e(1200.0) - 1.0).abs() < 1e-6);
-        assert!((exp_e(6.0f32.mul_add(K_DB, 1200.0)) - 10f32.powf(0.3)).abs() < 1e-4);
+        assert!((exp_e(6.0f32.madd(K_DB, 1200.0)) - 10f32.powf(0.3)).abs() < 1e-4);
     }
 
     #[test]

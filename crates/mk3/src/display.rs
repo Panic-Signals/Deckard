@@ -226,8 +226,13 @@ impl Displays {
         let (info, model) =
             crate::MODELS.iter().find_map(|m| devices.iter().find(|d| d.product_id() == m.product).map(|d| (d, m))).ok_or(NO_CONTROLLER)?;
         let dev = info.open().wait().map_err(|e| e.to_string())?;
-        let iface =
-            dev.claim_interface(model.display_interface).wait().map_err(|e| format!("the displays are in use (NI's agent?): {e}"))?;
+        // (On the Maschine+'s own Linux, NI's display driver holds the interface until it's
+        // taken from it, as NI's Maschine does.)
+        #[cfg(target_os = "linux")]
+        let claimed = dev.detach_and_claim_interface(model.display_interface).wait();
+        #[cfg(not(target_os = "linux"))]
+        let claimed = dev.claim_interface(model.display_interface).wait();
+        let iface = claimed.map_err(|e| format!("the displays are in use (NI's agent?): {e}"))?;
         let out = iface.endpoint::<Bulk, Out>(0x04).map_err(|e| e.to_string())?;
         Ok(Displays { _iface: iface, out, shown: [None, None] })
     }

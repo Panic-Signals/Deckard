@@ -6,6 +6,7 @@
 use super::compressor::e;
 use super::sidechain::SidechainFilter;
 use super::{Effect, param};
+use crate::madd::Madd;
 
 /// An `f32` constant as Maschine stores it.
 const fn c(bits: u32) -> f32 {
@@ -104,7 +105,7 @@ impl Env {
         } else {
             k.rel
         };
-        let y = diff.mul_add(q, self.env);
+        let y = diff.madd(q, self.env);
         self.env = y + TINY;
         let g = if y < a { a } else { y };
         g.min(G_MAX)
@@ -160,7 +161,7 @@ impl Core {
 
     /// `processEventInAmt`: lane 0 ← `max((1 − 0.99·amount)², 1e-5)`.
     fn set_amount(&mut self, v: f32) {
-        let a = v.mul_add(AMT_K, 1.0);
+        let a = v.madd(AMT_K, 1.0);
         self.tgt[0] = (a * a).max(A_MIN);
         self.dirty = true;
     }
@@ -255,8 +256,8 @@ impl Core {
         self.prev_in = [xl, xr];
 
         // tanh(y) = (e^2y − 1)/(e^2y + 1), e^2y from the exp table.
-        let el = e((y[2] + y[2]).mul_add(K_LN, 1200.0));
-        let er = e((y[3] + y[3]).mul_add(K_LN, 1200.0));
+        let el = e((y[2] + y[2]).madd(K_LN, 1200.0));
+        let er = e((y[3] + y[3]).madd(K_LN, 1200.0));
         let ri = recip([el + 1.0, er + 1.0, 2.0, 2.0]);
         ((el + -1.0) * ri[0], (er + -1.0) * ri[1])
     }

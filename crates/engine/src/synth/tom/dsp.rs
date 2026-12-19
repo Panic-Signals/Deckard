@@ -2,18 +2,19 @@
 
 /// `NI::AB::ExpTable` lookup `E(x) ≈ 2^((x − 1200)/60)` (docs/fx-eq.md §2.1).
 pub(super) use crate::fx::exp_e;
+use crate::madd::Madd;
 
 /// `E(x)` of a pitch in semitones: `exp_e(st·5 + 1381.8816)` = `440·2^((st−69)/12)` Hz
 /// (`fmadd`).
 #[inline]
 pub(super) fn pitch_hz(st: f32) -> f32 {
-    exp_e(st.mul_add(5.0, f32::from_bits(0x44ac_bc36)))
+    exp_e(st.madd(5.0, f32::from_bits(0x44ac_bc36)))
 }
 
 /// `E(x)` of a level in dB: `exp_e(db·9.965784 + 602.0529)` (`fmadd`).
 #[inline]
 pub(super) fn db_ms(db: f32) -> f32 {
-    exp_e(db.mul_add(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)))
+    exp_e(db.madd(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)))
 }
 
 /// `clamp(x, 0, 1)` as Maschine writes it (`fcmp`/`fcsel` on `mi`, then `gt`).

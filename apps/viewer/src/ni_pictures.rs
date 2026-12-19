@@ -129,7 +129,8 @@ struct NiPictures {
     embedded: EmbeddedCatalog,
 }
 
-fn ni_image_root() -> Option<PathBuf> {
+/// NI's shared pictures folder (`NI Resources/image`) on this computer.
+pub(crate) fn ni_image_root() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("DECKARD_NI_IMAGE_DIR") {
         let p = PathBuf::from(dir);
         return p.is_dir().then_some(p);

@@ -12,6 +12,7 @@
 
 use super::{Ctx, Mode, Params};
 use crate::fx::plate_reverb::c;
+use crate::madd::Madd;
 
 use crate::fx::plate_reverb::plate::Plate;
 
@@ -49,12 +50,12 @@ fn tan_series(x: f64) -> f64 {
     let x2 = x * x;
     let x3 = x * x2;
     let x5 = x2 * x3;
-    x5.mul_add(d(TAN5), x3.mul_add(d(TAN3), x))
+    x5.madd(d(TAN5), x3.madd(d(TAN3), x))
 }
 
 /// A note number's frequency (Hz).
 fn note_hz(n: f32) -> f32 {
-    (n as f64).mul_add(d(TWELFTH), d(NOTE0)).exp2() as f32
+    (n as f64).madd(d(TWELFTH), d(NOTE0)).exp2() as f32
 }
 
 fn clamp01(v: f32) -> f32 {
@@ -229,15 +230,15 @@ impl Ring {
     /// `setTouchstripPosInternal(pos)` (§2.1): the five pitches and the raw one.
     fn pitches(&mut self, pos: f32) {
         let x = clamp01(pos) as f64;
-        let base = x.mul_add(70.0, 30.0) as f32;
-        let n2 = x.mul_add(d(0x4044_6666_6000_0000), d(0x4031_4ccc_c000_0000)) as f32;
-        let n3 = x.mul_add(d(0x4049_b333_2000_0000), d(0x403c_cccc_c000_0000)) as f32;
-        let lin = x.mul_add(d(0xc025_3333_0000_0000), 100.0) as f32;
+        let base = x.madd(70.0, 30.0) as f32;
+        let n2 = x.madd(d(0x4044_6666_6000_0000), d(0x4031_4ccc_c000_0000)) as f32;
+        let n3 = x.madd(d(0x4049_b333_2000_0000), d(0x403c_cccc_c000_0000)) as f32;
+        let lin = x.madd(d(0xc025_3333_0000_0000), 100.0) as f32;
         let n4 = (((lin as f64).log2() + d(0xc008_4039_7fa8_81bf)) * 12.0) as f32;
-        let n5 = x.mul_add(d(0x404a_3333_2000_0000), d(0x404e_5999_a000_0000)) as f32;
+        let n5 = x.madd(d(0x404a_3333_2000_0000), d(0x404e_5999_a000_0000)) as f32;
         let s = clamp01(self.spread) as f64;
         let b = base as f64;
-        let fan = |n: f32| s.mul_add((n - base) as f64, b) as f32;
+        let fan = |n: f32| s.madd((n - base) as f64, b) as f32;
         let notes = [fan(n2), fan(n3), fan(n4), fan(n5)];
         self.g[G_BASE].set(note_hz(base));
         self.g[G_RAW].set(note_hz(pos));
@@ -273,14 +274,14 @@ impl Ring {
             }
             5 => self.g[G_REV_MIX].set(v),
             6 => {
-                let decay = (v.abs().mul_add(0.75, 0.25) * v) * c(0x3f66_6666);
+                let decay = (v.abs().madd(0.75, 0.25) * v) * c(0x3f66_6666);
                 self.plate.set_parameter(1, decay);
             }
             7 => {
                 let rate = if v <= c(0x3c23_d70a) {
                     1.0 / c(0x3b83_126f)
                 } else {
-                    let db = (clamp01(v) as f64).mul_add(40.0, 30.0) as f32;
+                    let db = (clamp01(v) as f64).madd(40.0, 30.0) as f32;
                     let ms = exp10(db as f64 * d(0x3fa9_9999_9999_999a)) as f32;
                     1.0 / (ms * c(0x3a83_126f))
                 };
@@ -310,9 +311,9 @@ impl Ring {
         let mut s = [0.0f64; 6];
         for _ in 0..20 {
             for k in 0..6 {
-                let t = ins[k].mul_add(-g, s[k] * -2.0);
+                let t = ins[k].madd(-g, s[k] * -2.0);
                 let u = t * a + ins[k];
-                s[k] = u.mul_add(g, s[k]);
+                s[k] = u.madd(g, s[k]);
             }
         }
         self.lp_s = s;
@@ -336,10 +337,10 @@ impl Ring {
         let mut f = [0.0f64; 6];
         for k in 0..6 {
             let s = self.lp_s[k];
-            let t = ins[k].mul_add(-g, s * -2.0);
+            let t = ins[k].madd(-g, s * -2.0);
             let u = a * t + ins[k];
-            f[k] = 2.0f64.mul_add(s, g * u);
-            self.lp_s[k] = u.mul_add(g, s);
+            f[k] = 2.0f64.madd(s, g * u);
+            self.lp_s[k] = u.madd(g, s);
         }
         let base = f[4] as f32;
         let raw = f[5] as f32;
@@ -348,9 +349,9 @@ impl Ring {
         let spread = self.spread as f64;
         let k_res = d(0x3ff3_3333_3000_0000);
         let coef = hz.map(|h| {
-            let fc = spread.mul_add((h - base) as f64, base as f64) as f32 as f64;
+            let fc = spread.madd((h - base) as f64, base as f64) as f32 as f64;
             let g = tan_series((fc * PI) * self.svf_t);
-            let a1 = 1.0 / (k_res + g).mul_add(g, 1.0);
+            let a1 = 1.0 / (k_res + g).madd(g, 1.0);
             let a2 = g * a1;
             (a1, a2, g * a2)
         });
@@ -360,8 +361,8 @@ impl Ring {
             let w = (hz[k] as f64 * std::f64::consts::TAU) / self.sr as f64;
             let (sn, cs) = w.sin_cos();
             let (x, y) = (self.osc_x[k], self.osc_y[k]);
-            self.osc_x[k] = cs.mul_add(x, -(sn * y)) + 0.0;
-            self.osc_y[k] = sn.mul_add(x, cs * y);
+            self.osc_x[k] = cs.madd(x, -(sn * y)) + 0.0;
+            self.osc_y[k] = sn.madd(x, cs * y);
             osc[k] = self.osc_y[k] as f32;
         }
         // 4. Ring modulation into the band passes.
@@ -374,10 +375,10 @@ impl Ring {
                 let st = &mut self.svf[k];
                 let (ic1, ic2) = (st.ic1[ch], st.ic2[ch]);
                 let v3 = inp[ch] * o - ic2;
-                let v1 = ic1.mul_add(a1, a2 * v3);
-                let v2 = ic2 + a2.mul_add(ic1, a3 * v3);
-                st.ic1[ch] = v1.mul_add(2.0, -ic1);
-                st.ic2[ch] = v2.mul_add(2.0, -ic2);
+                let v1 = ic1.madd(a1, a2 * v3);
+                let v2 = ic2 + a2.madd(ic1, a3 * v3);
+                st.ic1[ch] = v1.madd(2.0, -ic1);
+                st.ic2[ch] = v2.madd(2.0, -ic2);
                 band[k][ch] = v1;
             }
         }
@@ -386,11 +387,11 @@ impl Ring {
             let w = ((a + 10.5) as i32 - 10) as f32;
             ((a - w).abs() + -0.25) * 4.0
         };
-        let p2 = tri(raw.mul_add(c(0x3fa6_6666), c(0x3dcc_cccd))) * c(0x3f19_999a);
-        let p3 = tri(raw.mul_add(c(0x3fa6_6666), c(0xbe99_999a))) * c(0x3f33_3333);
-        let p4 = tri(raw.mul_add(c(0x402c_cccd), c(0xbe4c_cccd))) * c(0x3f4c_cccd);
+        let p2 = tri(raw.madd(c(0x3fa6_6666), c(0x3dcc_cccd))) * c(0x3f19_999a);
+        let p3 = tri(raw.madd(c(0x3fa6_6666), c(0xbe99_999a))) * c(0x3f33_3333);
+        let p4 = tri(raw.madd(c(0x402c_cccd), c(0xbe4c_cccd))) * c(0x3f4c_cccd);
         let sp = self.g[G_SPREAD].cur as f64;
-        let s2 = sp.mul_add(sp, 0.0) as f32 as f64;
+        let s2 = sp.madd(sp, 0.0) as f32 as f64;
         let third = d(0x3fd5_5555_5555_5555);
         let pan = |u: f64| (u * third) * (4.0 - u);
         let l1 = band[0][0] * pan(1.0 - s2);
@@ -405,25 +406,25 @@ impl Ring {
         // 6. The engage envelope.
         let e = self.g[G_ENGAGE].cur.abs() as f64;
         let k = if self.env < e { self.attack } else { self.release };
-        self.env = (e - self.env).mul_add(k, self.env);
-        let level = sp.mul_add(d(0xbfe6_6666_8000_0000), d(0x3ffb_3333_4000_0000)) as f32;
+        self.env = (e - self.env).madd(k, self.env);
+        let level = sp.madd(d(0xbfe6_6666_8000_0000), d(0x3ffb_3333_4000_0000)) as f32;
         let sum_l = lk[2] + (lk[1] + (lk[0] + l1));
         let sum_r = rk[2] + (rk[1] + (rk[0] + r1));
         let ring_l = (sum_l * d(0x3fe2_e147_a000_0000)) as f32;
         let ring_r = (sum_r * d(0x3fe2_e147_a000_0000)) as f32;
         let env = self.env as f32 as f64;
-        let wet = level * (env.mul_add(self.g[G_WET].cur as f64, 0.0) as f32);
+        let wet = level * (env.madd(self.g[G_WET].cur as f64, 0.0) as f32);
         let (ring_l, ring_r) = (wet * ring_l, wet * ring_r);
         // 7. The reverb, fully wet, and the mix.
         let (mut rl, mut rr) = ([ring_l], [ring_r]);
         self.plate.process(&mut rl, &mut rr);
         let (mix, dry) = (self.g[G_MIX].cur, self.g[G_DRY].cur);
-        let dry = env.mul_add((dry - mix) as f64, mix as f64) as f32;
+        let dry = env.madd((dry - mix) as f64, mix as f64) as f32;
         let m = self.g[G_REV_MIX].cur;
         let rev = clamp01(m + m);
         let n = 1.0 - m;
         let direct = clamp01(n + n);
-        (dry.mul_add(l, rl[0] * rev) + ring_l * direct, dry.mul_add(r, rr[0] * rev) + ring_r * direct)
+        (dry.madd(l, rl[0] * rev) + ring_l * direct, dry.madd(r, rr[0] * rev) + ring_r * direct)
     }
 }
 

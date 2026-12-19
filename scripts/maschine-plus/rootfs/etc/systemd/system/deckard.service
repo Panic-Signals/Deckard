@@ -1,0 +1,33 @@
+[Unit]
+Description=DECKARD on the Maschine+ panel, screens and audio
+After=ni.mount sound.target systemd-tmpfiles-setup.service
+Wants=ni.mount
+# They would draw on the same screens. Start only once they have stopped.
+After=ni-maschine-plus-demo.service ni-mh1071-console.service
+Conflicts=ni-maschine-plus-demo.service ni-mh1071-console.service
+
+[Service]
+User=deckard
+SupplementaryGroups=audio video disk
+Environment=DECKARD_SETTINGS=/data/deckard/settings
+Environment="DECKARD_USER_DIR=/run/media/mmcblk0p1/Native Instruments/Maschine 3"
+Environment="DECKARD_CONTENT=/data/deckard/files/Native Instruments:/run/media/mmcblk0p1/Native Instruments:/ni/content/Native Instruments"
+Environment="DECKARD_VST3_PATH=/ni/plugins/vst:/data/deckard/files/Native Instruments/VST:/run/media/mmcblk0p1/Native Instruments/VST"
+Environment="VST_PATH=/ni/plugins/vst:/data/deckard/files/Native Instruments/VST:/run/media/mmcblk0p1/Native Instruments/VST"
+Environment=HOME=/data/deckard
+# Window libraries Linux plug-ins are linked to (scripts/maschine-plus/plugin-libs.sh).
+Environment=LD_LIBRARY_PATH=/usr/lib/deckard/plugin-libs
+# Settings ▸ WI-FI ▸ FILES serves the SD card and the stick's own storage, on port 80.
+Environment=DECKARD_FILES=/run/media/mmcblk0p1
+Environment=DECKARD_STORAGE=/data/deckard/files
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+# The kernel's text console would draw over the screens: detach it, as root (the "+").
+ExecStartPre=+/bin/sh -c 'for vt in /sys/class/vtconsole/vtcon*; do grep -q "frame buffer" $vt/name && echo 0 > $vt/bind; done; true'
+ExecStart=/usr/lib/deckard/deckard --appliance
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

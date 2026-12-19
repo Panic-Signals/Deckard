@@ -23,6 +23,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod about;
+mod appliance;
 mod arp_ui;
 mod asio_retry;
 #[cfg(test)]
@@ -125,6 +126,13 @@ mod dock_tests;
 mod expr_lane_tests;
 #[cfg(test)]
 mod expression_record_tests;
+mod file_login;
+mod file_server;
+#[cfg(test)]
+mod file_server_tests;
+mod folders;
+#[cfg(test)]
+mod folders_tests;
 #[cfg(test)]
 mod group_edit_tests;
 #[cfg(test)]
@@ -148,6 +156,9 @@ mod jam_panel_shots;
 mod jam_server;
 #[cfg(test)]
 mod jam_server_tests;
+mod jam_share;
+#[cfg(test)]
+mod jam_share_tests;
 mod jam_strip;
 #[cfg(test)]
 mod jam_tests;
@@ -227,6 +238,9 @@ mod ni_services;
 mod note_growth;
 #[cfg(test)]
 mod note_growth_tests;
+mod notice;
+#[cfg(test)]
+mod notice_tests;
 mod onscreen_jam;
 mod onscreen_jam_paint;
 #[cfg(test)]
@@ -264,11 +278,18 @@ mod plugin_pages_tests;
 mod plugin_panel_tests;
 mod plugin_pictures;
 mod plugin_spectrum;
+mod plus;
 #[cfg(test)]
 mod preferences_tests;
 mod preset_load;
 #[cfg(test)]
 mod print_tests;
+mod project_list;
+#[cfg(test)]
+mod project_list_tests;
+mod project_name;
+#[cfg(test)]
+mod project_name_tests;
 mod project_save;
 #[cfg(test)]
 mod project_save_tests;
@@ -297,6 +318,7 @@ mod scene_tempo_tests;
 #[cfg(test)]
 mod scope_lock_tests;
 mod scrolling_sampler;
+mod secret;
 mod serve_pairing;
 #[cfg(test)]
 mod serve_pairing_tests;
@@ -306,11 +328,20 @@ mod session_record;
 mod session_tests;
 mod session_window;
 mod settings;
+#[cfg(test)]
+mod settings_interface_tests;
+#[cfg(test)]
+mod settings_paired_tests;
+#[cfg(test)]
+mod settings_save_tests;
 mod song_ui;
 #[cfg(test)]
 mod song_ui_tests;
 mod splash;
 mod splice;
+mod ssh;
+#[cfg(all(test, unix))]
+mod ssh_tests;
 mod stems;
 #[cfg(test)]
 mod surface_edit_tests;
@@ -323,6 +354,8 @@ mod surface_lfo_tests;
 #[cfg(test)]
 mod surface_mixer_tests;
 mod surface_pace;
+#[cfg(test)]
+mod surface_pace_tests;
 #[cfg(test)]
 mod surface_repeat_tests;
 mod surface_sampling;
@@ -339,6 +372,9 @@ mod surface_step_mod_tests;
 mod surface_strip;
 #[cfg(test)]
 mod surface_strip_tests;
+mod sync_server;
+#[cfg(test)]
+mod sync_server_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
@@ -350,6 +386,9 @@ mod tempo_drag;
 mod tempo_drag_tests;
 mod transport_keys;
 mod transport_sync;
+mod unit_settings;
+#[cfg(all(test, unix))]
+mod unit_settings_tests;
 mod update;
 mod user_chords;
 mod whats_new;
@@ -358,6 +397,12 @@ mod whats_new_feed;
 mod whats_new_feed_tests;
 #[cfg(test)]
 mod whats_new_tests;
+mod wifi;
+#[cfg(all(test, unix))]
+mod wifi_tests;
+mod window_title;
+#[cfg(test)]
+mod window_title_tests;
 mod wine;
 mod zhora_ui;
 
@@ -438,6 +483,9 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if args.iter().any(|a| a == "--appliance") {
+        return appliance::run();
     }
     let num = |name: &str| flag(name).and_then(|v| v.parse::<usize>().ok());
     let path = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from);
@@ -1768,6 +1816,15 @@ pub struct App {
     cpu_seen: (u64, u64),
     /// Commands chosen in the header's menu, run next frame.
     menu_commands: Vec<menu::Command>,
+    /// Settings ▸ WI-FI on the controller: the Maschine+'s Wi-Fi.
+    wifi: wifi::Wifi,
+    folders: folders::Folders,
+    notice: notice::Notice,
+    plus: plus::Plus,
+    /// Settings ▸ WI-FI ▸ SSH on the controller: the Maschine+'s.
+    ssh: ssh::Ssh,
+    /// Settings ▸ WI-FI ▸ FILES on the controller: the SD card in a browser.
+    file_server: file_server::FileServer,
     /// Projects opened recently (File > Open Recent), most recent first.
     recent: Vec<PathBuf>,
     /// What to do once the user has said what happens to unsaved changes.
@@ -2052,19 +2109,20 @@ impl App {
     /// Make `d` the open document (or show why it couldn't be opened).
     fn show_document(&mut self, d: Result<Document, String>) {
         self.replaced = None;
-        self.leave_document();
+        let played = self.leave_document();
         match d {
             Ok(mut d) => {
                 // Pads play at the fixed velocity (100) unless FIXED VEL is turned off.
                 let _ = d.set_initial(deckard_doc::Target::Song, "pad_velocity_mode", mxprj::decode::Value::Int(1));
-                self.take_up(d.shared());
+                self.take_up(d.shared(), played);
             }
             Err(e) => self.error = Some(e),
         }
     }
 
     /// Let go of what belongs to the open document (playback, caches, plug-in views).
-    fn leave_document(&mut self) {
+    /// Whether an engine ran for it.
+    fn leave_document(&mut self) -> bool {
         self.sound_selection.clear();
         self.sound_anchor = None;
         self.zone_of = None;
@@ -2075,6 +2133,13 @@ impl App {
         self.lock_plugins = Default::default();
         modulation::register();
         self.stop();
+        // (Its engine let go: its sounds, effects and plug-ins would go on running for
+        // the next project, and its samples stay in memory while that one's load.)
+        let played = matches!(&self.output, Some(Ok(out)) if out.has_engine());
+        if let Some(Ok(out)) = &self.output {
+            out.release();
+        }
+        self.built = None;
         self.saving = project_save::Saving::default();
         self.lane_of = None;
         self.mod_takes.clear();
@@ -2093,10 +2158,12 @@ impl App {
         self.samples = self.samples.empty_with_libraries();
         self.preload_plugins = deckard_plugins::on_main_thread();
         self.frames_drawn = 0;
+        played
     }
 
-    /// Make `doc` the open document, where it was last left.
-    fn take_up(&mut self, doc: Shared) {
+    /// Make `doc` the open document, where it was last left, with an engine at once if
+    /// the one before it `played`.
+    fn take_up(&mut self, doc: Shared, played: bool) {
         {
             self.doc_generation += 1;
             // What's copied keeps its expression in the new project (ids are the old one's).
@@ -2126,7 +2193,7 @@ impl App {
             self.midi_input_groups = doc.borrow().project().groups.len();
             // Stop leaves instruments playable. Replace the live engine before the
             // first audition, even when the new document hasn't been edited.
-            if matches!(&self.output, Some(Ok(out)) if out.has_engine()) {
+            if played {
                 self.start_idle_engine(&doc);
             }
             self.doc = Some(doc);
@@ -2148,9 +2215,9 @@ impl App {
             return false;
         }
         let Some((doc, path)) = self.replaced.take() else { return false };
-        self.leave_document();
+        let played = self.leave_document();
         self.path = path;
-        self.take_up(doc);
+        self.take_up(doc, played);
         let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("the last project".into(), |n| n.to_string_lossy().to_string());
         self.status = format!("back to {name}");
         true
@@ -2895,6 +2962,7 @@ impl App {
             }
             C::SessionRecord => self.toggle_session_record(),
             C::SessionRecorderWindow => self.session_window_open = !self.session_window_open,
+            C::MaschinePlus => self.plus.open = true,
             C::ShowController => self.show_controller = !self.show_controller,
             C::ShowMk3Panel(place) => {
                 let open = !matches!(place, menu::PanelPlace::Hidden);
@@ -2956,7 +3024,7 @@ impl App {
         s.set_theme(&self.settings.controller_theme);
         plugin_pictures::give(&mut s);
         if !cfg!(test) {
-            s.set_screen_gap(surface_pace::SCREEN_GAP);
+            s.set_screen_gap(surface_pace::screen_gap(surface_pace::framebuffer_screens()));
         }
         s
     }
@@ -3334,32 +3402,20 @@ impl App {
         let default_label = |d: &Option<String>| {
             if asio { "None picked".to_string() } else { format!("System default ({})", d.as_deref().unwrap_or("none")) }
         };
-        let (mut input, mut output) = if asio {
-            (self.settings.asio_device.clone(), self.settings.asio_device.clone())
-        } else {
-            (self.settings.input_device.clone(), self.settings.output_device.clone())
-        };
+        let mut output = if asio { self.settings.asio_device.clone() } else { self.settings.output_device.clone() };
         let mut reselect_asio = false;
         egui::Grid::new("audio-interface").num_columns(3).show(ui, |ui| {
-            // The same ASIO driver serves input and output.
-            let rows = if asio {
-                vec![("ASIO driver", &mut output, &outputs, &default_out, "out")]
-            } else {
-                vec![
-                    ("Output device", &mut output, &outputs, &default_out, "out"),
-                    ("Input device", &mut input, &inputs, &default_in, "in"),
-                ]
-            };
+            // One interface, its inputs and outputs (the same ASIO driver serves both).
+            let rows = [(if asio { "ASIO driver" } else { "Interface" }, &mut output, &outputs, &default_out, "out")];
+            let ins_of = |d: &str| inputs.iter().find(|(n, _)| n == d).map_or(0, |(_, c)| *c);
             for (label, pick, devices, default, kind) in rows {
                 ui.label(label);
                 let shown = pick.clone().unwrap_or_else(|| default_label(default));
                 crate::layout::combo(label).selected_text(shown).width(320.0).show_ui(ui, |ui| {
                     ui.selectable_value(pick, None, default_label(default));
                     for (name, ch) in devices {
-                        if ui.selectable_value(pick, Some(name.clone()), format!("{name} ({ch} {kind})")).clicked()
-                            && asio
-                            && self.output_fallback.is_some()
-                        {
+                        let says = format!("{name} ({} in · {ch} out)", ins_of(name));
+                        if ui.selectable_value(pick, Some(name.clone()), says).clicked() && asio && self.output_fallback.is_some() {
                             reselect_asio = true;
                         }
                     }
@@ -3409,14 +3465,9 @@ impl App {
             } else if reselect_asio {
                 self.restart_output();
             }
-        } else {
-            if input != self.settings.input_device {
-                self.settings.set_input_device(input);
-            }
-            if output != self.settings.output_device {
-                self.settings.set_output_device(output);
-                self.restart_output();
-            }
+        } else if output != self.settings.output_device {
+            self.settings.set_output_device(output);
+            self.restart_output();
         }
         if ASIO_BUILT && self.settings.audio_driver == AudioDriver::Asio && self.settings.asio_device.is_none() {
             ui.add(egui::Label::new(egui::RichText::new("Pick the ASIO driver of your interface.").weak()).wrap());
@@ -3426,7 +3477,7 @@ impl App {
         let (in_device, out_device) = if asio {
             (self.settings.asio_device.clone(), self.settings.asio_device.clone())
         } else {
-            (self.settings.input_device.clone().or(default_in), self.settings.output_device.clone().or(default_out))
+            (self.settings.output_device.clone().or(default_in), self.settings.output_device.clone().or(default_out))
         };
         let (in_channels, out_channels) = (channels_of(&inputs, &in_device), channels_of(&outputs, &out_device));
         ui.separator();
@@ -4668,6 +4719,9 @@ impl App {
         }
         if !report.plugin_errors.is_empty() {
             status += &format!("; plug-ins failed: {}", report.plugin_errors.join(", "));
+        }
+        if let Some(text) = notice::unavailable(&report.plugin_errors) {
+            self.notice.show(text, std::time::Instant::now());
         }
         if !report.no_sampler.is_empty() {
             status += &format!("; not played (drum synths aren't rendered yet): {}", report.no_sampler.join(", "));
@@ -7282,6 +7336,13 @@ impl App {
         v.swing = p.swing.amount;
         v.master_volume = p.master_level;
         v.master_db = deckard_model::level_db(p.master_level);
+        v.project_file = self.doc.as_ref().is_some_and(|d| d.borrow().path().is_some());
+        v.naming = self.saving.named.clone();
+        v.wifi = self.network_view();
+        v.jam_share = self.jam_share_view();
+        v.folders = self.folders.view();
+        v.notice = self.pairing_notice().or_else(|| self.notice.at(std::time::Instant::now()).map(str::to_string));
+        v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
         v.master_meter = self.master_meter;
         v.cue_meter = self.cue_meter;
         v.input_meters = self.input_meters;
@@ -7504,11 +7565,7 @@ impl App {
                                 muted: snd.muted,
                                 // (A sound may only play MIDI out, with no plug-ins. A Sampler
                                 // whose module didn't become a slot still has samples.)
-                                used: !snd.slots.is_empty()
-                                    || snd.sampler.as_ref().is_some_and(|sm| sm.zones.iter().any(|z| !z.sample.path.is_empty()))
-                                    || snd.has_own_name()
-                                    || snd.channel.midi_out != deckard_model::MidiDest::None
-                                    || noted.is_some_and(|n| n.contains(&s)),
+                                used: snd.in_use() || noted.is_some_and(|n| n.contains(&s)),
                                 playing: self.lit.contains(&(g, s)),
                                 hits: {
                                     let mut hits: Vec<(i64, u8)> = self
@@ -8105,6 +8162,19 @@ impl App {
                 "bank" => self.lock_bank(n == 1),
                 setting => self.lock_setting(setting, n as f64),
             },
+            A::SaveNamed { copy, replace } => self.save_typed_name(copy, replace),
+            A::WifiScan => self.wifi_refresh(true),
+            A::WifiLook => self.wifi_refresh(false),
+            A::FolderLook => self.folders.look(),
+            A::FolderOpen(n) => self.folder_open(n),
+            A::FolderUp => self.folders.up(),
+            A::SyncForget => self.sync_forget(),
+            A::Ssh(on) => self.ssh_set(on),
+            A::Files(on) => self.files_set(on),
+            A::JamShare(on) => self.jam_share_set(on),
+            A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),
+            A::WifiConnect => self.wifi_connect_typed(),
+            A::WifiHotspot(on) => self.wifi.hotspot(on),
             A::Ask(what) => {
                 self.confirm_choice = match what {
                     "save" => Some(0),
@@ -12313,6 +12383,7 @@ impl App {
     /// The sample search uses the same folders the library browser scans.
     fn remember_libraries(&mut self) {
         self.samples.library_dirs = self.library_roots().into_iter().map(|r| r.path).collect();
+        self.plus_mirror();
     }
 
     /// The folders DECKARD's library indexes: Maschine's user folders (Maschine 3's,
@@ -12328,6 +12399,7 @@ impl App {
             .flatten()
             .filter(|p| p.is_dir())
             .map(|path| Root { path, factory: false, product: None })
+            .chain(appliance::sent_samples(&self.samples.mirrors))
             .collect();
         for d in &self.settings.library_folders {
             let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -12705,6 +12777,7 @@ impl App {
     fn browse(&mut self, a: browser::BrowseAct) {
         use browser::BrowseAct as B;
         self.browser.touch();
+        self.look_for_projects(&a);
         if self.browser.filter_action(&a) {
             return;
         }
@@ -15938,6 +16011,7 @@ impl App {
                 &mut self.settings.tablet_port,
                 &mut self.settings.tablet_port_mk3,
                 &mut self.settings.tablet_panel,
+                &mut self.settings.tablet_by_ip,
             );
             // The port and the panel are remembered for the next launch: a saved tablet icon
             // depends on the port surviving, so an unsaved change is a broken promise.
@@ -15952,6 +16026,8 @@ impl App {
         if self.export.open {
             self.export_window(ctx);
         }
+        self.plus_window(ctx);
+        self.title_window(ctx);
         if self.session_window_open {
             match session_window::show(ctx, &self.session.view, self.session_window_pin.on()) {
                 session_window::WindowAction::TogglePlay => self.toggle_session_play(),

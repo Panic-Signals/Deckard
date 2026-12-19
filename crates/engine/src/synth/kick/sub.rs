@@ -8,17 +8,18 @@
 
 use super::env::{Decay, FreeEnv, Release};
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 /// `E(5·p + 1381.8816)`: the frequency (Hz) of MIDI pitch `p`.
 #[inline]
 pub(super) fn pitch_hz(p: f32) -> f32 {
-    exp_e(p.mul_add(5.0, f32::from_bits(0x44ac_bc36)))
+    exp_e(p.madd(5.0, f32::from_bits(0x44ac_bc36)))
 }
 
 /// `E(9.965784·x + 602.0529)`: a time (s) from a log-scaled value.
 #[inline]
 pub(super) fn log_time(x: f32) -> f32 {
-    exp_e(x.mul_add(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)))
+    exp_e(x.madd(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)))
 }
 
 /// `tan(w)` by its Taylor series to the 5th power, as the filters compute it.
@@ -27,7 +28,7 @@ pub(super) fn tan_approx(w: f32) -> f32 {
     let w2 = w * w;
     let w3 = w * w2;
     let w5 = w2 * w3;
-    w + w5.mul_add(f32::from_bits(0x3e08_8886), w3 * f32::from_bits(0x3eaa_aaaa))
+    w + w5.madd(f32::from_bits(0x3e08_8886), w3 * f32::from_bits(0x3eaa_aaaa))
 }
 
 /// `2^x` by a cubic, with the integer part rounded to nearest (`frinti`).
@@ -36,9 +37,9 @@ pub(super) fn exp2_poly(x: f32) -> f32 {
     let r = x.round_ties_even();
     let n = if r < 2147483648.0 && r > -2147483648.0 { r as i32 } else { i32::MIN };
     let f = x - n as f32;
-    let p = f.mul_add(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
-    let p = p.mul_add(f, f32::from_bits(0x3f31_6873));
-    let p = p.mul_add(f, 1.0);
+    let p = f.madd(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
+    let p = p.madd(f, f32::from_bits(0x3f31_6873));
+    let p = p.madd(f, 1.0);
     p * f32::from_bits((0x3f80_0000u32).wrapping_add((n as u32) << 23))
 }
 
@@ -330,7 +331,7 @@ impl SubKick {
         self.noise_scale = q * f32::from_bits(0x3000_009d);
         // +0x144…: the phase-distortion envelope: 100 ms to −60 dB… (`E(1200 + ln½/sr/0.1·86.56)`).
         let ln_half = inv * f32::from_bits(0xbf31_7215);
-        let e = exp_e((ln_half / 0.1f32).mul_add(f32::from_bits(0x42ad_1f97), 1200.0));
+        let e = exp_e((ln_half / 0.1f32).madd(f32::from_bits(0x42ad_1f97), 1200.0));
         self.pd = 0.0;
         self.pd_coef = e.clamp(0.0, 1.0);
         // Envelopes.
@@ -409,7 +410,7 @@ impl SubKick {
         self.svf_hz = hz;
         let g = tan_approx(self.svf_inv_sr * (hz * std::f32::consts::PI));
         self.svf_g = g;
-        self.svf_d = 1.0 / g.mul_add(self.svf_k + g, 1.0);
+        self.svf_d = 1.0 / g.madd(self.svf_k + g, 1.0);
     }
 
     fn touch(&mut self) {
@@ -422,12 +423,12 @@ impl SubKick {
         let hz = if self.mode < 0 {
             let e = pitch_hz(self.base + 75.0);
             let a = (self.amount + self.amount).clamp(0.0, 1.0);
-            (e + -300.0).mul_add(a, 300.0)
+            (e + -300.0).madd(a, 300.0)
         } else {
             let a = if self.mode == 2 { self.amount_shaped } else { self.amount };
             let a = if a < 0.0 { 0.0 } else { a };
             let a = if a > 1.0 { 1.0 } else { a };
-            pitch_hz(a.mul_add(55.0, 65.0))
+            pitch_hz(a.madd(55.0, 65.0))
         };
         self.target[LPF] = if hz > 10000.0 { 10000.0 } else { hz };
         self.touch();
@@ -440,7 +441,7 @@ impl SubKick {
     }
 
     fn update_color(&mut self) {
-        self.target[COLOR] = (self.note as f32 + -60.0).mul_add(0.5, self.color);
+        self.target[COLOR] = (self.note as f32 + -60.0).madd(0.5, self.color);
     }
 
     /// `setParameter(i, v)` (0x10192d980): 0 tune, 1 decay, 2 bend, 3 time, 4 mode,
@@ -453,7 +454,7 @@ impl SubKick {
         let c = v.clamp(0.0, 1.0);
         match i {
             0 => {
-                self.tune = c.mul_add(24.0, 19.0);
+                self.tune = c.madd(24.0, 19.0);
                 self.base = self.tune + (self.note as f32 + -60.0);
                 self.target[BASE] = self.base;
                 self.update_top();
@@ -463,11 +464,11 @@ impl SubKick {
                 self.touch();
             }
             1 => {
-                self.target[DECAY] = log_time(c.mul_add(32.0, 33.0));
+                self.target[DECAY] = log_time(c.madd(32.0, 33.0));
                 self.touch();
             }
             2 => {
-                self.bend = c.mul_add(40.0, 0.0);
+                self.bend = c.madd(40.0, 0.0);
                 self.target[BEND] = self.bend;
                 self.base = self.tune + (self.note as f32 + -60.0);
                 self.target[BASE] = self.base;
@@ -478,7 +479,7 @@ impl SubKick {
                 self.touch();
             }
             3 => {
-                self.target[TIME] = log_time(c.mul_add(28.0, 32.0));
+                self.target[TIME] = log_time(c.madd(28.0, 32.0));
                 self.touch();
             }
             4 => self.mode_set = v as u32,
@@ -496,7 +497,7 @@ impl SubKick {
                 self.touch();
             }
             _ => {
-                self.color = c.mul_add(35.0, 75.0);
+                self.color = c.madd(35.0, 75.0);
                 self.base = self.tune + (self.note as f32 + -60.0);
                 self.target[BASE] = self.base;
                 self.update_top();
@@ -507,7 +508,7 @@ impl SubKick {
                     0.0
                 } else {
                     let r = self.raw[6].clamp(0.0, 1.0);
-                    r.mul_add(48.0, -24.0)
+                    r.madd(48.0, -24.0)
                 };
                 self.touch();
             }
@@ -553,7 +554,7 @@ impl SubKick {
         self.update_top();
         self.touch();
         self.calc_lpf();
-        let col = (self.note as f32 + -60.0).mul_add(0.5, self.color);
+        let col = (self.note as f32 + -60.0).madd(0.5, self.color);
         self.target[COLOR] = col;
         let att = match self.mode {
             2 => self.amount,
@@ -565,7 +566,7 @@ impl SubKick {
             0.0
         } else {
             let r = self.raw[6].clamp(0.0, 1.0);
-            r.mul_add(48.0, -24.0)
+            r.madd(48.0, -24.0)
         };
         self.target[NOISE] = noise;
         self.touch();
@@ -602,7 +603,7 @@ impl SubKick {
         }
         self.fol_active = true;
         self.fade_n = 0;
-        self.osc_start = vel.mul_add(f32::from_bits(0x3f33_3333), self.osc_last);
+        self.osc_start = vel.madd(f32::from_bits(0x3f33_3333), self.osc_last);
         self.hp_click.hold = f32::from_bits(0x3e2e_147b) / pitch_hz(self.top);
         self.hp_click.state = 1;
         self.hp_click.v = 0.0;
@@ -750,14 +751,14 @@ impl SubKick {
         let base = self.cur[BASE];
         let pe = self.pitch_env.process();
         let ck = self.click.process();
-        let p = bend * pe + ck.mul_add(16.0, base);
-        let f = exp_e(p.mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+        let p = bend * pe + ck.madd(16.0, base);
+        let f = exp_e(p.madd(5.0, f32::from_bits(0x44ac_bc36)));
         let inc = (f * self.inv_sr).clamp(-1.0, 1.0);
         self.freq = f;
         self.top = self.cur[TOP];
         // The click's high-pass.
         let h = self.hp_click.process();
-        let y = self.hp_a * (-self.hp_b).mul_add(self.hp_z, h);
+        let y = self.hp_a * (-self.hp_b).madd(self.hp_z, h);
         let hp = y - self.hp_z;
         self.hp_out = hp;
         self.hp_z = y;
@@ -770,7 +771,7 @@ impl SubKick {
         } else {
             v - self.pd_floor
         };
-        let pd = ((self.sine + f32::from_bits(0xbe4c_cccd)) * f32::from_bits(0xbca3_d70a)).mul_add(d, 0.0);
+        let pd = ((self.sine + f32::from_bits(0xbe4c_cccd)) * f32::from_bits(0xbca3_d70a)).madd(d, 0.0);
         // The oscillator: a triangle from the phase, then a sine polynomial.
         let ph = inc + self.phase + 10.0;
         let ph = ph - ((ph + 0.5) as i32 as f32);
@@ -784,11 +785,11 @@ impl SubKick {
         let n = (h + x as f64) as i32;
         let x = (x - n as f32 + (x - n as f32)) * pi;
         let x2 = x * x;
-        let q = x2.mul_add(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
-        let q = q.mul_add(x2, f32::from_bits(0xb950_0c03));
-        let q = q.mul_add(x2, f32::from_bits(0x3c08_8885));
-        let q = q.mul_add(x2, f32::from_bits(0xbe2a_aac1));
-        let sine = x * q.mul_add(x2, 1.0);
+        let q = x2.madd(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
+        let q = q.madd(x2, f32::from_bits(0xb950_0c03));
+        let q = q.madd(x2, f32::from_bits(0x3c08_8885));
+        let q = q.madd(x2, f32::from_bits(0xbe2a_aac1));
+        let sine = x * q.madd(x2, 1.0);
         self.sine = sine;
         // The amplitude follower (decay smoothed).
         if first || (self.smoothing && self.step[DECAY] != 0.0) {
@@ -806,7 +807,7 @@ impl SubKick {
         self.fol_v *= self.fol_coef;
         let m = if held < a { a } else { held };
         let mix = self.fol_mix.clamp(0.0, 1.0);
-        let lvl = ((a + held) - m).mul_add(mix, m);
+        let lvl = ((a + held) - m).madd(mix, m);
         let lvl = if lvl < 0.0 { 0.0 } else { lvl };
         self.fol_out = lvl;
         let fade = if lvl < self.fol_thr {
@@ -817,7 +818,7 @@ impl SubKick {
                 self.fade_len
             };
             self.fade_n = n;
-            let g = (n as f32).mul_add(-self.fade_inv, 1.0);
+            let g = (n as f32).madd(-self.fade_inv, 1.0);
             g * (g * g)
         } else {
             1.0
@@ -829,8 +830,8 @@ impl SubKick {
             let p = self.xf_pos - self.xf_rate;
             self.xf_pos = p;
             let s = p + -0.5;
-            let s = (-s).mul_add(s.abs(), s);
-            let s = s.mul_add(2.0, 0.5);
+            let s = (-s).madd(s.abs(), s);
+            let s = s.madd(2.0, 0.5);
             let acc = self.xf_acc;
             self.xf_acc = acc + self.xf_step;
             o += (self.xf_start + acc) * s;
@@ -839,7 +840,7 @@ impl SubKick {
         self.osc_last = o;
         // Crossfade from the note's start level into the oscillator by the click.
         let k = hp.clamp(0.0, 1.0);
-        let o = (self.osc_start - o).mul_add(k, o) * f32::from_bits(0x3ea3_d70a);
+        let o = (self.osc_start - o).madd(k, o) * f32::from_bits(0x3ea3_d70a);
         // Output low-pass (one-pole TPT).
         if first || (self.smoothing && self.step[LPF] != 0.0) {
             let c = self.cur[LPF];
@@ -847,7 +848,7 @@ impl SubKick {
                 self.set_lp(c);
             }
         }
-        let y = self.lp_a * (-self.lp_b).mul_add(self.lp_z, o);
+        let y = self.lp_a * (-self.lp_b).madd(self.lp_z, o);
         let lp = self.lp_g * (self.lp_z + y);
         self.lp_z = y;
         // The noise click.
@@ -856,13 +857,13 @@ impl SubKick {
             let a2 = (att + -0.5) + (att + -0.5);
             let a2 = if a2 < 0.0 { 0.0 } else { a2 };
             let a2 = if a2 > 1.0 { 1.0 } else { a2 };
-            self.noise_env.set_decay(log_time(a2.mul_add(10.0, 15.0)));
+            self.noise_env.set_decay(log_time(a2.madd(10.0, 15.0)));
         }
         self.seed = self.seed.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
         let nz = att * (self.noise_scale * self.seed as f32);
         let nz = nz * self.noise_env.process();
         if first || (self.smoothing && self.step[NOISE] != 0.0) {
-            let hz = pitch_hz(((self.cur[BASE] + -50.0).mul_add(f32::from_bits(0x3f19_999a), 105.0)) + self.cur[NOISE]);
+            let hz = pitch_hz(((self.cur[BASE] + -50.0).madd(f32::from_bits(0x3f19_999a), 105.0)) + self.cur[NOISE]);
             if self.svf_hz != hz {
                 self.set_svf(hz);
             }
@@ -872,13 +873,13 @@ impl SubKick {
         let z1 = self.svf_z1;
         let z2 = self.svf_z2;
         let s4 = z1 + z1;
-        let s6 = z2.mul_add(2.0, g * s4);
-        let gg = g.mul_add(k, g * g);
-        let s4 = s4.mul_add(k, s6);
-        let hp_n = nz - self.svf_d * nz.mul_add(gg, s4);
-        let v1 = g.mul_add(hp_n, z1);
+        let s6 = z2.madd(2.0, g * s4);
+        let gg = g.madd(k, g * g);
+        let s4 = s4.madd(k, s6);
+        let hp_n = nz - self.svf_d * nz.madd(gg, s4);
+        let v1 = g.madd(hp_n, z1);
         let bp = z1 + v1;
-        let v2 = g.mul_add(bp, z2);
+        let v2 = g.madd(bp, z2);
         self.svf_z1 = v1;
         self.svf_z2 = v2;
         let c = bp.clamp(-self.clip, self.clip);
@@ -887,7 +888,7 @@ impl SubKick {
             1 => 1.0,
             _ => self.gate.process(),
         };
-        let s = (c.abs() * -0.25).mul_add(self.sat, 1.0);
+        let s = (c.abs() * -0.25).madd(self.sat, 1.0);
         let out = lp + self.vel * (c * s);
         out * f32::from_bits(0x4006_767d) * gate
     }

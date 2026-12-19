@@ -4,6 +4,7 @@
 //! and `UTIL::FreeEnvelope<off, breakpoint, shape, shape|log, lin>`. Every operation
 //! follows the assembly; `mul_add` stands exactly where it has fmadd/fmsub.
 
+use crate::madd::Madd;
 const fn f(bits: u32) -> f32 {
     f32::from_bits(bits)
 }
@@ -21,7 +22,7 @@ pub fn tan_w(w: f32) -> f32 {
     let w3 = w * w2;
     let w5 = w2 * w3;
     let a = w3 * THIRD;
-    w + w5.mul_add(TWO_15, a)
+    w + w5.madd(TWO_15, a)
 }
 
 /// `2^x` as the cores compute it: round to nearest (`frinti`), a cubic or quadratic
@@ -38,17 +39,17 @@ fn pow2_parts(x: f32) -> (f32, f32) {
 #[inline]
 pub fn pow2_slew(x: f32) -> f32 {
     let (fr, e) = pow2_parts(x);
-    let p = fr.mul_add(f(0x3d65_6042), f(0x3e77_ced9));
-    let p = p.mul_add(fr, f(0x3f31_6873));
-    p.mul_add(fr, 1.0) * e
+    let p = fr.madd(f(0x3d65_6042), f(0x3e77_ced9));
+    let p = p.madd(fr, f(0x3f31_6873));
+    p.madd(fr, 1.0) * e
 }
 
 /// BiQuad's `2^x` (quadratic).
 #[inline]
 fn pow2_bq(x: f32) -> f32 {
     let (fr, e) = pow2_parts(x);
-    let p = fr.mul_add(f(0x3e7d_f3b6), f(0x3f35_3f7d));
-    p.mul_add(fr, 1.0) * e
+    let p = fr.madd(f(0x3e7d_f3b6), f(0x3f35_3f7d));
+    p.madd(fr, 1.0) * e
 }
 
 /// A TPT one-pole (`g = tan(π·fc/sr)`); the coefficients follow `fc` when it changes.
@@ -88,7 +89,7 @@ impl OnePole {
     /// Low-pass output.
     #[inline]
     pub fn lp(&mut self, x: f32) -> f32 {
-        let y = self.a * (-self.b).mul_add(self.z, x);
+        let y = self.a * (-self.b).madd(self.z, x);
         let o = self.g * (self.z + y);
         self.out = o;
         self.z = y;
@@ -98,7 +99,7 @@ impl OnePole {
     /// High-pass output (`y − z`).
     #[inline]
     pub fn hp(&mut self, x: f32) -> f32 {
-        let y = self.a * (-self.b).mul_add(self.z, x);
+        let y = self.a * (-self.b).madd(self.z, x);
         let o = y - self.z;
         self.out = o;
         self.z = y;
@@ -147,7 +148,7 @@ impl Svf {
         let c = if c > lim { lim } else { c };
         self.fc = c;
         self.g = tan_w(self.inv_sr * (c * PI));
-        self.h = 1.0 / self.g.mul_add(self.k + self.g, 1.0);
+        self.h = 1.0 / self.g.madd(self.k + self.g, 1.0);
     }
 
     /// `setResonance` (at a mode change).
@@ -155,7 +156,7 @@ impl Svf {
         if self.res != r {
             self.res = r;
             self.k = (1.0 - r) + (1.0 - r);
-            self.h = 1.0 / self.g.mul_add(self.k + self.g, 1.0);
+            self.h = 1.0 / self.g.madd(self.k + self.g, 1.0);
         }
     }
 
@@ -163,14 +164,14 @@ impl Svf {
     pub fn tick(&mut self, x: f32) {
         let (g, k) = (self.g, self.k);
         let s7 = self.s1 + self.s1;
-        let a = self.s2.mul_add(2.0, g * s7);
-        let gg = g.mul_add(k, g * g);
-        let b = s7.mul_add(k, a);
-        let c = x.mul_add(gg, b);
+        let a = self.s2.madd(2.0, g * s7);
+        let gg = g.madd(k, g * g);
+        let b = s7.madd(k, a);
+        let c = x.madd(gg, b);
         let hp = x - self.h * c;
-        let v1 = g.mul_add(hp, self.s1);
+        let v1 = g.madd(hp, self.s1);
         let bp = self.s1 + v1;
-        let v2 = g.mul_add(bp, self.s2);
+        let v2 = g.madd(bp, self.s2);
         self.lp = self.s2 + v2;
         self.bp = bp;
         self.s1 = v1;
@@ -235,16 +236,16 @@ impl BiQuad {
     pub fn calc(&mut self) {
         let g = self.g2;
         let g2 = g * g;
-        let sp = g2.mul_add(f(0xb2cd_4ca8), f(0x3638_b94f));
-        let sp = sp.mul_add(g2, f(0xb950_0c03));
-        let sp = sp.mul_add(g2, f(0x3c08_8885));
-        let sp = sp.mul_add(g2, f(0xbe2a_aac1));
-        let sin = g * sp.mul_add(g2, 1.0);
-        let cp = g2.mul_add(f(0xb48b_dad9), f(0x37cf_b5a1));
-        let cp = cp.mul_add(g2, f(0xbab6_09bd));
-        let cp = cp.mul_add(g2, f(0x3d2a_aa99));
-        let cp = cp.mul_add(g2, f(0xbeff_f5e8));
-        let cos = g2.mul_add(cp, 1.0);
+        let sp = g2.madd(f(0xb2cd_4ca8), f(0x3638_b94f));
+        let sp = sp.madd(g2, f(0xb950_0c03));
+        let sp = sp.madd(g2, f(0x3c08_8885));
+        let sp = sp.madd(g2, f(0xbe2a_aac1));
+        let sin = g * sp.madd(g2, 1.0);
+        let cp = g2.madd(f(0xb48b_dad9), f(0x37cf_b5a1));
+        let cp = cp.madd(g2, f(0xbab6_09bd));
+        let cp = cp.madd(g2, f(0x3d2a_aa99));
+        let cp = cp.madd(g2, f(0xbeff_f5e8));
+        let cos = g2.madd(cp, 1.0);
         let alpha = (1.0 - self.q) * sin;
         let big_a = pow2_bq(self.gain / 40.0 * f(0x4054_9a80));
         if !self.shelf {
@@ -262,13 +263,13 @@ impl BiQuad {
             let am = big_a + -1.0;
             let sq = pow2_bq(big_a.ln() * f(0x3fb8_aa3b) * 0.5);
             let s0 = (alpha + alpha) * sq;
-            let s1 = (-am).mul_add(cos, ap);
+            let s1 = (-am).madd(cos, ap);
             let s2 = 1.0 / (s1 + s0);
-            let s3 = am.mul_add(cos, ap);
+            let s3 = am.madd(cos, ap);
             self.b0 = s2 * (big_a * (s3 + s0));
-            self.b1 = big_a * (ap.mul_add(cos, am) * -2.0) * s2;
+            self.b1 = big_a * (ap.madd(cos, am) * -2.0) * s2;
             self.b2 = s2 * (big_a * (s3 - s0));
-            let t = (-ap).mul_add(cos, am);
+            let t = (-ap).madd(cos, am);
             self.a1 = -(s2 * (t + t));
             self.a2 = -(s2 * (s1 - s0));
         }
@@ -276,10 +277,10 @@ impl BiQuad {
 
     #[inline]
     pub fn tick(&mut self, x: f32) -> f32 {
-        let w = self.a1.mul_add(self.z1, x);
-        let w = self.a2.mul_add(self.z2, w);
-        let y = self.b0.mul_add(w, self.z1 * self.b1);
-        let y = self.b2.mul_add(self.z2, y);
+        let w = self.a1.madd(self.z1, x);
+        let w = self.a2.madd(self.z2, w);
+        let y = self.b0.madd(w, self.z1 * self.b1);
+        let y = self.b2.madd(self.z2, y);
         self.z2 = self.z1;
         self.z1 = w;
         y
@@ -352,7 +353,7 @@ impl Slew {
         let sum = x + held;
         let mix = if self.mix < 0.0 { 0.0 } else { self.mix };
         let mix = if mix > 1.0 { 1.0 } else { mix };
-        let o = (sum - m).mul_add(mix, m);
+        let o = (sum - m).madd(mix, m);
         let o = if o < 0.0 { 0.0 } else { o };
         self.out = o;
         let mut fade = 1.0;
@@ -364,7 +365,7 @@ impl Slew {
                 self.n
             };
             self.cnt = c;
-            let v = (-(c as f32)).mul_add(self.inv_n, 1.0);
+            let v = (-(c as f32)).madd(self.inv_n, 1.0);
             fade = v * (v * v);
         }
         (o, fade)
@@ -391,7 +392,7 @@ impl HitEnv {
 
     pub fn calc(&mut self) {
         let x = (self.inv_sr * f(0xbf31_7215)) / (self.time + f(0x0da2_4260));
-        let c = crate::fx::exp_e(x.mul_add(f(0x42ad_1f97), f(0x4496_0000)));
+        let c = crate::fx::exp_e(x.madd(f(0x42ad_1f97), f(0x4496_0000)));
         let c = if c < 0.0 { 0.0 } else { c };
         self.coef = if c > 1.0 { 1.0 } else { c };
     }
@@ -555,7 +556,7 @@ impl FreeEnv {
         self.rel_set = 0.0;
         self.rel_raw = 0.0;
         self.rel_coef = 0.0;
-        let q = (-self.rel_shape).mul_add(self.rel_shape, 1.0);
+        let q = (-self.rel_shape).madd(self.rel_shape, 1.0);
         self.rel_time = 0.0 / (q * q) + TINY;
         self.inv_rel = 1.0 / self.rel_time;
     }
@@ -612,7 +613,7 @@ impl FreeEnv {
         }
         self.reset();
         self.advance();
-        self.vel_gain = self.vel_sens.mul_add(vel * vel, 1.0 - self.vel_sens);
+        self.vel_gain = self.vel_sens.madd(vel * vel, 1.0 - self.vel_sens);
     }
 
     fn advance(&mut self) {
@@ -687,13 +688,13 @@ impl FreeEnv {
             let (p, q) = if a <= 0.0 { (d6, d7) } else { (ib, d16) };
             let d4 = q + 1.0;
             let v = d2 + d4;
-            let v = (-v).mul_add(p, p);
+            let v = (-v).madd(p, p);
             d2 = d4 + d4 / v;
         }
         if s > 0.0 {
             let t = d2 + -0.5;
-            let t = (-t).mul_add(t.abs(), t);
-            d2 = t.mul_add(2.0, 0.5);
+            let t = (-t).madd(t.abs(), t);
+            d2 = t.madd(2.0, 0.5);
         }
         d2
     }
@@ -717,11 +718,11 @@ impl FreeEnv {
                 let s = self.sustain as f64;
                 self.out = if self.log {
                     let r = if d < 0.0 { 0.0 } else { d * RESCALE };
-                    (1.0 - s).mul_add(r, s) as f32
+                    (1.0 - s).madd(r, s) as f32
                 } else {
                     let y = if d < 0.0 { 1.0 } else { d * -RESCALE + 1.0 };
                     let c = 1.0 - Self::shape(y, self.dec_shape);
-                    (1.0 - s).mul_add(c, s) as f32
+                    (1.0 - s).madd(c, s) as f32
                 };
                 if done {
                     self.x = 1.0;

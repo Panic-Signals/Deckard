@@ -99,6 +99,7 @@ fn wine_prefix_precedence_yabridge_and_symlink_dedup() {
         env_wine_prefix: Some(a.clone()),
         yabridge_plugin_dirs: vec![b.join("drive_c/Program Files/VST3")],
         home: t.path().into(),
+        content_folders: Vec::new(),
     };
     assert_eq!(wine::prefixes(&r), vec![a.canonicalize().unwrap(), b.canonicalize().unwrap()]);
 }
