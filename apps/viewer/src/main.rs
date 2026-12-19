@@ -269,6 +269,9 @@ mod preferences_tests;
 mod preset_load;
 #[cfg(test)]
 mod print_tests;
+mod project_loading;
+#[cfg(test)]
+mod project_loading_tests;
 mod project_save;
 #[cfg(test)]
 mod project_save_tests;
@@ -2727,7 +2730,7 @@ impl App {
         if self.dirty() {
             self.confirm = Some(Pending::Open(path));
         } else {
-            self.open_replacing(&path);
+            self.begin_opening(path);
         }
     }
 
@@ -2765,7 +2768,7 @@ impl App {
         match then {
             Pending::New => self.new_project(),
             // Changes were saved or discarded: open without asking again.
-            Pending::Open(p) => self.open_replacing(&p),
+            Pending::Open(p) => self.begin_opening(p),
             Pending::Revert => {
                 if let Some(p) = self.doc.as_ref().and_then(|d| d.borrow().path().map(Path::to_path_buf)) {
                     self.open(&p);
