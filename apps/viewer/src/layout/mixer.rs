@@ -1689,7 +1689,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         h.get_by_label("Internal ⏵").click();
         h.run_steps(3);
-        h.get_by_label("Compressor").click();
+        crate::tests::click_in_menu(h, "Compressor");
         h.run_steps(3);
     }
 
