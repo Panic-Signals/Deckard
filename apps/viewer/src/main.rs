@@ -2109,19 +2109,20 @@ impl App {
     /// Make `d` the open document (or show why it couldn't be opened).
     fn show_document(&mut self, d: Result<Document, String>) {
         self.replaced = None;
-        self.leave_document();
+        let played = self.leave_document();
         match d {
             Ok(mut d) => {
                 // Pads play at the fixed velocity (100) unless FIXED VEL is turned off.
                 let _ = d.set_initial(deckard_doc::Target::Song, "pad_velocity_mode", mxprj::decode::Value::Int(1));
-                self.take_up(d.shared());
+                self.take_up(d.shared(), played);
             }
             Err(e) => self.error = Some(e),
         }
     }
 
     /// Let go of what belongs to the open document (playback, caches, plug-in views).
-    fn leave_document(&mut self) {
+    /// Whether an engine ran for it.
+    fn leave_document(&mut self) -> bool {
         self.sound_selection.clear();
         self.sound_anchor = None;
         self.zone_of = None;
@@ -2133,7 +2134,8 @@ impl App {
         modulation::register();
         self.stop();
         // (Its engine let go: its sounds, effects and plug-ins would go on running for
-        // the next project, whose own is built when it's needed.)
+        // the next project, and its samples stay in memory while that one's load.)
+        let played = matches!(&self.output, Some(Ok(out)) if out.has_engine());
         if let Some(Ok(out)) = &self.output {
             out.release();
         }
@@ -2156,10 +2158,12 @@ impl App {
         self.samples = self.samples.empty_with_libraries();
         self.preload_plugins = deckard_plugins::on_main_thread();
         self.frames_drawn = 0;
+        played
     }
 
-    /// Make `doc` the open document, where it was last left.
-    fn take_up(&mut self, doc: Shared) {
+    /// Make `doc` the open document, where it was last left, with an engine at once if
+    /// the one before it `played`.
+    fn take_up(&mut self, doc: Shared, played: bool) {
         {
             self.doc_generation += 1;
             // What's copied keeps its expression in the new project (ids are the old one's).
@@ -2189,7 +2193,7 @@ impl App {
             self.midi_input_groups = doc.borrow().project().groups.len();
             // Stop leaves instruments playable. Replace the live engine before the
             // first audition, even when the new document hasn't been edited.
-            if matches!(&self.output, Some(Ok(out)) if out.has_engine()) {
+            if played {
                 self.start_idle_engine(&doc);
             }
             self.doc = Some(doc);
@@ -2211,9 +2215,9 @@ impl App {
             return false;
         }
         let Some((doc, path)) = self.replaced.take() else { return false };
-        self.leave_document();
+        let played = self.leave_document();
         self.path = path;
-        self.take_up(doc);
+        self.take_up(doc, played);
         let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("the last project".into(), |n| n.to_string_lossy().to_string());
         self.status = format!("back to {name}");
         true
