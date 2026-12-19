@@ -36,7 +36,7 @@ bad() {
     failed=1
 }
 state() { systemctl --root="$R" is-enabled "$1" 2>/dev/null || true; }
-member() { awk -F: -v g="$1" '$1 == g { print $4 }' "$R/etc/group" | tr , '\n' | grep -qx "$2"; }
+member() { awk -F: -v g="$1" -v m="$2" '$1 == g && index("," $4 ",", "," m ",") { f = 1 } END { exit !f }' "$R/etc/group"; }
 
 for f in deckard ssh-keys.sh wifi.sh ssh.sh wifi-stay.sh; do
     [ -x "$R/usr/lib/deckard/$f" ] || bad "/usr/lib/deckard/$f is missing or not executable"
@@ -75,7 +75,7 @@ case "$(awk -F: '$1 == "root" { print $2 }' "$R/etc/shadow")" in
 esac
 opts="$(sed -n 's/^Options=//p' "$R/etc/systemd/system/ni.mount" 2>/dev/null || true)"
 for o in ro noload nofail; do
-    tr , '\n' <<<"$opts" | grep -qx "$o" || bad "ni.mount lacks $o"
+    [[ ",$opts," == *",$o,"* ]] || bad "ni.mount lacks $o"
 done
 if grep -q '^deckard:' "$R/etc/passwd"; then
     for g in audio video disk; do

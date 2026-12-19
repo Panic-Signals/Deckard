@@ -340,7 +340,7 @@ mod song_ui_tests;
 mod splash;
 mod splice;
 mod ssh;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod ssh_tests;
 mod stems;
 #[cfg(test)]
@@ -387,7 +387,7 @@ mod tempo_drag_tests;
 mod transport_keys;
 mod transport_sync;
 mod unit_settings;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod unit_settings_tests;
 mod update;
 mod user_chords;
@@ -398,7 +398,7 @@ mod whats_new_feed_tests;
 #[cfg(test)]
 mod whats_new_tests;
 mod wifi;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod wifi_tests;
 mod window_title;
 #[cfg(test)]

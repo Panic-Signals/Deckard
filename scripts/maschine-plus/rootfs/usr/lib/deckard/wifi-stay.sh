@@ -49,7 +49,7 @@ if [ "$action" = up ]; then
         # (Not waited for: the dispatcher waits for this script.)
         nmcli connection up uuid "$uuid" > /dev/null 2>&1 &
     fi
-elif [ -n "$locked" ] && ! printf '%s\n' "$seen" | grep -qiF -- ":$locked"; then
+elif [ -n "$locked" ] && ! grep -qiF -- ":$locked" <<< "$seen"; then
     nmcli connection modify uuid "$uuid" 802-11-wireless.bssid ""
 fi
 exit 0
