@@ -205,15 +205,23 @@ pub struct NoSample {
 
 /// The library as BROWSE shows it: the content kind (from 0: Projects, Groups,
 /// Sounds, Instruments, Effects, Loops, One-shots), user content (else factory), the
-/// products and the one chosen, the three attributes (Type, Sub-type, Character: the
-/// values and the one chosen), the results (name, a favourite) and the one focused.
+/// products and the one chosen, the filter rows, the results (name, a favourite) and
+/// the one focused.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrowserView {
+    /// Revision of the catalog choices used to decode input indices.
+    pub filter_revision: u64,
     pub kind: usize,
     pub user: bool,
+    pub vendors: Vec<String>,
+    pub vendor: Option<usize>,
     pub products: Vec<String>,
     pub product: Option<usize>,
+    pub banks: [(Vec<String>, Option<usize>); 2],
+    /// Choices and focused selection for Type, Sub-Type and either third-level Type or Character.
     pub attributes: [(Vec<String>, Option<usize>); 3],
+    /// All selected indices in each attribute row. Older producers can supply only the focus.
+    pub attribute_selected: [Vec<usize>; 3],
     pub results: Vec<(String, bool)>,
     pub focus: usize,
     /// A search is running.
@@ -229,11 +237,16 @@ pub struct BrowserView {
 impl Default for BrowserView {
     fn default() -> BrowserView {
         BrowserView {
+            filter_revision: 0,
             kind: 0,
             user: false,
+            vendors: Vec::new(),
+            vendor: None,
             products: Vec::new(),
             product: None,
+            banks: Default::default(),
             attributes: Default::default(),
+            attribute_selected: Default::default(),
             results: Vec::new(),
             focus: 0,
             busy: false,
@@ -249,8 +262,11 @@ impl Default for BrowserView {
 pub enum Browse {
     Kind(usize),
     User(bool),
+    Vendor(Option<usize>),
     Product(Option<usize>),
-    /// Attribute `.0` (0 Type, 1 Sub-type, 2 Character) to value `.1` (`None`: all).
+    /// Bank (0) or Sub-bank (1), selected by index (None: all).
+    Bank(usize, Option<usize>),
+    /// Attribute row `.0` to value `.1` (`None`: clear the row).
     Attribute(usize, Option<usize>),
     /// Move the result focus by this much.
     Focus(i64),
@@ -1157,6 +1173,8 @@ pub enum Action {
     SongView(bool),
     /// MIX shows the software's Mixer view (else closes it).
     MixerView(bool),
+    /// SETTINGS shows or closes the desktop Preferences window.
+    Preferences(bool),
     /// Focus section `.0` (while the song plays, it plays next).
     FocusSection(usize),
     /// The Song view's edits of the focused section: `create` (a new one after it),
@@ -1169,6 +1187,8 @@ pub enum Action {
     /// The focused section's length (ticks); no longer Auto.
     SectionLength(i64),
     Browse(Browse),
+    /// A filter index from the indicated Browser view.
+    BrowseAt(Browse, u64),
     /// The Plug-in page's SHIFT layer, on the focused slot: `edit` (its plug-in's
     /// window), `move_left` / `move_right` (swap it with the slot before or after),
     /// `bypass` (on or off), `remove`.
@@ -1369,6 +1389,7 @@ pub struct Surface {
     frames: u64,
     /// Pictures the scripts can draw ([`Surface::add_picture`]).
     pictures: screen::Pictures,
+    external_picture_revision: std::cell::Cell<u64>,
     /// Held-page buttons pinned open (`EVENTS`, `SCENE`, `PATTERN`…), kept across script
     /// reloads and saved in preferences.
     pinned: BTreeSet<String>,
@@ -1405,6 +1426,7 @@ impl Surface {
             filter_drawn: std::cell::Cell::new(false),
             frames: 0,
             pictures: Default::default(),
+            external_picture_revision: std::cell::Cell::new(0),
             pinned: BTreeSet::new(),
             shown_pin: None,
             pace: Default::default(),
@@ -1746,12 +1768,17 @@ impl Surface {
         let r = self.with(v, Some(now), |run| match *ev {
             Event::Button(hw, down) => {
                 let name = names::button(hw);
+                // A shortcut such as SHIFT + MUTE consumes the press before it becomes a held modifier.
+                let shift = run.shared.borrow().held.contains("SHIFT");
+                if down && shift && self.call_global(run, "shift_button", name.as_str()) {
+                    return;
+                }
                 {
                     let mut sh = run.shared.borrow_mut();
                     if down {
                         sh.held.insert(name.clone());
-                    } else {
-                        sh.held.remove(&name);
+                    } else if !sh.held.remove(&name) {
+                        return; // The shortcut consumed the press, even if SHIFT was released first.
                     }
                 }
                 self.dispatch(run, "button", (name, down));
@@ -1933,6 +1960,14 @@ impl Surface {
     pub fn add_picture(&self, key: &str, thumb: bool, w: usize, h: usize, px: Vec<[u8; 4]>) {
         if px.len() == w * h {
             self.pictures.borrow_mut().insert((key.to_string(), thumb), std::sync::Arc::new(screen::Image { w, h, px }));
+            self.pictures_changed.set(true);
+        }
+    }
+
+    /// Drop cached external assets on catalog refresh while retaining the app's built-ins.
+    pub fn refresh_external_pictures(&self, revision: u64, keep: &[&str]) {
+        if self.external_picture_revision.replace(revision) != revision {
+            self.pictures.borrow_mut().retain(|(key, _), _| keep.contains(&key.as_str()));
             self.pictures_changed.set(true);
         }
     }
@@ -2284,6 +2319,8 @@ fn pad_setup(t: &Table) -> mlua::Result<PadSetup> {
     Ok(PadSetup { play, keys, chords })
 }
 
+#[cfg(test)]
+mod browse_gesture_tests;
 #[cfg(test)]
 mod chain_strip_tests;
 #[cfg(test)]

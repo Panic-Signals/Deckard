@@ -71,7 +71,7 @@ local function draw_browse(st, s)
   deckard.screen.status("BROWSE", right_hdr)
   if draw_popup(st) then return end
 
-  local field_name = browse.FIELDS[st.browse_field] or "RESULTS"
+  local field_name = browse.field_label(b, st.browse_field)
   local field_val = browse.field_value(b, st.browse_field)
   marquee_text("browse_row1", 13, 2, 125, "> " .. field_name .. ": " .. field_val)
 

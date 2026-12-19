@@ -7,27 +7,49 @@
 //! HFS-style path) or, on Windows, `HKLM\SOFTWARE\Native Instruments\<library>`
 //! (`ContentDir`); that is tried first.
 
+use super::{PreloadedSamples, SampleCache, SampleCacheSnapshot, collect_sound_sample_refs, parallel_preload_samples};
 use deckard_model::SampleRef;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Resolver {
     /// Directory of the project file (for relative paths and its own library).
     project_dir: Option<PathBuf>,
     /// Folders the user added (Preferences ▸ Library), searched like installed libraries.
     extra: Vec<PathBuf>,
     roots: HashMap<String, Vec<PathBuf>>,
+    installed: Vec<PathBuf>,
+    revision: u64,
 }
 
 impl Resolver {
     pub fn new(project_path: Option<&Path>) -> Resolver {
-        Resolver { project_dir: project_path.and_then(Path::parent).map(Path::to_path_buf), extra: Vec::new(), roots: HashMap::new() }
+        Resolver {
+            project_dir: project_path.and_then(Path::parent).map(Path::to_path_buf),
+            extra: Vec::new(),
+            roots: HashMap::new(),
+            installed: Vec::new(),
+            revision: 0,
+        }
+    }
+
+    pub(crate) fn for_project(&self, project_path: Option<&Path>) -> Self {
+        Self { project_dir: project_path.and_then(Path::parent).map(Path::to_path_buf), ..self.clone() }
     }
 
     /// Also look in `dirs` (a library folder added in Preferences, an expansion's folder).
     pub fn set_extra(&mut self, dirs: &[PathBuf]) {
         self.extra = dirs.to_vec();
+    }
+
+    /// A discovery revision, supplied before resolving; negative root caches expire.
+    pub fn set_installed_content(&mut self, revision: u64, roots: &[PathBuf]) {
+        if self.revision != revision {
+            self.roots.clear();
+            self.revision = revision;
+        }
+        self.installed = roots.to_vec();
     }
 
     /// The local file for a sample reference, if one exists.
@@ -60,6 +82,8 @@ impl Resolver {
             }
             candidates.push(dir.clone());
         }
+        // Cross-product matches can share filenames. Try them after the saved and project locations.
+        candidates.extend(self.installed.iter().cloned());
         let file = p.to_path_buf();
         if let Some(found) = candidates.into_iter().map(|root| root.join(&file)).find(|c| c.is_file()) {
             return Some(found);
@@ -71,6 +95,70 @@ impl Resolver {
 
     fn library_roots(&mut self, library: &str) -> &Vec<PathBuf> {
         self.roots.entry(library.to_string()).or_insert_with(|| library_roots(library))
+    }
+}
+
+impl SampleCache {
+    /// Use the discovered installations as last-resort sample roots. Retry failed decodes on refresh.
+    pub fn set_installed_content(&mut self, revision: u64, roots: &[std::path::PathBuf]) {
+        if self.content_revision != revision {
+            self.content_revision = revision;
+            self.previous_found.extend(self.found.drain());
+            self.by_path.retain(|_, v| v.is_some());
+        }
+        self.installed_dirs = roots.to_vec();
+    }
+
+    /// Start a separate playback or preview cache with the same sample lookup order.
+    pub fn empty_with_libraries(&self) -> Self {
+        Self {
+            library_dirs: self.library_dirs.clone(),
+            installed_dirs: self.installed_dirs.clone(),
+            content_revision: self.content_revision,
+            ..Default::default()
+        }
+    }
+
+    pub fn resolver(&self, project_path: Option<&Path>) -> Resolver {
+        let mut resolver = Resolver::new(project_path);
+        resolver.set_extra(&self.library_dirs);
+        resolver.set_installed_content(self.content_revision, &self.installed_dirs);
+        resolver
+    }
+
+    /// Capture just the references to recheck before handing file I/O to the discovery retry worker.
+    pub fn project_sample_refs(groups: &[deckard_model::Group]) -> Vec<SampleRef> {
+        let mut refs = Vec::new();
+        for group in groups {
+            for sound in &group.sounds {
+                collect_sound_sample_refs(sound, &mut refs);
+            }
+        }
+        refs
+    }
+
+    /// Recheck project references against the current filesystem, including old hits.
+    pub fn refresh_project_samples(refs: Vec<SampleRef>, project_path: Option<&Path>, snapshot: &SampleCacheSnapshot) -> PreloadedSamples {
+        let resolver = snapshot.resolver.for_project(project_path);
+        parallel_preload_samples(refs, project_path, &resolver, &HashMap::new(), |p| snapshot.cached.contains(p))
+    }
+
+    /// Publish fresh resolutions and report whether any project reference gained, lost, or changed playable audio.
+    pub fn apply_sample_refresh(&mut self, fresh: PreloadedSamples) -> bool {
+        let recovered = fresh.decoded.iter().any(|(path, _)| !self.has_cached(path));
+        let was_playable = |key| self.found.get(key).or_else(|| self.previous_found.get(key)).filter(|p| self.has_cached(p));
+        let lost = fresh.missing.iter().any(|key| was_playable(key).is_some());
+        let changed = fresh.found.iter().any(|(key, path)| {
+            let previous = was_playable(key);
+            let current = self.has_cached(path).then_some(path);
+            previous != current
+        });
+        self.previous_found.clear();
+        self.found = fresh.found.into_iter().collect();
+        for (path, sample) in fresh.decoded {
+            self.by_path.insert(path, Some(sample));
+        }
+        recovered || lost || changed
     }
 }
 
@@ -274,11 +362,7 @@ fn registry_sz(root: isize, subkey: &str, value: &str) -> Option<String> {
 /// `Macintosh HD:Users:Shared:X Library:` -> `/Users/Shared/X Library` (boot volume)
 /// or `/Volumes/<vol>/...` (other volumes). Both are returned when unsure.
 pub fn hfs_to_posix(hfs: &str) -> Vec<PathBuf> {
-    let mut parts = hfs.trim_end_matches(':').split(':');
-    let Some(volume) = parts.next() else { return Vec::new() };
-    let rest: Vec<&str> = parts.collect();
-    let rest = rest.join("/");
-    vec![PathBuf::from(format!("/{rest}")), PathBuf::from(format!("/Volumes/{volume}/{rest}"))]
+    vec![deckard_ni_content::paths::hfs_to_posix(hfs)]
 }
 
 #[cfg(test)]
@@ -318,7 +402,25 @@ mod tests {
     fn hfs_paths() {
         assert_eq!(
             hfs_to_posix("Macintosh HD:Users:Shared:Maschine 2 Library:"),
-            vec![PathBuf::from("/Users/Shared/Maschine 2 Library"), PathBuf::from("/Volumes/Macintosh HD/Users/Shared/Maschine 2 Library")]
+            vec![deckard_ni_content::paths::hfs_to_posix("Macintosh HD:Users:Shared:Maschine 2 Library:")]
         );
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    #[test]
+    fn discovered_expansion_resolves_generic_maschine_reference_after_refresh() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("Expansion");
+        std::fs::create_dir_all(root.join("Samples")).unwrap();
+        let wav = root.join("Samples/Hit.wav");
+        std::fs::write(&wav, b"sample").unwrap();
+        let sample = SampleRef { kind: 2, library: "Maschine 2.0 Library".into(), path: "Samples/Hit.wav".into(), ..Default::default() };
+        let mut resolver = Resolver::new(None);
+        assert!(resolver.resolve(&sample).is_none());
+        resolver.set_installed_content(1, &[root]);
+        assert_eq!(resolver.resolve(&sample), Some(wav));
     }
 }

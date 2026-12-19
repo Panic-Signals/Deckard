@@ -24,12 +24,20 @@
 
 mod about;
 mod arp_ui;
+mod asio_retry;
+#[cfg(test)]
+mod asio_retry_tests;
 mod audio_settings;
 mod audio_ui;
 mod blink;
 mod boot;
 mod bounce;
 mod browser;
+#[cfg(test)]
+mod browser_filter_tests;
+mod browser_filters;
+#[cfg(test)]
+mod browser_latency_tests;
 #[cfg(test)]
 mod browser_tests;
 #[cfg(test)]
@@ -176,6 +184,7 @@ mod master_fader_tests;
 #[cfg(test)]
 mod matrix_panel_tests;
 mod menu;
+mod metronome_menu;
 mod midi_devices;
 mod midi_file;
 mod midi_io;
@@ -210,6 +219,10 @@ mod modulation;
 mod modulation_tests;
 mod module_ui;
 mod ni_agent;
+mod ni_library;
+mod ni_library_preferences;
+#[cfg(test)]
+mod ni_library_tests;
 mod ni_services;
 mod note_growth;
 #[cfg(test)]
@@ -256,6 +269,9 @@ mod preferences_tests;
 mod preset_load;
 #[cfg(test)]
 mod print_tests;
+mod project_save;
+#[cfg(test)]
+mod project_save_tests;
 #[cfg(test)]
 mod rec_tests;
 mod record;
@@ -332,6 +348,7 @@ mod tablet_view_tests;
 mod tempo_drag;
 #[cfg(test)]
 mod tempo_drag_tests;
+mod transport_keys;
 mod transport_sync;
 mod update;
 mod user_chords;
@@ -513,6 +530,7 @@ fn main() {
                 boot: Some(boot::Boot::new(boot::all_steps(path))),
                 ..Default::default()
             };
+            app.browser.set_repaint_context(&cc.egui_ctx);
             if app_icon != icon::Style::default() {
                 // The Dock and the taskbar's big icon, which the window's icon doesn't set
                 // (on every launch, splash or not).
@@ -1038,17 +1056,31 @@ fn open_output(settings: &settings::Settings, fallback: &mut Option<String>) -> 
     Ok(set_up_output(out?, settings))
 }
 
+/// Open the system fallback output (WASAPI / CoreAudio / ALSA) without trying ASIO again.
+/// Preserves an existing ASIO reason in `fallback` if one is already set.
+pub(crate) fn open_system_output(settings: &settings::Settings, fallback: &mut Option<String>) -> Result<Output, String> {
+    use deckard_engine::devices::{self, AudioDriver};
+    devices::set_driver(AudioDriver::System);
+    let out = Output::with_device(settings.output_device.as_deref(), settings.buffer_frames, settings.multicore).or_else(|e| {
+        if settings.output_device.is_some() {
+            if fallback.is_none() {
+                *fallback = Some(e);
+            }
+            Output::with_options(settings.buffer_frames, settings.multicore)
+        } else {
+            Err(e)
+        }
+    })?;
+    Ok(set_up_output(out, settings))
+}
+
 /// An output just opened, with the settings' routing and timing.
-fn set_up_output(out: Output, settings: &settings::Settings) -> Output {
+pub(crate) fn set_up_output(out: Output, settings: &settings::Settings) -> Output {
     out.set_routing(&settings.output_routing, settings.cv_mask());
     out.set_sample_accurate(settings.exact_timing);
     out.set_render_ahead(settings.render_ahead_ms as f64 / 1000.0);
     out
 }
-
-/// ASIO tried again after it didn't open: this often, this many times.
-const ASIO_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(3);
-const ASIO_RETRIES: u32 = 5;
 
 /// The interface input as Maschine's 32 input channels (Preferences ▸ Audio ▸
 /// Routing), frame by frame into `live`.
@@ -1355,6 +1387,7 @@ pub struct App {
     catalog: settings::Catalog,
     /// The browser (LIBRARY / FILES), and the library it shows.
     browser: browser::Browser,
+    ni_library: ni_library::NiLibrary,
     /// The browser preview being decoded, if any; the generation drops stale decodes.
     prehear_task: Option<(u64, std::sync::mpsc::Receiver<Result<deckard_engine::sample::Sample, String>>)>,
     prehear_generation: u64,
@@ -1574,14 +1607,8 @@ pub struct App {
     /// Why the output device picked couldn't be opened (the default plays instead), or
     /// why ASIO couldn't be had (the system's driver plays instead).
     output_fallback: Option<String>,
-    /// The ASIO fallback the status line last told of; whether the driver asked for its
-    /// streams to be opened afresh, and when they last were.
-    fallback_told: Option<String>,
-    asio_reopen_due: bool,
-    asio_reopened: Option<std::time::Instant>,
-    /// ASIO wanted but not playing (often just after the computer wakes): when it was
-    /// last tried again, and how many times since the output was opened.
-    asio_retry: Option<(std::time::Instant, u32)>,
+    /// ASIO reset watching and wake-from-sleep retry (`crate::asio_retry`).
+    asio: asio_retry::AsioWatch,
     /// The stem separation model offered at start-up: the question, then the install.
     stems_offer: Option<StemsOffer>,
     /// TYPE: a mode asked for the sound (group, sound) that waits for its
@@ -1622,8 +1649,8 @@ pub struct App {
     looping: bool,
     /// Click on the beats while playing (the header's metronome switch, SHIFT + TAP).
     metronome: bool,
-    /// The opened file was copied to `.bak` before the first save.
-    backed_up: bool,
+    /// How saving the open project goes: its backup, and a save that failed.
+    saving: project_save::Saving,
     /// The Sampler page shown in the SOUND tab, the focused zone, and its waveform.
     sampler_page: usize,
     zone: usize,
@@ -1948,8 +1975,8 @@ fn coalesce_mk3_events(events: Vec<deckard_mk3::Event>) -> Vec<deckard_mk3::Even
 
 impl App {
     fn open(&mut self, path: &Path) {
-        self.show_document(Document::open(path));
         self.path = Some(path.to_path_buf());
+        self.show_document(Document::open(path));
     }
 
     /// File › New: the default project's content when one is set and there (BUGS #10),
@@ -1957,11 +1984,11 @@ impl App {
     /// Maschine starts one); untitled until saved.
     fn new_project(&mut self) {
         let template = self.settings.default_project.as_ref().and_then(|p| std::fs::read(p).ok());
+        self.path = None;
         self.show_document(match template.map(|bytes| Document::from_bytes(bytes, None)) {
             Some(Ok(d)) => Ok(d),
             _ => Document::new_project(),
         });
-        self.path = None;
         if self.error.is_none() {
             self.status = "new project".into();
         }
@@ -2048,7 +2075,7 @@ impl App {
         self.lock_plugins = Default::default();
         modulation::register();
         self.stop();
-        self.backed_up = false;
+        self.saving = project_save::Saving::default();
         self.lane_of = None;
         self.mod_takes.clear();
         // (The mod matrix page's slot being made was the old project's.)
@@ -2058,12 +2085,12 @@ impl App {
         self.saved.clear();
         self.editors.clear();
         // (The plug-in views were the old project's instances.)
-        self.plugin_views.clear();
+        self.clear_plugin_views();
         self.plugin_focus = None;
         // (Where its chains were left was the old project's.)
         self.chain_pages.clear();
         (self.pages_of, self.page_key) = (None, None);
-        self.samples = SampleCache::default();
+        self.samples = self.samples.empty_with_libraries();
         self.preload_plugins = deckard_plugins::on_main_thread();
         self.frames_drawn = 0;
     }
@@ -2097,6 +2124,11 @@ impl App {
             self.seen_revision = doc.borrow().revision();
             self.clear_midi_inputs();
             self.midi_input_groups = doc.borrow().project().groups.len();
+            // Stop leaves instruments playable. Replace the live engine before the
+            // first audition, even when the new document hasn't been edited.
+            if matches!(&self.output, Some(Ok(out)) if out.has_engine()) {
+                self.start_idle_engine(&doc);
+            }
             self.doc = Some(doc);
             self.error = None;
             (self.group, self.pattern, self.sound, self.scene) = (0, 0, 0, 0);
@@ -2117,8 +2149,8 @@ impl App {
         }
         let Some((doc, path)) = self.replaced.take() else { return false };
         self.leave_document();
-        self.take_up(doc);
         self.path = path;
+        self.take_up(doc);
         let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("the last project".into(), |n| n.to_string_lossy().to_string());
         self.status = format!("back to {name}");
         true
@@ -2667,8 +2699,8 @@ impl App {
         if dirty {
             d.mark_unsaved();
         }
-        self.show_document(Ok(d));
         self.path = path;
+        self.show_document(Ok(d));
         if let Some(doc) = &self.doc {
             self.session_kept = (self.doc_generation, doc.borrow().revision());
         }
@@ -2749,45 +2781,6 @@ impl App {
 
     fn project_dir(&self) -> Option<PathBuf> {
         self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf)
-    }
-
-    /// Save under a new name, which becomes the project's file.
-    fn save_as(&mut self) {
-        let Some(doc) = self.doc.clone() else { return };
-        let name = self.path.as_ref().and_then(|p| p.file_name()).map_or("Project.mxprj".into(), |n| n.to_string_lossy().into_owned());
-        let mut dialog = rfd::FileDialog::new().add_filter("Maschine project", &["mxprj"]).set_file_name(name);
-        if let Some(dir) = self.project_dir() {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(path) = dialog.save_file() else { return };
-        self.store_plugin_states();
-        self.store_screen();
-        let r = doc.borrow_mut().save_as(&path);
-        self.status = match r {
-            Ok(()) => {
-                self.path = Some(path.clone());
-                self.backed_up = true;
-                self.remember(&path);
-                format!("saved as {}", path.display())
-            }
-            Err(e) => format!("not saved: {e}"),
-        };
-    }
-
-    /// Write the project to another file, keeping this one open.
-    fn save_copy_as(&mut self) {
-        let Some(doc) = self.doc.clone() else { return };
-        let mut dialog = rfd::FileDialog::new().add_filter("Maschine project", &["mxprj"]).set_file_name("Copy.mxprj");
-        if let Some(dir) = self.project_dir() {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(path) = dialog.save_file() else { return };
-        self.store_plugin_states();
-        let r = doc.borrow().to_bytes().and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
-        self.status = match r {
-            Ok(()) => format!("saved a copy as {}", path.display()),
-            Err(e) => format!("copy not saved: {e}"),
-        };
     }
 
     /// Carry out a menu command (from either menu, or its shortcut).
@@ -3298,7 +3291,8 @@ impl App {
         self.output = None;
         self.midi_wired = false;
         self.live_input = None;
-        self.asio_retry = None;
+        self.settings_input_failed = None;
+        self.asio.clear_retry();
         if deckard_engine::devices::driver() == deckard_engine::devices::AudioDriver::Asio {
             self.recorder.release_input();
         }
@@ -3326,78 +3320,6 @@ impl App {
         self.open_output_now();
     }
 
-    /// What ASIO asks of the app, off its callbacks, each pass: to have its absence told,
-    /// and to be opened afresh with what the driver is set to now (its control panel is
-    /// the usual reason). A driver that keeps asking is only obeyed now and then, so it
-    /// gets to play in between.
-    fn watch_audio_driver(&mut self) {
-        use deckard_engine::devices::{self, AudioDriver};
-        let asio_wanted = self.settings.audio_driver == AudioDriver::Asio;
-        if asio_wanted && self.output_fallback != self.fallback_told {
-            self.fallback_told = self.output_fallback.clone();
-            if let Some(why) = &self.fallback_told {
-                self.status = format!("audio: ASIO isn't in use ({why}); playing through {}", AudioDriver::System.name());
-            }
-        }
-        if let Some(Ok(out)) = &self.output
-            && out.take_invalidated()
-        {
-            self.asio_reopen_due = true;
-        }
-        let now = std::time::Instant::now();
-        if !self.asio_reopen_due || self.asio_reopened.is_some_and(|t| now.duration_since(t) < ASIO_REOPEN_GAP) {
-            return;
-        }
-        self.asio_reopen_due = false;
-        self.asio_reopened = Some(now);
-        self.close_output();
-        devices::rescan();
-        self.open_output_now();
-    }
-
-    /// ASIO wanted but the system's driver standing in (or nothing playing): the driver
-    /// often isn't ready yet when the computer wakes, so try it again a few times, a few
-    /// seconds apart, keeping what plays until it opens. Not while the song plays or
-    /// anything records, which the switch would stop. An interface that stays away is
-    /// left alone after that (loading its driver holds the screen up a moment) until the
-    /// output is opened again.
-    fn retry_asio(&mut self) {
-        use deckard_engine::devices::{self, ASIO_BUILT, AudioDriver};
-        let missing = ASIO_BUILT
-            && self.settings.audio_driver == AudioDriver::Asio
-            && self.settings.asio_device.is_some()
-            && self.output.is_some()
-            && self.output_fallback.is_some();
-        if !missing {
-            self.asio_retry = None;
-            return;
-        }
-        let now = std::time::Instant::now();
-        let (last, tries) = *self.asio_retry.get_or_insert((now, 0));
-        if tries >= ASIO_RETRIES
-            || now.duration_since(last) < ASIO_RETRY_GAP
-            || self.asio_reopen_due
-            || self.playing.is_some()
-            || self.recorder.busy()
-            || self.session.active()
-        {
-            return;
-        }
-        self.asio_retry = Some((now, tries + 1));
-        devices::set_driver(AudioDriver::Asio);
-        match Output::with_device(self.settings.asio_device.as_deref(), self.settings.buffer_frames, self.settings.multicore) {
-            Ok(out) => {
-                // close_output lets the recorder's input go too, as ASIO is the driver now.
-                self.close_output();
-                self.output = Some(Ok(set_up_output(out, &self.settings)));
-                self.output_fallback = None;
-                self.asio_retry = None;
-                self.open_output_now();
-            }
-            Err(_) => devices::set_driver(AudioDriver::System),
-        }
-    }
-
     fn audio_preferences(&mut self, ui: &mut egui::Ui) {
         use deckard_engine::devices::{self, ASIO_BUILT, AudioDriver};
         self.audio_engine_preferences(ui);
@@ -3417,6 +3339,7 @@ impl App {
         } else {
             (self.settings.input_device.clone(), self.settings.output_device.clone())
         };
+        let mut reselect_asio = false;
         egui::Grid::new("audio-interface").num_columns(3).show(ui, |ui| {
             // The same ASIO driver serves input and output.
             let rows = if asio {
@@ -3433,7 +3356,12 @@ impl App {
                 crate::layout::combo(label).selected_text(shown).width(320.0).show_ui(ui, |ui| {
                     ui.selectable_value(pick, None, default_label(default));
                     for (name, ch) in devices {
-                        ui.selectable_value(pick, Some(name.clone()), format!("{name} ({ch} {kind})"));
+                        if ui.selectable_value(pick, Some(name.clone()), format!("{name} ({ch} {kind})")).clicked()
+                            && asio
+                            && self.output_fallback.is_some()
+                        {
+                            reselect_asio = true;
+                        }
                     }
                 });
                 let trouble = egui::Color32::from_rgb(0xff, 0x80, 0x60);
@@ -3454,23 +3382,31 @@ impl App {
                 ui.end_row();
             }
             ui.label("");
-            if ui.button("Rescan").clicked() {
-                (self.inputs, self.outputs) = (None, None);
-                self.channel_names.clear();
-                if asio {
-                    devices::rescan();
-                    // Asked for, and not what plays (the driver may be free now): try again.
-                    if matches!(&self.output, Some(Ok(o)) if o.driver != AudioDriver::Asio) {
-                        self.restart_output();
+            ui.horizontal(|ui| {
+                if ui.button("Rescan").clicked() {
+                    (self.inputs, self.outputs) = (None, None);
+                    self.channel_names.clear();
+                    if asio {
+                        devices::rescan();
+                        // Asked for, and not what plays (the driver may be free now): try again.
+                        if !matches!(&self.output, Some(Ok(o)) if o.driver == AudioDriver::Asio) && self.output.is_some() {
+                            self.restart_output();
+                        }
                     }
                 }
-            }
+                if asio && self.output_fallback.is_some() && ui.button(if self.asio.probing() { "Retrying…" } else { "Retry" }).clicked()
+                {
+                    self.restart_output();
+                }
+            });
             ui.end_row();
         });
         // Another device: its own routing comes back.
         if asio {
             if output != self.settings.asio_device {
                 self.settings.set_asio_device(output);
+                self.restart_output();
+            } else if reselect_asio {
                 self.restart_output();
             }
         } else {
@@ -3943,8 +3879,9 @@ impl App {
                     ui.end_row();
                 });
             } else if tab == 5 {
+                self.native_library_preferences(ui);
                 ui.label("Folders of sound packs to list in the browser under Factory (each folder's name is its library).");
-                ui.add(egui::Label::new(egui::RichText::new("Maschine's own library is listed when it's installed; add packs here when it isn't.").weak()).wrap());
+                ui.add(egui::Label::new(egui::RichText::new("Add other sample packs here. Native Access installations are listed above.").weak()).wrap());
                 let mut remove = None;
                 for d in &self.settings.library_folders {
                     ui.horizontal(|ui| {
@@ -4281,12 +4218,7 @@ impl App {
             }
             self.browse(browser::BrowseAct::LibraryFolder(dir, on));
         }
-        self.prefs = open.then_some(tab);
-        self.midi_prefs_shown = open && tab == 3;
-        if !open {
-            // Looked at again when the window next opens.
-            self.wine_status = None;
-        }
+        self.set_preferences_tab(open.then_some(tab));
         if let Some(a) = wine_action {
             self.start_wine(a);
         }
@@ -4718,6 +4650,11 @@ impl App {
         engine.set_metronome_volume(f32::from(self.settings.metronome_volume) / 100.0);
         engine.metronome_auto = self.settings.metronome_auto;
         engine.metronome_ticks = self.settings.metronome_ticks;
+        engine.set_metronome_options(
+            deckard_engine::MetronomeSound::parse(&self.settings.metronome_sound),
+            self.settings.metronome_eighths,
+            self.settings.metronome_swing,
+        );
         let count_in = std::mem::take(&mut self.count_in_next);
         if count_in > 0 {
             let bar = project.bar_length() as f64 * 60.0 / project.tempo / deckard_model::PPQ as f64 * out.rate as f64;
@@ -6884,12 +6821,6 @@ impl App {
         )
     }
 
-    /// Maschine's scripts are showing their Mixer page, when that page id exists.
-    fn hardware_shows_mixer(host: &deckard_lua_host::Host) -> Option<bool> {
-        let page = host.constant("NI.HW.PAGE_MIXER").ok()?;
-        Some(host.state.borrow().hw.page_stack.last().copied() == Some(page))
-    }
-
     /// The Jam panel's own window, if it should exist this frame: a panel the user has not closed,
     /// in the window presentation.
     ///
@@ -6944,16 +6875,14 @@ impl App {
             }
             k
         };
-        let mut mixer_on = None;
+        let mut desktop_actions = Vec::new();
         let mut out = if let Some(Ok(c)) = &mut self.controller {
             for e in events {
                 match e {
                     Event::Button(name, down) => {
                         c.hold(name, down, requests);
-                        // Maschine's own scripts: MIX shows their mixer page. Follow it
-                        // in the window. DECKARD's layer does this with MixerView.
-                        if down && name == "BUTTON_MIX" {
-                            mixer_on = Self::hardware_shows_mixer(&c.host);
+                        if down {
+                            desktop_actions.extend(c.desktop_action(name));
                         }
                         if log_knobs() {
                             let top = c.host.state.borrow().hw.page_stack.last().copied();
@@ -7034,6 +6963,7 @@ impl App {
             self.browser.poll();
             self.refresh_surface_settings();
             let mut view = self.shared_surface_view();
+            let was_browsing = view.page == "browse";
             let mut actions = Vec::new();
             for e in &events {
                 actions.extend(self.surface.event(e, &view, now));
@@ -7061,7 +6991,11 @@ impl App {
             }
             let fixed =
                 self.doc.as_ref().and_then(|d| d.borrow().num(deckard_doc::Target::Song, "fixed_velocity")).map_or(100, |v| v as i64);
-            let (pads, leds, screens) = self.surface.outputs(&view);
+            let (pads, leds, screens) = if self.browser.hold_mk3_category_frame(was_browsing && view.page == "browse") {
+                (self.surface.pads(&view), self.surface.leds(&view), None)
+            } else {
+                self.surface.outputs(&view)
+            };
             let route = mk3_io::PadRoute {
                 play: pads.play,
                 group: self.group,
@@ -7082,8 +7016,8 @@ impl App {
             }
         };
         out.turns = self.snapshot_turns();
-        if let Some(on) = mixer_on {
-            self.set_mixer(on);
+        for action in desktop_actions {
+            self.surface_act(action);
         }
         out
     }
@@ -7302,11 +7236,16 @@ impl App {
                 plugin_pictures::ensure_browser_product(&self.surface, name);
             }
             v.browser = deckard_surface::BrowserView {
+                filter_revision: b.filter_revision,
                 kind: b.kind,
                 user: b.user,
+                vendors: b.vendors,
+                vendor: b.vendor,
                 products: b.products,
                 product: b.product,
+                banks: b.banks,
                 attributes: b.attributes,
+                attribute_selected: b.attribute_selected,
                 results: b.results,
                 focus: b.focus,
                 busy: b.busy,
@@ -7845,6 +7784,7 @@ impl App {
             }
             A::SongView(on) => self.song_view = on,
             A::MixerView(on) => self.set_mixer(on),
+            A::Preferences(on) => self.set_preferences_tab(on.then_some(self.prefs.unwrap_or(7))),
             A::FocusSection(i) => {
                 if project(self).is_some_and(|p| i < p.sections.len()) {
                     self.launch_section(i);
@@ -7892,13 +7832,20 @@ impl App {
                 let Some(i) = project(self).as_ref().and_then(|p| self.focused_section(p)) else { return };
                 layout::apply_acts(self, vec![Act::SectionLength(i, Some(ticks))]);
             }
+            A::BrowseAt(b, revision) => {
+                if self.browser.accepts_filter_revision(revision) {
+                    self.surface_act(A::Browse(b));
+                }
+            }
             A::Browse(b) => {
                 use deckard_lua_host::state::BrowseCall as C;
                 use deckard_surface::Browse as B;
                 let call = match b {
                     B::Kind(k) => C::Kind(k),
                     B::User(u) => C::User(u),
+                    B::Vendor(v) => C::Vendor(v),
                     B::Product(p) => C::Product(p),
+                    B::Bank(level, value) => C::Bank(level, value),
                     B::Attribute(a, v) => C::Attribute(a, v),
                     B::Focus(by) => C::Focus(by),
                     B::Load => C::Load,
@@ -8456,6 +8403,9 @@ impl App {
                 };
                 let pos = pos.min(7);
                 self.knob_turned[pos] = Some(std::time::Instant::now());
+                if fine && matches!(edit, Edit::Param(deckard_doc::Target::Sampler(..), "tune", ..)) {
+                    self.knob_acc[pos] = 0.0;
+                }
                 self.knob_acc[pos] += inc * if fine { 0.1 } else { 1.0 };
                 // Auto-write while the song plays: the turn moves the knob's modulation.
                 if self.auto_write && self.playing.is_some() && modulation::mod_target(edit).is_some() {
@@ -8463,6 +8413,12 @@ impl App {
                     let to = (from + self.knob_acc[pos]).clamp(0.0, 1.0);
                     self.knob_acc[pos] = 0.0;
                     self.modulate(edit, to as f32, false);
+                    return;
+                }
+                if !fine && let Edit::Param(t @ deckard_doc::Target::Sampler(..), "tune", ..) = edit {
+                    if let Some(act) = sampler_ui::turn_tune(t, value, &mut self.knob_acc[pos]) {
+                        layout::apply_acts(self, vec![act]);
+                    }
                     return;
                 }
                 // A routing choice: the next or previous one, a step every ROUTE_STEP.
@@ -8745,6 +8701,7 @@ impl App {
                 let to = (cur + steps).clamp(0, (count - 1) as i64);
                 edit.to_act(to as f32 / (count - 1) as f32)
             }
+            Edit::Param(t @ deckard_doc::Target::Sampler(..), "tune", ..) => sampler_ui::step_tune(t, value, steps, fine),
             Edit::Param(t, f, lo, hi, _) if (f.starts_with("sequence_") || f == "base_key") && hi - lo >= 2.0 => {
                 let span = hi - lo;
                 let per_step = if fine || span < 20.0 { 1.0 } else { 5.0 };
@@ -11128,6 +11085,11 @@ impl App {
         engine.set_metronome_volume(f32::from(self.settings.metronome_volume) / 100.0);
         engine.metronome_auto = self.settings.metronome_auto;
         engine.metronome_ticks = self.settings.metronome_ticks;
+        engine.set_metronome_options(
+            deckard_engine::MetronomeSound::parse(&self.settings.metronome_sound),
+            self.settings.metronome_eighths,
+            self.settings.metronome_swing,
+        );
         engine
     }
 
@@ -11330,12 +11292,21 @@ impl App {
     fn sync_browse_page(&mut self) {
         let Some(Ok(c)) = &self.controller else { return };
         let on_page = c.host.constant("NI.HW.PAGE_BROWSE").ok().is_some_and(|p| c.host.state.borrow().hw.page_stack.contains(&p));
-        let calls = std::mem::take(&mut c.host.state.borrow_mut().browse_calls);
+        let (calls, filter_revision) = {
+            let mut state = c.host.state.borrow_mut();
+            (std::mem::take(&mut state.browse_calls), state.browser.filter_revision)
+        };
         if on_page && !self.browser.started() {
             self.browse(browser::BrowseAct::Toggle);
             self.browse(browser::BrowseAct::Toggle);
         }
         for call in calls {
+            use deckard_lua_host::state::BrowseCall;
+            if matches!(call, BrowseCall::Vendor(_) | BrowseCall::Product(_) | BrowseCall::Bank(..) | BrowseCall::Attribute(..))
+                && !self.browser.accepts_filter_revision(filter_revision)
+            {
+                continue;
+            }
             if let Some(a) = self.browser.from_controller(call) {
                 self.browse(a);
             }
@@ -12631,7 +12602,7 @@ impl App {
         }
         let Some(doc) = self.doc.clone() else { return false };
         let user = self.user_dir();
-        let mut resolver = deckard_engine::library::Resolver::new(self.path.as_deref());
+        let mut resolver = self.samples.resolver(self.path.as_deref());
         let samples = if s.samples { deckard_doc::Samples::Copy } else { deckard_doc::Samples::Reference };
         let r = doc.borrow().save_file(what, &s.info, &s.path, samples, &user, &mut |r| resolver.resolve(r));
         match r {
@@ -12660,8 +12631,7 @@ impl App {
         self.store_plugin_states();
         let Some(doc) = &self.doc else { return };
         let (p, path, rate) = (doc.borrow().project().clone(), self.path.clone(), self.render_rate());
-        let mut cache = SampleCache::default();
-        cache.library_dirs = self.samples.library_dirs.clone();
+        let mut cache = self.samples.empty_with_libraries();
         let engine = deckard_engine::export::preview_engine(&p, path.as_deref(), (g, n), rate, &mut cache);
         let out = browser::preview_path(file);
         // Nobody waits for it: the file appearing is the result.
@@ -12734,10 +12704,12 @@ impl App {
     fn browse(&mut self, a: browser::BrowseAct) {
         use browser::BrowseAct as B;
         self.browser.touch();
+        if self.browser.filter_action(&a) {
+            return;
+        }
         if matches!(a, B::Rescan) {
-            let roots = self.library_roots();
-            self.browser.rescan(roots);
-            self.status = "Library refreshed".into();
+            self.refresh_native_libraries(true);
+            self.status = "Refreshing libraries…".into();
             return;
         }
         if let B::Folder(dir) = &a
@@ -12747,17 +12719,9 @@ impl App {
             return;
         }
         let b = &mut self.browser;
-        let mut q = b.query.clone();
         match a {
             B::Toggle => {
-                b.open = !b.open;
-                if b.open && !b.started() {
-                    let own = menu::settings_dir().map(|d| d.join("library.db3"));
-                    let roots = self.library_roots();
-                    if let Some(own) = own {
-                        self.browser.start(deckard_library::ni::default_path(), own, roots);
-                    }
-                }
+                self.toggle_library_browser();
                 return;
             }
             B::Tab(t) => {
@@ -12767,24 +12731,6 @@ impl App {
                 }
                 return;
             }
-            B::Kind(k) => {
-                q.kind = k;
-                q.types.clear();
-                q.characters.clear();
-                q.product = None;
-            }
-            B::User(u) => q.user = u,
-            B::Favorites(f) => q.favorites = f,
-            B::Product(p) => q.product = p,
-            B::Types(t) => q.types = t,
-            B::Character(c, on) => {
-                q.characters.retain(|x| *x != c);
-                if on {
-                    q.characters.push(c);
-                }
-            }
-            B::Characters(c) => q.characters = c,
-            B::Text(t) => q.text = t,
             B::Focus(i) => {
                 b.selected = (!b.results.items.is_empty()).then(|| i.min(b.results.items.len() - 1));
                 return;
@@ -12800,7 +12746,7 @@ impl App {
                 let Some(item) = b.results.items.get(i).cloned() else { return };
                 b.selected = Some(i);
                 // (For Quick Browse to recall.)
-                b.searches.remember(&item, &b.query);
+                b.remember_item(&item);
                 self.stop_prehear();
                 let result = if item.kind == deckard_library::Kind::Group {
                     self.queue_group_load(&item, target.map_or(self.group, |t| t.0))
@@ -12913,9 +12859,18 @@ impl App {
                 return;
             }
             B::RevealFile(path) => return self.reveal_browser_file(&path),
+            B::Kind(_)
+            | B::User(_)
+            | B::Favorites(_)
+            | B::VendorKey(_)
+            | B::ProductKey(_)
+            | B::BankKey { .. }
+            | B::TypeKeys { .. }
+            | B::CharacterKeys { .. }
+            | B::Text(_) => unreachable!("handled by Browser::filter_action"),
+            #[cfg(test)]
+            B::Product(_) | B::Bank(..) | B::Types(_) | B::Character(..) => unreachable!("handled by Browser::filter_action"),
         }
-        b.selected = None;
-        b.set_query(q);
     }
 
     /// Prehear result `i`: a sample, or a sound's or group's preview.
@@ -12978,8 +12933,7 @@ impl App {
             let doc = self.doc.as_ref()?.borrow();
             let bytes = std::fs::read(&item.path).ok()?;
             let refs = doc.sound_sample_refs(&bytes)?;
-            let mut r = deckard_engine::library::Resolver::new(Some(&item.path));
-            r.set_extra(&self.samples.library_dirs);
+            let mut r = self.samples.resolver(Some(&item.path));
             refs.iter().find_map(|sr| r.resolve(sr))
         });
         let Some(file) = file else {
@@ -13021,9 +12975,7 @@ impl App {
                 return self.load_nks_preset(item, (g, s), &bytes).map(|()| self.remember_slot_preset(item, (g, s), self.slot, &bytes));
             }
             if !matches!(ext.as_str(), "mxinst" | "mxfx") {
-                if let Some(res) =
-                    deckard_plugins::nks::native_preset_file(path, item.uuid.as_deref(), item.kind == Kind::Effect, &self.catalog.entries)
-                {
+                if let Some(res) = preset_load::native_preset(item, &self.catalog.entries) {
                     let plugin = res.map_err(|e| format!("{}: {e}", item.name))?;
                     return self.load_resolved_preset(&item.name, (g, s), plugin, Some(item));
                 }
@@ -13085,7 +13037,7 @@ impl App {
                     }
                 }
                 self.plugin_page = 0;
-                self.plugin_views.clear();
+                self.clear_plugin_views();
                 if self.output.is_some() {
                     self.load_plugins();
                 }
@@ -13124,7 +13076,7 @@ impl App {
                 self.slot_of = Some(deckard_doc::Chain::Sound(g, s));
                 self.slot = Some(0);
                 self.plugin_page = 0;
-                self.plugin_views.clear();
+                self.clear_plugin_views();
                 self.zone = 0;
                 self.status = format!("{} into the Sampler on sound {}", item.name, s + 1);
             }
@@ -13196,7 +13148,7 @@ impl App {
         self.slot_of = Some(deckard_doc::Chain::Sound(g, s));
         self.slot = Some(slot);
         self.plugin_page = 0;
-        self.plugin_views.clear();
+        self.clear_plugin_views();
         self.status = format!("{name} loaded");
         Ok(())
     }
@@ -13923,6 +13875,7 @@ impl App {
         if !std::ptr::eq(v.instance.as_ptr(), std::sync::Arc::as_ptr(&p)) {
             let shown = v.shown;
             self.plugin_views.remove(&key);
+            self.plugin_params.borrow_mut().remove(&key);
             if let Some(mut v) = self.build_view(key, self.plugin_focus == Some(key), now) {
                 v.shown = shown.min(v.pages.len().saturating_sub(1));
                 self.plugin_views.insert(key, v);
@@ -14523,7 +14476,7 @@ impl App {
         match pasted {
             Ok(at) => {
                 self.editors.retain(|(c, ..)| *c != chain);
-                self.plugin_views.clear();
+                self.clear_plugin_views();
                 layout::apply_acts(self, vec![layout::Act::FocusChainSlot(chain, at)]);
             }
             Err(e) => self.status = format!("Can't paste plug-in: {e}"),
@@ -14555,7 +14508,7 @@ impl App {
                     self.slot_of = Some(to);
                     self.plugin_page = 0;
                 }
-                self.plugin_views.clear();
+                self.clear_plugin_views();
             }
             Err(e) => self.status = format!("can't move it: {e}"),
         }
@@ -14858,7 +14811,7 @@ impl App {
                 self.slot = Some(at);
                 self.slot_of = Some(c);
                 self.plugin_page = 0;
-                self.plugin_views.clear();
+                self.clear_plugin_views();
             }
             Err(e) => self.status = format!("can't add it: {e}"),
         }
@@ -14934,6 +14887,10 @@ impl App {
         if out.has_engine() {
             return;
         }
+        self.start_idle_engine(&doc);
+    }
+
+    fn start_idle_engine(&mut self, doc: &Shared) {
         self.remember_libraries();
         let d = doc.borrow();
         let Some(Ok(out)) = &self.output else { return };
@@ -15178,26 +15135,6 @@ impl App {
         }
     }
 
-    fn save(&mut self) {
-        self.store_plugin_states();
-        self.store_screen();
-        let Some(doc) = &self.doc else { return };
-        // A new project has no file yet.
-        let Some(path) = doc.borrow().path().map(Path::to_path_buf) else { return self.save_as() };
-        let backup = path.with_extension("mxprj.bak");
-        if !self.backed_up {
-            if let Err(e) = std::fs::copy(&path, &backup) {
-                self.status = format!("not saved: backup {}: {e}", backup.display());
-                return;
-            }
-            self.backed_up = true;
-        }
-        self.status = match doc.borrow_mut().save_as(&path) {
-            Ok(()) => format!("saved {} (previous version: {})", path.display(), backup.display()),
-            Err(e) => format!("not saved: {e}"),
-        };
-    }
-
     /// The pads blinking for the notes the sequencer started, (group, sound, pitch): see
     /// [`blink::Blinks`].
     fn notes_played(&mut self) -> std::collections::HashSet<(usize, usize, i64)> {
@@ -15342,7 +15279,7 @@ impl App {
         self.frame_surface_view = None;
         self.handle(requests);
         self.sync_selection();
-        self.sync_audio_settings();
+        self.sync_audio_settings_with_ctx(ctx, true);
         self.update_sampling();
         self.sync_sampling_page();
         self.sync_browse_page();
@@ -15374,9 +15311,6 @@ pub(crate) fn store_chunk(doc: &mut deckard_doc::Document, slot: deckard_plugins
         deckard_plugins::Slot::Master { slot } => doc.set_chain_plugin_chunk(deckard_doc::Chain::Master, slot, chunk),
     }
 }
-
-/// The least time between opening an ASIO driver afresh at its request and the next.
-const ASIO_REOPEN_GAP: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A repaint delay for a pass that draws nothing (the window covered): egui takes a
 /// frame's predicted time off every delay, which a drawn frame spends, but here that
@@ -15438,6 +15372,7 @@ impl eframe::App for App {
     /// controller (scripts, LEDs, screens) and MIDI going, as `frame` does when shown.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         repaint_log::pass(ctx);
+        self.poll_native_libraries(ctx);
         if self.finish_quit(ctx) {
             return;
         }
@@ -15515,6 +15450,7 @@ impl App {
     /// One frame of the whole window.
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
+        self.poll_native_libraries(ctx);
         if self.finish_quit(ctx) {
             return;
         }
@@ -15630,19 +15566,7 @@ impl App {
         }
 
         self.follow_engine(ctx, BACKGROUND_PACE);
-        if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            let mods = ctx.input(|i| i.modifiers);
-            if mods.ctrl || mods.alt {
-                self.restart();
-            } else {
-                // SHIFT+Space on the Sampling page: its sample's PLAY / STOP.
-                let zone_key = (self.sampling_open && mods.shift).then(|| self.audition_key()).flatten();
-                match zone_key {
-                    Some(pitch) => self.audition_toggle(pitch),
-                    None => self.toggle_play(),
-                }
-            }
-        }
+        self.transport_keys(ctx);
         // The mouse modes' keys (not while the keys play notes).
         if !ctx.egui_wants_keyboard_input() && !self.keys.on && ctx.input(|i| i.modifiers.is_none()) {
             use layout::MouseMode as M;
@@ -15660,6 +15584,7 @@ impl App {
             ctx.request_repaint_after(BACKGROUND_PACE);
         }
         self.menu_frame(ctx);
+        self.poll_native_libraries(ctx);
         if self.finish_quit(ctx) {
             return;
         }
@@ -15788,7 +15713,7 @@ impl App {
         self.handle(requests);
         self.follow_edits();
         self.sync_selection();
-        self.sync_audio_settings();
+        self.sync_audio_settings_with_ctx(ctx, false);
         self.sync_browse_page();
         self.update_slot_view();
         self.control_bridge();
@@ -15985,6 +15910,7 @@ impl App {
                 self.drop_scrolling_sample(g, s, &dragged.0);
             }
         }
+        project_save::show(self, ctx);
         if self.save_dialog.is_some() {
             layout::save_dialog::show(self, ctx);
         }

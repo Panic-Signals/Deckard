@@ -699,8 +699,8 @@ fn tribe_shots() {
     let mut h = harness(app);
     mk3(&mut h, "mk3-tribe.png");
     window(&mut h, "tribe.png", Some(CONTROL));
-    apply_acts(h.state_mut(), vec![Act::PluginPage(1)]);
-    window(&mut h, "tribe-partner.png", Some(CONTROL));
     apply_acts(h.state_mut(), vec![Act::PluginPage(3)]);
+    window(&mut h, "tribe-partner.png", Some(CONTROL));
+    apply_acts(h.state_mut(), vec![Act::PluginPage(4)]);
     window(&mut h, "tribe-side-chain.png", Some(CONTROL));
 }

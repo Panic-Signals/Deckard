@@ -14,6 +14,7 @@ pub mod kontakt;
 pub mod module;
 pub mod native;
 pub mod nks;
+mod reaktor_factory;
 #[cfg(windows)]
 mod reaktor_preset;
 pub mod spectrum;

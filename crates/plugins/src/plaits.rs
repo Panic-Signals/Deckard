@@ -26,6 +26,7 @@ pub static CLASS: Class = Class {
     pages: PAGES,
     make: |sr| Box::new(PlaitsSynth::new(sr)),
     scope: true,
+    live_only: false,
 };
 
 // Parameter ids (saved in projects: never renumber).

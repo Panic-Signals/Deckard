@@ -6,6 +6,7 @@
 use crate::App;
 use deckard_engine::devices::{self, AudioDriver};
 use deckard_lua_host::state::{AudioEdit, AudioView};
+use eframe::egui;
 
 /// How often the view is looked up again (device lists are slow to ask for).
 const REFRESH: std::time::Duration = std::time::Duration::from_secs(1);
@@ -60,7 +61,7 @@ impl App {
         let mut restart = false;
         match e {
             AudioEdit::Device(d) if self.settings.audio_driver.usable() == AudioDriver::Asio => {
-                if Some(&d) != self.settings.asio_device.as_ref() {
+                if Some(&d) != self.settings.asio_device.as_ref() || self.output_fallback.is_some() {
                     self.settings.set_asio_device(Some(d));
                     restart = true;
                 }
@@ -90,6 +91,16 @@ impl App {
             self.restart_output();
         } else if let Some(Ok(out)) = &self.output {
             out.set_routing(&self.settings.output_routing, self.settings.cv_mask());
+        }
+    }
+
+    /// Each frame (with egui context): attach the OS power/device watcher, sync audio
+    /// settings, and schedule a repaint when ASIO recovery or reopen is waiting.
+    pub fn sync_audio_settings_with_ctx(&mut self, ctx: &egui::Context, undrawn_pass: bool) {
+        self.attach_asio_context(ctx);
+        self.sync_audio_settings();
+        if let Some(after) = self.asio_next_repaint() {
+            ctx.request_repaint_after(if undrawn_pass { crate::undrawn(ctx, after) } else { after });
         }
     }
 

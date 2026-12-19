@@ -159,3 +159,77 @@ fn profile_real_mk3_jam_led_delivery() {
     std::fs::write(out, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     println!("{report}");
 }
+
+#[test]
+fn mk3_browse_and_settings_open_and_close_the_desktop_views() {
+    use deckard_mk3::Event::Button;
+    let mut app = app();
+    let dir = tempfile::tempdir().unwrap();
+    app.browser.start(None, dir.path().join("library.db3"), Vec::new());
+    let press = |app: &mut App, name| {
+        app.mk3_events(vec![Button(name, true), Button(name, false)], &mut Vec::new());
+    };
+
+    press(&mut app, "BUTTON_BROWSE");
+    assert_eq!(app.surface.page(), "browse");
+    assert!(app.browser.open);
+    press(&mut app, "BUTTON_BROWSE");
+    assert_eq!(app.surface.page(), "control");
+    assert!(!app.browser.open);
+
+    press(&mut app, "BUTTON_SETTINGS");
+    assert_eq!(app.surface.page(), "settings");
+    assert!(app.prefs.is_some());
+    app.prefs = Some(3);
+    app.midi_prefs_shown = true;
+    press(&mut app, "BUTTON_SETTINGS");
+    assert_eq!(app.surface.page(), "control");
+    assert!(app.prefs.is_none());
+    assert!(!app.midi_prefs_shown);
+}
+
+#[test]
+fn mk3_desktop_follows_the_page_selected_by_controller_scripts() {
+    use deckard_mk3::Event::Button;
+
+    // Stand in for Maschine's optional scripts. Only change the controller page,
+    // leaving the viewer to decide which desktop view should follow it.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("Scripts")).unwrap();
+    std::fs::write(
+        dir.path().join("Scripts/Main.lua"),
+        r#"
+        function loadControllerScripts()
+            local pages = NHLController:getPageStack()
+            pages:pushPage(NI.HW.PAGE_CONTROL)
+            local modes = {
+                [NI.HW.BUTTON_BROWSE] = NI.HW.PAGE_BROWSE,
+                [NI.HW.BUTTON_SETTINGS] = NI.HW.PAGE_SETTINGS,
+                [NI.HW.BUTTON_MIX] = NI.HW.PAGE_MIXER,
+            }
+            ControllerScriptInterface = {}
+            function ControllerScriptInterface:onSwitchEvent(id, down)
+                local page = modes[id]
+                if not down or not page then return end
+                if pages:isTopPage(page) then pages:popPage() else pages:pushPage(page) end
+            end
+        end
+        "#,
+    )
+    .unwrap();
+    let mut app = app();
+    app.browser.start(None, dir.path().join("library.db3"), Vec::new());
+    app.controller = Some(Ok(crate::controller::Controller::new(dir.path(), "M3", app.doc.clone()).unwrap()));
+    let press = |app: &mut App, name| {
+        app.mk3_events(vec![Button(name, true), Button(name, false)], &mut Vec::new());
+        (app.browser.open, app.prefs.is_some(), app.mixer)
+    };
+
+    assert_eq!(press(&mut app, "BUTTON_BROWSE"), (true, false, false));
+    assert_eq!(press(&mut app, "BUTTON_SETTINGS"), (true, true, false));
+    assert_eq!(press(&mut app, "BUTTON_SETTINGS"), (true, false, false));
+    assert_eq!(press(&mut app, "BUTTON_BROWSE"), (false, false, false));
+    assert_eq!(press(&mut app, "BUTTON_MIX"), (false, false, true));
+    assert_eq!(press(&mut app, "BUTTON_PLAY"), (false, false, true));
+    assert_eq!(press(&mut app, "BUTTON_MIX"), (false, false, false));
+}

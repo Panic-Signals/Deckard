@@ -449,15 +449,22 @@ pub struct ArpView {
 
 /// The browser as BROWSE shows it (the app's LIBRARY tab): the section (an index in
 /// `deckard_library::Kind::ALL`), Factory or User, the products and the one chosen,
-/// the three attributes (Type, Sub-type, Character: the values and the one chosen),
-/// the results (name, favourite) and the one in focus.
+/// the filter rows, the results (name, favourite) and the one in focus.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrowserView {
+    /// Revision of the catalog choices used to decode input indices.
+    pub filter_revision: u64,
     pub kind: usize,
     pub user: bool,
+    pub vendors: Vec<String>,
+    pub vendor: Option<usize>,
     pub products: Vec<String>,
     pub product: Option<usize>,
+    pub banks: [(Vec<String>, Option<usize>); 2],
+    /// Choices and focused selection for Type, Sub-Type and either third-level Type or Character.
     pub attributes: [(Vec<String>, Option<usize>); 3],
+    /// All selected indices in each attribute row. Older producers can supply only the focus.
+    pub attribute_selected: [Vec<usize>; 3],
     pub results: Vec<(String, bool)>,
     pub focus: usize,
     /// A query is running.
@@ -472,11 +479,16 @@ pub struct BrowserView {
 impl Default for BrowserView {
     fn default() -> BrowserView {
         BrowserView {
+            filter_revision: 0,
             kind: 0,
             user: false,
+            vendors: Vec::new(),
+            vendor: None,
             products: Vec::new(),
             product: None,
+            banks: Default::default(),
             attributes: Default::default(),
+            attribute_selected: Default::default(),
             results: Vec::new(),
             focus: 0,
             busy: false,
@@ -492,8 +504,11 @@ impl Default for BrowserView {
 pub enum BrowseCall {
     Kind(usize),
     User(bool),
+    Vendor(Option<usize>),
     Product(Option<usize>),
-    /// Attribute `.0` (Type, Sub-type, Character) set to value `.1` (`None`: all).
+    /// Bank (0) or Sub-bank (1), selected by index (None: all).
+    Bank(usize, Option<usize>),
+    /// Attribute row `.0` set to value `.1` (`None`: clear the row).
     Attribute(usize, Option<usize>),
     /// Move the result focus by this much.
     Focus(i64),

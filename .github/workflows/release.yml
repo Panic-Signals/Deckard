@@ -69,12 +69,27 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install innosetup --no-progress -y
 
+      # Without the certificate's secrets (a fork), the app is signed ad hoc.
+      - name: macOS signing certificate
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: scripts/ci-macos-keychain.sh "$RUNNER_TEMP/signing.keychain-db" >> "$GITHUB_ENV"
+
       - name: Build
         shell: bash
         env:
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_PASSWORD || '' }}
           VERSION: ${{ steps.version.outputs.version }}
           TASK: ${{ runner.os == 'macOS' && 'release:macos' || runner.os == 'Linux' && 'release:linux' || 'release:windows' }}
         run: mise run "$TASK" "$VERSION"
+
+      - name: Remove the signing certificate
+        if: always() && runner.os == 'macOS'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         with:

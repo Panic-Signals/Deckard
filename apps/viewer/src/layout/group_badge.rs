@@ -16,9 +16,14 @@ pub(super) fn on_tile(id: Pos2) -> Rect {
     Rect::from_center_size(id, Vec2::new(36.0, 20.0))
 }
 
+pub(super) struct Badge {
+    pub hovered: bool,
+    pub clicked: bool,
+}
+
 /// The clicks on group `g`'s badge at `area` (shown inside `clip`). Call it after the
-/// tile's or row's own `interact`, so the badge is on top. True when it took a click.
-pub(super) fn input(ui: &mut Ui, g: usize, area: Rect, clip: Rect, acts: &mut Vec<Act>) -> bool {
+/// tile's or row's own `interact`, so the badge is on top.
+pub(super) fn input(ui: &mut Ui, g: usize, area: Rect, clip: Rect, acts: &mut Vec<Act>) -> Badge {
     note_rect(ui, &format!("group badge {g}"), area);
     let resp = ui
         .interact(area.intersect(clip), ui.id().with(("group-badge", g)), Sense::click())
@@ -27,8 +32,6 @@ pub(super) fn input(ui: &mut Ui, g: usize, area: Rect, clip: Rect, acts: &mut Ve
         acts.push(Act::ToggleMute(Target::Group(g)));
     } else if resp.secondary_clicked() {
         acts.push(Act::Solo(Channel::Group(g)));
-    } else {
-        return false;
     }
-    true
+    Badge { hovered: resp.hovered(), clicked: resp.clicked() || resp.secondary_clicked() }
 }

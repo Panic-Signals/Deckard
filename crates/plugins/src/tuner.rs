@@ -20,6 +20,7 @@ pub static CLASS: Class = Class {
     pages: PAGES,
     make: |sr| Box::new(Tuner::new(sr)),
     scope: false,
+    live_only: false,
 };
 
 /// Whether `id` (a saved `plugin_id`) is the Tuner.

@@ -54,6 +54,7 @@ static SPLIT_INSTRUMENT: deckard_plugins::native::Class = deckard_plugins::nativ
     pages: &[],
     make: |_| Box::new(Split { instrument: true, ..Default::default() }),
     scope: false,
+    live_only: false,
 };
 
 /// [`Split`] as an effect in `owner`'s slot of `p`, listening as the engine sets it.
@@ -110,6 +111,7 @@ static HELD_TEST_INSTRUMENT: deckard_plugins::native::Class = deckard_plugins::n
     pages: &[],
     make: |_| Box::<HeldTestInstrument>::default(),
     scope: false,
+    live_only: false,
 };
 
 // Hold the instance as the UI would. The timeout lets a blocking regression
@@ -635,6 +637,7 @@ static PRESSED: deckard_plugins::native::Class = deckard_plugins::native::Class 
     pages: &[],
     make: |_| Box::new(Pressed::default()),
     scope: false,
+    live_only: false,
 };
 
 /// Channel pressure reaches a plug-in instrument (the woosh's Z on Pigments), as

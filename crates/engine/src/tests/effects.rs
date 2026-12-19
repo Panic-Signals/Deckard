@@ -664,6 +664,7 @@ fn sidechain_ducks_a_plugin_effect() {
         pages: &[],
         make: |_| Box::new(Duck),
         scope: false,
+        live_only: false,
     };
 
     let run = |on_group: bool, with_source: bool, sc_gain: f64| {

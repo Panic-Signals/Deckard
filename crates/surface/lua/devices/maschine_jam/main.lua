@@ -1371,6 +1371,7 @@ local function browser_line()
   else
     local a = lib.attributes[b.section]
     local name = ({ "Types", "Sub-types", "Modes" })[b.section]
+    if b.section == 3 and lib.kind <= 3 then name = "Sub-sub-types" end
     text = name .. ": " .. ((a and a.chosen and a.values[a.chosen]) or "All")
   end
   say("LIBRARY " .. kind .. " ▸ " .. text)
@@ -1390,9 +1391,9 @@ local function browser_turn(steps)
     end
   elseif b.section == "results" then
     deckard.browse_focus(steps * (shift() and 10 or 1))
-  elseif type(b.section) == "number" then
+  elseif type(b.section) == "number" and not lib.busy then
     local a = lib.attributes[b.section]
-    if a then
+    if a and #a.values > 0 then
       local at = clamp((a.chosen or 0) + steps, 0, #a.values)
       deckard.browse_attribute(b.section, at > 0 and at or nil)
     end
@@ -1421,6 +1422,7 @@ local function browser_dpad(name)
   if not b then return false end
   local lib = deckard.state().browser
   if shift() then
+    if lib and lib.busy and (name == "LEFT" or name == "RIGHT") then return true end
     if name == "LEFT" then
       -- Reset the filters, keeping them for SHIFT + right.
       if lib then

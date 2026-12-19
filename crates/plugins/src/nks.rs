@@ -42,25 +42,7 @@ pub struct Preset {
     pub info: SoundInfo,
 }
 
-/// A preset's description (`NISI`): its name, where it's filed and its tags.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SoundInfo {
-    pub author: String,
-    /// Product, bank and sub-bank (three levels, empty where there's none).
-    pub bankchain: Vec<String>,
-    pub characters: Vec<String>,
-    pub comment: String,
-    /// `"INST"` or `"FX"`.
-    pub device_type: String,
-    /// Modes (a preset's playing styles, e.g. "Arp"; most have none).
-    pub modes: Vec<String>,
-    pub name: String,
-    /// Each a type and its sub-type.
-    pub types: Vec<Vec<String>>,
-    /// Lower-case, hyphenated (Maschine gives each preset it saves a random one).
-    pub uuid: String,
-    pub vendor: String,
-}
+pub use deckard_ni_content::metadata::NksSoundInfo as SoundInfo;
 
 /// Which plug-in a preset is for (`PLID`): its VST3 class (standard order) or VST2 id.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -138,32 +120,7 @@ pub fn parse(bytes: &[u8]) -> Result<Preset, String> {
 
 /// A preset's description (`NISI` after its version number).
 fn parse_nisi(b: &[u8]) -> SoundInfo {
-    let Ok(Mp::Map(fields)) = (Reader { b, at: 0 }).value(0) else { return SoundInfo::default() };
-    let text = |v: &Mp| match v {
-        Mp::Str(s) => s.clone(),
-        _ => String::new(),
-    };
-    let texts = |v: &Mp| match v {
-        Mp::List(l) => l.iter().map(text).collect(),
-        _ => Vec::new(),
-    };
-    let mut info = SoundInfo::default();
-    for (key, v) in &fields {
-        match key.as_str() {
-            "author" => info.author = text(v),
-            "bankchain" => info.bankchain = texts(v),
-            "characters" => info.characters = texts(v),
-            "comment" => info.comment = text(v),
-            "deviceType" => info.device_type = text(v),
-            "modes" => info.modes = texts(v),
-            "name" => info.name = text(v),
-            "types" => info.types = if let Mp::List(l) = v { l.iter().map(texts).collect() } else { Vec::new() },
-            "uuid" => info.uuid = text(v),
-            "vendor" => info.vendor = text(v),
-            _ => {}
-        }
-    }
-    info
+    deckard_ni_content::metadata::read_nks_description(b).unwrap_or_default()
 }
 
 /// An NKS preset file as Maschine writes one when it saves a plug-in's preset
@@ -553,7 +510,7 @@ fn native_preset_for_plugin(ext: &str, plugin: &str, bytes: &[u8], installed: &[
     let reaktor = if ext == "nrkt" {
         let effect = plugin.ends_with("FX");
         Some(crate::reaktor_preset::wrap(bytes, |ensemble| {
-            let opened = reaktor_ens::state(ensemble, None, effect, installed)?;
+            let opened = reaktor_ens::state(ensemble, effect, installed)?;
             Ok(crate::state::unwrap_chunk(&opened.chunk, Format::Vst3)?.component)
         })?)
     } else {
@@ -569,10 +526,11 @@ fn native_preset_for_plugin(ext: &str, plugin: &str, bytes: &[u8], installed: &[
     Ok(Resolved { id, name: reaktor.map_or_else(|| e.name.clone(), |r| r.0), chunk, pages })
 }
 
-/// Resolve a native preset at `path` from disk. Multi-snapshot Reaktor `.ens` / `.rkplr`
-/// ensembles are opened via Reaktor's NKS `LOAD_BY_PATH` command (`0x6E690008`) instead of
-/// reading the 45–125 MB ensemble on the UI thread, and `.ens` / `.rkplr` / `.nrkt` effects
-/// route to `"Reaktor 6 FX"`.
+pub use crate::reaktor_factory::load as reaktor_factory_snapshot;
+
+/// Resolve a native preset at `path`. A catalog UUID for an ensemble must
+/// match an embedded program. An explicitly opened bare ensemble loads its
+/// default. Reaktor effects use the separate Reaktor 6 FX class.
 pub fn native_preset_file(
     path: &std::path::Path,
     uuid: Option<&str>,
@@ -581,12 +539,21 @@ pub fn native_preset_file(
 ) -> Option<Result<Resolved, String>> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if matches!(ext.as_str(), "ens" | "rkplr") {
+        if let Some(uuid) = uuid {
+            let result = deckard_ni_content::metadata::read_reaktor_ensemble(path).and_then(|rows| {
+                let row = rows
+                    .iter()
+                    .find(|row| row.reference.uuid().eq_ignore_ascii_case(uuid))
+                    .ok_or("Reaktor snapshot identifier does not match a program in this ensemble")?;
+                reaktor_factory_snapshot(path, &row.reference, effect, installed)
+            });
+            return Some(result);
+        }
         #[cfg(windows)]
-        return Some(reaktor_ens::state(path, uuid, effect, installed));
+        return Some(reaktor_ens::state(path, effect, installed));
         #[cfg(not(windows))]
         {
-            let _ = (uuid, effect, installed);
-            return Some(Err(format!("{}: .{ext} presets can only be loaded on Windows", path.display())));
+            return Some(crate::reaktor_factory::open(path, None, effect, installed));
         }
     }
     if !matches!(ext.as_str(), "nfm8" | "nmsv" | "nksn" | "nki" | "nrkt") {
@@ -603,6 +570,7 @@ pub fn native_preset_file(
     native_preset_or_open(path, &bytes, installed)
 }
 
+#[cfg(any(windows, test))]
 mod reaktor_ens {
     /// Name a hosted Reaktor ensemble slot after its ensemble file (e.g. `"Monark"`,
     /// `"Prism FX"`), falling back to the Reaktor host name when the path has no stem.
@@ -610,30 +578,8 @@ mod reaktor_ens {
         path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or(fallback).to_string()
     }
 
-    /// Convert `k_sound_info.uuid` into the 16-byte nibble-swapped trailer Maschine sends in
-    /// Reaktor's `LOAD_BY_PATH` payload (`0x6E690008`). Missing or malformed UUIDs give `[0; 16]`.
-    pub fn nibble_swap_uuid(uuid: Option<&str>) -> [u8; 16] {
-        let mut out = [0u8; 16];
-        let Some(u) = uuid else { return out };
-        let hex: Vec<u8> = u.bytes().filter(|&b| b != b'-').collect();
-        if hex.len() != 32 {
-            return out;
-        }
-        for (slot, pair) in out.iter_mut().zip(hex.chunks_exact(2)) {
-            let Ok(s) = std::str::from_utf8(pair) else { return [0; 16] };
-            let Ok(b) = u8::from_str_radix(s, 16) else { return [0; 16] };
-            *slot = (b >> 4) | (b << 4);
-        }
-        out
-    }
-
     #[cfg(windows)]
-    pub fn state(
-        path: &std::path::Path,
-        uuid: Option<&str>,
-        effect: bool,
-        installed: &[crate::scan::Entry],
-    ) -> Result<super::Resolved, String> {
+    pub fn state(path: &std::path::Path, effect: bool, installed: &[crate::scan::Entry]) -> Result<super::Resolved, String> {
         use std::ffi::c_void;
         use std::path::PathBuf;
         use std::sync::Mutex;
@@ -706,7 +652,8 @@ mod reaktor_ens {
         }
 
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let id_16 = nibble_swap_uuid(uuid);
+        // This route explicitly opens a bare ensemble. Snapshot loads use a checked program.
+        let id_16 = [0; 16];
         let key: Key = (path.to_path_buf(), id_16, effect, meta.len(), meta.modified().ok());
         if let Some((_, resolved)) = RECENT.lock().unwrap().iter().find(|(k, _)| *k == key) {
             return Ok(resolved.clone());
@@ -980,7 +927,7 @@ fn parse_dsiny(raw: &[u8]) -> Vec<Vec<Knob>> {
 }
 
 /// Controller pages from an embedded `DSINy` frame inside Reaktor's saved VST3 component state.
-fn parse_reaktor_state_dsiny(component: &[u8]) -> Vec<Vec<Knob>> {
+pub(crate) fn parse_reaktor_state_dsiny(component: &[u8]) -> Vec<Vec<Knob>> {
     parse_dsiny_in(component).unwrap_or_default()
 }
 
@@ -1063,107 +1010,7 @@ fn parse_dsiny_in(buf: &[u8]) -> Option<Vec<Vec<Knob>>> {
     parse()
 }
 
-/// A MessagePack value, as far as `PLID` needs one.
-enum Mp {
-    Int(i64),
-    Str(String),
-    List(Vec<Mp>),
-    Map(Vec<(String, Mp)>),
-    Other,
-}
-
-struct Reader<'a> {
-    b: &'a [u8],
-    at: usize,
-}
-
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], String> {
-        let end = self.at.checked_add(n).filter(|end| *end <= self.b.len()).ok_or("the preset's plug-in id is truncated")?;
-        let out = &self.b[self.at..end];
-        self.at = end;
-        Ok(out)
-    }
-
-    /// An unsigned big-endian number of `n` bytes.
-    fn number(&mut self, n: usize) -> Result<u64, String> {
-        Ok(self.take(n)?.iter().fold(0u64, |v, b| (v << 8) | *b as u64))
-    }
-
-    fn text(&mut self, n: usize) -> Result<Mp, String> {
-        Ok(Mp::Str(String::from_utf8_lossy(self.take(n)?).into_owned()))
-    }
-
-    fn skip(&mut self, n: usize) -> Result<Mp, String> {
-        self.take(n)?;
-        Ok(Mp::Other)
-    }
-
-    fn list(&mut self, n: usize, depth: u8) -> Result<Mp, String> {
-        // (Not sized ahead: a truncated file can claim any length.)
-        let mut out = Vec::new();
-        for _ in 0..n {
-            out.push(self.value(depth + 1)?);
-        }
-        Ok(Mp::List(out))
-    }
-
-    fn map(&mut self, n: usize, depth: u8) -> Result<Mp, String> {
-        let mut out = Vec::new();
-        for _ in 0..n {
-            let key = match self.value(depth + 1)? {
-                Mp::Str(key) => key,
-                _ => String::new(),
-            };
-            out.push((key, self.value(depth + 1)?));
-        }
-        Ok(Mp::Map(out))
-    }
-
-    fn value(&mut self, depth: u8) -> Result<Mp, String> {
-        if depth > 8 {
-            return Err("the preset's plug-in id is nested too deeply".into());
-        }
-        let t = self.take(1)?[0];
-        match t {
-            0x00..=0x7f => Ok(Mp::Int(t as i64)),
-            0xe0..=0xff => Ok(Mp::Int(t as i8 as i64)),
-            0x80..=0x8f => self.map((t & 0x0f) as usize, depth),
-            0x90..=0x9f => self.list((t & 0x0f) as usize, depth),
-            0xa0..=0xbf => self.text((t & 0x1f) as usize),
-            0xc0 | 0xc2 | 0xc3 => Ok(Mp::Other),
-            0xc4..=0xc6 => {
-                let n = self.number(1 << (t - 0xc4))? as usize;
-                self.skip(n)
-            }
-            0xc7..=0xc9 => {
-                let n = self.number(1 << (t - 0xc7))? as usize;
-                self.skip(n.saturating_add(1))
-            }
-            0xca => self.skip(4),
-            0xcb => self.skip(8),
-            0xcc..=0xcf => Ok(Mp::Int(self.number(1 << (t - 0xcc))? as i64)),
-            0xd0 => Ok(Mp::Int(self.number(1)? as u8 as i8 as i64)),
-            0xd1 => Ok(Mp::Int(self.number(2)? as u16 as i16 as i64)),
-            0xd2 => Ok(Mp::Int(self.number(4)? as u32 as i32 as i64)),
-            0xd3 => Ok(Mp::Int(self.number(8)? as i64)),
-            0xd4..=0xd8 => self.skip((1usize << (t - 0xd4)) + 1),
-            0xd9..=0xdb => {
-                let n = self.number(1 << (t - 0xd9))? as usize;
-                self.text(n)
-            }
-            0xdc | 0xdd => {
-                let n = self.number(2 << (t - 0xdc))? as usize;
-                self.list(n, depth)
-            }
-            0xde | 0xdf => {
-                let n = self.number(2 << (t - 0xde))? as usize;
-                self.map(n, depth)
-            }
-            0xc1 => Err("the preset's plug-in id isn't valid".into()),
-        }
-    }
-}
+use deckard_ni_content::msgpack::{Mp, Reader};
 
 /// A preset file, for tests.
 #[doc(hidden)]
@@ -1714,13 +1561,14 @@ mod tests {
     }
 
     #[test]
-    fn nibble_swap_matches_maschines_nks_uuid() {
-        assert_eq!(
-            reaktor_ens::nibble_swap_uuid(Some("6d63bc67-8fd2-9fb4-786f-75f05c168407")),
-            [0xd6, 0x36, 0xcb, 0x76, 0xf8, 0x2d, 0xf9, 0x4b, 0x87, 0xf6, 0x57, 0x0f, 0xc5, 0x61, 0x48, 0x70]
-        );
-        assert_eq!(reaktor_ens::nibble_swap_uuid(None), [0; 16]);
-        assert_eq!(reaktor_ens::nibble_swap_uuid(Some("short")), [0; 16]);
+    fn missing_snapshot_id_cannot_turn_into_a_default_ensemble_load() {
+        let path = std::env::temp_dir().join(format!("deckard-missing-program-{}.ens", std::process::id()));
+        std::fs::write(&path, [0; 128]).unwrap();
+        let snapshot = native_preset_file(&path, Some("malformed"), false, &[]).unwrap().unwrap_err();
+        let direct = native_preset_file(&path, None, false, &[]).unwrap().unwrap_err();
+        std::fs::remove_file(path).unwrap();
+        assert!(snapshot.contains("Reaktor NISound"));
+        assert_ne!(snapshot, direct);
     }
 
     #[test]

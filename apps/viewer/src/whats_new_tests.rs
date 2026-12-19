@@ -78,7 +78,8 @@ fn a_bug_fix_release_keeps_it_closed() {
 #[test]
 fn the_window_flips_and_dismisses() {
     let mut h = crate::tests::blank_harness(false);
-    h.state_mut().whats_new = Some(State::open(Tab::New, "0.8.0", false));
+    // (Just the newest release: several have more pages than dots.)
+    h.state_mut().whats_new = Some(State::open(Tab::New, "", false));
     h.run_steps(3);
     let page = |h: &mut Harness<'static, crate::App>| h.state().whats_new.as_ref().unwrap().page;
     let title = |h: &mut Harness<'static, crate::App>| {

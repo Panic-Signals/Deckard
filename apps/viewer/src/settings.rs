@@ -118,6 +118,7 @@ pub struct Settings {
     pub tablet_panel: crate::tablet_view::Panel,
     /// Preferences ▸ Library: folders of sound packs listed under Factory.
     pub library_folders: Vec<PathBuf>,
+    pub ni_wine_prefixes: Vec<PathBuf>,
     /// MIDI ports switched off (Preferences > MIDI): `in:<name>` and `out:<name>`.
     pub midi_off: BTreeSet<String>,
     /// MIDI inputs that are MPE controllers: port name → member pitch-bend range (±
@@ -238,6 +239,14 @@ pub struct Settings {
     /// The metronome's tick, a note value (4: quarter notes, as Maschine's TIMESIGNATURE
     /// "1/4").
     pub metronome_ticks: u32,
+    /// The metronome's synthesized sound.
+    pub metronome_sound: String,
+    /// Play quieter eighth-note off-beats between main beats.
+    pub metronome_eighths: bool,
+    /// Off-beat eighth offset from straight, -100..=100 (0 = straight).
+    pub metronome_swing: i8,
+    /// Enable advanced metronome controls (sound, 8ths, swing).
+    pub metronome_advanced: bool,
     /// GENERAL's Project defaults: open the last project at start (else a new one,
     /// unless it had unsaved changes), and keep it as it's edited (the session, for a
     /// crash), not only on quitting.
@@ -475,6 +484,7 @@ impl Default for Settings {
             load_group_routing: true,
             load_group_patterns: true,
             library_folders: Vec::new(),
+            ni_wine_prefixes: Vec::new(),
             count_in_bars: 1,
             input_quantize: false,
             check_updates: true,
@@ -559,6 +569,10 @@ impl Default for Settings {
             pinned_open: None,
             metronome_auto: false,
             metronome_ticks: 4,
+            metronome_sound: "click".to_string(),
+            metronome_eighths: false,
+            metronome_swing: 0,
+            metronome_advanced: false,
             reload_last: true,
             default_project: None,
             session_dir: None,
@@ -658,6 +672,7 @@ impl Settings {
                 "favorite_folder" => s.favorite_folders.push(PathBuf::from(v)),
                 "load_group_routing" => s.load_group_routing = v != "false",
                 "load_group_patterns" => s.load_group_patterns = v != "false",
+                "ni_wine_prefix" => s.ni_wine_prefixes.push(PathBuf::from(v)),
                 "library_folder" => s.library_folders.push(PathBuf::from(v)),
                 "count_in_bars" => s.count_in_bars = v.parse().unwrap_or(1),
                 "input_quantize" => s.input_quantize = v == "true",
@@ -820,6 +835,17 @@ impl Settings {
                         s.metronome_ticks = n;
                     }
                 }
+                "metronome_sound" if matches!(v, "click" | "beep" | "clave" | "rimshot" | "cowbell" | "soft_tick" | "hihat") => {
+                    s.metronome_sound = v.to_string();
+                }
+                "metronome_eighths" => s.metronome_eighths = v == "true",
+                "metronome_swing" => {
+                    let n = v.parse::<i16>().unwrap_or(0);
+                    // Migrate old 50..=75 format (center 50) to -100..=100 (center 0).
+                    let n = if (50..=75).contains(&n) { (n - 50) * 4 } else { n };
+                    s.metronome_swing = n.clamp(-100, 100) as i8;
+                }
+                "metronome_advanced" => s.metronome_advanced = v == "true",
                 "reload_last" => s.reload_last = v == "true",
                 "stems_offered" => s.stems_offered = v == "true",
                 "default_project" if !v.is_empty() => s.default_project = Some(PathBuf::from(v)),
@@ -1102,6 +1128,9 @@ impl Settings {
         if self.tablet_panel != crate::tablet_view::Panel::default() {
             out += &format!("tablet_panel = {}\n", self.tablet_panel.key());
         }
+        for d in &self.ni_wine_prefixes {
+            out += &format!("ni_wine_prefix = {}\n", d.display());
+        }
         for d in &self.library_folders {
             out += &format!("library_folder = {}\n", d.display());
         }
@@ -1161,8 +1190,14 @@ impl Settings {
             out += &format!("pinned_open = {p}\n");
         }
         out += &format!(
-            "metronome_volume = {}\nmetronome_auto = {}\nmetronome_ticks = {}\n",
-            self.metronome_volume, self.metronome_auto, self.metronome_ticks
+            "metronome_volume = {}\nmetronome_auto = {}\nmetronome_ticks = {}\nmetronome_sound = {}\nmetronome_eighths = {}\nmetronome_swing = {}\nmetronome_advanced = {}\n",
+            self.metronome_volume,
+            self.metronome_auto,
+            self.metronome_ticks,
+            self.metronome_sound,
+            self.metronome_eighths,
+            self.metronome_swing,
+            self.metronome_advanced
         );
         let (bars, beats, sixteenths) = self.pattern_length;
         out += &format!(
