@@ -4970,8 +4970,8 @@ pub(super) fn macro_target_menu(
         .collect();
     let refs: Vec<&channel::MacroTarget> = targets.iter().chain(&extra).collect();
     let mut picked = None;
-    menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
-        picked = target_picker(ui, &refs, 0, app.settings.small_screen_workarounds);
+    menu_scroll(ui, |ui| {
+        picked = target_picker(ui, &refs, 0);
     });
     let Some(k) = picked else { return };
     acts.push(Act::Macro(match k.checked_sub(targets.len()) {
@@ -4985,7 +4985,7 @@ pub(super) fn macro_target_menu(
 
 /// Menus of the parameters a macro can control, by where they are; returns the pick
 /// (an index into the targets the list was made from).
-fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize, small_screen_workarounds: bool) -> Option<usize> {
+fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize) -> Option<usize> {
     let mut picked = None;
     let mut heads: Vec<&str> = Vec::new();
     for t in targets {
@@ -5004,8 +5004,8 @@ fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize, s
             }
         } else {
             ui.menu_button(h, |ui| {
-                menu_scroll(ui, small_screen_workarounds, |ui| {
-                    if let Some(k) = target_picker(ui, &under, depth + 1, small_screen_workarounds) {
+                menu_scroll(ui, |ui| {
+                    if let Some(k) = target_picker(ui, &under, depth + 1) {
                         picked = Some(under[k] as *const channel::MacroTarget);
                     }
                 });
@@ -5568,7 +5568,7 @@ fn module_menu(
     pick: &dyn Fn(AddWhat) -> Act,
     acts: &mut Vec<Act>,
 ) {
-    menu_scroll(ui, app.settings.small_screen_workarounds, |ui| module_menu_contents(ui, app, chain, instruments, perform, pick, acts));
+    menu_scroll(ui, |ui| module_menu_contents(ui, app, chain, instruments, perform, pick, acts));
 }
 
 fn module_menu_contents(
@@ -5584,7 +5584,7 @@ fn module_menu_contents(
     // A group's and the master's chains take effects only.
     let sound = matches!(chain, deckard_doc::Chain::Sound(..));
     ui.menu_button("Internal", |ui| {
-        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+        menu_scroll(ui, |ui| {
             if sound {
                 internal_instruments(ui, instruments, pick, acts);
                 ui.separator();
@@ -5634,13 +5634,13 @@ fn module_menu_contents(
         }
         entries.sort_by_key(|e| (e.vendor.to_lowercase(), e.name.to_lowercase()));
         ui.menu_button(title, |ui| {
-            menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+            menu_scroll(ui, |ui| {
                 let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
                 let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
                 vendors.dedup();
                 for v in vendors {
                     ui.menu_button(&v, |ui| {
-                        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+                        menu_scroll(ui, |ui| {
                             for e in entries.iter().filter(|e| vendor(e) == v) {
                                 let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
                                 if e.instrument && !sound {
