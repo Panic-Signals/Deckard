@@ -77,6 +77,19 @@ fn auto_is_a_toggle() {
 }
 
 #[test]
+fn shift_mute_chokes_without_entering_mute_hold() {
+    let (mut s, v) = (Surface::new(), view());
+    hold(&mut s, &v, "BUTTON_SHIFT", true);
+    assert_eq!(hold(&mut s, &v, "BUTTON_MUTE", true), [Action::ChokeAll]);
+    assert_eq!(s.page(), "control");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::FocusGroup(1)]);
+    assert!(hold(&mut s, &v, "BUTTON_MUTE", false).is_empty());
+    hold(&mut s, &v, "BUTTON_MUTE", true);
+    assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::MuteGroup(1)]);
+}
+
+#[test]
 fn group_buttons_focus() {
     let (mut s, v) = (Surface::new(), view());
     assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::FocusGroup(1)]);
@@ -1802,6 +1815,11 @@ fn the_settings_knobs_change_the_settings() {
     assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Setting("metronome_volume", 0, 1)], "VOLUME");
     assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::Setting("metronome_auto", 0, 1)], "AUTOENABLE");
     assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("metronome_ticks", 0, 1)], "TIMESIGNATURE");
+    press(&mut s, &v, "BUTTON_RIGHT");
+    assert_eq!(s.event(&Event::Knob(0, 0.1), &v, now), [Action::Setting("metronome_advanced", 0, 1)], "ADVANCED");
+    assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Setting("metronome_sound", 0, 1)], "SOUND");
+    assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("metronome_eighths", 0, 1)], "8THS");
+    assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::Setting("metronome_swing", 0, 1)], "SWING");
     press(&mut s, &v, "BUTTON_RIGHT");
     assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("quantize", 0, 1)]);
     for (k, key) in

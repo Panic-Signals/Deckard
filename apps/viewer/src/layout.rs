@@ -840,7 +840,7 @@ pub enum Act {
     ToggleLoop,
     /// Move or resize the Song-mode loop region.
     SongLoop(i64, i64),
-    ToggleMetronome,
+    Metronome(crate::metronome_menu::Config),
     /// LINK: join or leave the Ableton Link session.
     ToggleLink,
     ToggleKeys,
@@ -1075,8 +1075,6 @@ pub enum Act {
     /// Mute every other channel of the same level (again: unmute them all).
     Solo(Channel),
     ResetHeadroom(Channel),
-    /// Bypass or enable slot `.2` of sound `.1` in group `.0`.
-    SlotActiveOf(usize, usize, usize, bool),
     /// Focus sound `.1` of group `.0` and show slot `.2` in the SOUND tab (`usize::MAX`:
     /// its channel).
     FocusSlot(usize, usize, usize),
@@ -1253,7 +1251,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::Restart => app.restart(),
             Act::ToggleLoop => app.set_looping(!app.looping),
             Act::SongLoop(start, end) => app.set_song_loop(start, end),
-            Act::ToggleMetronome => app.set_metronome(!app.metronome),
+            Act::Metronome(c) => crate::metronome_menu::apply(c, app),
             Act::ToggleLink => app.toggle_link(),
             Act::ToggleKeys => app.toggle_keys(),
             Act::Stop => {
@@ -1751,13 +1749,6 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             }
             Act::ResetHeadroom(ch) => {
                 app.headroom.remove(&ch);
-            }
-            Act::SlotActiveOf(g, s, i, on) => {
-                if let Some(doc) = app.doc.clone()
-                    && let Err(e) = doc.borrow_mut().set_slot_active(g, s, i, on)
-                {
-                    app.status = format!("can't switch it: {e}");
-                }
             }
             Act::FocusSlot(g, s, i) => {
                 if g != app.group {
@@ -2269,17 +2260,6 @@ pub fn fit_dialog<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// Draws the browser header icon (three equidistant shelf lines on the left and a magnifying glass on the right).
-fn draw_browser_icon(p: &Painter, r: Rect, c: Color32) {
-    let x0 = (r.center().x - 9.0).floor() + 0.5;
-    for i in 0..3 {
-        let x = x0 + i as f32 * 3.0;
-        p.vline(x, (r.center().y - 6.0)..=(r.center().y + 6.0), Stroke::new(1.0, c));
-    }
-    p.circle_stroke(r.center() + Vec2::new(5.5, -1.0), 3.5, Stroke::new(1.2, c));
-    p.line_segment([r.center() + Vec2::new(8.0, 1.5), r.center() + Vec2::new(10.0, 4.5)], Stroke::new(1.5, c));
-}
-
 /// Draws the mixer header icon (three vertical fader tracks with pixel-centred fader caps).
 fn draw_mixer_icon(p: &Painter, r: Rect, c: Color32) {
     for i in 0..3 {
@@ -2392,7 +2372,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 app.menu_commands.extend(chosen);
                 ui.add_space(2.0);
                 // The browser (F4): a magnifier over a shelf.
-                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", draw_browser_icon)
+                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", browser::draw_browser_icon)
                     .clicked()
                 {
                     acts.push(Act::Browse(crate::browser::BrowseAct::Toggle));
@@ -2539,7 +2519,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     acts.push(Act::ToggleLink);
                 }
                 ui.add_space(METRONOME_GAP);
-                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (SHIFT + TAP)", |p, r, c| {
+                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (left-click: on/off, right-click: settings, SHIFT + TAP)", |p, r, c| {
                     // A metronome: its body, and the pendulum leaning over.
                     let (b, w) = (r.center().y + 6.0, r.center().y - 7.0);
                     let body = [Pos2::new(r.center().x - 2.5, w), Pos2::new(r.center().x + 2.5, w)];
@@ -2550,10 +2530,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     p.line_segment([Pos2::new(r.center().x - 6.0, b), Pos2::new(r.center().x + 6.0, b)], s);
                     p.line_segment([Pos2::new(r.center().x, b - 2.0), Pos2::new(r.center().x + 5.0, w + 1.0)], s);
                 });
-                note_rect(ui, "metronome", metronome.rect);
-                if metronome.clicked() {
-                    acts.push(Act::ToggleMetronome);
-                }
+                crate::metronome_menu::handle(ui, &metronome, app, &mut acts);
                 ui.add_space(DISPLAY_GAP);
                 if let Some(doc) = app.doc.clone() {
                     display_box(ui, app, doc.borrow().project(), &mut acts);
@@ -2764,7 +2741,7 @@ pub(crate) fn header_rect(name: &str) -> egui::Id {
     egui::Id::new(("deckard-header", name))
 }
 
-fn note_rect(ui: &Ui, name: &str, rect: Rect) {
+pub(crate) fn note_rect(ui: &Ui, name: &str, rect: Rect) {
     ui.ctx().data_mut(|d| d.insert_temp(header_rect(name), rect));
 }
 
@@ -3106,7 +3083,7 @@ pub fn body(app: &mut App, ui: &mut Ui) {
         let mut acts = Vec::new();
         if app.mixer {
             // The Mixer replaces the work views; the chain area stays, below it.
-            // The Mixer, and under it the focused sound's plug-ins as panels.
+            // The Mixer, and under it the focused chain's plug-ins as panels.
             let strip = Rect::from_min_max(Pos2::new(all.left(), all.bottom() - strip::STRIP_H), all.max);
             let mix = Rect::from_min_max(all.min, Pos2::new(all.right(), strip.top() - GAP));
             mixer::mixer(ui, app, &d, mix, &mut acts);
@@ -6439,9 +6416,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 sound_base(app, r),
                 app.meter(app.group, Some(r)),
             );
-            if r < group.sounds.len() {
-                row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-                pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
+            if let Some(sound) = sound {
+                pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
             }
         }
         sampling::panel(ui, app, p, ed, acts);
@@ -7033,10 +7009,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             sound_base(app, r),
             app.meter(app.group, Some(r)),
         );
-        if r < group.sounds.len() {
-            row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-            // Audition: pressing the sound plays it while held (not its mute box).
-            pad_view::audition_press(ui, app, p, rr.with_max_x(mute_box(rr).left() - 3.0).intersect(list), r, acts);
+        if let Some(sound) = sound {
+            pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
         }
     }
     // Read the existing note drag state before painting the piano rows so the
@@ -8897,7 +8871,7 @@ mod header_icon_tests {
         let ctx = super::egui::Context::default();
         let rect = Rect::from_min_size(Pos2::new(100.0, 8.0), Vec2::new(32.0, 24.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw_browser_icon(ui.painter(), rect, ink());
+            browser::draw_browser_icon(ui.painter(), rect, ink());
         });
         out.textures_delta.clear();
         let shapes = out.shapes;

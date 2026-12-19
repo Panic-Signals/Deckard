@@ -6,7 +6,7 @@
 //! - report 0x01 (42 bytes): bytes 1..11 = 80 button bits ([`BUTTONS`]); byte 11 low
 //!   nibble = the 4-D encoder's position (one step a click, wrapping 0..15); bytes 12..28
 //!   = the eight knobs, u16 LE, 0..999 a turn, wrapping; bytes 28..30 a timestamp, 30..32
-//!   the touch strip's first finger (0..1023, 0 = not touched), 32..34 a second finger.
+//!   the touch strip's first finger (1..=1024, 0 = not touched), 32..34 a second finger.
 //! - report 0x02: pad events, three bytes each — HID pad index, then a u16 BE whose top
 //!   nibble is the event (1 press, 4 pressure, 3 release; 0 and 2 the press and release
 //!   of a pad pressed slowly, starting light) and low 12 bits the pressure.
@@ -231,14 +231,16 @@ impl Decoder {
         }
         self.knobs = Some(knobs);
         for f in 0..2 {
-            let v = u16::from_le_bytes([r[30 + 2 * f], r[31 + 2 * f]]) & 0x3ff;
+            // The MK3 reports 0 when untouched and 1..=1024 (0x0001..=0x0400) across the
+            // strip; masking with 0x3ff turned 1024 into 0 (a false release at the top end).
+            let v = u16::from_le_bytes([r[30 + 2 * f], r[31 + 2 * f]]).min(1024);
             let old = self.strip[f];
-            let pos = v as f64 / 1023.0;
+            let pos = |raw: u16| (raw.saturating_sub(1) as f64 / 1023.0).clamp(0.0, 1.0);
             match (old, v) {
                 (0, 0) => {}
-                (0, _) => out.push(Event::Touch(f, 0, pos)),
-                (_, 0) => out.push(Event::Touch(f, 2, old as f64 / 1023.0)),
-                (a, b) if a != b => out.push(Event::Touch(f, 1, pos)),
+                (0, _) => out.push(Event::Touch(f, 0, pos(v))),
+                (_, 0) => out.push(Event::Touch(f, 2, pos(old))),
+                (a, b) if a != b => out.push(Event::Touch(f, 1, pos(v))),
                 _ => {}
             }
             self.strip[f] = v;
@@ -402,6 +404,9 @@ impl Device {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod strip_tests;
 
 #[cfg(test)]
 mod brightness_tests {
