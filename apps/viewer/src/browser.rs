@@ -731,16 +731,7 @@ impl Browser {
                     None => BrowseAct::CharacterKeys { keys, edit },
                 }
             }
-            C::Focus(by) if !self.waiting() => BrowseAct::Focus(match self.selected {
-                Some(i) => (i as i64 + by).max(0) as usize,
-                None => {
-                    if by >= 0 {
-                        (by - 1).max(0) as usize
-                    } else {
-                        0
-                    }
-                }
-            }),
+            C::Focus(by) if !self.waiting() => BrowseAct::Focus((focus as i64 + by).max(0) as usize),
             C::Load if !self.waiting() => BrowseAct::Load(focus, None),
             C::ToggleFavorites => BrowseAct::Favorites(!q.favorites),
             C::Prehear if !self.waiting() => BrowseAct::Prehear(focus),

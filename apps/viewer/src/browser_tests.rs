@@ -1444,3 +1444,52 @@ fn factory_snapshot_without_matching_preview_never_plays_a_container_preview() {
     };
     assert!(crate::browser::prehear_file_with_nbpl(&item, None).is_none());
 }
+
+/// On the MK3 Browse page, when a fresh list has `browser.selected == None` the screen
+/// already highlights row 0 (`BrowserView::focus == 0`), so the very first clockwise
+/// 4-D wheel click must advance immediately to row 1 (not stall on row 0).
+#[test]
+fn browse_first_4d_wheel_click_advances_from_shown_first_result() {
+    use deckard_library::{Item, Kind};
+    use deckard_mk3::Event;
+
+    let mut app = App::default();
+    app.new_project();
+    app.browser.open = true;
+    app.browser.query.kind = Kind::Instrument;
+    app.browser
+        .set_test_items((1..=10).map(|i| Item { name: format!("Preset {i:02}"), kind: Kind::Instrument, ..Default::default() }).collect());
+    app.browser.selected = None;
+
+    let now = std::time::Instant::now();
+    let send = |app: &mut App, ev: Event| {
+        let view = app.surface_view();
+        let acts = app.surface.event(&ev, &view, now);
+        for a in acts {
+            app.surface_act(a);
+        }
+    };
+
+    send(&mut app, Event::Button("BUTTON_BROWSE", true));
+    send(&mut app, Event::Button("BUTTON_BROWSE", false));
+    assert_eq!(app.surface.page(), "browse");
+    assert_eq!(app.browser.view().focus, 0, "first result is already shown focused");
+
+    // First clockwise click moves from row 0 -> row 1 right away.
+    send(&mut app, Event::Wheel(1));
+    assert_eq!(app.browser.selected, Some(1));
+    assert_eq!(app.browser.view().focus, 1);
+
+    // Second clockwise click moves to row 2; counter-clockwise returns to row 1.
+    send(&mut app, Event::Wheel(1));
+    assert_eq!(app.browser.selected, Some(2));
+    send(&mut app, Event::Wheel(-1));
+    assert_eq!(app.browser.selected, Some(1));
+
+    // After another query leaves `selected = None`, SHIFT + wheel (+7) jumps straight to row 7.
+    app.browser.selected = None;
+    send(&mut app, Event::Button("BUTTON_SHIFT", true));
+    send(&mut app, Event::Wheel(1));
+    send(&mut app, Event::Button("BUTTON_SHIFT", false));
+    assert_eq!(app.browser.selected, Some(7));
+}

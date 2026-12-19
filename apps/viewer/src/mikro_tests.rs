@@ -644,9 +644,9 @@ fn mikro_browse_encoder_scrolls_past_16_wrap_and_prehears_sounds() {
         let mut ev = Vec::new();
         dec.decode(&r, &mut ev);
         run(&mut app, ev);
-        assert_eq!(app.browser.selected, Some((step - 1) as usize), "step {step} should advance monotonically without wrapping back");
+        assert_eq!(app.browser.selected, Some(step as usize), "step {step} should advance monotonically without wrapping back");
     }
-    assert_eq!(app.browser.selected, Some(24));
+    assert_eq!(app.browser.selected, Some(25));
 
     // Prehear on a fresh idle project starts an engine on Output if an output device is open
     // (previously Output::prehear silently dropped previews until a sound was loaded/played).
