@@ -61,10 +61,8 @@ To go back to Maschine, switch off, take the drive out, and switch on.
   reads the internal content but never writes to it.
 - **Plug-ins:** the instruments and effects Native Instruments installed on the Maschine+
   (Massive, FM8, Kontakt, Reaktor, Phasis, Raum), and your own Linux VST3 plug-ins in the SD
-  card's `Native Instruments/VST` folder. Started from the drive, Raum and Phasis run as
-  demos: after 30 minutes they go silent, with all that plays through them, until the
-  Maschine+ restarts. Their activations belong to the Maschine+'s own system. The screen
-  says so when it happens. Native Instruments' other plug-ins may do the same.
+  card's `Native Instruments/VST` folder. Native Instruments' need [activating for the drive](#activating-native-instruments-plug-ins)
+  once.
 - **Settings:** on the drive. Writing a new version to the drive resets them.
 - **Audio:** the Maschine+'s own outputs. Plug in a class-compliant USB audio interface,
   at any time, and DECKARD switches to it; pull it out and it goes back to the Maschine+'s
@@ -256,6 +254,31 @@ Where things go, and what comes back (the same folders on either):
   browser with their artwork and previews. **Pictures** (NI Resources) go to
   `Native Instruments/NI Resources/image`. **Linux plug-ins** (a `.vst3` holding `Contents/x86_64-linux`), from the *Linux
   plug-ins folder* you choose and your usual plug-in folders, go to `Native Instruments/VST`.
+
+## Activating Native Instruments' plug-ins
+
+The activations on the Maschine+ belong to its own system. Started from the drive, its
+plug-ins run as demos: Raum and Phasis go silent after 30 minutes, with all that plays
+through them, until DECKARD starts again. Activate them for the drive with your Native
+Instruments account:
+
+1. Connect the Maschine+ to the internet (SETTINGS ▸ WI-FI).
+2. SETTINGS, then jog wheel ▼ and ▶ ▶ for the NI ACCOUNT tab, and SIGN IN (display button 8).
+3. Scan the QR code with your phone, or open the address shown and type the code. Sign in
+   with the account you set the Maschine+ up with, and approve the code.
+4. When the display says they're activated, save your project and restart the Maschine+.
+
+The right display lists each product. "Another account's" means the account you signed in
+with doesn't own it: press SIGN OUT, then SIGN IN with the other one. A browser may already
+be signed in to the wrong one; a private window lets you choose.
+
+This is Native Instruments' own licensing service, which every Maschine+ has. DECKARD runs
+it from the Maschine+'s own system while the tab needs it, and asks it to sign in and
+activate. Native Instruments decides what you own, and DECKARD never sees your password.
+The licences and the sign-in are kept on the drive: writing a new version to the drive
+removes them, and you sign in again. SIGN OUT forgets the sign-in and keeps the licences.
+The Maschine+'s own activations don't change. Libraries you sync from your computer aren't
+activated yet.
 
 ## Logging in over SSH
 

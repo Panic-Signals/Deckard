@@ -27,7 +27,12 @@ pub(crate) struct Ssh {
     next: Option<(bool, String)>,
 }
 
-fn systemctl(path: &PathBuf, args: &[&str]) -> Result<String, String> {
+/// The system's systemctl, if it has one.
+pub(crate) fn system_systemctl() -> Option<PathBuf> {
+    ["/bin/systemctl", "/usr/bin/systemctl"].iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+pub(crate) fn systemctl(path: &PathBuf, args: &[&str]) -> Result<String, String> {
     let out = Command::new(path).args(args).output().map_err(|e| format!("systemctl: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() {
@@ -75,7 +80,7 @@ impl Ssh {
     /// SSH through the drive's root jobs, on the Maschine+ drive only.
     pub(crate) fn from_system(home: Option<PathBuf>) -> Ssh {
         let job = std::path::Path::new("/etc/systemd/system/deckard-ssh@.service");
-        match (home, ["/bin/systemctl", "/usr/bin/systemctl"].iter().map(PathBuf::from).find(|p| p.is_file())) {
+        match (home, system_systemctl()) {
             (Some(home), Some(ctl)) if job.is_file() => Ssh::with(ctl, home.join("ssh-password")),
             _ => Ssh::default(),
         }

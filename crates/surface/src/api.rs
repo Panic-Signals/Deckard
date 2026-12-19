@@ -306,6 +306,9 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("sync_forget", () => Action::SyncForget);
     request!("folder_open", (n: usize) => Action::FolderOpen(index(n, "folder_open(n)")?));
     request!("jam_share", (on: bool) => Action::JamShare(on));
+    request!("ni_sign_in", () => Action::Ni(crate::NiAsk::SignIn));
+    request!("ni_sign_out", () => Action::Ni(crate::NiAsk::SignOut));
+    request!("ni_cancel", () => Action::Ni(crate::NiAsk::Cancel));
     request!("folder_up", () => Action::FolderUp);
     request!("stop", () => Action::Stop);
     request!("record", (on: bool, count_in: Option<bool>) => Action::Record { on, count_in: count_in.unwrap_or(false) });
@@ -1514,6 +1517,7 @@ const STATE_PARTS: &[&str] = &[
     "groups",
     "control",
     "jam_share",
+    "ni",
 ];
 
 /// The parts of a group's table made only when a script reads them.
@@ -1691,6 +1695,25 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
 fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
     let rgb = |c: [u8; 3]| lua.create_sequence_from(c);
     let t = match part {
+        "ni" => {
+            let n = lua.create_table()?;
+            n.set("available", v.ni.available)?;
+            n.set("busy", v.ni.busy)?;
+            n.set("status", v.ni.status.as_str())?;
+            n.set("account", v.ni.account.as_str())?;
+            n.set("code", v.ni.code.as_str())?;
+            n.set("address", v.ni.address.as_str())?;
+            n.set("qr", lua.create_sequence_from(v.ni.qr.iter().map(String::as_str))?)?;
+            let products = lua.create_table()?;
+            for p in &v.ni.products {
+                let t = lua.create_table()?;
+                t.set("title", p.title.as_str())?;
+                t.set("tag", p.tag.as_str())?;
+                products.push(t)?;
+            }
+            n.set("products", products)?;
+            n
+        }
         "jam_share" => {
             let j = lua.create_table()?;
             j.set("on", v.jam_share.on)?;
@@ -2308,6 +2331,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         notice,
         wifi,
         jam_share,
+        ni,
         settings,
         lock,
         lfos,
@@ -2416,6 +2440,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         (*browser != new.browser, bit("browser") | bit("browser_window")),
         (*recent != new.recent, bit("recent")),
         (*jam_share != new.jam_share, bit("jam_share")),
+        (*ni != new.ni, bit("ni")),
         (*settings != new.settings, bit("settings")),
         (*lock != new.lock, bit("lock")),
         (*sampling != new.sampling, bit("sampling")),

@@ -38,6 +38,8 @@ pub(crate) struct Wifi {
     hotspot: Option<String>,
     /// The Maschine+'s address on the network it's on.
     address: String,
+    /// Settings ▸ NI ACCOUNT, signed in to over the network.
+    pub(crate) ni: crate::ni_access::NiAccess,
 }
 
 /// A hotspot password: ten letters and digits, none to mistake for another.

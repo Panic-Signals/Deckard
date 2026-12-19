@@ -229,6 +229,7 @@ mod modulation;
 #[cfg(test)]
 mod modulation_tests;
 mod module_ui;
+mod ni_access;
 mod ni_agent;
 mod ni_library;
 mod ni_library_preferences;
@@ -7341,6 +7342,7 @@ impl App {
         v.naming = self.saving.named.clone();
         v.wifi = self.network_view();
         v.jam_share = self.jam_share_view();
+        v.ni = self.wifi.ni.view();
         v.folders = self.folders.view();
         v.notice = self.pairing_notice().or_else(|| self.notice.at(std::time::Instant::now()).map(str::to_string));
         v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
@@ -8173,6 +8175,7 @@ impl App {
             A::Ssh(on) => self.ssh_set(on),
             A::Files(on) => self.files_set(on),
             A::JamShare(on) => self.jam_share_set(on),
+            A::Ni(what) => self.wifi.ni.act(what),
             A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),
             A::WifiConnect => self.wifi_connect_typed(),
             A::WifiHotspot(on) => self.wifi.hotspot(on),

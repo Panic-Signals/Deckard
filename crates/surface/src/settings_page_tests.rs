@@ -28,7 +28,7 @@ fn settings_shows_the_settings_tabs() {
     assert_eq!(s.page(), "settings");
     let leds = s.leds(&v);
     assert_eq!((leds.get("LED_SETTINGS"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
-    // GENERAL, the first of GENERAL, AUDIO, MIDI, HARDWARE, WI-FI and VIRTUAL JAM; three knob pages.
+    // GENERAL, the first of GENERAL, AUDIO, MIDI, HARDWARE, WI-FI, VIRTUAL JAM and NI ACCOUNT; three knob pages.
     assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"));
     assert!(!lit(&s, &v, "LED_WHEEL_BUTTON_LEFT") && lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"));
     assert!(!lit(&s, &v, "LED_LEFT") && lit(&s, &v, "LED_RIGHT"));
@@ -39,7 +39,9 @@ fn settings_shows_the_settings_tabs() {
     assert!(lit(&s, &v, "LED_RIGHT"), "HARDWARE: two knob pages, the second Pad mode's");
     press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
     press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_6") && !lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"), "VIRTUAL JAM, the last");
+    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
+    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_6") && !lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"), "NI ACCOUNT, the last");
+    press(&mut s, &v, "BUTTON_SCREEN_5");
     press(&mut s, &v, "BUTTON_SCREEN_5");
     press(&mut s, &v, "BUTTON_SCREEN_5");
     press(&mut s, &v, "BUTTON_SCREEN_5");

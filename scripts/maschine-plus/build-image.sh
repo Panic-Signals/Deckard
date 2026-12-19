@@ -60,7 +60,7 @@ mount "$LOOP" "$R"
 install -D -o 0 -g 0 -m 755 "$BIN" "$R/usr/lib/deckard/deckard"
 tar -C "$HERE/rootfs" --owner=0 --group=0 -cf - . | tar -C "$R" -xpf - --no-overwrite-dir
 chmod 755 "$R/usr/lib/deckard/ssh-keys.sh" "$R/usr/lib/deckard/wifi.sh" "$R/usr/lib/deckard/ssh.sh" \
-    "$R/usr/lib/deckard/wifi-stay.sh"
+    "$R/usr/lib/deckard/wifi-stay.sh" "$R/usr/lib/deckard/ni-access.sh" "$R/usr/lib/deckard/ni-licences.sh"
 # What Linux plug-ins with windows are linked to, which the base system lacks.
 "$HERE/plugin-libs.sh" "$R"
 # Wi-Fi keeps to the access point it joined: NetworkManager's dispatcher runs the hook.
@@ -71,7 +71,7 @@ useradd --root "$R" --system --home-dir /data/deckard --no-create-home --shell /
     --user-group --groups audio,video,disk deckard
 
 systemctl --root="$R" enable deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service \
-    deckard-wifi-stay.service deckard-ni-lock.service
+    deckard-wifi-stay.service deckard-ni-lock.service deckard-ni-licences.service
 # NI's demo and root console would take the screens and panel.
 systemctl --root="$R" mask ni-maschine-plus-demo.service ni-mh1071-console.service
 # No network logins or open services by default: SSH comes on with a key on the SD card.

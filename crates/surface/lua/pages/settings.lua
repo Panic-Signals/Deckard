@@ -2,7 +2,7 @@
 --
 --   display 1         SETTINGS
 --   display 5 / 6     the tab before / after (GENERAL, AUDIO, MIDI, HARDWARE; WI-FI,
---                     VIRTUAL JAM)
+--                     VIRTUAL JAM, NI ACCOUNT)
 --   jog wheel ◀ ▶     the same
 --   jog wheel ▲ ▼     the row of tabs above / below (four a row)
 --   LEFT / RIGHT      the tab's knob pages
@@ -230,6 +230,10 @@ table.insert(TABS, { name = "WI-FI", wifi = true, pages = { { groups = {}, knobs
 -- (VIRTUAL JAM: the Jam's page for a tablet or phone, its QR code on the right display;
 -- display 8 starts and stops it.)
 table.insert(TABS, { name = "VIRTUAL JAM", jam = true, pages = { { groups = {}, knobs = {} } } })
+-- (NI ACCOUNT, the Maschine+: Native Instruments' plug-ins activated for the drive, with a
+-- code to approve on a phone. Display 8 signs in, or stops; 7 signs out; the jog wheel
+-- scrolls the products.)
+table.insert(TABS, { name = "NI ACCOUNT", ni = true, pages = { { groups = {}, knobs = {} } } })
 local ROW = 4
 
 -- (The tab and the network chosen are kept across a reload: a new theme reloads the
@@ -242,6 +246,10 @@ local chosen_ssid = deckard.recall("settings.wifi")
 local function wifi()
   return deckard.state().wifi
 end
+
+-- NI ACCOUNT: the first product shown.
+local NI_ROWS = 7
+local ni_first = 1
 
 -- PASSWORDS pressed: the WI-FI tab's buttons do what they do with SHIFT.
 local changing = false
@@ -436,6 +444,16 @@ function settings.button(name, down)
     deckard.jam_share(not deckard.state().jam_share.on)
     return true
   end
+  if down and TABS[tab].ni and (name == "SCREEN_7" or name == "SCREEN_8") then
+    local ni = deckard.state().ni
+    if not ni.available then return true end
+    if name == "SCREEN_8" then
+      if ni.busy then deckard.ni_cancel() else deckard.ni_sign_in() end
+    elseif ni.account ~= "" and not ni.busy then
+      deckard.ni_sign_out()
+    end
+    return true
+  end
   if name == "WHEEL" then
     if down and on_wifi then connect() end
     return true
@@ -463,6 +481,9 @@ function settings.button(name, down)
 end
 
 function settings.wheel(steps)
+  if TABS[tab].ni then
+    ni_first = math.max(1, math.min(#deckard.state().ni.products - NI_ROWS + 1, ni_first + steps))
+  end
   if TABS[tab].wifi then
     local nets, i = networks()
     local n = nets[math.max(1, math.min(#nets, i + steps))]
@@ -511,6 +532,11 @@ function settings.leds()
     deckard.led("SCREEN_8", #wifi().networks > 0 and "dim" or "off")
   end
   if TABS[tab].jam then deckard.led("SCREEN_8", deckard.state().jam_share.on and "on" or "dim") end
+  local ni = deckard.state().ni
+  if TABS[tab].ni and ni.available then
+    deckard.led("SCREEN_8", ni.busy and "on" or "dim")
+    if ni.account ~= "" and not ni.busy then deckard.led("SCREEN_7", "dim") end
+  end
   local cv = not TABS[tab].wifi and cv_knob()
   if cv then deckard.led("SCREEN_7", is_cv(cv) and "on" or "dim") end
   paged.leds(pages)
@@ -723,6 +749,25 @@ local function draw_wifi(screen, theme)
   end
 end
 
+-- A QR code (its rows of '1' and '0') on the right display.
+local function draw_qr(screen, qr)
+  local n = #qr
+  -- (Black on white in every theme, each module a whole number of pixels: cameras need both.)
+  local each = 236 // n
+  local side = n * each
+  local left, top = 480 + (480 - side) // 2, 32 + (238 - side) // 2
+  screen:rect(left, top, side, side, { 255, 255, 255 })
+  for r, line in ipairs(qr) do
+    local from = 1
+    while true do
+      local a, b = line:find("1+", from)
+      if not a then break end
+      screen:rect(left + (a - 1) * each, top + (r - 1) * each, (b - a + 1) * each, each, { 0, 0, 0 })
+      from = b + 1
+    end
+  end
+end
+
 -- VIRTUAL JAM: how to join it on the left display, the QR code on the right.
 local function draw_jam(screen, theme, s)
   local j, w = s.jam_share, s.wifi
@@ -753,19 +798,45 @@ local function draw_jam(screen, theme, s)
     screen:label(480, 112, 480, 24, j.note, style, "center", "center")
     return
   end
-  -- (Black on white in every theme, each module a whole number of pixels: cameras need both.)
-  local each = 236 // n
-  local side = n * each
-  local left, top = 480 + (480 - side) // 2, 32 + (238 - side) // 2
-  screen:rect(left, top, side, side, { 255, 255, 255 })
-  for r, line in ipairs(j.qr) do
-    local from = 1
-    while true do
-      local a, b = line:find("1+", from)
-      if not a then break end
-      screen:rect(left + (a - 1) * each, top + (r - 1) * each, (b - a + 1) * each, each, { 0, 0, 0 })
-      from = b + 1
-    end
+  draw_qr(screen, j.qr)
+end
+
+-- NI ACCOUNT: how it is on the left display; on the right, the code to approve, or the
+-- products.
+local function draw_ni(screen, theme, s)
+  local ni = s.ni
+  local style, small = theme.styles.default, theme.styles.info_title or theme.styles.default
+  if not ni.available then
+    screen:label(480, 100, 480, 24, "For NI's plug-ins on the Maschine+", style, "center", "center")
+    screen:label(480, 128, 480, 18, "On a computer, Native Access activates them", small, "center", "center")
+    return
+  end
+  screen:label(12, 150, 456, 24, ni.status, style, "left", "center")
+  local y = 176
+  local function row(title, text)
+    screen:label(12, y, 100, 20, title, small, "left", "center")
+    screen:label(112, y, 356, 20, text, style, "left", "center")
+    y = y + 23
+  end
+  if ni.code ~= "" then
+    row("OPEN", ni.address)
+    row("CODE", ni.code)
+    row("SIGN IN", "with the account you use on the Maschine+")
+    if #ni.qr > 0 then draw_qr(screen, ni.qr) end
+    return
+  end
+  if ni.account ~= "" then row("ACCOUNT", ni.account) end
+  if #ni.products == 0 then
+    screen:label(480, 100, 480, 24, "Activate NI's plug-ins for this drive", style, "center", "center")
+    screen:label(480, 128, 480, 18, "Without it they run as demos, for 30 minutes", small, "center", "center")
+    return
+  end
+  local first = math.max(1, math.min(ni_first, #ni.products - NI_ROWS + 1))
+  for i = first, math.min(#ni.products, first + NI_ROWS - 1) do
+    local p = ni.products[i]
+    local y = 36 + (i - first) * 33
+    screen:label(494, y, 290, 30, p.title, theme.styles.head or style, "left", "center")
+    screen:label(790, y, 158, 30, p.tag, small, "right", "center")
   end
 end
 
@@ -794,6 +865,10 @@ function settings.draw(screen, theme)
     buttons[8] = { text = "CONNECT", disabled = #s.wifi.networks == 0 }
   end
   if t.jam then buttons[8] = { text = s.jam_share.on and "STOP" or "START", selected = s.jam_share.on } end
+  if t.ni and s.ni.available then
+    buttons[8] = { text = s.ni.busy and "CANCEL" or (s.ni.account ~= "" and "ACTIVATE" or "SIGN IN"), selected = s.ni.busy }
+    if s.ni.account ~= "" and not s.ni.busy then buttons[7] = { text = "SIGN OUT" } end
+  end
   widgets.buttons(screen, theme, buttons)
   widgets.info_bar(screen, theme, widgets.focus_info(s))
   draw_categories(screen, theme)
@@ -803,6 +878,10 @@ function settings.draw(screen, theme)
   end
   if t.jam then
     draw_jam(screen, theme, s)
+    return
+  end
+  if t.ni then
+    draw_ni(screen, theme, s)
     return
   end
   draw_tab(screen, theme, s)

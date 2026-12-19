@@ -107,6 +107,40 @@ pub struct JamShareView {
     pub qr: std::sync::Arc<Vec<String>>,
 }
 
+/// Native Instruments' plug-ins on the Maschine+, activated for the drive with the owner's
+/// account (Settings ▸ NI ACCOUNT).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NiView {
+    /// They're activated here (elsewhere, Native Access does it).
+    pub available: bool,
+    pub busy: bool,
+    pub status: String,
+    /// Signed in as (empty: not signed in).
+    pub account: String,
+    /// The code to approve, and where (empty: none waits); the same address, the code in
+    /// it, as a QR code ([`JamShareView::qr`]).
+    pub code: String,
+    pub address: String,
+    pub qr: std::sync::Arc<Vec<String>>,
+    pub products: Vec<NiProduct>,
+}
+
+/// An installed product and how it is ("Activated").
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NiProduct {
+    pub title: String,
+    pub tag: String,
+}
+
+/// What Settings ▸ NI ACCOUNT asks for: signing in and activating, signing out, or
+/// stopping what it does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NiAsk {
+    SignIn,
+    SignOut,
+    Cancel,
+}
+
 /// FILE ▸ FOLDERS: one folder's folders and projects, under the top one (the SD card
 /// on the Maschine+, the home folder elsewhere).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -206,6 +240,7 @@ pub struct View {
     pub project_file: bool,
     pub wifi: WifiView,
     pub jam_share: JamShareView,
+    pub ni: NiView,
     pub naming: NamingView,
     /// FILE ▸ FOLDERS.
     pub folders: FolderView,
@@ -1154,6 +1189,8 @@ pub enum Action {
     Files(bool),
     /// Share the Jam's page with a tablet or phone, or stop.
     JamShare(bool),
+    /// Settings ▸ NI ACCOUNT.
+    Ni(NiAsk),
     /// Name one of DECKARD's input (or output) channels, from 0 (In 1 L), as the page
     /// typed it ([`Surface::take_channel_name`]; empty: its own name again).
     ChannelName {
@@ -2572,6 +2609,8 @@ mod launchpad_tests;
 mod mikro_tests;
 #[cfg(test)]
 mod naming_tests;
+#[cfg(test)]
+mod ni_page_tests;
 #[cfg(test)]
 mod pad_pictures_tests;
 #[cfg(test)]

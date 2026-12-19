@@ -1,0 +1,19 @@
+# Native Instruments' licensing service, from the Maschine+'s own system, while DECKARD's
+# Settings ▸ NI ACCOUNT signs in and activates: DECKARD starts and stops it (polkit lets
+# its user). Its mounts are its own.
+[Unit]
+Description=Native Instruments' licensing service for DECKARD
+PartOf=deckard.service
+Requires=ni.mount
+After=ni.mount deckard-ni-licences.service
+
+[Service]
+ExecStart=/usr/lib/deckard/ni-access.sh
+PrivateMounts=yes
+RuntimeDirectory=deckard-ni
+Nice=10
+# (NI's own unit ends it so too.)
+KillSignal=SIGKILL
+SuccessExitStatus=SIGKILL
+# Should DECKARD end before it does.
+RuntimeMaxSec=30min

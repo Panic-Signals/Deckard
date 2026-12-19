@@ -38,7 +38,7 @@ bad() {
 state() { systemctl --root="$R" is-enabled "$1" 2>/dev/null || true; }
 member() { awk -F: -v g="$1" -v m="$2" '$1 == g && index("," $4 ",", "," m ",") { f = 1 } END { exit !f }' "$R/etc/group"; }
 
-for f in deckard ssh-keys.sh wifi.sh ssh.sh wifi-stay.sh; do
+for f in deckard ssh-keys.sh wifi.sh ssh.sh wifi-stay.sh ni-access.sh ni-licences.sh; do
     [ -x "$R/usr/lib/deckard/$f" ] || bad "/usr/lib/deckard/$f is missing or not executable"
 done
 # (Linux plug-ins with windows load with these.)
@@ -49,16 +49,18 @@ grep -q '^Environment=LD_LIBRARY_PATH=/usr/lib/deckard/plugin-libs$' "$R/etc/sys
     || bad "deckard.service doesn't look in plugin-libs"
 # (Settings ▸ WI-FI: polkit lets DECKARD's user ask NetworkManager, and start SSH's jobs.)
 rules="$R/etc/polkit-1/rules.d/60-deckard-network.rules"
-for want in 'subject.user != "deckard"' 'deckard-ssh@on.service'; do
+for want in 'subject.user != "deckard"' 'deckard-ssh@on.service' 'deckard-ni-access.service'; do
     grep -qF "$want" "$rules" 2>/dev/null || bad "$rules lacks $want"
 done
 [ -f "$R/etc/systemd/system/deckard-ssh@.service" ] || bad "deckard-ssh@.service is missing"
+[ -f "$R/etc/systemd/system/deckard-ni-access.service" ] || bad "deckard-ni-access.service is missing"
 # (The desktop's sync finds the Maschine+ by this.)
 grep -q "<type>_deckard._tcp</type>" "$R/etc/avahi/services/deckard.service" 2>/dev/null \
     || bad "/etc/avahi/services/deckard.service doesn't announce _deckard._tcp"
 [ "$(readlink "$R/etc/NetworkManager/dispatcher.d/50-deckard-wifi-stay")" = /usr/lib/deckard/wifi-stay.sh ] \
     || bad "the Wi-Fi access point hook is missing"
 for unit in deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.service deckard-wifi-stay.service deckard-ni-lock.service \
+    deckard-ni-licences.service \
     ni-system-tools-watchdog.service; do
     [ "$(state "$unit")" = enabled ] || bad "$unit is not enabled ($(state "$unit"))"
 done

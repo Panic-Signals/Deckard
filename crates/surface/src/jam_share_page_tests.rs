@@ -39,7 +39,7 @@ fn shared(connected: usize) -> View {
     v
 }
 
-/// SETTINGS, then the last tab.
+/// SETTINGS, then the second row's second tab.
 fn on_the_tab(s: &mut Surface, v: &View) {
     press(s, v, "BUTTON_SETTINGS");
     press(s, v, "BUTTON_WHEEL_DOWN");

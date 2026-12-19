@@ -229,6 +229,7 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         app.wifi.poll();
         app.ssh.poll();
+        app.wifi.ni.poll();
         // (The libraries discovery found, the card's among them, go to the browser and
         // the sample search, as the window's `logic` does.)
         app.poll_native_libraries(ui.ctx());
@@ -309,6 +310,7 @@ pub fn run() {
     let sent = |root: PathBuf| deckard_engine::library::Mirror { prefix: String::new(), to: root.join(crate::plus::plan::FROM_DESKTOP) };
     app.samples.mirrors = std::env::var_os("DECKARD_STORAGE").map(PathBuf::from).into_iter().chain([card.clone()]).map(sent).collect();
     app.ssh.refresh();
+    app.wifi.ni = crate::ni_access::NiAccess::from_system(std::env::var_os("HOME").map(PathBuf::from).as_deref());
     let mut cards = CardWatch::new(app.settings.output_device.clone());
     let card = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());
     app.settings.set_output_device(card);

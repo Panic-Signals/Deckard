@@ -1,6 +1,6 @@
 //! The Maschine+ says so when a Native Instruments effect has gone silent: started from
-//! the stick they run as demos, which end after 30 minutes and silence all that goes
-//! through them until DECKARD starts again.
+//! the stick they run as demos until they're activated for it (src/ni_access.rs). A demo
+//! ends after 30 minutes and silences all that goes through it until DECKARD starts again.
 
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ impl QuietFx {
         let mut names: Vec<&str> = silent.iter().map(|(n, _)| n.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        Some(format!("{} demo over: restart Maschine+", names.join(", ")))
+        Some(format!("{} demo over: SETTINGS > NI ACCOUNT", names.join(", ")))
     }
 }
 
