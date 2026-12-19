@@ -60,6 +60,7 @@ local function toggle_page(page)
   end
   -- MIX opens the software's Mixer, and closes it when the button leaves that page.
   if page == "mixer" then deckard.mixer_view(deckard.page() == "mixer") end
+  if page == "browse" then deckard.library(deckard.page() == "browse") end
 end
 
 -- The page each pad mode shows.
@@ -226,6 +227,7 @@ function global.button(name, down)
   elseif name == "SETTINGS" then
     -- (The Settings page, or back from it.)
     if deckard.page() == "settings" then back.go() else back.over("settings") end
+    deckard.preferences(deckard.page() == "settings")
   elseif name == "MACRO" and deckard.page() == "macro_set" then
     -- (MACRO, or SHIFT + MACRO, leaves Set Macro: back where it was.)
     back.go()

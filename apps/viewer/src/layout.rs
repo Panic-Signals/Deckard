@@ -2260,17 +2260,6 @@ pub fn fit_dialog<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// Draws the browser header icon (three equidistant shelf lines on the left and a magnifying glass on the right).
-fn draw_browser_icon(p: &Painter, r: Rect, c: Color32) {
-    let x0 = (r.center().x - 9.0).floor() + 0.5;
-    for i in 0..3 {
-        let x = x0 + i as f32 * 3.0;
-        p.vline(x, (r.center().y - 6.0)..=(r.center().y + 6.0), Stroke::new(1.0, c));
-    }
-    p.circle_stroke(r.center() + Vec2::new(5.5, -1.0), 3.5, Stroke::new(1.2, c));
-    p.line_segment([r.center() + Vec2::new(8.0, 1.5), r.center() + Vec2::new(10.0, 4.5)], Stroke::new(1.5, c));
-}
-
 /// Draws the mixer header icon (three vertical fader tracks with pixel-centred fader caps).
 fn draw_mixer_icon(p: &Painter, r: Rect, c: Color32) {
     for i in 0..3 {
@@ -2383,7 +2372,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                 app.menu_commands.extend(chosen);
                 ui.add_space(2.0);
                 // The browser (F4): a magnifier over a shelf.
-                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", draw_browser_icon)
+                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", browser::draw_browser_icon)
                     .clicked()
                 {
                     acts.push(Act::Browse(crate::browser::BrowseAct::Toggle));
@@ -8885,7 +8874,7 @@ mod header_icon_tests {
         let ctx = super::egui::Context::default();
         let rect = Rect::from_min_size(Pos2::new(100.0, 8.0), Vec2::new(32.0, 24.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw_browser_icon(ui.painter(), rect, ink());
+            browser::draw_browser_icon(ui.painter(), rect, ink());
         });
         out.textures_delta.clear();
         let shapes = out.shapes;

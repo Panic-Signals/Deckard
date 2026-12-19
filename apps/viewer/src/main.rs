@@ -4263,12 +4263,7 @@ impl App {
             }
             self.browse(browser::BrowseAct::LibraryFolder(dir, on));
         }
-        self.prefs = open.then_some(tab);
-        self.midi_prefs_shown = open && tab == 3;
-        if !open {
-            // Looked at again when the window next opens.
-            self.wine_status = None;
-        }
+        self.set_preferences_tab(open.then_some(tab));
         if let Some(a) = wine_action {
             self.start_wine(a);
         }
@@ -6866,12 +6861,6 @@ impl App {
         )
     }
 
-    /// Maschine's scripts are showing their Mixer page, when that page id exists.
-    fn hardware_shows_mixer(host: &deckard_lua_host::Host) -> Option<bool> {
-        let page = host.constant("NI.HW.PAGE_MIXER").ok()?;
-        Some(host.state.borrow().hw.page_stack.last().copied() == Some(page))
-    }
-
     /// The Jam panel's own window, if it should exist this frame: a panel the user has not closed,
     /// in the window presentation.
     ///
@@ -6926,16 +6915,14 @@ impl App {
             }
             k
         };
-        let mut mixer_on = None;
+        let mut desktop_actions = Vec::new();
         let mut out = if let Some(Ok(c)) = &mut self.controller {
             for e in events {
                 match e {
                     Event::Button(name, down) => {
                         c.hold(name, down, requests);
-                        // Maschine's own scripts: MIX shows their mixer page. Follow it
-                        // in the window. DECKARD's layer does this with MixerView.
-                        if down && name == "BUTTON_MIX" {
-                            mixer_on = Self::hardware_shows_mixer(&c.host);
+                        if down {
+                            desktop_actions.extend(c.desktop_action(name));
                         }
                         if log_knobs() {
                             let top = c.host.state.borrow().hw.page_stack.last().copied();
@@ -7069,8 +7056,8 @@ impl App {
             }
         };
         out.turns = self.snapshot_turns();
-        if let Some(on) = mixer_on {
-            self.set_mixer(on);
+        for action in desktop_actions {
+            self.surface_act(action);
         }
         out
     }
@@ -7837,6 +7824,7 @@ impl App {
             }
             A::SongView(on) => self.song_view = on,
             A::MixerView(on) => self.set_mixer(on),
+            A::Preferences(on) => self.set_preferences_tab(on.then_some(self.prefs.unwrap_or(7))),
             A::FocusSection(i) => {
                 if project(self).is_some_and(|p| i < p.sections.len()) {
                     self.launch_section(i);

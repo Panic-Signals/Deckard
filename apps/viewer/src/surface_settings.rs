@@ -31,6 +31,15 @@ fn stepped<T: PartialEq + Copy>(list: &[T], at: T, step: i64) -> T {
 }
 
 impl App {
+    pub(crate) fn set_preferences_tab(&mut self, tab: Option<usize>) {
+        self.prefs = tab;
+        self.midi_prefs_shown = tab == Some(3);
+        if tab.is_none() {
+            // Looked at again when the window next opens.
+            self.wine_status = None;
+        }
+    }
+
     /// The Settings page's view, current. One fact decides it: whether the settings the
     /// view was built from are still the settings the app holds. The page showing adds
     /// only the live part — the interface's status and the port lists, which move
