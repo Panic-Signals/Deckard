@@ -82,6 +82,13 @@ end
 
 local pad_mode = pads.switch
 
+function global.shift_button(name)
+  if name == "MUTE" then
+    deckard.choke_all()
+    return true
+  end
+end
+
 function global.button(name, down)
   local s = deckard.state()
   local shift = deckard.held("SHIFT")

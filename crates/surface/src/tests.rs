@@ -77,6 +77,19 @@ fn auto_is_a_toggle() {
 }
 
 #[test]
+fn shift_mute_chokes_without_entering_mute_hold() {
+    let (mut s, v) = (Surface::new(), view());
+    hold(&mut s, &v, "BUTTON_SHIFT", true);
+    assert_eq!(hold(&mut s, &v, "BUTTON_MUTE", true), [Action::ChokeAll]);
+    assert_eq!(s.page(), "control");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::FocusGroup(1)]);
+    assert!(hold(&mut s, &v, "BUTTON_MUTE", false).is_empty());
+    hold(&mut s, &v, "BUTTON_MUTE", true);
+    assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::MuteGroup(1)]);
+}
+
+#[test]
 fn group_buttons_focus() {
     let (mut s, v) = (Surface::new(), view());
     assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::FocusGroup(1)]);
