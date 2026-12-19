@@ -308,3 +308,33 @@ fn the_window() {
         h.render().unwrap().save(out).unwrap();
     }
 }
+
+fn open_scene_menu(h: &mut Harness<'static, App>) {
+    h.state_mut().song_view = false;
+    h.run_steps(3);
+    let tab: egui::Rect = h.ctx.data(|d| d.get_temp(crate::layout::header_rect("scene-tab-0"))).unwrap();
+    click(h, tab.center(), PointerButton::Secondary, 1);
+}
+
+#[test]
+fn scene_menu_clears_all_assignments_in_one_step() {
+    let mut h = harness();
+    let doc = h.state().doc.clone().unwrap();
+    {
+        let mut d = doc.borrow_mut();
+        let g = d.add_group().unwrap();
+        let pi = d.add_pattern(g, usize::MAX, "Bass").unwrap();
+        d.assign_pattern(0, g, Some(pi)).unwrap();
+        d.add_section(0).unwrap();
+    }
+    let before = project(h.state());
+    open_scene_menu(&mut h);
+    press(&mut h, "Clear");
+    let p = project(h.state());
+    assert!(p.scenes[0].patterns.is_empty());
+    assert_eq!(p.sections[0].scene, Some(0));
+    assert_eq!(p.groups[0].patterns[0].notes, before.groups[0].patterns[0].notes);
+    assert_eq!(doc.borrow().undo_label(), Some("Clear Scene"));
+    h.state_mut().undo();
+    assert_eq!(project(h.state()).scenes[0].patterns, before.scenes[0].patterns);
+}

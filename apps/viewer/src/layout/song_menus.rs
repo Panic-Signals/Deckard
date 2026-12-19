@@ -18,6 +18,8 @@ pub enum SongAct {
     InsertSection(usize, usize),
     /// Section ▸ Insert as Clips: the patterns of scene `.1` as clips over section `.0`.
     InsertAsClips(usize, usize),
+    /// Ideas ▸ Clear keeps the scene and its patterns, removing only their links.
+    ClearScene(usize),
     /// Section ▸ Clear (Select ▸ None): the section plays no scene.
     ClearSection(usize),
     /// Section ▸ Unique: a scene (and patterns) of the section's own.

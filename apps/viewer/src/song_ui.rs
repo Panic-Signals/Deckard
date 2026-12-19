@@ -43,6 +43,18 @@ impl App {
                     None => Err("no such section".into()),
                 }
             }
+            SongAct::ClearScene(s) => {
+                if self.scene == s {
+                    self.settle_active_grow();
+                }
+                doc.borrow_mut().transaction("Clear Scene", |d| {
+                    let patterns = d.project().scenes.get(s).ok_or("no such scene")?.patterns.clone();
+                    for (g, _) in patterns {
+                        d.assign_pattern(s, g, None)?;
+                    }
+                    Ok(())
+                })
+            }
             SongAct::ClearSection(i) => doc.borrow_mut().clear_section(i),
             SongAct::UniqueSection(i) => {
                 let r = doc.borrow_mut().make_section_unique(i);
