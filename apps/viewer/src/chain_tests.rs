@@ -482,7 +482,7 @@ fn the_strips_plus_stays_in_view_and_adds_to_the_sound_shown() {
     h.run_steps(3);
     h.get_by_label("Internal ⏵").click();
     h.run_steps(3);
-    h.get_by_label("Compressor").click();
+    crate::tests::click_in_menu(&mut h, "Compressor");
     h.run_steps(3);
     assert_eq!(doc.borrow().project().groups[0].sounds[0].slots.len(), n + 1, "{}", h.state().status);
     assert_eq!(doc.borrow().project().master_slots.len(), masters);
@@ -548,7 +548,7 @@ fn right_clicking_a_chain_row_changes_its_effect() {
         h.run_steps(3);
         h.get_by_label("Internal ⏵").click();
         h.run_steps(3);
-        h.get_by_label("Compressor").click();
+        crate::tests::click_in_menu(&mut h, "Compressor");
         h.run_steps(3);
         let after = modules(&doc);
         assert_eq!(after.len(), before.len(), "{}", h.state().status);

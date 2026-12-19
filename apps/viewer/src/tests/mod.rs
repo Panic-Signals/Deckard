@@ -60,6 +60,14 @@ pub(super) fn harness(scripts: bool, song_view: bool) -> Option<Harness<'static,
     Some(harness_of(app, song_view))
 }
 
+/// Click the entry `label` of an open menu. A menu's list scrolls inside the window,
+/// so an entry past its end is brought into view first.
+pub(crate) fn click_in_menu(h: &mut Harness<'static, App>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label(label).click();
+}
+
 /// [`harness`] on a new project (one group of 16 empty sounds, one scene), so the
 /// test runs anywhere, CI included: no library project needed.
 pub(crate) fn blank_harness(song_view: bool) -> Harness<'static, App> {
