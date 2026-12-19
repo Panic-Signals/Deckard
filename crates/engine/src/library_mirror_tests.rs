@@ -43,7 +43,7 @@ fn a_file_where_the_project_says_comes_first() {
     let here = dir.path().join("here.wav");
     std::fs::write(&here, b"RIFF").unwrap();
     let mirror = dir.path().join("mirror");
-    let copied = mirror.join(here.strip_prefix("/").unwrap());
+    let copied = mirror.join(here.to_str().unwrap().replace('\\', "/").replacen(':', "", 1).trim_start_matches('/'));
     std::fs::create_dir_all(copied.parent().unwrap()).unwrap();
     std::fs::write(&copied, b"RIFF").unwrap();
     let mut r = Resolver::new(None);

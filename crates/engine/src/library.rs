@@ -78,8 +78,10 @@ impl Resolver {
         let rel = if s.kind == 2 { path.trim_start_matches('/') } else { path.as_str() };
         let p = Path::new(rel);
         let drive = rel.as_bytes().get(1) == Some(&b':') && rel.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
-        if p.is_absolute() || (s.kind != 2 && drive) {
-            if p.is_absolute() && p.exists() {
+        // (Another machine's `/Users/…` or `/run/media/…` isn't absolute on Windows.)
+        let full = p.is_absolute() || rel.starts_with('/');
+        if full || (s.kind != 2 && drive) {
+            if full && p.exists() {
                 return Some(p.to_path_buf());
             }
             return self.mirrors.iter().find_map(|m| mirrored(&path, &m.prefix).map(|rest| m.to.join(rest)).filter(|c| c.is_file()));

@@ -340,18 +340,7 @@ fn list(root: &Roots, dir: &Path, out: &mut Vec<serde_json::Value>) {
 
 /// The card's free and total bytes.
 fn space(root: &Path) -> (u64, u64) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(c) = std::ffi::CString::new(root.as_os_str().as_bytes()) else { return (0, 0) };
-        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0 {
-            let unit = st.f_frsize as u64;
-            return (st.f_bavail as u64 * unit, st.f_blocks as u64 * unit);
-        }
-    }
-    let _ = root;
-    (0, 0)
+    fs4::statvfs(root).map_or((0, 0), |s| (s.available_space(), s.total_space()))
 }
 
 impl crate::App {
