@@ -3729,6 +3729,7 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
     });
     ui.data_mut(|d| d.insert_temp(id, name));
     ui.separator();
+    item(ui, "Unique", song_menus::shares_patterns(p, s), || Act::Song(song_menus::SongAct::UniqueScene(s)), acts);
     // Scene Tempo: on, from the song's tempo; the scene's own from then on.
     let tempo = p.scenes[s].tempo;
     let mut on = tempo.is_some();
@@ -3755,14 +3756,8 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         });
     }
     ui.separator();
-    if ui.button("Duplicate").clicked() {
-        acts.push(Act::DuplicateScene(s));
-        ui.close();
-    }
-    if ui.button("Insert empty scene after").clicked() {
-        acts.push(Act::InsertScene(s + 1));
-        ui.close();
-    }
+    item(ui, "Duplicate", true, || Act::DuplicateScene(s), acts);
+    item(ui, "Insert empty scene after", true, || Act::InsertScene(s + 1), acts);
     ui.separator();
     let last = p.scenes.len() <= 1;
     if ui

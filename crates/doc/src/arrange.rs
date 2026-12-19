@@ -838,6 +838,11 @@ impl Document {
         Ok(at)
     }
 
+    /// Keep the scene (and its sections) in place, giving it independent patterns.
+    pub fn make_scene_unique(&mut self, scene: usize) -> Result<(), String> {
+        self.transaction("Make Scene Unique", |d| d.copy_scene_patterns(scene))
+    }
+
     /// Scene `scene` plays copies of its patterns.
     fn copy_scene_patterns(&mut self, scene: usize) -> Result<(), String> {
         let groups: Vec<usize> = self.project.scenes.get(scene).ok_or("no such scene")?.patterns.iter().map(|&(g, _)| g).collect();
