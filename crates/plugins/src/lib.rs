@@ -25,6 +25,7 @@ pub use deckard_mi::LICENSE as MUTABLE_INSTRUMENTS_LICENSE;
 pub mod held;
 mod plaits;
 pub mod queue;
+pub mod quiet;
 mod replicant;
 #[cfg(target_os = "linux")]
 pub mod runloop;

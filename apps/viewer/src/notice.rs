@@ -10,6 +10,7 @@ const SHOWN: Duration = Duration::from_secs(8);
 #[derive(Default)]
 pub(crate) struct Notice {
     shown: Option<(String, Instant)>,
+    pub(crate) quiet: crate::quiet_fx::QuietFx,
 }
 
 impl Notice {

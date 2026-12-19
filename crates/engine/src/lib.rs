@@ -1856,6 +1856,7 @@ impl FxChain {
                     let sc = (!sources.is_empty()).then_some((&self.sl[..n], &self.sr[..n]));
                     let (ol, or) = p.process_input_sc(n, transport, Some((&self.l[..n], &self.r[..n])), sc);
                     if ol.len() >= n && or.len() >= n {
+                        shared.quiet().heard((&self.l[..n], &self.r[..n]), (&ol[..n], &or[..n]));
                         self.l[..n].copy_from_slice(&ol[..n]);
                         self.r[..n].copy_from_slice(&or[..n]);
                     }

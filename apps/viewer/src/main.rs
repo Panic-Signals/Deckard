@@ -293,6 +293,7 @@ mod project_name_tests;
 mod project_save;
 #[cfg(test)]
 mod project_save_tests;
+mod quiet_fx;
 #[cfg(test)]
 mod rec_tests;
 mod record;

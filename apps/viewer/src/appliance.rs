@@ -241,6 +241,7 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
         app.input_sync();
         app.preload_tick();
         app.sync_tick();
+        app.quiet_fx_tick();
         app.menu_frame(ui.ctx());
     });
     out.textures_delta.clear();

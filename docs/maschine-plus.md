@@ -61,7 +61,10 @@ To go back to Maschine, switch off, take the drive out, and switch on.
   reads the internal content but never writes to it.
 - **Plug-ins:** the instruments and effects Native Instruments installed on the Maschine+
   (Massive, FM8, Kontakt, Reaktor, Phasis, Raum), and your own Linux VST3 plug-ins in the SD
-  card's `Native Instruments/VST` folder.
+  card's `Native Instruments/VST` folder. Started from the drive, Raum and Phasis run as
+  demos: after 30 minutes they go silent, with all that plays through them, until the
+  Maschine+ restarts. Their activations belong to the Maschine+'s own system. The screen
+  says so when it happens. Native Instruments' other plug-ins may do the same.
 - **Settings:** on the drive. Writing a new version to the drive resets them.
 - **Audio:** the Maschine+'s own outputs. Plug in a class-compliant USB audio interface,
   at any time, and DECKARD switches to it; pull it out and it goes back to the Maschine+'s
