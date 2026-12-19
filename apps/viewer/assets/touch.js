@@ -118,4 +118,40 @@ function ask() {
   }
 }
 addEventListener("pointerup", ask, { once: true, capture: true });
+
+// 3. The way out of the toolbars on iOS, said once. Nothing a page does there removes them, and
+// nobody guesses Add to Home Screen — so a browser tab on an iPad or iPhone gets one line naming
+// it. Not in a launch from the home screen (there is nothing left to remove), not in a frame (the
+// /both page's top document says it for its panels), and not again once it has been closed.
+const HINT_KEY = "deckard-home-hint";
+
+function homeScreenHint() {
+  if (!appleTouch()) return;
+  if (window.top !== window.self) return;
+  if (navigator.standalone || (window.matchMedia && matchMedia("(display-mode: standalone)").matches)) return;
+  try {
+    if (localStorage.getItem(HINT_KEY)) return;
+  } catch {
+    // guard: blocked storage only means the line shows on each visit
+  }
+  const hint = document.createElement("button");
+  hint.type = "button";
+  hint.textContent = "For full screen: Share \u2192 Add to Home Screen  \u2715";
+  hint.setAttribute("aria-label", "For full screen: Share, then Add to Home Screen. Tap to close.");
+  hint.style.cssText =
+    "position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom, 0px) + 10px);" +
+    "z-index:20;max-width:92vw;padding:8px 14px;border:1px solid #3a3a3a;border-radius:999px;" +
+    "background:rgba(16,16,16,0.92);color:#d8d8d8;font:13px/1.2 -apple-system,system-ui,sans-serif;" +
+    "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation;";
+  hint.addEventListener("click", function () {
+    hint.remove();
+    try {
+      localStorage.setItem(HINT_KEY, "1");
+    } catch {
+      // guard: see above
+    }
+  });
+  document.body.appendChild(hint);
+}
+homeScreenHint();
 })();

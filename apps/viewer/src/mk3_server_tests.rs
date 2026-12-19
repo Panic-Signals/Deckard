@@ -788,3 +788,15 @@ fn the_panel_faces_are_served() {
     assert!(head.contains("font/ttf"), "the panel face is a font: {head}");
     assert_eq!(body, include_bytes!("../../../crates/surface/fonts/Roboto-Bold.ttf"), "the served panel face is the painter's Roboto Bold");
 }
+
+/// A page is added to the home screen from this port: the icon it names is here.
+#[test]
+fn the_home_screen_icon_is_served() {
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, body) = http_get(port, "/icon-180.png");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /icon-180.png is 200: {head}");
+    assert!(head.contains("image/png"), "the icon is a PNG: {head}");
+    assert!(body.starts_with(b"\x89PNG"), "a PNG");
+    let (head, _) = http_get(port, "/icon-64.png");
+    assert!(head.starts_with("HTTP/1.1 404"), "only the sizes the pages name: {head}");
+}
