@@ -98,7 +98,8 @@ the jog wheel to choose one and press it (or CONNECT). A network with a password
 Maschine+ hasn't joined before asks for it first, typed as a project's name is: turn the
 jog wheel for the character, press it to type it, ▲ ▼ for the rows (the last row holds the
 symbols), then CONNECT. The Maschine+ keeps the network and joins it at every start.
-SEARCH looks again.
+It keeps the password of every network it joined, so you can go from one to another and back
+without typing them again. SEARCH looks again.
 
 A network can have several access points under one name (a router's 2.4 and 5 GHz radios,
 a mesh). The Maschine+ keeps to the one it joined, so its address doesn't change while it
@@ -158,14 +159,17 @@ a step.
 
 ## Files from a browser
 
-SETTINGS ▸ WI-FI, then FILES (display button 3): the left display shows an address
-(`http://` and the Maschine+'s address). Open it in a browser on any computer, phone or
+SETTINGS ▸ WI-FI, then FILES (display button 3). The first time, it asks for a password: keep
+the one it made up, or type your own (8 characters at least), then TURN ON. The left display
+shows an address (`http://` and the Maschine+'s address) and the password. Open the address in a browser on any computer, phone or
 tablet on the same network, or joined to the Maschine+'s [hotspot](#hotspot). It shows
 the SD card's folders: click a file to download it, use *Upload files* to put files in
 the folder you're in, and *New folder* to make one. Nothing can be deleted from there.
 
-Anyone on the network can open it while it's on, so turn it off (FILES again) on a
-network you share. It stays on or off across restarts.
+FILES again turns it off. It stays on or off across restarts, and the password stays the same
+until you change it: hold SHIFT and press FILES PASSWORD (display button 3). A new password
+asks every browser again. The pages aren't encrypted (`http`, not `https`): on a network with
+people you don't trust, turn FILES off.
 
 ## Syncing with DECKARD on your computer
 
@@ -181,7 +185,7 @@ next time, it opens at *Review*.
 1. **Connect.** Maschine+ units on the same network are listed by themselves. The first
    time, click *Pair*: the Maschine+ shows a six-digit code on its display for two minutes.
    Type it in and click *Pair*. Once paired, your computer connects by itself, even with
-   FILES off; SETTINGS ▸ WI-FI shows PAIRED, and SHIFT+FILES forgets every computer. If
+   FILES off; SETTINGS ▸ WI-FI shows PAIRED, and SHIFT + UNPAIR (display button 4) forgets every computer. If
    yours isn't listed (some routers keep computers and the Maschine+ on separate networks),
    open *Other ways to connect*: type its address (the one SETTINGS ▸ WI-FI shows), or put
    its SD card in your computer's card reader.
@@ -241,8 +245,13 @@ Where things go, and what comes back (the same folders on either):
 On the Maschine+: SETTINGS ▸ WI-FI, then SSH (display button 2). DECKARD makes up a
 password for root and shows it on the keyboard: keep it, or change it (8 characters at
 least), then TURN ON. The left display shows how to log in (`ssh root@` and the
-Maschine+'s address) and the password. SSH stays on, with that password, until you press
-SSH again to turn it off.
+Maschine+'s address) and the password. SSH stays on until you press SSH again to turn it off.
+The password is kept, so the next time SSH turns on with the same one; to change it, hold SHIFT
+and press SSH PASSWORD (display button 2).
+
+This password and the one for [the files](#files-from-a-browser) are kept on the USB stick, in
+files only DECKARD and root can read. They aren't encrypted: someone with the stick in hand
+could read them. Writing a new DECKARD image erases them.
 
 ### With a key, from the SD card
 

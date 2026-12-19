@@ -56,6 +56,19 @@ impl<R: Read> Read for Counted<'_, R> {
     }
 }
 
+/// A file here, and why reading it failed, if it did (what's sending it only says that its
+/// connection failed).
+struct Local {
+    file: std::fs::File,
+    failed: Option<String>,
+}
+
+impl Read for Local {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buf).inspect_err(|e| self.failed = Some(e.to_string()))
+    }
+}
+
 /// `from` (`length` bytes) into `to` through `to.part`, modified at `modified`.
 pub(crate) fn write_file(from: &mut dyn Read, length: Option<u64>, to: &Path, modified: u64, t: &Tally) -> Result<(), String> {
     if let Some(dir) = to.parent() {
@@ -89,16 +102,30 @@ pub(crate) fn stamp(meta: &std::fs::Metadata) -> Stamp {
 }
 
 /// Every file under `dir` (not hidden ones, nor unfinished ones), by path under `root`.
+/// A link to a file is that file. A link to a folder is gone into once, and not at all when
+/// it's to a folder listed anyway, or one around it.
 pub(crate) fn walk(root: &Path, dir: &Path, out: &mut Listing) {
+    walk_into(root, dir, &mut vec![dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())], out);
+}
+
+/// [`walk`], with the folders gone into by a link (and the first one).
+fn walk_into(root: &Path, dir: &Path, gone: &mut Vec<PathBuf>, out: &mut Listing) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name.ends_with(".part") {
             continue;
         }
-        let Ok(meta) = e.metadata() else { continue };
+        let Ok(meta) = std::fs::metadata(e.path()) else { continue };
         if meta.is_dir() {
-            walk(root, &e.path(), out);
+            if e.file_type().is_ok_and(|t| t.is_symlink()) {
+                let Ok(to) = e.path().canonicalize() else { continue };
+                if gone.iter().any(|g| to.starts_with(g) || g.starts_with(&to)) {
+                    continue;
+                }
+                gone.push(to);
+            }
+            walk_into(root, &e.path(), gone, out);
         } else if let Ok(rel) = e.path().strip_prefix(root) {
             let path: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
             out.insert(path.join("/"), stamp(&meta));
@@ -305,15 +332,20 @@ impl Card for Wifi {
     fn send(&self, from: &Path, path: &str, modified: u64, t: &Tally) -> Result<(), String> {
         let f = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
         let length = f.metadata().map_err(|e| e.to_string())?.len();
-        let mut body = Counted { inner: f, t };
-        self.agent
+        let mut body = Counted { inner: Local { file: f, failed: None }, t };
+        let sent = self
+            .agent
             .put(self.url("files", path))
             .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Length", length.to_string())
             .header("X-Deckard-Modified", modified.to_string())
-            .send(ureq::SendBody::from_reader(&mut body))
-            .map(|_| ())
-            .map_err(|e| if t.cancel.load(Ordering::Relaxed) { "cancelled".to_string() } else { failed(e) })
+            .send(ureq::SendBody::from_reader(&mut body));
+        match (sent, body.inner.failed) {
+            (Ok(_), _) => Ok(()),
+            (Err(_), _) if t.cancel.load(Ordering::Relaxed) => Err("cancelled".into()),
+            (Err(_), Some(why)) => Err(format!("{}: {why}", from.display())),
+            (Err(e), None) => Err(failed(e)),
+        }
     }
 
     fn rescan(&self) {

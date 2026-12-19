@@ -122,7 +122,7 @@ impl SyncState {
 }
 
 /// `N` random bytes (the system's).
-fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut out = [0u8; N];
     #[cfg(unix)]
     if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut out)).is_ok() {
@@ -324,7 +324,7 @@ fn space(root: &Path) -> (u64, u64) {
 }
 
 impl crate::App {
-    /// Settings ▸ WI-FI, SHIFT + FILES: unpair every desktop.
+    /// Settings ▸ WI-FI, SHIFT + HOTSPOT: unpair every desktop.
     pub(crate) fn sync_forget(&mut self) {
         self.file_server.sync().lock().unwrap().forget();
         self.sync_tick();

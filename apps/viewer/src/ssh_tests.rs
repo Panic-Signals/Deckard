@@ -66,16 +66,30 @@ fn turning_it_on_sets_the_password_and_keeps_it_to_show() {
 }
 
 #[test]
-fn turning_it_off_forgets_the_password() {
+fn turned_off_and_on_again_it_has_the_same_password() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Ssh::with(fake(dir.path()), dir.path().join("ssh-password"));
     s.set(true, "Moog-1234".into());
     settle(&mut s);
     s.set(false, String::new());
     settle(&mut s);
-    assert!(!s.on() && s.password().is_empty());
-    assert!(!dir.path().join("ssh-password").exists());
+    assert!(!s.on());
+    assert_eq!(s.password(), "Moog-1234", "kept");
     assert!(std::fs::read_to_string(dir.path().join("calls")).unwrap().contains("start deckard-ssh@off.service"));
+    // After a restart too: on with none typed.
+    let mut s = Ssh::with(fake(dir.path()), dir.path().join("ssh-password"));
+    s.refresh();
+    settle(&mut s);
+    assert!(!s.on());
+    s.set(true, String::new());
+    settle(&mut s);
+    assert!(s.on());
+    assert_eq!(s.password(), "Moog-1234");
+    // Another typed takes its place.
+    s.set(true, "Korg-5678".into());
+    settle(&mut s);
+    assert_eq!((s.on(), s.password()), (true, "Korg-5678"));
+    assert_eq!(std::fs::read_to_string(dir.path().join("set")).unwrap(), "Korg-5678");
 }
 
 #[test]

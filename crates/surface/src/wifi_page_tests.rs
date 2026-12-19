@@ -201,6 +201,7 @@ fn no_ssh_where_it_cant_be_set() {
 fn the_file_server_turns_on_and_says_where_to_go() {
     let (mut s, mut v) = (Surface::new(), wifi_view());
     v.wifi.files_available = true;
+    v.wifi.files_password = "Moog-1234".into();
     v.wifi.address = "192.168.1.186".into();
     on_wifi_tab(&mut s, &v);
     assert!(shows(&s, &v, "FILES"), "{:?}", s.screen_text(&v));
@@ -208,15 +209,16 @@ fn the_file_server_turns_on_and_says_where_to_go() {
     v.wifi.files = true;
     v.wifi.files_port = 80;
     assert!(shows(&s, &v, "http://192.168.1.186"), "{:?}", s.screen_text(&v));
+    assert!(shows(&s, &v, "Moog-1234"), "{:?}", s.screen_text(&v));
     v.wifi.files_port = 8080;
     assert!(shows(&s, &v, "http://192.168.1.186:8080"), "{:?}", s.screen_text(&v));
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_3"), [Action::Files(false)], "and off");
 }
 
-/// The desktops paired for sync are named; SHIFT + FILES forgets them (every display
-/// button on the tab is taken).
+/// The desktops paired for sync are named; SHIFT + HOTSPOT forgets them (every display
+/// button on the tab is taken: SHIFT changes what they do, and say).
 #[test]
-fn the_paired_desktops_are_named_and_shift_files_forgets_them() {
+fn the_paired_desktops_are_named_and_shift_hotspot_unpairs_them() {
     let (mut s, mut v) = (Surface::new(), wifi_view());
     v.wifi.files_available = true;
     on_wifi_tab(&mut s, &v);
@@ -225,7 +227,8 @@ fn the_paired_desktops_are_named_and_shift_files_forgets_them() {
     assert!(shows(&s, &v, "PAIRED"), "{:?}", s.screen_text(&v));
     assert!(shows(&s, &v, "Studio Mac, Laptop"), "{:?}", s.screen_text(&v));
     s.event(&Event::Button("BUTTON_SHIFT", true), &v, Instant::now());
-    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_3"), [Action::SyncForget], "not FILES");
+    assert!(shows(&s, &v, "UNPAIR"), "{:?}", s.screen_text(&v));
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::SyncForget], "not HOTSPOT");
     s.event(&Event::Button("BUTTON_SHIFT", false), &v, Instant::now());
 }
 
@@ -281,6 +284,7 @@ fn render_wifi() {
     v.wifi.files_available = true;
     v.wifi.files = true;
     v.wifi.files_port = 80;
+    v.wifi.files_password = "Korg-5678".into();
     v.wifi.ssh_available = true;
     v.wifi.ssh = true;
     v.wifi.ssh_password = "Moog-1234".into();
@@ -316,4 +320,50 @@ fn a_new_theme_keeps_the_settings_tab() {
     s.set_theme(&other);
     assert_eq!(s.page(), "settings");
     assert!(shows(&s, &v, "THEME"), "HARDWARE still: {:?}", s.screen_text(&v));
+}
+
+/// A password kept from before is used again, without asking.
+#[test]
+fn ssh_turns_on_again_with_the_password_it_had() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    v.wifi.ssh_available = true;
+    v.wifi.ssh_password = "Moog-1234".into();
+    on_wifi_tab(&mut s, &v);
+    assert!(!shows(&s, &v, "Moog-1234"), "not shown while it's off");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::Ssh(true)]);
+    assert_eq!(s.take_ssh_password(), None);
+}
+
+/// The first time, FILES asks for a password, one made up to begin with.
+#[test]
+fn files_asks_for_a_password_the_first_time() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    v.wifi.files_available = true;
+    on_wifi_tab(&mut s, &v);
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_3").is_empty(), "the password first");
+    assert!(shows(&s, &v, "PASSWORD FOR THE FILES"), "{:?}", s.screen_text(&v));
+    press(&mut s, &v, "BUTTON_WHEEL");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::Files(true)]);
+    assert_eq!(s.take_files_password().map(|p| p.len()), Some(11));
+    assert_eq!(s.page(), "settings");
+}
+
+/// SHIFT + SSH and SHIFT + FILES change the passwords, from what they are.
+#[test]
+fn shift_changes_the_passwords() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    (v.wifi.ssh_available, v.wifi.ssh, v.wifi.ssh_password) = (true, true, "Moog-1234".into());
+    (v.wifi.files_available, v.wifi.files, v.wifi.files_password) = (true, true, "Korg-5678".into());
+    on_wifi_tab(&mut s, &v);
+    for (button, was) in [("BUTTON_SCREEN_2", "Moog-1234"), ("BUTTON_SCREEN_3", "Korg-5678")] {
+        s.event(&Event::Button("BUTTON_SHIFT", true), &v, Instant::now());
+        assert!(shows(&s, &v, "SSH PASSWORD") && shows(&s, &v, "FILES PASSWORD"), "{:?}", s.screen_text(&v));
+        assert!(press(&mut s, &v, button).is_empty());
+        s.event(&Event::Button("BUTTON_SHIFT", false), &v, Instant::now());
+        assert!(shows(&s, &v, was), "{:?}", s.screen_text(&v));
+        press(&mut s, &v, "BUTTON_WHEEL");
+        press(&mut s, &v, "BUTTON_SCREEN_8");
+    }
+    assert_eq!(s.take_ssh_password(), Some("Moog-1234A".into()));
+    assert_eq!(s.take_files_password(), Some("Korg-5678A".into()));
 }

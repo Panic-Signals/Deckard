@@ -357,7 +357,7 @@ pub(crate) struct Needs {
 pub(crate) fn needs(files: &mut dyn ProjectFiles, project: &Path, folders: &[UserFolder], libraries: &[Library]) -> Needs {
     let mut out = Needs::default();
     for r in files.refs(project) {
-        let Some(found) = files.resolve(project, &r) else {
+        let Some(found) = files.resolve(project, &r).filter(|f| f.is_file()) else {
             if !r.path.is_empty() && !out.missing.contains(&r.path) {
                 out.missing.push(r.path.clone());
             }

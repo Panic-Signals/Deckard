@@ -126,6 +126,7 @@ mod dock_tests;
 mod expr_lane_tests;
 #[cfg(test)]
 mod expression_record_tests;
+mod file_login;
 mod file_server;
 #[cfg(test)]
 mod file_server_tests;
@@ -314,6 +315,7 @@ mod scene_tempo_tests;
 #[cfg(test)]
 mod scope_lock_tests;
 mod scrolling_sampler;
+mod secret;
 mod serve_pairing;
 #[cfg(test)]
 mod serve_pairing_tests;

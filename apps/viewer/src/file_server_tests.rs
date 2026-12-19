@@ -7,8 +7,27 @@ use std::path::Path;
 
 use crate::file_server::{FileServer, resolve};
 
-/// A request (`head` without its blank line) and the reply: status and body.
+const PASSWORD: &str = "Moog & 1234+";
+
+/// Logged in with [`PASSWORD`]: a request (`head` without its blank line) and the reply's
+/// status and body.
 fn ask(port: u16, head: &str, body: &[u8]) -> (u16, String) {
+    let (status, _, cookie) = log_in(port, "/", PASSWORD);
+    assert_eq!(status, 303);
+    let (status, _, body) = raw(port, &format!("{head}\r\nCookie: other=1; {cookie}"), body);
+    (status, body)
+}
+
+/// The password typed on the page at `url`: the status, where it goes on to, and the cookie.
+fn log_in(port: u16, url: &str, password: &str) -> (u16, String, String) {
+    let typed: String = password.bytes().map(|b| if b == b' ' { "+".into() } else { format!("%{b:02X}") }).collect();
+    let (status, head, _) = raw(port, &format!("POST {url} HTTP/1.1"), format!("password={typed}").as_bytes());
+    let header = |name: &str| head.lines().find_map(|l| l.strip_prefix(name)).unwrap_or("").trim().to_string();
+    (status, header("Location:"), header("Set-Cookie:").split(';').next().unwrap_or("").to_string())
+}
+
+/// A request and its reply: status, head and body.
+fn raw(port: u16, head: &str, body: &[u8]) -> (u16, String, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.write_all(format!("{head}\r\nHost: x\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).unwrap();
     s.write_all(body).unwrap();
@@ -16,12 +35,13 @@ fn ask(port: u16, head: &str, body: &[u8]) -> (u16, String) {
     s.read_to_end(&mut out).unwrap();
     let text = String::from_utf8_lossy(&out).into_owned();
     let status = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    let body = text.split_once("\r\n\r\n").map_or(String::new(), |(_, b)| b.to_string());
-    (status, body)
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    (status, head.to_string(), body.to_string())
 }
 
 fn serving(root: &Path) -> FileServer {
     let mut f = FileServer::with(root.to_path_buf(), vec![0]);
+    f.set_password(PASSWORD);
     f.set(true);
     assert!(f.on(), "{}", f.status());
     f
@@ -114,6 +134,7 @@ fn the_usb_stick_is_a_folder_of_the_pages() {
     let (card, stick) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     std::fs::write(stick.path().join("a.txt"), b"hello").unwrap();
     let mut f = FileServer::with(card.path().to_path_buf(), vec![0]).and_stick(stick.path().to_path_buf());
+    f.set_password(PASSWORD);
     f.set(true);
     let (_, page) = ask(f.port(), "GET / HTTP/1.1", b"");
     assert!(page.contains(r#"href="/USB%20stick/""#), "{page}");
@@ -121,4 +142,73 @@ fn the_usb_stick_is_a_folder_of_the_pages() {
     assert!(page.contains(r#"href="/USB%20stick/a.txt""#) && !page.contains("SD card"), "{page}");
     assert_eq!(ask(f.port(), "GET /USB%20stick/a.txt HTTP/1.1", b""), (200, "hello".into()));
     assert_eq!(ask(f.port(), "GET /USB%20stick/../../etc/hosts HTTP/1.1", b"").0, 404);
+}
+
+/// Without the password there's only the page that asks for it, whatever is asked for.
+#[test]
+fn nothing_is_served_before_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("secret.wav"), b"RIFF").unwrap();
+    let f = serving(dir.path());
+    for url in ["/", "/secret.wav", "/nothing.wav"] {
+        let (status, _, page) = raw(f.port(), &format!("GET {url} HTTP/1.1"), b"");
+        assert_eq!(status, 401, "{url}");
+        assert!(page.contains(r#"type="password""#) && !page.contains("secret") && !page.contains("RIFF"), "{page}");
+    }
+    assert_eq!(raw(f.port(), "PUT /new.wav HTTP/1.1", b"x").0, 401);
+    assert_eq!(raw(f.port(), "PUT /folder/ HTTP/1.1", b"").0, 401);
+    assert!(!dir.path().join("new.wav").exists() && !dir.path().join("folder").exists());
+    assert_eq!(raw(f.port(), "GET / HTTP/1.1\r\nCookie: deckard=", b"").0, 401, "an empty cookie");
+    assert_eq!(raw(f.port(), "GET / HTTP/1.1\r\nCookie: deckard=made-up", b"").0, 401);
+}
+
+/// The right password goes on to the page asked for, here and nowhere else.
+#[test]
+fn the_password_lets_in_and_a_wrong_one_doesnt() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = serving(dir.path());
+    let (status, _, cookie) = log_in(f.port(), "/", "Moog-9999");
+    assert_eq!((status, cookie.as_str()), (401, ""));
+    let (status, to, cookie) = log_in(f.port(), "/Native%20Instruments/", PASSWORD);
+    assert_eq!((status, to.as_str()), (303, "/Native%20Instruments/"));
+    assert_eq!(raw(f.port(), &format!("GET / HTTP/1.1\r\nCookie: {cookie}"), b"").0, 200);
+    for away in ["//example.com/", "/\\example.com/"] {
+        assert_eq!(log_in(f.port(), away, PASSWORD).1, "/example.com/", "{away}");
+    }
+}
+
+/// A new password ends the sessions the old one let in.
+#[test]
+fn a_new_password_logs_everyone_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = serving(dir.path());
+    let cookie = log_in(f.port(), "/", PASSWORD).2;
+    f.set_password("Korg-5678");
+    assert_eq!(raw(f.port(), &format!("GET / HTTP/1.1\r\nCookie: {cookie}"), b"").0, 401);
+    assert_eq!(log_in(f.port(), "/", PASSWORD).0, 401);
+    assert_eq!(log_in(f.port(), "/", "Korg-5678").0, 303);
+}
+
+/// The password stays when FILES is switched off and on, and after a restart, in a file only
+/// DECKARD reads; with none set yet, one is made up rather than left open.
+#[test]
+fn the_password_is_kept() {
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = home.path().join("files-password");
+    let new = || FileServer::with(dir.path().to_path_buf(), vec![0]).keeping_password(file.clone());
+    let mut f = new();
+    assert_eq!(f.password(), "");
+    f.set(true);
+    let made = f.password().to_string();
+    assert_eq!(made.len(), 10);
+    f.set(false);
+    f.set(true);
+    assert_eq!(f.password(), made);
+    assert_eq!(new().password(), made, "after a restart");
+    assert!(!f.set_password("short"), "8 characters at least");
+    assert_eq!(f.password(), made);
+    assert!(f.set_password("Korg-5678"));
+    assert_eq!(new().password(), "Korg-5678");
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
 }

@@ -76,7 +76,8 @@ pub struct WifiView {
     pub hotspot_password: String,
     /// The Maschine+'s address on the network it's on (or its hotspot's).
     pub address: String,
-    /// SSH can be switched here; it's on, with root's password `ssh_password`.
+    /// SSH can be switched here; it's on; root's password (empty: none kept yet), also
+    /// while it's off.
     pub ssh_available: bool,
     pub ssh: bool,
     pub ssh_password: String,
@@ -84,6 +85,8 @@ pub struct WifiView {
     pub files_available: bool,
     pub files: bool,
     pub files_port: u16,
+    /// The file pages' password (empty: none kept yet), also while they're off.
+    pub files_password: String,
     /// The desktops paired for sync (their names).
     pub paired: Vec<String>,
 }
@@ -1114,7 +1117,7 @@ pub enum Action {
     FolderOpen(usize),
     /// FILE ▸ FOLDERS: back up a folder.
     FolderUp,
-    /// Unpair every desktop paired for sync (Settings ▸ WI-FI, SHIFT + FILES).
+    /// Unpair every desktop paired for sync (Settings ▸ WI-FI, SHIFT + HOTSPOT).
     SyncForget,
     /// Search for Wi-Fi networks.
     WifiScan,
@@ -1126,9 +1129,11 @@ pub enum Action {
     WifiConnect,
     /// Turn the Maschine+'s hotspot on or off.
     WifiHotspot(bool),
-    /// SSH on (with the password the page typed: [`Surface::take_ssh_password`]) or off.
+    /// SSH on (with the password the page typed, if one was: [`Surface::take_ssh_password`];
+    /// else the one kept) or off.
     Ssh(bool),
-    /// The file server on or off.
+    /// The file server on (with the password the page typed, if one was:
+    /// [`Surface::take_files_password`]) or off.
     Files(bool),
     /// Name one of DECKARD's input (or output) channels, from 0 (In 1 L), as the page
     /// typed it ([`Surface::take_channel_name`]; empty: its own name again).
@@ -1500,6 +1505,8 @@ pub(crate) struct Shared {
     pub wifi: Option<(String, Option<String>)>,
     /// Root's password for [`Action::Ssh`], until the app takes it.
     pub ssh_password: Option<String>,
+    /// The file pages' password for [`Action::Files`], until the app takes it.
+    pub files_password: Option<String>,
     /// The name for [`Action::ChannelName`], until the app takes it.
     pub channel_name: Option<String>,
     /// What the scripts keep across a reload (`deckard.remember`, `deckard.recall`): a
@@ -1674,6 +1681,11 @@ impl Surface {
     /// The password for the last [`Action::Ssh`] (once).
     pub fn take_ssh_password(&self) -> Option<String> {
         self.run.as_ref().and_then(|r| r.shared.borrow_mut().ssh_password.take())
+    }
+
+    /// The password typed for the last [`Action::Files`] (once).
+    pub fn take_files_password(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().files_password.take())
     }
 
     /// The network (and password) for the last [`Action::WifiConnect`] (once).
@@ -2444,6 +2456,7 @@ fn start(
         name: None,
         wifi: None,
         ssh_password: None,
+        files_password: None,
         channel_name: None,
         memo,
     }));

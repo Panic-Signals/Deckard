@@ -88,3 +88,36 @@ fn the_usb_stick_beside_the_card() {
     assert_eq!(Wifi::new(&address, &token).stick(), Ok(None));
     assert_eq!(Reader { root: card.path().to_path_buf() }.stick(), Ok(None));
 }
+
+/// A link to a folder isn't a file to send (Kontakt 8's folder has two, in a Mac
+/// framework): one to a folder already there is left out, one elsewhere is gone into, once.
+#[cfg(unix)]
+#[test]
+fn links_to_folders_arent_files() {
+    use std::os::unix::fs::symlink;
+    let (dir, away) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("Versions/A")).unwrap();
+    std::fs::write(root.join("Versions/A/lib"), b"12345").unwrap();
+    symlink("A", root.join("Versions/Current")).unwrap();
+    symlink("Versions/Current/lib", root.join("lib")).unwrap();
+    symlink("nowhere", root.join("broken")).unwrap();
+    std::fs::write(away.path().join("kick.wav"), b"RIFF").unwrap();
+    symlink(away.path(), away.path().join("round")).unwrap();
+    symlink(away.path(), root.join("Drums")).unwrap();
+    let mut l = super::plan::Listing::new();
+    super::card::walk(root, root, &mut l);
+    let got: Vec<(&str, u64)> = l.iter().map(|(p, s)| (p.as_str(), s.size)).collect();
+    assert_eq!(got, [("Drums/kick.wav", 4), ("Versions/A/lib", 5), ("lib", 5)]);
+}
+
+/// A file that can't be read here is said so, not that the Maschine+ can't be reached.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_read_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = super::card::Wifi::new(&l.local_addr().unwrap().to_string(), "token");
+    let e = super::card::Card::send(&to, dir.path(), "x/y.wav", 0, &super::card::Tally::default()).unwrap_err();
+    assert!(e.contains(&dir.path().display().to_string()) && !e.contains("reach"), "{e}");
+}

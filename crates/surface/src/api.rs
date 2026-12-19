@@ -660,7 +660,17 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         )?;
     }
     request!("show_plugins", (on: bool) => Action::ModulesVisible(on));
-    request!("files", (on: bool) => Action::Files(on));
+    {
+        let sh = shared.clone();
+        d.set(
+            "files",
+            lua.create_function(move |_, (on, password): (bool, Option<String>)| {
+                sh.borrow_mut().files_password = password;
+                act(&sh, Action::Files(on));
+                Ok(())
+            })?,
+        )?;
+    }
     {
         let sh = shared.clone();
         d.set(
@@ -1534,6 +1544,7 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     wifi.set("files_available", v.wifi.files_available)?;
     wifi.set("files", v.wifi.files)?;
     wifi.set("files_port", v.wifi.files_port)?;
+    wifi.set("files_password", v.wifi.files_password.as_str())?;
     wifi.set("paired", lua.create_sequence_from(v.wifi.paired.iter().map(String::as_str))?)?;
     let nets = lua.create_table()?;
     for n in &v.wifi.networks {

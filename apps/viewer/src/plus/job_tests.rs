@@ -488,3 +488,21 @@ fn a_library_nothing_there_plays_stays() {
     assert!(out.errors.is_empty());
     assert!(!w.card.path().join("Native Instruments/Deep Matter").exists());
 }
+
+/// A project that names a folder as a sample: it's missing, not a file to send.
+#[test]
+fn a_folder_named_as_a_sample_isnt_sent() {
+    struct Folder(SampleRef);
+    impl ProjectFiles for Folder {
+        fn refs(&self, _: &Path) -> Vec<SampleRef> {
+            vec![self.0.clone()]
+        }
+        fn resolve(&mut self, _: &Path, r: &SampleRef) -> Option<PathBuf> {
+            Some(PathBuf::from(&r.path))
+        }
+    }
+    let w = world();
+    let folder = full(w.kick.parent().unwrap());
+    let n = super::desk::needs(&mut Folder(folder.clone()), &w.song, &super::desk::user_folders(&w.user), &[]);
+    assert_eq!((n.send.len(), n.missing), (0, vec![folder.path]));
+}

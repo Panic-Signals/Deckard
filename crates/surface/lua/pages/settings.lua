@@ -13,12 +13,14 @@
 -- WI-FI (the Maschine+; elsewhere the computer sets its own): the networks around,
 -- searched for on opening the tab.
 --   jog wheel         turn: the network; press: connect to it (as display 8)
---   display 2         SSH: on with root's password (one made up, kept or typed over),
---                     the login on the left display; again, off
+--   display 2         SSH: on, the login on the left display; again, off. The first time
+--                     it asks for root's password (one made up, kept or typed over), kept
+--                     from then on; SHIFT: change it
 --   display 3         FILES: the file server, the SD card in a browser, its address on the
---                     left display; again, off
+--                     left display; again, off. Its password as SSH's
 --   display 4         HOTSPOT: the Maschine+ makes its own network for others to join
---                     (no router needed), its name and password on the left display
+--                     (no router needed), its name and password on the left display;
+--                     SHIFT: unpair the desktops that sync
 --   display 7         SEARCH again
 --   display 8         CONNECT: a secured network not joined before asks its password
 --                     first, typed on the naming page's keyboard
@@ -264,24 +266,37 @@ local function made_up()
   return table.concat(out)
 end
 
-local function ssh()
-  local w = wifi()
-  if not w.ssh_available then return end
-  if w.ssh then
-    deckard.ssh(false)
+-- SSH's or FILES' button: `on` now, with the password `kept` ("": none yet). Off, or on
+-- with the password there is; with none, or SHIFT, the password is typed first.
+-- `set(on, password)`.
+local function switch(opts, on, kept, set)
+  if not deckard.held("SHIFT") and (on or kept ~= "") then
+    set(not on)
     return
   end
   name.text({
-    title = "SSH",
-    field = "ROOT PASSWORD",
-    text = made_up(),
-    ok = "TURN ON",
-    info = "SSH: log in as root",
-    note = "Keep this password, or type your own",
+    title = opts.title,
+    field = opts.field,
+    text = kept ~= "" and kept or made_up(),
+    ok = on and "SAVE" or "TURN ON",
+    info = opts.info,
+    note = kept ~= "" and "Kept until you change it" or "Keep this password, or type your own",
     min = 8,
     after = "settings",
-    done = function(password) deckard.ssh(true, password) end,
+    done = function(password) set(true, password) end,
   })
+end
+
+local function ssh()
+  local w = wifi()
+  if not w.ssh_available then return end
+  switch({ title = "SSH", field = "ROOT PASSWORD", info = "SSH: log in as root" }, w.ssh, w.ssh_password, deckard.ssh)
+end
+
+local function files()
+  local w = wifi()
+  if not w.files_available then return end
+  switch({ title = "FILES", field = "PASSWORD FOR THE FILES", info = "The files in a browser" }, w.files, w.files_password, deckard.files)
 end
 
 local function connect()
@@ -410,11 +425,15 @@ function settings.button(name, down)
   if down and not on_wifi and n == 8 then name_channel() end
   if down and not on_wifi and n == 7 and cv_knob() then deckard.setting("out_cv", 1, cv_knob().index) end
   if down and on_wifi and n == 2 then ssh() end
-  if down and on_wifi and n == 3 and wifi().files_available then
-    -- (SHIFT + FILES: forget the paired desktops; every display button here is taken.)
-    if deckard.held("SHIFT") then deckard.sync_forget() else deckard.files(not wifi().files) end
+  if down and on_wifi and n == 3 then files() end
+  if down and on_wifi and n == 4 and wifi().available then
+    -- (SHIFT: forget the paired desktops; every display button here is taken.)
+    if not deckard.held("SHIFT") then
+      deckard.wifi_hotspot(not wifi().hotspot)
+    elseif #wifi().paired > 0 then
+      deckard.sync_forget()
+    end
   end
-  if down and on_wifi and n == 4 and wifi().available then deckard.wifi_hotspot(not wifi().hotspot) end
   return true
 end
 
@@ -637,10 +656,11 @@ local function draw_wifi(screen, theme)
     y = y + 23
   end
   if w.files then
-    -- (The address to open in a browser.)
+    -- (The address to open in a browser, and the password it asks for.)
     screen:label(12, y, 100, 20, "FILES", small, "left", "center")
     local url = "http://" .. at .. (w.files_port ~= 80 and (":" .. w.files_port) or "")
-    screen:label(112, y, 356, 20, url, style, "left", "center")
+    screen:label(112, y, 230, 20, url, style, "left", "center")
+    screen:label(342, y, 126, 20, w.files_password, style, "left", "center")
     y = y + 23
   end
   if w.ssh then
@@ -651,7 +671,7 @@ local function draw_wifi(screen, theme)
     y = y + 23
   end
   if #w.paired > 0 then
-    -- (The desktops that sync with this Maschine+; SHIFT + FILES forgets them.)
+    -- (The desktops that sync with this Maschine+; SHIFT + HOTSPOT forgets them.)
     screen:label(12, y, 100, 20, "PAIRED", small, "left", "center")
     screen:label(112, y, 356, 20, table.concat(w.paired, ", "), style, "left", "center")
   end
@@ -691,6 +711,11 @@ function settings.draw(screen, theme)
     buttons[4] = { text = "HOTSPOT", selected = s.wifi.hotspot }
     if s.wifi.ssh_available then buttons[2] = { text = "SSH", selected = s.wifi.ssh } end
     if s.wifi.files_available then buttons[3] = { text = "FILES", selected = s.wifi.files } end
+    if deckard.held("SHIFT") then
+      if buttons[2] then buttons[2].text = "SSH PASSWORD" end
+      if buttons[3] then buttons[3].text = "FILES PASSWORD" end
+      buttons[4] = #s.wifi.paired > 0 and { text = "UNPAIR" } or nil
+    end
     buttons[7] = { text = s.wifi.busy and "SEARCHING" or "SEARCH" }
     buttons[8] = { text = "CONNECT", disabled = #s.wifi.networks == 0 }
   end

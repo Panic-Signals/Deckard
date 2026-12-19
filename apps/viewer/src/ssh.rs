@@ -3,21 +3,24 @@
 //! it writes the password to a file of its own and starts `deckard-ssh@on.service` (or
 //! `@off`), root's jobs that set it and switch sshd on or off, which a polkit rule lets
 //! DECKARD's user start (`scripts/maschine-plus/rootfs`). SSH and the password stay as
-//! set across restarts; the password is kept to show on the display.
+//! set across restarts; the password is kept (src/secret.rs) also while SSH is off, for the
+//! next time, and to show on the display.
 
+use crate::secret;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 
-/// What a job found: SSH on (with its password) or off, or why it failed.
-type Done = Result<Option<String>, String>;
+/// What a job found: whether SSH is on, and the password kept; or why it failed.
+type Done = Result<(bool, String), String>;
 
 #[derive(Default)]
 pub(crate) struct Ssh {
     /// systemctl, and the password's file; none: no SSH to set here.
     tools: Option<(PathBuf, PathBuf)>,
-    /// On, with its password.
-    password: Option<String>,
+    on: bool,
+    /// The password kept (empty: none yet).
+    password: String,
     status: String,
     job: Option<Receiver<Done>>,
 }
@@ -33,18 +36,10 @@ fn systemctl(path: &PathBuf, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Whether SSH is on, and its password if DECKARD set it.
+/// Whether SSH is on, and the password kept.
 fn read(systemctl_path: &PathBuf, file: &PathBuf) -> Done {
     let on = systemctl(systemctl_path, &["is-enabled", "sshd.socket"]).is_ok_and(|s| s == "enabled");
-    Ok(on.then(|| std::fs::read_to_string(file).unwrap_or_default().trim().to_string()))
-}
-
-fn write_private(file: &PathBuf, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let _ = std::fs::remove_file(file);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
-    f.write_all(text.as_bytes())
+    Ok((on, secret::read(file)))
 }
 
 impl crate::App {
@@ -57,12 +52,13 @@ impl crate::App {
             files_available: self.file_server.available(),
             files: self.file_server.on(),
             files_port: self.file_server.port(),
+            files_password: self.file_server.password(),
             paired: self.settings.paired_desktops.iter().map(|p| p.name.clone()).collect(),
             ..self.wifi.view()
         }
     }
 
-    /// SSH on with the password the controller typed, or off.
+    /// SSH on with the password the controller typed (none: the one kept), or off.
     pub(crate) fn ssh_set(&mut self, on: bool) {
         let password = self.surface.take_ssh_password().unwrap_or_default();
         self.ssh.set(on, password);
@@ -92,12 +88,12 @@ impl Ssh {
     }
 
     pub(crate) fn on(&self) -> bool {
-        self.password.is_some()
+        self.on
     }
 
-    /// The password, while it's on.
+    /// The password kept, on or off.
     pub(crate) fn password(&self) -> &str {
-        self.password.as_deref().unwrap_or("")
+        &self.password
     }
 
     pub(crate) fn status(&self) -> &str {
@@ -121,19 +117,19 @@ impl Ssh {
         self.start(read);
     }
 
-    /// Turn SSH on with `password` (8 characters at least), or off.
+    /// Turn SSH on with `password` (8 characters at least; empty: the one kept), or off.
     pub(crate) fn set(&mut self, on: bool, password: String) {
-        if on && password.chars().count() < 8 {
+        let password = if password.is_empty() { self.password.clone() } else { password };
+        if on && password.chars().count() < secret::SHORTEST {
             self.status = "The password needs 8 characters at least".into();
             return;
         }
         self.start(move |ctl, file| {
             if on {
-                write_private(file, &password).map_err(|e| format!("the password: {e}"))?;
+                secret::write(file, &password).map_err(|e| format!("the password: {e}"))?;
                 systemctl(ctl, &["start", "deckard-ssh@on.service"])?;
             } else {
                 systemctl(ctl, &["start", "deckard-ssh@off.service"])?;
-                let _ = std::fs::remove_file(file);
             }
             read(ctl, file)
         });
@@ -144,9 +140,9 @@ impl Ssh {
         let Some(done) = self.job.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
         self.job = None;
         match done {
-            Ok(p) => {
-                self.status = if p.is_some() { "SSH on" } else { "SSH off" }.into();
-                self.password = p;
+            Ok((on, password)) => {
+                self.status = if on { "SSH on" } else { "SSH off" }.into();
+                (self.on, self.password) = (on, password);
             }
             Err(e) => self.status = format!("SSH: {e}"),
         }

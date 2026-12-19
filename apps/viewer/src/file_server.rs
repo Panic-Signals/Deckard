@@ -2,10 +2,12 @@
 //! in any browser on the network, to look through, download from, upload to and make
 //! folders in. Nothing is deleted from here. Plain HTTP on port 80 (8080 if that's
 //! taken), a thread for the listener and one a connection; only paths inside the card
-//! are served. Off until switched on; the settings remember which. A paired desktop's
+//! are served, and those only to a browser that gave the password (src/file_login.rs). Off
+//! until switched on; the settings remember which. A paired desktop's
 //! sync (`/_deckard/`, src/sync_server.rs) keeps it running with FILES off, when only
 //! the sync answers.
 //!
+//!   POST /anything       the password, typed on the page that asks for it
 //!   GET  /folder/        the folder's page
 //!   GET  /folder/file    the file
 //!   PUT  /folder/file    a file uploaded (the body; written beside, then put in place)
@@ -17,6 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::file_login::Login;
 use crate::sync_server::SyncState;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -74,6 +77,10 @@ pub(crate) struct FileServer {
     status: String,
     /// FILES: the browser pages on.
     browse: Arc<AtomicBool>,
+    /// The password, and the browsers that gave it.
+    login: Arc<Login>,
+    /// Where the password is kept.
+    password_file: Option<PathBuf>,
     /// The desktops' sync.
     sync: Arc<Mutex<SyncState>>,
 }
@@ -85,7 +92,7 @@ impl Drop for FileServer {
 }
 
 /// `%XX` decoded (`None` if that isn't UTF-8).
-fn decode(s: &str) -> Option<String> {
+pub(crate) fn decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -178,6 +185,7 @@ document.getElementById('up').onchange=async e=>{{
   for(const [i,f] of files.entries()){{
     note.textContent=`Uploading ${{f.name}} (${{i+1}} of ${{files.length}})…`;
     const r=await fetch(here+encodeURIComponent(f.name),{{method:'PUT',body:f}});
+    if(r.status==401)return location.reload();
     if(!r.ok){{note.textContent=`${{f.name}}: ${{await r.text()}}`;return;}}
   }}
   location.reload();
@@ -186,7 +194,7 @@ document.getElementById('mk').onclick=async()=>{{
   const n=prompt('New folder');
   if(!n)return;
   const r=await fetch(here+encodeURIComponent(n)+'/',{{method:'PUT'}});
-  if(r.ok)location.reload();else note.textContent=await r.text();
+  if(r.ok||r.status==401)location.reload();else note.textContent=await r.text();
 }};
 </script></body></html>"#,
         place = if here.trim_start_matches('/').starts_with(STICK) { "files" } else { "SD card" },
@@ -204,7 +212,7 @@ fn size(n: u64) -> String {
 }
 
 /// One connection: a request read, answered, closed.
-fn serve(root: &Roots, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpStream) -> io::Result<()> {
+fn serve(root: &Roots, browse: &AtomicBool, login: &Login, sync: &Mutex<SyncState>, mut s: TcpStream) -> io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut r = BufReader::new(s.try_clone()?);
     let mut head = Vec::new();
@@ -228,6 +236,9 @@ fn serve(root: &Roots, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpS
     }
     if !browse.load(Ordering::Relaxed) {
         return reply(&mut s, "404 Not Found", "text/plain", b"not found");
+    }
+    if method == "POST" || !login.let_in(&headers) {
+        return login.ask(method, url, length, &mut r, &mut s);
     }
     let Some(path) = root.resolve(url) else {
         return reply(&mut s, "404 Not Found", "text/plain", b"not found");
@@ -286,8 +297,12 @@ fn serve(root: &Roots, browse: &AtomicBool, sync: &Mutex<SyncState>, mut s: TcpS
 }
 
 impl crate::App {
-    /// The file server on or off from the controller, remembered for the next start.
+    /// The file server on (with the password typed there, if one was) or off from the
+    /// controller, remembered for the next start.
     pub(crate) fn files_set(&mut self, on: bool) {
+        if let Some(password) = self.surface.take_files_password() {
+            self.file_server.set_password(&password);
+        }
         self.file_server.set(on);
         if self.settings.file_server != self.file_server.on() {
             self.settings.file_server = self.file_server.on();
@@ -327,10 +342,37 @@ impl FileServer {
     /// the drive's own storage (`DECKARD_STORAGE`).
     pub(crate) fn from_system() -> FileServer {
         let card = std::env::var_os("DECKARD_FILES").map(|r| FileServer::with(PathBuf::from(r), PORTS.to_vec())).unwrap_or_default();
+        let card = match std::env::var_os("HOME") {
+            Some(home) => card.keeping_password(PathBuf::from(home).join("files-password")),
+            None => card,
+        };
         match std::env::var_os("DECKARD_STORAGE") {
             Some(stick) => card.and_stick(PathBuf::from(stick)),
             None => card,
         }
+    }
+
+    /// With the password kept in `file`, the one in it taken.
+    pub(crate) fn keeping_password(mut self, file: PathBuf) -> FileServer {
+        self.login.set(&crate::secret::read(&file));
+        self.password_file = Some(file);
+        self
+    }
+
+    pub(crate) fn password(&self) -> String {
+        self.login.password()
+    }
+
+    /// A new password, kept; whoever gave the old one has to give it. False: it's too short.
+    pub(crate) fn set_password(&mut self, password: &str) -> bool {
+        if password.chars().count() < crate::secret::SHORTEST {
+            return false;
+        }
+        self.login.set(password);
+        if let Some(Err(e)) = self.password_file.as_ref().map(|f| crate::secret::write(f, password)) {
+            eprintln!("files: can't keep the password: {e}");
+        }
+        true
     }
 
     pub(crate) fn available(&self) -> bool {
@@ -351,8 +393,12 @@ impl FileServer {
         &self.status
     }
 
-    /// FILES on or off: the browser pages served, or not.
+    /// FILES on or off: the browser pages served, or not. Never without a password: one is
+    /// made up if there's none yet.
     pub(crate) fn set(&mut self, on: bool) {
+        if on && self.root.is_some() && self.password().is_empty() {
+            self.set_password(&crate::wifi::new_password());
+        }
         self.browse.store(on, Ordering::Relaxed);
         self.refresh();
         if self.root.is_some() {
@@ -391,17 +437,17 @@ impl FileServer {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let (browse, sync) = (self.browse.clone(), self.sync.clone());
+        let (browse, login, sync) = (self.browse.clone(), self.login.clone(), self.sync.clone());
         let thread = std::thread::Builder::new()
             .name("file-server".into())
             .spawn(move || {
                 while !flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((s, _)) => {
-                            let (root, browse, sync) = (root.clone(), browse.clone(), sync.clone());
+                            let (root, browse, login, sync) = (root.clone(), browse.clone(), login.clone(), sync.clone());
                             let _ = s.set_nonblocking(false);
                             std::thread::spawn(move || {
-                                let _ = serve(&root, &browse, &sync, s);
+                                let _ = serve(&root, &browse, &login, &sync, s);
                             });
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),

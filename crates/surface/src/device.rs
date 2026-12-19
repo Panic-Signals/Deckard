@@ -424,6 +424,7 @@ fn start(sources: &Sources, id: &str) -> mlua::Result<Run> {
         name: None,
         wifi: None,
         ssh_password: None,
+        files_password: None,
         channel_name: None,
         memo: Default::default(),
     }));
