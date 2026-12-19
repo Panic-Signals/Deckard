@@ -8,7 +8,7 @@ use crate::ssh::Ssh;
 
 /// A stand-in systemctl in `dir`: `start deckard-ssh@on.service` enables SSH (a file
 /// `ON`), `@off` disables it; `is-enabled sshd.socket` says which.
-fn fake(dir: &Path) -> PathBuf {
+pub(crate) fn fake(dir: &Path) -> PathBuf {
     let p = dir.join("systemctl");
     std::fs::write(
         &p,
@@ -99,4 +99,22 @@ fn a_password_shorter_than_eight_isnt_set() {
     s.set(true, "short".into());
     settle(&mut s);
     assert!(!s.on() && !dir.path().join("calls").exists());
+}
+
+/// Asked for while it's still looking, it's done after, not lost; and a password can be
+/// kept without turning it on.
+#[test]
+fn what_is_asked_while_its_busy_is_done_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Ssh::with(fake(dir.path()), dir.path().join("ssh-password"));
+    s.refresh();
+    s.set(true, "Moog-1234".into());
+    settle(&mut s);
+    assert!(s.on(), "{}", s.status());
+    s.set(false, "Korg-5678".into());
+    settle(&mut s);
+    assert_eq!((s.on(), s.password()), (false, "Korg-5678"));
+    s.set(true, "two\nlines".into());
+    settle(&mut s);
+    assert!(!s.on(), "a password is one line");
 }

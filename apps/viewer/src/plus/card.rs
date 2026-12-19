@@ -217,7 +217,7 @@ pub(crate) fn encode(s: &str) -> String {
     out
 }
 
-fn agent() -> ureq::Agent {
+pub(super) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
@@ -225,7 +225,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn failed(e: ureq::Error) -> String {
+pub(super) fn failed(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(401) => "the Maschine+ doesn't know this computer: pair again".into(),
         ureq::Error::StatusCode(n) => format!("the Maschine+ answered {n}"),

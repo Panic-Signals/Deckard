@@ -198,7 +198,7 @@ pub(crate) const PALETTE: [[u8; 3]; 17] = [
 ];
 
 /// The window's writing at strength `a`: white on the ordinary window.
-fn white(a: u8) -> Color32 {
+pub(crate) fn white(a: u8) -> Color32 {
     let i = ink();
     Color32::from_rgba_unmultiplied(i.r(), i.g(), i.b(), a)
 }

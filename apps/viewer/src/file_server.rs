@@ -300,7 +300,12 @@ impl crate::App {
     /// The file server on (with the password typed there, if one was) or off from the
     /// controller, remembered for the next start.
     pub(crate) fn files_set(&mut self, on: bool) {
-        if let Some(password) = self.surface.take_files_password() {
+        let password = self.surface.take_files_password();
+        self.files_change(on, password);
+    }
+
+    pub(crate) fn files_change(&mut self, on: bool, password: Option<String>) {
+        if let Some(password) = password {
             self.file_server.set_password(&password);
         }
         self.file_server.set(on);
@@ -365,7 +370,7 @@ impl FileServer {
 
     /// A new password, kept; whoever gave the old one has to give it. False: it's too short.
     pub(crate) fn set_password(&mut self, password: &str) -> bool {
-        if password.chars().count() < crate::secret::SHORTEST {
+        if !crate::secret::good(password) {
             return false;
         }
         self.login.set(password);

@@ -13,6 +13,7 @@
 -- WI-FI (the Maschine+; elsewhere the computer sets its own): the networks around,
 -- searched for on opening the tab.
 --   jog wheel         turn: the network; press: connect to it (as display 8)
+--   display 1         PASSWORDS: the next three buttons as with SHIFT; again, back
 --   display 2         SSH: on, the login on the left display; again, off. The first time
 --                     it asks for root's password (one made up, kept or typed over), kept
 --                     from then on; SHIFT: change it
@@ -238,9 +239,22 @@ local function wifi()
   return deckard.state().wifi
 end
 
+-- PASSWORDS pressed: the WI-FI tab's buttons do what they do with SHIFT.
+local changing = false
+
+local function shifted()
+  return changing or deckard.held("SHIFT")
+end
+
+-- Whether there's a password here to change.
+local function has_passwords()
+  return wifi().ssh_available or wifi().files_available
+end
+
 local function select(n)
   if n < 1 or n > #TABS or n == tab then return end
   tab = n
+  changing = false
   deckard.remember("settings.tab", tostring(n))
   pages = paged.new(#TABS[n].pages)
   if TABS[n].wifi and wifi().available then deckard.wifi_look() end
@@ -270,10 +284,11 @@ end
 -- with the password there is; with none, or SHIFT, the password is typed first.
 -- `set(on, password)`.
 local function switch(opts, on, kept, set)
-  if not deckard.held("SHIFT") and (on or kept ~= "") then
+  if not shifted() and (on or kept ~= "") then
     set(not on)
     return
   end
+  changing = false
   name.text({
     title = opts.title,
     field = opts.field,
@@ -424,14 +439,16 @@ function settings.button(name, down)
   if down and on_wifi and n == 8 then connect() end
   if down and not on_wifi and n == 8 then name_channel() end
   if down and not on_wifi and n == 7 and cv_knob() then deckard.setting("out_cv", 1, cv_knob().index) end
+  if down and on_wifi and n == 1 and has_passwords() then changing = not changing end
   if down and on_wifi and n == 2 then ssh() end
   if down and on_wifi and n == 3 then files() end
   if down and on_wifi and n == 4 and wifi().available then
     -- (SHIFT: forget the paired desktops; every display button here is taken.)
-    if not deckard.held("SHIFT") then
+    if not shifted() then
       deckard.wifi_hotspot(not wifi().hotspot)
     elseif #wifi().paired > 0 then
       deckard.sync_forget()
+      changing = false
     end
   end
   return true
@@ -478,6 +495,7 @@ function settings.leds()
   deckard.led("WHEEL_UP", tab > ROW and 16 or "off")
   deckard.led("WHEEL_DOWN", (tab - 1) // ROW < (#TABS - 1) // ROW and 16 or "off")
   if TABS[tab].wifi and wifi().available then
+    if has_passwords() then deckard.led("SCREEN_1", shifted() and "on" or "dim") end
     deckard.led("SCREEN_4", wifi().hotspot and "on" or "dim")
     if wifi().ssh_available then deckard.led("SCREEN_2", wifi().ssh and "on" or "dim") end
     if wifi().files_available then deckard.led("SCREEN_3", wifi().files and "on" or "dim") end
@@ -711,7 +729,8 @@ function settings.draw(screen, theme)
     buttons[4] = { text = "HOTSPOT", selected = s.wifi.hotspot }
     if s.wifi.ssh_available then buttons[2] = { text = "SSH", selected = s.wifi.ssh } end
     if s.wifi.files_available then buttons[3] = { text = "FILES", selected = s.wifi.files } end
-    if deckard.held("SHIFT") then
+    if has_passwords() then buttons[1] = { text = "PASSWORDS", selected = shifted() } end
+    if shifted() then
       if buttons[2] then buttons[2].text = "SSH PASSWORD" end
       if buttons[3] then buttons[3].text = "FILES PASSWORD" end
       buttons[4] = #s.wifi.paired > 0 and { text = "UNPAIR" } or nil

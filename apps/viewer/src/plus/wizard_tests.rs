@@ -10,6 +10,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 fn unit() -> store::Unit {
     store::Unit { name: "DECKARD on deckard-plus".into(), address: "192.0.2.1".into(), token: "t".into() }
@@ -161,6 +162,79 @@ fn the_header_opens_the_sync() {
     h.get_by_label("Connect your Maschine+");
 }
 
+/// A plug-in put in the folder while the Plug-ins step is open shows up by itself.
+#[test]
+fn a_new_plugin_shows_up_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(Step::Plugins);
+    a.plus.store.as_mut().unwrap().plugins_folder = Some(dir.path().into());
+    let mut h = harness(a);
+    std::fs::create_dir_all(dir.path().join("Brandnewcosm.vst3/Contents/x86_64-linux")).unwrap();
+    let until = Instant::now() + std::time::Duration::from_secs(20);
+    while h.query_by_label("Brandnewcosm").is_none() {
+        assert!(Instant::now() < until, "not found");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+    }
+    assert!(!h.state().plus.busy(), "nothing waits for it");
+    assert!(h.state().plus.look.as_ref().unwrap().survey.is_ok(), "the rest as it was");
+}
+
+/// Looked at again, the step in view stays; only a first look goes on from Connect.
+#[test]
+fn looking_again_stays_where_it_is() {
+    let mut a = app(Step::Connect);
+    a.plus_looked(true);
+    assert_eq!(a.plus.wizard.step, Step::Connect);
+    a.plus_looked(false);
+    assert_eq!(a.plus.wizard.step, Step::Review);
+}
+
+/// Connected, Connect has the Maschine+'s own settings: its files and SSH.
+#[test]
+fn connected_the_maschines_settings_are_there() {
+    use crate::unit_settings::Now;
+    use egui_kittest::kittest::NodeT as _;
+    let mut a = app(Step::Connect);
+    let _tx = quiet(&mut a);
+    a.plus.unit.now = Some(Now { files: true, files_password: true, ssh_available: true, ..Default::default() });
+    let mut h = harness(a);
+    h.get_by_label("Settings on the Maschine+");
+    h.get_by_label("Turn off Files in a browser");
+    h.get_by_label("Turn on SSH");
+    if let Some(dir) = std::env::var_os("DECKARD_RENDER_DIR").map(PathBuf::from) {
+        h.render().unwrap().save(dir.join("sync-settings.png")).unwrap();
+    }
+    h.state_mut().plus.unit.files = "short".into();
+    h.run_steps(2);
+    assert!(h.get_by_label("Change the password of Files in a browser").accesskit_node().is_disabled());
+    h.state_mut().plus.unit.files = "Korg-5678".into();
+    h.run_steps(2);
+    assert!(!h.get_by_label("Change the password of Files in a browser").accesskit_node().is_disabled());
+    // Over a card reader there's nothing to ask.
+    h.state_mut().plus.target = Some(Target::Reader("/Volumes/card".into()));
+    h.run_steps(2);
+    assert!(h.query_by_label("Settings on the Maschine+").is_none());
+}
+
+/// It's an icon as the header's others are, the last of its row, after Save.
+#[test]
+fn the_header_has_the_sync_last_as_an_icon() {
+    let mut app = App { settings: crate::settings::Settings::default(), model: "M3".into(), ..Default::default() };
+    app.new_project();
+    app.plus.store = Some(store::Store::default());
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 930.0)).build_ui_state(|ui, app: &mut App| app.frame(ui), app);
+    crate::layout::style(&h.ctx);
+    h.run_steps(4);
+    if let Some(dir) = std::env::var_os("DECKARD_RENDER_DIR").map(PathBuf::from) {
+        h.render().unwrap().save(dir.join("header.png")).unwrap();
+    }
+    let sync = h.get_by_label("Sync with Maschine+").rect();
+    let at = |name: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(crate::layout::header_rect(name))).unwrap();
+    assert_eq!(sync.size(), at("save").size());
+    assert!(sync.left() >= at("save").right() && sync.right() <= at("restart").left(), "{sync:?}");
+}
+
 /// Next and Back go through the steps in order; a step along the top can be clicked.
 #[test]
 fn the_steps_follow_each_other() {
@@ -232,11 +306,11 @@ fn next_stays_in_sight_below_a_long_list() {
 fn a_first_sync_starts_at_the_beginning_and_a_later_one_at_the_review() {
     let mut a = app(Step::Connect);
     a.plus.store = Some(store::Store { units: vec![unit()], ..Default::default() });
-    a.plus_looked();
+    a.plus_looked(false);
     assert_eq!(a.plus.wizard.step, Step::Projects);
     assert_eq!(a.plus.store().projects.len(), 3);
     let mut a = app(Step::Connect);
-    a.plus_looked();
+    a.plus_looked(false);
     assert_eq!(a.plus.wizard.step, Step::Review);
     assert!(a.plus.wizard.check.as_ref().is_some_and(|c| c.totals.is_none()), "working out what goes");
 }

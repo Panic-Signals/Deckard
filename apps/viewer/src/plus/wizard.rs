@@ -187,26 +187,21 @@ pub(crate) fn how_long(bytes: u64, speed: u64) -> String {
 impl crate::App {
     /// The header's button: it opens the window, and fills with a running sync's progress.
     pub(crate) fn plus_header_button(&mut self, ui: &mut Ui) {
-        // (With its word where the header has room for it.)
-        let wide = ui.ctx().content_rect().width();
-        if wide < 1340.0 {
+        if ui.ctx().content_rect().width() < 1340.0 {
             // (No room beside the transport: it's in the File menu.)
             return;
         }
-        let text = wide >= 1500.0;
-        let (r, resp) = ui.allocate_exact_size(vec2(if text { 74.0 } else { 32.0 }, 24.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(32.0, 24.0), Sense::click());
         let resp = resp.on_hover_text("Sync with Maschine+: take your projects, samples and libraries with you");
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Sync with Maschine+"));
         let running = self.plus.running.clone();
-        let c = if running.is_some() { draw::ACCENT } else { crate::layout::ink().gamma_multiply(if resp.hovered() { 0.8 } else { 0.56 }) };
+        // (The header's other icons' colours.)
+        let c = if running.is_some() { draw::ACCENT } else { crate::layout::white(if resp.hovered() { 200 } else { 143 }) };
         let p = ui.painter();
         if resp.hovered() {
-            p.rect_filled(r.shrink(1.0), 3.0, crate::layout::ink().gamma_multiply(0.08));
+            p.rect_filled(r.shrink(1.0), 3.0, crate::layout::white(20));
         }
-        draw::glyph(p, pos2(r.left() + 16.0, r.center().y), 0.85, Glyph::Sync, c);
-        if text {
-            p.text(pos2(r.left() + 31.0, r.center().y), Align2::LEFT_CENTER, "SYNC", FontId::proportional(12.0), c);
-        }
+        draw::glyph(p, r.center(), 0.85, Glyph::Sync, c);
         if let Some(run) = running {
             let part = part(&run);
             let bar = Rect::from_min_size(pos2(r.left() + 5.0, r.bottom() - 1.0), vec2((r.width() - 10.0) * part, 2.0));
@@ -277,7 +272,14 @@ impl crate::App {
             self.plus.readers = find::cards(&find::volumes());
         }
         self.plus_mirror();
-        if self.plus.running.is_some() || self.plus.wizard.finished.is_some() || self.plus.look.is_some() {
+        if self.plus.running.is_some() || self.plus.wizard.finished.is_some() {
+            return;
+        }
+        if self.plus.look.is_some() {
+            // (What was seen before shows meanwhile: things may be new since.)
+            if !cfg!(test) && !self.plus.busy() {
+                self.plus_look();
+            }
             return;
         }
         self.plus.wizard.step = Step::Connect;
@@ -288,8 +290,8 @@ impl crate::App {
     }
 
     /// Both sides were looked at: on from Connect. The first time, with the person's own
-    /// things ticked; after that, to the Review.
-    pub(super) fn plus_looked(&mut self) {
+    /// things ticked; after that, to the Review. Looked at `again`, the step stays.
+    pub(super) fn plus_looked(&mut self, again: bool) {
         let Some(look) = self.plus.look.take() else { return };
         let well = look.survey.is_ok();
         let first = !self.plus.store().chosen();
@@ -298,8 +300,11 @@ impl crate::App {
             self.plus.save();
         }
         self.plus.look = Some(look);
+        if well && !again && !cfg!(test) {
+            self.plus_unit_look();
+        }
         match self.plus.wizard.step {
-            Step::Connect if well => self.plus_go(if first { Step::Projects } else { Step::Review }),
+            Step::Connect if well && !again => self.plus_go(if first { Step::Projects } else { Step::Review }),
             // (Something was chosen that had to be looked at.)
             Step::Review if well => self.plus_check(),
             // (It can't be reached any more: Connect says why.)
@@ -438,7 +443,10 @@ impl crate::App {
             Step::Projects => self.plus_choices(ui, super::steps::projects),
             Step::Samples => self.plus_choices(ui, super::steps::samples),
             Step::Libraries => self.plus_libraries(ui),
-            Step::Plugins => self.plus_choices(ui, super::steps::plugins),
+            Step::Plugins => {
+                self.plus_watch_plugins(ui.ctx());
+                self.plus_choices(ui, super::steps::plugins);
+            }
             Step::Review => self.plus_review(ui),
             Step::Syncing => self.plus_syncing(ui),
             Step::Done => self.plus_done(ui),

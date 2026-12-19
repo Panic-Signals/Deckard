@@ -4,8 +4,13 @@
 
 use std::path::Path;
 
-/// The fewest characters a password has.
-pub(crate) const SHORTEST: usize = 8;
+/// Whether `password` can be one: 8 to 64 characters on one line, as the controller types.
+pub(crate) fn good(password: &str) -> bool {
+    (8..=64).contains(&password.chars().count()) && !password.chars().any(char::is_control)
+}
+
+/// What's wrong with one that isn't [`good`].
+pub(crate) const RULE: &str = "The password needs 8 to 64 characters";
 
 /// The password kept in `file`; empty: none.
 pub(crate) fn read(file: &Path) -> String {

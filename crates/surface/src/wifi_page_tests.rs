@@ -367,3 +367,29 @@ fn shift_changes_the_passwords() {
     assert_eq!(s.take_ssh_password(), Some("Moog-1234A".into()));
     assert_eq!(s.take_files_password(), Some("Korg-5678A".into()));
 }
+
+/// PASSWORDS, the tab's first button, does as SHIFT does, for whoever doesn't know of it.
+#[test]
+fn passwords_shows_the_way_to_change_them() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    (v.wifi.ssh_available, v.wifi.ssh, v.wifi.ssh_password) = (true, true, "Moog-1234".into());
+    (v.wifi.files_available, v.wifi.files, v.wifi.files_password) = (true, true, "Korg-5678".into());
+    on_wifi_tab(&mut s, &v);
+    assert!(shows(&s, &v, "PASSWORDS"), "{:?}", s.screen_text(&v));
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_1").is_empty());
+    assert!(shows(&s, &v, "SSH PASSWORD") && shows(&s, &v, "FILES PASSWORD"), "{:?}", s.screen_text(&v));
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_3").is_empty(), "not off");
+    assert!(shows(&s, &v, "PASSWORD FOR THE FILES") && shows(&s, &v, "Korg-5678"), "{:?}", s.screen_text(&v));
+    press(&mut s, &v, "BUTTON_SCREEN_7");
+    assert!(shows(&s, &v, "FILES") && !shows(&s, &v, "FILES PASSWORD"), "the buttons as they were");
+    press(&mut s, &v, "BUTTON_SCREEN_1");
+    press(&mut s, &v, "BUTTON_SCREEN_1");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::Ssh(false)], "PASSWORDS again: back");
+}
+
+#[test]
+fn no_passwords_button_where_there_are_none() {
+    let (mut s, v) = (Surface::new(), wifi_view());
+    on_wifi_tab(&mut s, &v);
+    assert!(!shows(&s, &v, "PASSWORDS") && shows(&s, &v, "SETTINGS"), "{:?}", s.screen_text(&v));
+}

@@ -23,11 +23,13 @@ pub(crate) mod plan;
 #[cfg(test)]
 #[path = "plus/plan_tests.rs"]
 mod plan_tests;
+pub(crate) mod plugins;
 pub(crate) mod steps;
 pub(crate) mod store;
 #[cfg(test)]
 #[path = "plus/store_tests.rs"]
 mod store_tests;
+pub(crate) mod unit;
 pub(crate) mod wizard;
 #[cfg(test)]
 #[path = "plus/wizard_tests.rs"]
@@ -68,6 +70,8 @@ pub(crate) enum Answer {
     /// What a sync would copy now.
     Checked(Arc<job::Progress>, Result<job::Totals, String>),
     Synced(job::Outcome),
+    /// The settings of the Maschine+ at an address, after a change (true) or only asked for.
+    Unit(String, bool, Result<crate::unit_settings::Now, String>),
     Failed(String),
 }
 
@@ -96,6 +100,8 @@ pub(crate) struct Plus {
     readers: Vec<PathBuf>,
     message: String,
     wizard: wizard::Wizard,
+    pub(crate) unit: unit::Panel,
+    plugins: plugins::Watch,
 }
 
 impl Plus {
@@ -242,8 +248,8 @@ impl crate::App {
                         Ok(_) => String::new(),
                         Err(e) => e.clone(),
                     };
-                    self.plus.look = Some(*l);
-                    self.plus_looked();
+                    let again = self.plus.look.replace(*l).is_some();
+                    self.plus_looked(again);
                 }
                 Answer::Checked(of, totals) => {
                     if let Some(c) = self.plus.wizard.check.as_mut().filter(|c| Arc::ptr_eq(&c.progress, &of)) {
@@ -257,6 +263,11 @@ impl crate::App {
                     s.left = o.left;
                     self.plus.save();
                     self.plus_look();
+                }
+                Answer::Unit(of, changed, r) => {
+                    if matches!(&self.plus.target, Some(Target::Wifi(u)) if u.address == of) {
+                        self.plus.unit.answered(changed, r);
+                    }
                 }
                 Answer::Failed(e) => self.plus.message = e,
             }

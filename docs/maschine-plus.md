@@ -167,7 +167,7 @@ the SD card's folders: click a file to download it, use *Upload files* to put fi
 the folder you're in, and *New folder* to make one. Nothing can be deleted from there.
 
 FILES again turns it off. It stays on or off across restarts, and the password stays the same
-until you change it: hold SHIFT and press FILES PASSWORD (display button 3). A new password
+until you change it: press PASSWORDS (display button 1), then FILES PASSWORD (display button 3). A new password
 asks every browser again. The pages aren't encrypted (`http`, not `https`): on a network with
 people you don't trust, turn FILES off.
 
@@ -177,7 +177,7 @@ DECKARD on your computer copies what you choose to the Maschine+, and brings bac
 projects you made or changed on it. Everything goes to the same folder on the card as on
 your computer, so the Maschine+'s browser shows what your computer's does: the same
 libraries, sounds, groups and presets, in the same order, with the same pictures. Open
-the sync with the two arrows in DECKARD's header (beside the browser's button; a
+the sync with the two arrows in DECKARD's header (the last icon before the transport; a
 narrow window has no room for them), or with **File ▸ Sync with Maschine+…**. It goes a step at a time; *Next* and *Back* go through
 them, and a click on a step along the top goes straight to it. Your choices are kept: the
 next time, it opens at *Review*.
@@ -185,7 +185,7 @@ next time, it opens at *Review*.
 1. **Connect.** Maschine+ units on the same network are listed by themselves. The first
    time, click *Pair*: the Maschine+ shows a six-digit code on its display for two minutes.
    Type it in and click *Pair*. Once paired, your computer connects by itself, even with
-   FILES off; SETTINGS ▸ WI-FI shows PAIRED, and SHIFT + UNPAIR (display button 4) forgets every computer. If
+   FILES off; SETTINGS ▸ WI-FI shows PAIRED, and PASSWORDS, then UNPAIR (display button 4), forgets every computer. If
    yours isn't listed (some routers keep computers and the Maschine+ on separate networks),
    open *Other ways to connect*: type its address (the one SETTINGS ▸ WI-FI shows), or put
    its SD card in your computer's card reader.
@@ -246,8 +246,13 @@ On the Maschine+: SETTINGS ▸ WI-FI, then SSH (display button 2). DECKARD makes
 password for root and shows it on the keyboard: keep it, or change it (8 characters at
 least), then TURN ON. The left display shows how to log in (`ssh root@` and the
 Maschine+'s address) and the password. SSH stays on until you press SSH again to turn it off.
-The password is kept, so the next time SSH turns on with the same one; to change it, hold SHIFT
-and press SSH PASSWORD (display button 2).
+The password is kept, so the next time SSH turns on with the same one; to change it, press
+PASSWORDS (display button 1), then SSH PASSWORD (display button 2). Holding SHIFT does as PASSWORDS
+does.
+
+Both can be switched, and their passwords changed, from DECKARD on your computer too: in the
+[sync](#syncing-with-deckard-on-your-computer)'s *Connect* step, under *Settings on the
+Maschine+*, once it's connected over Wi-Fi.
 
 This password and the one for [the files](#files-from-a-browser) are kept on the USB stick, in
 files only DECKARD and root can read. They aren't encrypted: someone with the stick in hand

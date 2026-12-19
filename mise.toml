@@ -94,6 +94,7 @@ run = [
     "scripts/maschine-plus/wifi.test.sh",
     "scripts/maschine-plus/wifi-stay.test.sh",
     "scripts/maschine-plus/ssh.test.sh",
+    "scripts/maschine-plus/plugin-libs.test.sh",
     "scripts/maschine-plus/bmap-write.test.sh",
     "scripts/check-file-sizes.sh",
 ]

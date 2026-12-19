@@ -23,6 +23,8 @@ pub(crate) struct Ssh {
     password: String,
     status: String,
     job: Option<Receiver<Done>>,
+    /// Asked for while a job ran: done after it.
+    next: Option<(bool, String)>,
 }
 
 fn systemctl(path: &PathBuf, args: &[&str]) -> Result<String, String> {
@@ -117,16 +119,24 @@ impl Ssh {
         self.start(read);
     }
 
-    /// Turn SSH on with `password` (8 characters at least; empty: the one kept), or off.
+    /// Turn SSH on with `password` (empty: the one kept), or off, keeping `password` for
+    /// the next time if there's one.
     pub(crate) fn set(&mut self, on: bool, password: String) {
-        let password = if password.is_empty() { self.password.clone() } else { password };
-        if on && password.chars().count() < secret::SHORTEST {
-            self.status = "The password needs 8 characters at least".into();
+        if self.job.is_some() {
+            self.next = Some((on, password));
+            return;
+        }
+        let typed = !password.is_empty();
+        let password = if typed { password } else { self.password.clone() };
+        if (on || typed) && !secret::good(&password) {
+            self.status = secret::RULE.into();
             return;
         }
         self.start(move |ctl, file| {
-            if on {
+            if on || typed {
                 secret::write(file, &password).map_err(|e| format!("the password: {e}"))?;
+            }
+            if on {
                 systemctl(ctl, &["start", "deckard-ssh@on.service"])?;
             } else {
                 systemctl(ctl, &["start", "deckard-ssh@off.service"])?;
@@ -145,6 +155,9 @@ impl Ssh {
                 (self.on, self.password) = (on, password);
             }
             Err(e) => self.status = format!("SSH: {e}"),
+        }
+        if let Some((on, password)) = self.next.take() {
+            self.set(on, password);
         }
         true
     }

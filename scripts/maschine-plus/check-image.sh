@@ -41,6 +41,12 @@ member() { awk -F: -v g="$1" '$1 == g { print $4 }' "$R/etc/group" | tr , '\n' |
 for f in deckard ssh-keys.sh wifi.sh ssh.sh wifi-stay.sh; do
     [ -x "$R/usr/lib/deckard/$f" ] || bad "/usr/lib/deckard/$f is missing or not executable"
 done
+# (Linux plug-ins with windows load with these.)
+for f in libX11.so.6 libGL.so.1 libwayland-client.so.0; do
+    [ -e "$R/usr/lib/$f" ] || [ -e "$R/usr/lib/deckard/plugin-libs/$f" ] || bad "no $f for Linux plug-ins"
+done
+grep -q '^Environment=LD_LIBRARY_PATH=/usr/lib/deckard/plugin-libs$' "$R/etc/systemd/system/deckard.service" \
+    || bad "deckard.service doesn't look in plugin-libs"
 # (Settings ▸ WI-FI: polkit lets DECKARD's user ask NetworkManager, and start SSH's jobs.)
 rules="$R/etc/polkit-1/rules.d/60-deckard-network.rules"
 for want in 'subject.user != "deckard"' 'deckard-ssh@on.service'; do

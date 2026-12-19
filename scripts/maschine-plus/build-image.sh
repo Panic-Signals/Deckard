@@ -61,6 +61,8 @@ install -D -o 0 -g 0 -m 755 "$BIN" "$R/usr/lib/deckard/deckard"
 tar -C "$HERE/rootfs" --owner=0 --group=0 -cf - . | tar -C "$R" -xpf - --no-overwrite-dir
 chmod 755 "$R/usr/lib/deckard/ssh-keys.sh" "$R/usr/lib/deckard/wifi.sh" "$R/usr/lib/deckard/ssh.sh" \
     "$R/usr/lib/deckard/wifi-stay.sh"
+# What Linux plug-ins with windows are linked to, which the base system lacks.
+"$HERE/plugin-libs.sh" "$R"
 # Wi-Fi keeps to the access point it joined: NetworkManager's dispatcher runs the hook.
 ln -sf /usr/lib/deckard/wifi-stay.sh "$R/etc/NetworkManager/dispatcher.d/50-deckard-wifi-stay"
 

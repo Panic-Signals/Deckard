@@ -198,7 +198,10 @@ pub(super) fn plugins(ui: &mut Ui, look: &Look, _survey: &Survey, s: &mut Store)
         s.plugins = if all { look.plugins.clone() } else { Vec::new() };
     }
     if look.plugins.is_empty() {
-        draw::note(ui, "None found yet. Download a plug-in's Linux version, unpack it into a folder, and choose that folder here.");
+        draw::note(
+            ui,
+            "None found yet. Download a plug-in's Linux version, unpack it into a folder, and choose that folder here. It shows up by itself.",
+        );
     }
     for b in &look.plugins {
         let title = stem(b);
@@ -332,6 +335,7 @@ impl crate::App {
                 draw::note(ui, self.plus.message.clone());
             });
         }
+        self.plus_unit(ui);
         ui.add_space(10.0);
         egui::CollapsingHeader::new(RichText::new("Other ways to connect").size(13.5)).id_salt("plus-other-ways").show(ui, |ui| {
             draw::note(ui, "By address, when it isn't listed. The Maschine+ shows its address in SETTINGS, under WI-FI.");
@@ -493,6 +497,9 @@ impl crate::App {
                 ui.add_space(6.0);
                 ui.label(RichText::new("WHERE IT GOES").size(11.5).color(ink(130)));
                 draw::note(ui, target);
+                if self.plus.unit.now.is_some() && draw::link(ui, "Its settings and passwords").clicked() {
+                    self.plus.wizard.go = Some(Step::Connect);
+                }
                 let (stick, card) = ticked(&look, &survey, &s);
                 let wide = ui.available_width();
                 if let Some(space) = survey.places.stick {

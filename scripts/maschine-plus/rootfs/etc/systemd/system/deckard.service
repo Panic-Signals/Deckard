@@ -15,6 +15,8 @@ Environment="DECKARD_CONTENT=/data/deckard/files/Native Instruments:/run/media/m
 Environment="DECKARD_VST3_PATH=/ni/plugins/vst:/data/deckard/files/Native Instruments/VST:/run/media/mmcblk0p1/Native Instruments/VST"
 Environment="VST_PATH=/ni/plugins/vst:/data/deckard/files/Native Instruments/VST:/run/media/mmcblk0p1/Native Instruments/VST"
 Environment=HOME=/data/deckard
+# Window libraries Linux plug-ins are linked to (scripts/maschine-plus/plugin-libs.sh).
+Environment=LD_LIBRARY_PATH=/usr/lib/deckard/plugin-libs
 # Settings ▸ WI-FI ▸ FILES serves the SD card and the stick's own storage, on port 80.
 Environment=DECKARD_FILES=/run/media/mmcblk0p1
 Environment=DECKARD_STORAGE=/data/deckard/files

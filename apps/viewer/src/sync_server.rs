@@ -15,6 +15,8 @@
 //!   GET  /_deckard/files/<path>   a file
 //!   PUT  /_deckard/files/<path>   a file sent (folders made; `X-Deckard-Modified` its time)
 //!   POST /_deckard/rescan         look for libraries added to the card
+//!   GET  /_deckard/settings       the Maschine+'s settings (src/unit_settings.rs)
+//!   PUT  /_deckard/settings       change them
 
 use std::io::{self, BufRead, Read, Write};
 use std::net::TcpStream;
@@ -22,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::file_server::{Roots, reply};
+use crate::unit_settings::{Ask, Now};
 
 /// How long a pairing code is good for, and the wrong tries it takes.
 const CODE_LIFE: Duration = Duration::from_secs(120);
@@ -48,6 +51,9 @@ pub(crate) struct SyncState {
     paired_changed: bool,
     open: Option<String>,
     rescan: bool,
+    /// The settings as they are, and what desktops asked to change.
+    settings: Now,
+    asks: Vec<Ask>,
 }
 
 impl SyncState {
@@ -113,6 +119,15 @@ impl SyncState {
     /// Whether a desktop asked for the card's libraries to be looked for again.
     pub(crate) fn take_rescan(&mut self) -> bool {
         std::mem::take(&mut self.rescan)
+    }
+
+    /// What desktops asked to change. (It's being done until the next [`Self::set_settings`].)
+    pub(crate) fn take_asks(&mut self) -> Vec<Ask> {
+        std::mem::take(&mut self.asks)
+    }
+
+    pub(crate) fn set_settings(&mut self, now: Now) {
+        self.settings = Now { busy: now.busy || !self.asks.is_empty(), ..now };
     }
 
     /// The project open here, as a path on the card.
@@ -213,6 +228,22 @@ pub(crate) fn handle(
         ("POST", "rescan") => {
             state.lock().unwrap().rescan = true;
             reply(s, "202 Accepted", "text/plain", b"looking")
+        }
+        ("GET", "settings") => {
+            let now = state.lock().unwrap().settings.to_json();
+            json(s, "200 OK", &now)
+        }
+        ("PUT", "settings") => {
+            let ask = Ask::from_json(&serde_json::from_str(&read_body(body)?).unwrap_or_default());
+            let mut st = state.lock().unwrap();
+            if let Some(why) = ask.refused(&st.settings) {
+                drop(st);
+                return reply(s, "400 Bad Request", "text/plain", why.as_bytes());
+            }
+            st.settings.busy = true;
+            st.asks.push(ask);
+            drop(st);
+            reply(s, "202 Accepted", "text/plain", b"changing")
         }
         ("GET", r) if r.starts_with("list/") || r == "list" => {
             let Some(dir) = root.resolve(r.strip_prefix("list").unwrap_or("")) else {
@@ -334,6 +365,7 @@ impl crate::App {
     /// (and the server running for them, or not), the libraries on the card looked for
     /// again, and the project open here told.
     pub(crate) fn sync_tick(&mut self) {
+        self.unit_settings_tick();
         let open = self.path.as_ref().and_then(|p| self.file_server.card_path(p));
         let (changed, rescan, paired) = {
             let mut st = self.file_server.sync().lock().unwrap();

@@ -383,6 +383,9 @@ mod tempo_drag;
 mod tempo_drag_tests;
 mod transport_keys;
 mod transport_sync;
+mod unit_settings;
+#[cfg(test)]
+mod unit_settings_tests;
 mod update;
 mod user_chords;
 mod whats_new;
@@ -394,6 +397,9 @@ mod whats_new_tests;
 mod wifi;
 #[cfg(test)]
 mod wifi_tests;
+mod window_title;
+#[cfg(test)]
+mod window_title_tests;
 mod wine;
 mod zhora_ui;
 
@@ -16011,6 +16017,7 @@ impl App {
             self.export_window(ctx);
         }
         self.plus_window(ctx);
+        self.title_window(ctx);
         if self.session_window_open {
             match session_window::show(ctx, &self.session.view, self.session_window_pin.on()) {
                 session_window::WindowAction::TogglePlay => self.toggle_session_play(),

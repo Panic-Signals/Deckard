@@ -96,7 +96,6 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                     acts.push(Act::Browse(crate::browser::BrowseAct::Toggle));
                 }
                 ui.add_space(2.0);
-                app.plus_header_button(ui);
                 if app.doc.is_some() {
                     let on = app.mixer;
                     if icon_button(ui, Vec2::new(32.0, 24.0), on, white(245), "Show or hide the Mixer", draw_mixer_icon).clicked() {
@@ -139,6 +138,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                         acts.push(Act::Save);
                     }
                 }
+                app.plus_header_button(ui);
                 // (Before the update button, which only shows where there's room for it.)
                 let end = ui.cursor().left();
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("header-left-end"), end));

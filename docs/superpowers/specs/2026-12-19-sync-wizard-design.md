@@ -38,7 +38,7 @@ Then **syncing** (bar, current file, time left; it goes on with the window close
 
 ## Decisions
 
-- The header's button shows from 1340 points across, with its word from 1500; below, the
+- The header's button shows from 1340 points across, an icon after Save; below, the
   transport needs the room and the File menu has it.
 - With choices from an earlier sync it opens at Review. Every step can be clicked.
 - The first time, projects, groups, sounds, presets, samples, recordings and pictures are
