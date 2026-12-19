@@ -86,6 +86,9 @@ mod icon;
 #[cfg(test)]
 mod quit_tests;
 mod theme_editor;
+mod web_icon;
+#[cfg(test)]
+mod web_icon_tests;
 
 /// The version shown: the release's (`DECKARD_VERSION`, set by the build scripts), else
 /// the crate's.
