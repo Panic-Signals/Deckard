@@ -142,3 +142,81 @@ fn automated_knobs_show_an_indicator_and_erase_tap_removes_it() {
     app.surface_act(A::Edit("clear_modulation"));
     assert!(!app.surface_view().control.knobs[k].as_ref().unwrap().modulated);
 }
+
+/// End-to-end on a real `App`: holding a step pad on the MK3 and turning the 4-D encoder
+/// changes that step's note velocity in the document, displays the updated velocity in
+/// the MK3 info bar, and keeps the step when released.
+#[test]
+fn holding_a_step_and_turning_4d_wheel_updates_note_velocity_and_screen() {
+    use deckard_mk3::Event;
+
+    let mut app = crate::App::default();
+    app.new_project();
+    let doc = app.doc.clone().unwrap();
+    {
+        let mut d = doc.borrow_mut();
+        d.add_pattern(0, 0, "Pattern 1").unwrap();
+        d.assign_pattern(0, 0, Some(0)).unwrap();
+        d.add_note(
+            0,
+            0,
+            deckard_model::Note {
+                position: 0,
+                length: 240,
+                sound: 0,
+                pitch: 60,
+                velocity: 100,
+                probability: 100,
+                ratchet: Default::default(),
+                expr: None,
+            },
+        )
+        .unwrap();
+    }
+    app.grid = 240;
+
+    let t0 = std::time::Instant::now();
+    let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+    let send = |app: &mut crate::App, ev: Event, ms: u64| {
+        let view = app.surface_view();
+        let acts = app.surface.event(&ev, &view, at(ms));
+        for a in acts {
+            app.surface_act(a);
+        }
+    };
+
+    let info_bar = |app: &mut crate::App| -> Vec<[u8; 4]> {
+        let px = app.surface.picture(&app.surface_view());
+        assert_eq!(app.surface.error(), None);
+        let px = &px;
+        (35..59).flat_map(|y| (0..480).map(move |x| px[y * 960 + x])).collect()
+    };
+
+    send(&mut app, Event::Button("BUTTON_STEP", true), 0);
+    send(&mut app, Event::Button("BUTTON_STEP", false), 10);
+    assert_eq!(app.surface.page(), "step");
+    let before = info_bar(&mut app);
+
+    // Hold pad 1 (tick 0, velocity 100) and turn 4-D wheel down 2 clicks (-10 -> 90).
+    send(&mut app, Event::PadOn(1, 0.8), 20);
+    send(&mut app, Event::Wheel(-2), 50);
+    assert_eq!(doc.borrow().project().groups[0].patterns[0].notes[0].velocity, 90);
+    let at_90 = info_bar(&mut app);
+    assert_ne!(before, at_90, "velocity readout appears in the info bar while turning");
+
+    // SHIFT + wheel up 1 click (+1 -> 91).
+    send(&mut app, Event::Button("BUTTON_SHIFT", true), 70);
+    send(&mut app, Event::Wheel(1), 80);
+    send(&mut app, Event::Button("BUTTON_SHIFT", false), 90);
+    assert_eq!(doc.borrow().project().groups[0].patterns[0].notes[0].velocity, 91);
+    let at_91 = info_bar(&mut app);
+    assert_ne!(at_90, at_91, "velocity readout updates in the info bar as velocity changes");
+
+    // Release pad 1 early (< 400 ms): the note stays in the pattern at velocity 91.
+    send(&mut app, Event::PadOff(1), 120);
+    let d = doc.borrow();
+    let notes = &d.project().groups[0].patterns[0].notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].velocity, 91);
+    assert_eq!(app.surface.error(), None);
+}
