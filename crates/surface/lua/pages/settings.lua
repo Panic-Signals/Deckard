@@ -786,8 +786,8 @@ function settings.draw(screen, theme)
     if s.wifi.files_available then buttons[3] = { text = "FILES", selected = s.wifi.files } end
     if has_passwords() then buttons[1] = { text = "PASSWORDS", selected = shifted() } end
     if shifted() then
-      if buttons[2] then buttons[2].text = "SSH PASSWORD" end
-      if buttons[3] then buttons[3].text = "FILES PASSWORD" end
+      if buttons[2] then buttons[2].text = "CHANGE SSH" end
+      if buttons[3] then buttons[3].text = "CHANGE FILES" end
       buttons[4] = #s.wifi.paired > 0 and { text = "UNPAIR" } or nil
     end
     buttons[7] = { text = s.wifi.busy and "SEARCHING" or "SEARCH" }

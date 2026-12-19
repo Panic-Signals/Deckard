@@ -357,7 +357,7 @@ fn shift_changes_the_passwords() {
     on_wifi_tab(&mut s, &v);
     for (button, was) in [("BUTTON_SCREEN_2", "Moog-1234"), ("BUTTON_SCREEN_3", "Korg-5678")] {
         s.event(&Event::Button("BUTTON_SHIFT", true), &v, Instant::now());
-        assert!(shows(&s, &v, "SSH PASSWORD") && shows(&s, &v, "FILES PASSWORD"), "{:?}", s.screen_text(&v));
+        assert!(shows(&s, &v, "CHANGE SSH") && shows(&s, &v, "CHANGE FILES"), "{:?}", s.screen_text(&v));
         assert!(press(&mut s, &v, button).is_empty());
         s.event(&Event::Button("BUTTON_SHIFT", false), &v, Instant::now());
         assert!(shows(&s, &v, was), "{:?}", s.screen_text(&v));
@@ -377,11 +377,11 @@ fn passwords_shows_the_way_to_change_them() {
     on_wifi_tab(&mut s, &v);
     assert!(shows(&s, &v, "PASSWORDS"), "{:?}", s.screen_text(&v));
     assert!(press(&mut s, &v, "BUTTON_SCREEN_1").is_empty());
-    assert!(shows(&s, &v, "SSH PASSWORD") && shows(&s, &v, "FILES PASSWORD"), "{:?}", s.screen_text(&v));
+    assert!(shows(&s, &v, "CHANGE SSH") && shows(&s, &v, "CHANGE FILES"), "{:?}", s.screen_text(&v));
     assert!(press(&mut s, &v, "BUTTON_SCREEN_3").is_empty(), "not off");
     assert!(shows(&s, &v, "PASSWORD FOR THE FILES") && shows(&s, &v, "Korg-5678"), "{:?}", s.screen_text(&v));
     press(&mut s, &v, "BUTTON_SCREEN_7");
-    assert!(shows(&s, &v, "FILES") && !shows(&s, &v, "FILES PASSWORD"), "the buttons as they were");
+    assert!(shows(&s, &v, "FILES") && !shows(&s, &v, "CHANGE FILES"), "the buttons as they were");
     press(&mut s, &v, "BUTTON_SCREEN_1");
     press(&mut s, &v, "BUTTON_SCREEN_1");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::Ssh(false)], "PASSWORDS again: back");

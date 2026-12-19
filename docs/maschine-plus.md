@@ -167,7 +167,7 @@ the SD card's folders: click a file to download it, use *Upload files* to put fi
 the folder you're in, and *New folder* to make one. Nothing can be deleted from there.
 
 FILES again turns it off. It stays on or off across restarts, and the password stays the same
-until you change it: press PASSWORDS (display button 1), then FILES PASSWORD (display button 3). A new password
+until you change it: press PASSWORDS (display button 1), then CHANGE FILES (display button 3). A new password
 asks every browser again. The pages aren't encrypted (`http`, not `https`): on a network with
 people you don't trust, turn FILES off.
 
@@ -261,7 +261,7 @@ password for root and shows it on the keyboard: keep it, or change it (8 charact
 least), then TURN ON. The left display shows how to log in (`ssh root@` and the
 Maschine+'s address) and the password. SSH stays on until you press SSH again to turn it off.
 The password is kept, so the next time SSH turns on with the same one; to change it, press
-PASSWORDS (display button 1), then SSH PASSWORD (display button 2). Holding SHIFT does as PASSWORDS
+PASSWORDS (display button 1), then CHANGE SSH (display button 2). Holding SHIFT does as PASSWORDS
 does.
 
 Both can be switched, and their passwords changed, from DECKARD on your computer too: in the
