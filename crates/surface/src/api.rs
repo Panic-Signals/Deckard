@@ -501,7 +501,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         d.set(
             "setting",
             lua.create_function(move |_, (name, step, index): (String, i64, Option<usize>)| {
-                const NAMES: [&str; 36] = [
+                const NAMES: [&str; 40] = [
                     "count_in",
                     "numerator",
                     "denominator",
@@ -527,6 +527,10 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "touch_auto_write",
                     "pad_pictures",
                     "metronome_ticks",
+                    "metronome_sound",
+                    "metronome_eighths",
+                    "metronome_swing",
+                    "metronome_advanced",
                     "reload_last",
                     "auto_backup",
                     "duplicate",

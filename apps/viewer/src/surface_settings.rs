@@ -119,6 +119,10 @@ impl App {
         set("metronome_volume", format!("{}%", s.metronome_volume));
         set("metronome_auto", on_off(s.metronome_auto));
         set("metronome_ticks", format!("1/{}", s.metronome_ticks));
+        set("metronome_sound", s.metronome_sound.clone());
+        set("metronome_eighths", on_off(s.metronome_eighths));
+        set("metronome_swing", format!("{}%", s.metronome_swing));
+        set("metronome_advanced", on_off(s.metronome_advanced));
         set("reload_last", on_off(s.reload_last));
         set("auto_backup", on_off(s.auto_backup));
         set("duplicate", if s.duplicate_patterns { "Scn & Ptn" } else { "Scene" }.into());
@@ -256,6 +260,16 @@ impl App {
             "metronome_volume" => self.settings.metronome_volume = (i64::from(self.settings.metronome_volume) + step).clamp(0, 100) as u8,
             "metronome_auto" => self.settings.metronome_auto = up,
             "metronome_ticks" => self.settings.metronome_ticks = stepped(&METRONOME_TICKS, self.settings.metronome_ticks, step),
+            "metronome_sound" => {
+                let names = ["click", "beep", "clave", "rimshot", "cowbell", "soft_tick", "hihat"];
+                let i = names.iter().position(|n| *n == self.settings.metronome_sound).unwrap_or(0);
+                let next = (i as i64 + step).rem_euclid(names.len() as i64) as usize;
+                self.settings.metronome_sound = names[next].to_string();
+            }
+            "metronome_eighths" => self.settings.metronome_eighths = up,
+            "metronome_swing" => {
+                self.settings.metronome_swing = (i64::from(self.settings.metronome_swing) + step).clamp(-100, 100) as i8;
+            }
             "reload_last" => self.settings.reload_last = up,
             "auto_backup" => self.settings.auto_backup = up,
             "duplicate" => self.settings.duplicate_patterns = up,
@@ -294,15 +308,67 @@ impl App {
             // from the settings themselves (`refresh_surface_settings`), so there is
             // nothing to push: a value the setting carries cannot go stale.
             self.surface_settings_at = None;
-            if let Some(Ok(out)) = &self.output {
-                out.set_metronome_settings(
-                    f32::from(self.settings.metronome_volume) / 100.0,
-                    self.settings.metronome_auto,
-                    self.settings.metronome_ticks,
-                );
-            }
+            self.apply_metronome_settings_to_output();
         }
         // (Shown at once.)
+        self.refresh_surface_settings();
+    }
+}
+
+impl App {
+    pub(crate) fn apply_metronome_settings_to_output(&self) {
+        if let Some(Ok(out)) = &self.output {
+            out.set_metronome_settings(
+                f32::from(self.settings.metronome_volume) / 100.0,
+                self.settings.metronome_auto,
+                self.settings.metronome_ticks,
+                deckard_engine::MetronomeSound::parse(&self.settings.metronome_sound),
+                self.settings.metronome_eighths,
+                self.settings.metronome_swing,
+            );
+        }
+    }
+
+    pub(crate) fn set_metronome_volume(&mut self, volume: u8) {
+        self.settings.metronome_volume = volume.min(100);
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
+        self.refresh_surface_settings();
+    }
+
+    pub(crate) fn set_metronome_sound(&mut self, sound: String) {
+        if !matches!(sound.as_str(), "click" | "beep" | "clave" | "rimshot" | "cowbell" | "soft_tick" | "hihat") {
+            return;
+        }
+        self.settings.metronome_sound = sound;
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
+        self.refresh_surface_settings();
+    }
+
+    pub(crate) fn set_metronome_eighths(&mut self, on: bool) {
+        self.settings.metronome_eighths = on;
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
+        self.refresh_surface_settings();
+    }
+
+    pub(crate) fn set_metronome_swing(&mut self, swing: i8) {
+        self.settings.metronome_swing = swing.clamp(-100, 100);
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
+        self.refresh_surface_settings();
+    }
+
+    pub(crate) fn set_metronome_advanced(&mut self, on: bool) {
+        self.settings.metronome_advanced = on;
+        if !on {
+            self.settings.metronome_sound = "click".to_string();
+            self.settings.metronome_eighths = false;
+            self.settings.metronome_swing = 0;
+        }
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
         self.refresh_surface_settings();
     }
 }
