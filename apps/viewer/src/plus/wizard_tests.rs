@@ -440,3 +440,21 @@ fn a_cover_is_the_middle_of_the_banner() {
     assert_eq!(c.pixels[88 * 440 + 220], egui::Color32::from_rgb(0, 255, 0));
     assert!(super::covers::cover(b"not a picture").is_none());
 }
+
+/// A Maschine+ that doesn't know this computer any more (a new image on its stick) is
+/// forgotten, so that it's offered to pair with again.
+#[test]
+fn a_maschine_that_forgot_this_computer_is_paired_again() {
+    let mut a = app(Step::Connect);
+    a.plus.look = None;
+    let tx = quiet(&mut a);
+    let mut h = harness(a);
+    let mut l = look();
+    l.survey = Err(card::UNKNOWN.into());
+    tx.send(Answer::Looked(Box::new(l))).unwrap();
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert!(app.plus.store().units.is_empty(), "forgotten");
+    assert_eq!(app.plus.target, None);
+    assert!(app.plus.message.contains("Pair"), "{}", app.plus.message);
+}

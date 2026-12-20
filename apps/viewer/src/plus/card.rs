@@ -278,9 +278,12 @@ fn patient(lost: Duration) -> ureq::Agent {
         .into()
 }
 
+/// What a Maschine+ that doesn't know this computer's token answers.
+pub(crate) const UNKNOWN: &str = "the Maschine+ doesn't know this computer: pair again";
+
 pub(super) fn failed(e: ureq::Error) -> String {
     match e {
-        ureq::Error::StatusCode(401) => "the Maschine+ doesn't know this computer: pair again".into(),
+        ureq::Error::StatusCode(401) => UNKNOWN.into(),
         ureq::Error::StatusCode(429) => "too many wrong codes were given: the Maschine+ shows a new one in 15 minutes".into(),
         ureq::Error::StatusCode(n) => format!("the Maschine+ answered {n}"),
         e => format!("can't reach the Maschine+: {e}"),

@@ -248,6 +248,7 @@ impl crate::App {
                     self.plus.target = Some(Target::Wifi(u));
                     self.plus_look();
                 }
+                Answer::Looked(l) if l.survey.as_ref().is_err_and(|e| e == card::UNKNOWN) => self.plus_forgotten(),
                 Answer::Looked(l) => {
                     self.plus.message = match &l.survey {
                         Ok(_) => String::new(),
@@ -277,6 +278,17 @@ impl crate::App {
                 Answer::Failed(e) => self.plus.message = e,
             }
         }
+    }
+
+    /// The Maschine+ turned this computer's token down (a new image on its stick forgets
+    /// the computers paired): it's forgotten here too, so it's offered to pair with again.
+    fn plus_forgotten(&mut self) {
+        if let Some(Target::Wifi(u)) = self.plus.target.take() {
+            self.plus.store().units.retain(|x| x.address != u.address);
+            self.plus.save();
+        }
+        self.plus.look = None;
+        self.plus.message = "The Maschine+ doesn't know this computer any more (a new DECKARD on its stick forgets it): press Pair.".into();
     }
 
     /// Samples brought back from a Maschine+ are looked for under the user folder's
