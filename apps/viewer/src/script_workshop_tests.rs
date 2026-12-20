@@ -122,3 +122,43 @@ fn the_window_draws_the_screens_and_its_controls() {
     }
     assert!(images >= 1, "the screens' picture is drawn");
 }
+
+/// With a script picked, the editor shows it by name with its Save and Revert buttons.
+#[test]
+fn the_editor_shows_the_script_that_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "pages/mine.lua", "local x = 1 -- one\nreturn {}");
+    let mut app = App::default();
+    app.settings.debug_mode = true;
+    app.settings.debug_workshop = true;
+    let ctx = egui::Context::default();
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 930.0));
+    let mut frame = |app: &mut App| {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(area), ..Default::default() }, |ui| {
+            let ctx = ui.ctx().clone();
+            app.script_workshop_window(&ctx);
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    frame(&mut app);
+    {
+        let shared: std::sync::Arc<std::sync::Mutex<Workshop>> = ctx.data(|d| d.get_temp(egui::Id::new("script-workshop"))).unwrap();
+        let mut w = Workshop::with_dir(dir.path().to_path_buf());
+        w.edit("pages/mine.lua").unwrap();
+        w.text_mut().push_str("\n-- edited");
+        *shared.lock().unwrap() = w;
+    }
+    frame(&mut app);
+    let texts = frame(&mut app);
+    for want in ["pages/mine.lua", "Save", "Revert", "edited"] {
+        assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
+    }
+    assert!(texts.iter().any(|t| t.contains("local x = 1")), "the script's text is in the editor");
+}
