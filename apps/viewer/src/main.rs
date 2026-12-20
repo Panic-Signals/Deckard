@@ -405,6 +405,9 @@ mod wifi_tests;
 mod window_title;
 #[cfg(test)]
 mod window_title_tests;
+mod windowless;
+#[cfg(test)]
+mod windowless_tests;
 mod wine;
 mod zhora_ui;
 
@@ -2956,7 +2959,7 @@ impl App {
             C::MidiMonitor => self.midi_monitor = !self.midi_monitor,
             C::TabletView => self.show_tablet = !self.show_tablet,
             C::AudioMonitor => self.audio_monitor = !self.audio_monitor,
-            C::ExportAudio => self.export.open = true,
+            C::ExportAudio => self.export_audio(),
             C::ExportMidi => {
                 if let Err(e) = self.export_song_midi(None) {
                     self.status = format!("can't export MIDI: {e}");
@@ -12458,8 +12461,8 @@ impl App {
         if mode == SaveMode::Save
             && let Some((file, s)) = self.save_again(what)
         {
-            self.write_item(file, s);
-            return;
+            let saved = self.write_item(file, s);
+            return self.say_item_saved(saved);
         }
         let Some(doc) = self.doc.clone() else { return };
         let d = doc.borrow();
@@ -12491,6 +12494,10 @@ impl App {
             confirm_overwrite: false,
             error: None,
         });
+        if self.windowless() {
+            drop(d);
+            self.save_unasked();
+        }
     }
 
     /// The hosted plug-in in slot `what` when its preset saves as NKS: a VST3 plug-in

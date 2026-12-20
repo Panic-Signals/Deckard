@@ -81,6 +81,11 @@ on the Save page and **SAVE COPY** do. On the naming page:
 Projects go in `Native Instruments/Maschine 3/Projects` on the SD card. If one already has
 the name, the page asks before it replaces it.
 
+**FILE ▸ SAVE** with CONTENT TYPE on Group or Sound saves it under its own name in Maschine's
+`Groups` or `Sounds` folder on the SD card. **FILE ▸ EXPORT AUDIO** writes the song, or each scene
+in the Ideas view, to its `Exports` folder. The display says when it's done, or why a save or an
+export failed.
+
 **FILE ▸ PROJECTS** opens the browser on your projects: the ones you saved and the ones
 copied to the card's Maschine 3 or Maschine 2 `Projects` folder, also while DECKARD runs.
 Turn to one and press the jog wheel to open it. The File page lists the ones you opened lately on the right: turn to one and
@@ -100,7 +105,8 @@ Maschine+ hasn't joined before asks for it first, typed as a project's name is: 
 jog wheel for the character, press it to type it, ▲ ▼ for the rows (the last row holds the
 symbols), then CONNECT. The Maschine+ keeps the network and joins it at every start.
 It keeps the password of every network it joined, so you can go from one to another and back
-without typing them again. SEARCH looks again. With the network it's on chosen, CONNECT is
+without typing them again. One that turns out wrong isn't kept, and CONNECT asks for it again (also
+when a network's password has changed). SEARCH looks again. With the network it's on chosen, CONNECT is
 DISCONNECT: it then joins none until you choose one, or until the next start.
 
 A network can have several access points under one name (a router's 2.4 and 5 GHz radios,
@@ -201,7 +207,7 @@ next time, it opens at *Review*.
 
 1. **Connect.** Maschine+ units on the same network are listed by themselves. The first
    time, click *Pair*: the Maschine+ shows a six-digit code on its display for two minutes.
-   Type it in and click *Pair*. Once paired, your computer connects by itself, even with
+   Type it in and click *Pair*. (After five wrong codes there's a new one in 15 minutes.) Once paired, your computer connects by itself, even with
    FILES off; SETTINGS ▸ WI-FI shows PAIRED, and PASSWORDS, then UNPAIR (display button 4), forgets every computer. If
    yours isn't listed (some routers keep computers and the Maschine+ on separate networks),
    open *Other ways to connect*: type its address (the one SETTINGS ▸ WI-FI shows), or put
@@ -243,7 +249,8 @@ Where things go, and what comes back (the same folders on either):
   name gets " (2)"). Changed only on one side, a project replaces the other side's copy.
   Changed on both, neither is overwritten: the Maschine+'s comes back beside yours as
   "<name> (Maschine+)", and yours goes beside it as "<name> (Desktop)". The project open on
-  the Maschine+ is never replaced: yours goes beside it as "(Desktop)".
+  the Maschine+ is never replaced: yours goes beside it as "(Desktop)". One that changed on the
+  Maschine+ while it's open on your computer waits: save and close it, then sync again.
 - **Your user folders** go to `Native Instruments/Maschine 3`, `Maschine 2` and
   `User Content`. Groups and sounds take the samples they use with them, as projects do.
 - **Samples a project names by their full path**, and **your own sample folders**, go to
@@ -309,14 +316,16 @@ could read them. Writing a new DECKARD image erases them.
 
 The drive has no passwords and SSH is off. To switch it on, put your SSH public key on the SD
 card as `DECKARD/authorized_keys` (one key per line, as in `~/.ssh/authorized_keys`). With the
-card in, the drive allows SSH for those keys only:
+card in, the drive allows SSH for those keys only (and the password, if you turned SSH on in
+SETTINGS):
 
 ```sh
 ssh root@deckard-plus.local
 ```
 
 The Maschine+ needs a network for that ([Wi-Fi](#wi-fi), or Ethernet through a USB adapter).
-Remove the file from the card to switch SSH off again at the next start.
+Remove the file from the card and those keys log in no more from the next start; SSH is off then too,
+unless it's on in SETTINGS.
 
 ## What's on the drive
 

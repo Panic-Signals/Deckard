@@ -72,7 +72,7 @@ impl App {
         self.update_waveform();
         self.poll_recorded();
         self.catalog.poll();
-        self.poll_export();
+        self.say_without_a_window();
         self.poll_bounce();
         if self.lock_morph.is_some() {
             let tick = self.playhead().map(|h| h.position);

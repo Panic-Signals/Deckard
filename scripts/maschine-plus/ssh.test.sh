@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016 # the checks and stand-ins are code run later, not expanded here
+# shellcheck disable=SC2016,SC2034 # the checks and stand-ins are code run later, not expanded here
 # Tests for SSH from DECKARD's Settings (rootfs/usr/lib/deckard/ssh.sh) and with the keys
 # on the SD card (ssh-keys.sh), with stand-in
 # chpasswd, passwd and systemctl that record what they were given.
@@ -27,7 +27,6 @@ setup() {
         chmod 755 "$tmp/bin/$tool"
     done
     # (SSH on from Settings when PASSWORD_SSH is set.)
-    # shellcheck disable=SC2016
     printf '[ "$1" != is-enabled ] || [ -n "${PASSWORD_SSH:-}" ]\n' >> "$tmp/bin/systemctl"
 }
 

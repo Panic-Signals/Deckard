@@ -27,7 +27,7 @@ impl App {
     /// it, or as a copy. A project there already is replaced only with `replace`; until
     /// then the controller asks. Saved from the unsaved-changes question, it goes on.
     pub(crate) fn save_named(&mut self, name: &str, copy: bool, replace: bool) {
-        let name = clean_name(name);
+        let (typed, name) = (name, clean_name(name));
         let named = &mut self.saving.named;
         named.taken.clear();
         named.error.clear();
@@ -47,7 +47,8 @@ impl App {
         let path = dir.join(format!("{name}.mxprj"));
         let its_own = doc.borrow().path() == Some(path.as_path());
         if path.exists() && !replace && !its_own {
-            self.saving.named.taken = name;
+            // (As typed: the page knows it by that.)
+            self.saving.named.taken = typed.to_string();
             return;
         }
         if copy {

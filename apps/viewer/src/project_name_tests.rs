@@ -94,3 +94,17 @@ fn a_save_that_fails_says_why_on_the_controller() {
     app.save_named("  ", false, false);
     assert!(!app.surface_view().naming.error.is_empty(), "no name");
 }
+
+/// A name that's cleaned for the file ("Song." is Song.mxprj) is asked about as it was
+/// typed, which is what the page has to know it by.
+#[test]
+fn a_taken_name_is_told_as_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let projects = tmp.path().join("Maschine 3").join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(projects.join("Song.mxprj"), b"").unwrap();
+    let mut h = harness_in(tmp.path());
+    let app = h.state_mut();
+    app.save_named("Song. ", false, false);
+    assert_eq!(app.surface_view().naming.taken, "Song. ");
+}
