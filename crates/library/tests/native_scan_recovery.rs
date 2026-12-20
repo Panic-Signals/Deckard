@@ -110,3 +110,44 @@ fn a_file_saved_behind_a_running_scan_stays_listed() {
     scan(&mut lib, Default::default(), manual);
     assert_eq!(names(&mut lib), ["A", "B", "C"]);
 }
+
+#[test]
+fn refresh_hides_a_disconnected_sample_folder_until_it_returns() {
+    let t = tempfile::tempdir().unwrap();
+    let removable = t.path().join("Samples");
+    let local = t.path().join("Samples-local");
+    let offline = t.path().join("Offline");
+    for (root, file) in [(&removable, "External.wav"), (&local, "Local.wav")] {
+        std::fs::create_dir(root).unwrap();
+        std::fs::write(root.join(file), b"RIFF\x04\0\0\0WAVE").unwrap();
+    }
+    let manual: Vec<_> = [&removable, &local].into_iter().map(|path| Root { path: path.clone(), factory: true, product: None }).collect();
+    let mut lib = Library::new(None, &t.path().join("db")).unwrap();
+    let context = BrowserContext { kind: Kind::OneShot, user: false };
+    let query = Query { kind: context.kind, ..Default::default() };
+    let names = |lib: &mut Library| -> Vec<String> {
+        lib.prepare_browser_catalogs().unwrap();
+        lib.ready_browser_catalog(context)
+            .unwrap()
+            .project(&FilterSelection::default(), &query)
+            .results
+            .items
+            .iter()
+            .map(|item| item.name.clone())
+            .collect()
+    };
+    scan(&mut lib, Default::default(), manual.clone());
+    assert_eq!(names(&mut lib), ["External", "Local"]);
+
+    // Keep both settings entries while simulating an unplug and a reconnect.
+    std::fs::rename(&removable, &offline).unwrap();
+    let progress = scan(&mut lib, Default::default(), manual.clone());
+    assert_eq!(names(&mut lib), ["Local"]);
+    assert_eq!(progress.issues.len(), 1);
+    assert!(progress.issues[0].contains(&*removable.to_string_lossy()));
+
+    std::fs::rename(&offline, &removable).unwrap();
+    let progress = scan(&mut lib, Default::default(), manual);
+    assert!(progress.issues.is_empty());
+    assert_eq!(names(&mut lib), ["External", "Local"]);
+}

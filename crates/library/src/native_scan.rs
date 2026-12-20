@@ -187,6 +187,30 @@ impl Scanner {
         }
     }
 
+    fn prune_manual(&mut self, lib: &Library, root: &Path, seen: &HashSet<String>, unread: &[PathBuf]) -> Result<(), String> {
+        let mut st = lib.own.db.prepare("SELECT path FROM items").map_err(|e| e.to_string())?;
+        let gone: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .filter(|p| {
+                let path = Path::new(p);
+                path.starts_with(root)
+                    && !seen.contains(p)
+                    && !self.saved.contains(p)
+                    && !unread.iter().any(|dir| path.starts_with(dir))
+                    && !self.owned.iter().any(|r| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).starts_with(r))
+            })
+            .collect();
+        drop(st);
+        for path in &gone {
+            lib.own.db.execute("DELETE FROM items WHERE path=?1", [path]).map_err(|e| e.to_string())?;
+        }
+        self.changed |= !gone.is_empty();
+        self.revoked |= !gone.is_empty();
+        Ok(())
+    }
+
     fn step(&mut self, lib: &mut Library, budget: usize) -> Result<(), String> {
         // Budget includes directory entries, not only supported files; empty trees yield too.
         let started = std::time::Instant::now();
@@ -221,14 +245,21 @@ impl Scanner {
                     }
                     Err(e) => {
                         self.progress.issues.push(format!("{}: {e}", root.path().display()));
-                        if let Root::Native(i) = &root {
-                            lib.own
-                                .db
-                                .execute("UPDATE native_installations SET available=0 WHERE id=?1", [&i.id])
-                                .map_err(|e| e.to_string())?;
-                            self.changed = true;
-                            self.revoked = true;
-                            self.progress.product_status.insert(i.id.clone(), "Unreadable — cached index retained".into());
+                        match &root {
+                            Root::Native(i) => {
+                                lib.own
+                                    .db
+                                    .execute("UPDATE native_installations SET available=0 WHERE id=?1", [&i.id])
+                                    .map_err(|e| e.to_string())?;
+                                self.changed = true;
+                                self.revoked = true;
+                                self.progress.product_status.insert(i.id.clone(), "Unreadable — cached index retained".into());
+                            }
+                            Root::Manual(root) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                                // The configured path is gone. A later scan can index it again when it returns.
+                                self.prune_manual(lib, &root.path, &HashSet::new(), &[])?;
+                            }
+                            Root::Manual(_) => {}
                         }
                         continue;
                     }
@@ -277,30 +308,7 @@ impl Scanner {
                             self.revoked |= revoked;
                         }
                         Root::Manual(root) => {
-                            let mut st = lib.own.db.prepare("SELECT path FROM items").map_err(|e| e.to_string())?;
-                            let gone: Vec<String> = st
-                                .query_map([], |r| r.get::<_, String>(0))
-                                .map_err(|e| e.to_string())?
-                                .flatten()
-                                .filter(|p| {
-                                    Path::new(p).starts_with(&root.path)
-                                        && !walk.seen.contains(p)
-                                        && !self.saved.contains(p)
-                                        && !walk.unread.iter().any(|unread| Path::new(p).starts_with(unread))
-                                        && !self
-                                            .owned
-                                            .iter()
-                                            .any(|r| Path::new(p).canonicalize().unwrap_or_else(|_| PathBuf::from(p)).starts_with(r))
-                                })
-                                .collect();
-                            drop(st);
-                            if !gone.is_empty() {
-                                self.changed = true;
-                                self.revoked = true;
-                            }
-                            for path in gone {
-                                lib.own.db.execute("DELETE FROM items WHERE path=?1", [path]).map_err(|e| e.to_string())?;
-                            }
+                            self.prune_manual(lib, &root.path, &walk.seen, &walk.unread)?;
                         }
                     }
                 }
