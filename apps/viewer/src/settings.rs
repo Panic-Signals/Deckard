@@ -195,6 +195,12 @@ pub struct Settings {
     /// A JAM touchstrip moves a value by the distance the finger travels instead of setting it
     /// to where the finger lands (Preferences > Hardware).
     pub relative_strips: bool,
+    /// Debug mode (Preferences ▸ General): the Debug tab and the debug console are there.
+    pub debug_mode: bool,
+    /// The debug console is showing (in debug mode).
+    pub debug_console: bool,
+    /// Feature flags by name ([`crate::debug_flags`]); one this build doesn't know is kept.
+    pub flags: std::collections::BTreeMap<String, bool>,
     /// An MK3 panel on screen beside the window (`--mk3-panel`): what the device shows,
     /// drawn in its own viewport. The device is unaffected either way.
     pub mk3_panel: bool,
@@ -554,6 +560,9 @@ impl Default for Settings {
             scale_fold: false,
             focus_pinned: false,
             relative_strips: false,
+            debug_mode: false,
+            debug_console: true,
+            flags: Default::default(),
             mk3_panel: false,
             serve: None,
             panel_viewport: true,
@@ -798,6 +807,8 @@ impl Settings {
                 "focus_pinned" => s.focus_pinned = v == "true",
                 "relative_strips" => s.relative_strips = v == "true",
                 "show_overlay" => s.show_overlay = v == "true",
+                "debug_mode" => s.debug_mode = v == "true",
+                "debug_console" => s.debug_console = v != "false",
                 "mk3_panel" => s.mk3_panel = v == "true",
                 "panel_viewport" => s.panel_viewport = v == "true",
                 "jam_panel" => s.jam_panel = v == "true",
@@ -932,7 +943,9 @@ impl Settings {
                         s.buffer_frames = n;
                     }
                 }
-                _ => {}
+                k => {
+                    crate::debug_flags::parse(&mut s.flags, k, v);
+                }
             }
         }
         // Settings from before listed the standard folders too (and a settings file
@@ -1159,6 +1172,9 @@ impl Settings {
         out += &format!("focus_pinned = {}\n", self.focus_pinned);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);
+        out += &format!("debug_mode = {}\n", self.debug_mode);
+        out += &format!("debug_console = {}\n", self.debug_console);
+        out += &crate::debug_flags::to_text(&self.flags);
         out += &format!("mk3_panel = {}\n", self.mk3_panel);
         out += &format!("panel_viewport = {}\n", self.panel_viewport);
         out += &format!("jam_panel = {}\n", self.jam_panel);

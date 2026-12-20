@@ -73,6 +73,15 @@ fn resized(meta: &mut deckard_model::new_sampler::ZoneMeta, old_len: usize, new_
 /// The stem lane the bass is on ([`deckard_model::new_sampler::LANE_NAMES`]).
 const BASS_LANE: usize = 2;
 
+mod debug_console;
+#[cfg(test)]
+mod debug_console_tests;
+mod debug_flags;
+#[cfg(test)]
+mod debug_flags_tests;
+mod debug_log;
+#[cfg(test)]
+mod debug_log_tests;
 mod drag_out;
 mod drop_pos;
 mod drum_ui;
@@ -403,6 +412,7 @@ fn main() {
     std::panic::set_hook(Box::new(move |info| {
         panic_log::record(info);
         report(info);
+        debug_log::flush();
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The plug-in scanner's helper process (see settings::Catalog::rescan).
@@ -491,6 +501,8 @@ fn main() {
         args.windows(2).filter(|w| ["--press", "--pad", "--hold"].contains(&w[0].as_str())).map(|w| (w[0].clone(), w[1].clone())).collect();
     let width = if scripts.is_some() { 1500.0 + layout::CONTROLLER_WIDTH } else { 1500.0 };
     let app_icon = settings::Settings::load().app_icon;
+    // From here on what is written to stderr is also kept (the debug console, deckard.log).
+    debug_log::start();
     let vsync = std::env::var_os("DECKARD_VSYNC").is_some();
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     wgpu_options.surface.present_mode = if vsync { eframe::wgpu::PresentMode::AutoVsync } else { eframe::wgpu::PresentMode::AutoNoVsync };
@@ -2898,6 +2910,7 @@ impl App {
             }
             C::SessionRecord => self.toggle_session_record(),
             C::SessionRecorderWindow => self.session_window_open = !self.session_window_open,
+            C::DebugConsole => self.toggle_debug_console(),
             C::ShowController => self.show_controller = !self.show_controller,
             C::ShowMk3Panel(place) => {
                 let open = !matches!(place, menu::PanelPlace::Hidden);
@@ -3835,6 +3848,10 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new("Plug-ins:").weak()).wrap());
                 ui.selectable_value(&mut tab, 0, "Manager");
                 ui.selectable_value(&mut tab, 1, "Location");
+                if self.settings.debug_mode {
+                    ui.separator();
+                    ui.selectable_value(&mut tab, debug_console::TAB, "Debug");
+                }
             });
             ui.separator();
             // Past the window's height the tab scrolls (a short screen). The Plug-in Manager's
@@ -3853,6 +3870,9 @@ impl App {
                 self.audio_preferences(ui);
             } else if tab == 7 {
                 self.general_preferences(ui);
+                self.debug_mode_preference(ui);
+            } else if tab == debug_console::TAB {
+                self.debug_preferences(ui);
             } else if tab == 3 {
                 if !self.midi_prefs_shown {
                     self.refresh_midi_ports();
@@ -15674,6 +15694,7 @@ impl App {
         }
 
         layout::header(self, ui);
+        self.debug_frame(ui);
         if let Some(spin) = repaint_log::alarm() {
             ui.colored_label(egui::Color32::LIGHT_RED, spin);
         }
