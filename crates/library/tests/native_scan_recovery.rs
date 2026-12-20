@@ -151,3 +151,91 @@ fn refresh_hides_a_disconnected_sample_folder_until_it_returns() {
     assert!(progress.issues.is_empty());
     assert_eq!(names(&mut lib), ["External", "Local"]);
 }
+
+#[test]
+fn an_empty_manual_path_keeps_both_sample_folders_in_the_browser() {
+    let t = tempfile::tempdir().unwrap();
+    let first = sample_folder(t.path(), "First folder", "First.wav");
+    let second = sample_folder(t.path(), "Second folder", "Second.wav");
+    let empty = Root { path: Default::default(), factory: true, product: None };
+    let mut lib = Library::new(None, &t.path().join("db")).unwrap();
+    scan(&mut lib, Default::default(), vec![first, second, empty.clone()]);
+    assert_eq!(factory_sample_names(&mut lib), ["First", "Second"]);
+    lib.scan(&[empty]).unwrap();
+    lib.forget(Path::new(""));
+    assert_eq!(factory_sample_names(&mut lib), ["First", "Second"]);
+}
+
+#[test]
+fn refresh_hides_maschine_rows_from_a_disconnected_configured_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let removable = sample_folder(t.path(), "Samples", "External.wav");
+    let local = sample_folder(t.path(), "Samples-local", "Local.wav");
+    let manual = vec![removable.clone(), local.clone()];
+    let offline = t.path().join("Offline");
+    let ni_path = testing::fixture(t.path());
+    {
+        let db = rusqlite::Connection::open(&ni_path).unwrap();
+        db.execute("UPDATE k_content_path SET path=?1 WHERE id=1", [removable.path.to_str().unwrap()]).unwrap();
+        db.execute(
+            "UPDATE k_sound_info SET file_name=?1, name='External', content_path_id=1 WHERE id=20",
+            [removable.path.join("External.wav").to_str().unwrap()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO p_sound_info_Oneshot_2 SELECT id,name,NULL,NULL,NULL,content_path_id,NULL FROM k_sound_info WHERE id=20",
+            [],
+        )
+        .unwrap();
+    }
+    let original_ni = std::fs::read(&ni_path).unwrap();
+    let mut lib = Library::new(Some(ni_path.clone()), &t.path().join("db")).unwrap();
+    let mut reader = lib.browser_catalog_reader().unwrap();
+
+    scan(&mut lib, Default::default(), manual.clone());
+    assert_eq!(factory_sample_names(&mut reader), ["External", "Local"]);
+
+    std::fs::rename(&removable.path, &offline).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    assert_eq!(factory_sample_names(&mut reader), ["Local"]);
+    let query = Query { kind: Kind::OneShot, ..Default::default() };
+    assert_eq!(lib.query(&query).items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["Local"]);
+
+    std::fs::rename(&offline, &removable.path).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    assert_eq!(factory_sample_names(&mut reader), ["External", "Local"]);
+
+    std::fs::rename(&removable.path, &offline).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    assert_eq!(factory_sample_names(&mut reader), ["Local"]);
+    // Removing the folder from the scan request releases its Maschine rows.
+    scan(&mut lib, Default::default(), vec![local]);
+    assert_eq!(factory_sample_names(&mut reader), ["External", "Local"]);
+
+    // The marker alone must invalidate the cached catalog even with no local rows left to prune.
+    scan(&mut lib, Default::default(), manual);
+    assert!(reader.usable_browser_catalog(BrowserContext { kind: Kind::OneShot, user: false }).is_none());
+    assert_eq!(factory_sample_names(&mut reader), ["Local"]);
+    assert_eq!(std::fs::read(ni_path).unwrap(), original_ni);
+}
+
+fn sample_folder(dir: &Path, folder: &str, file: &str) -> Root {
+    let path = dir.join(folder);
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join(file), b"RIFF\x04\0\0\0WAVE").unwrap();
+    Root { path, factory: true, product: None }
+}
+
+fn factory_sample_names(lib: &mut Library) -> Vec<String> {
+    let context = BrowserContext { kind: Kind::OneShot, user: false };
+    let query = Query { kind: context.kind, ..Default::default() };
+    lib.prepare_browser_catalogs().unwrap();
+    lib.ready_browser_catalog(context)
+        .unwrap()
+        .project(&FilterSelection::default(), &query)
+        .results
+        .items
+        .iter()
+        .map(|item| item.name.clone())
+        .collect()
+}

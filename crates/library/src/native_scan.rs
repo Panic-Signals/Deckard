@@ -73,9 +73,11 @@ impl Library {
         self.start_scan(request, false)
     }
 
-    fn start_scan(&mut self, request: ScanRequest, force: bool) -> Result<Option<ScanProgress>, String> {
+    fn start_scan(&mut self, mut request: ScanRequest, force: bool) -> Result<Option<ScanProgress>, String> {
+        request.manual.retain(|root| !root.path.as_os_str().is_empty());
         self.cancel_scan()?;
         self.refresh_external_sources()?;
+        self.clear_unconfigured_missing_roots(&request.manual)?;
         let before = index::browser_installations(&self.own.db)?;
         let (installations, revision) = index::catalog(&self.own.db, &request.discovery)?;
         if index::browser_installations(&self.own.db)? != before {
@@ -126,6 +128,23 @@ impl Library {
         });
         Ok(None)
     }
+
+    fn clear_unconfigured_missing_roots(&mut self, manual: &[user::Root]) -> Result<(), String> {
+        let db = &self.own.db;
+        let stale: Vec<_> =
+            missing_manual_roots(db)?.into_iter().filter(|path| !manual.iter().any(|root| root.path == Path::new(path))).collect();
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+        for path in stale {
+            tx.execute("DELETE FROM missing_manual_roots WHERE path=?1", [path]).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        self.invalidate_browser(false);
+        Ok(())
+    }
+
     pub fn cancel_scan(&mut self) -> Result<(), String> {
         self.scan = None;
         self.own.db.execute("DELETE FROM native_staging", []).map(|_| ()).map_err(|e| e.to_string())
@@ -157,6 +176,13 @@ impl Library {
         result.map(|_| progress)
     }
 }
+
+pub(super) fn missing_manual_roots(db: &rusqlite::Connection) -> Result<Vec<String>, String> {
+    let mut statement = db.prepare("SELECT path FROM missing_manual_roots").map_err(|e| e.to_string())?;
+    let paths = statement.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
+    paths.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 impl Scanner {
     /// `path` was saved and indexed while the scan runs.
     pub(crate) fn note_saved(&mut self, path: &Path) {
@@ -211,6 +237,18 @@ impl Scanner {
         Ok(())
     }
 
+    fn set_manual_root_missing(&mut self, lib: &Library, path: &Path, missing: bool) -> Result<(), String> {
+        let sql = if missing {
+            "INSERT OR IGNORE INTO missing_manual_roots VALUES (?1)"
+        } else {
+            "DELETE FROM missing_manual_roots WHERE path=?1"
+        };
+        let changed = lib.own.db.execute(sql, [path.to_string_lossy()]).map_err(|e| e.to_string())? > 0;
+        self.changed |= changed;
+        self.revoked |= changed && missing;
+        Ok(())
+    }
+
     fn step(&mut self, lib: &mut Library, budget: usize) -> Result<(), String> {
         // Budget includes directory entries, not only supported files; empty trees yield too.
         let started = std::time::Instant::now();
@@ -233,6 +271,9 @@ impl Scanner {
                         }
                         if let Root::Native(i) = &root {
                             self.progress.product_status.insert(i.id.clone(), "Indexing…".into());
+                        }
+                        if let Root::Manual(root) = &root {
+                            self.set_manual_root_missing(lib, &root.path, false)?;
                         }
                         self.walk = Some(Walk {
                             stack: vec![(root.path().to_path_buf(), rd)],
@@ -257,6 +298,7 @@ impl Scanner {
                             }
                             Root::Manual(root) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
                                 // The configured path is gone. A later scan can index it again when it returns.
+                                self.set_manual_root_missing(lib, &root.path, true)?;
                                 self.prune_manual(lib, &root.path, &HashSet::new(), &[])?;
                             }
                             Root::Manual(_) => {}

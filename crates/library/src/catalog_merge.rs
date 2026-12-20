@@ -1,6 +1,6 @@
 //! File ownership, optional Maschine enrichment, and favorite overrides shared by both query APIs.
 
-use crate::{Item, Library, Query, Results, native_index};
+use crate::{Item, Library, Query, Results, native_index, native_scan};
 use std::{collections::HashMap, path::PathBuf};
 
 struct Sources<'a> {
@@ -66,6 +66,7 @@ impl Sources<'_> {
         let owned: Vec<_> = native_index::owned_roots(&self.own.db).into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect();
         let unavailable: Vec<_> =
             native_index::unavailable_roots(&self.own.db).into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect();
+        let missing_manual = native_scan::missing_manual_roots(&self.own.db).unwrap_or_default();
         let paths = &mut self.canonical_paths;
         let mut key = |path: &PathBuf, uuid: Option<&str>| {
             (
@@ -92,6 +93,9 @@ impl Sources<'_> {
         let mut merged = std::collections::BTreeMap::new();
         for item in theirs.items {
             let key = merge_key(&item);
+            if missing_manual.iter().any(|root| item.path.starts_with(root) || key.0.starts_with(root)) {
+                continue;
+            }
             let bare_native_ensemble = Item::is_ensemble_container(&item.path)
                 && item.uuid.as_deref().is_none_or(|id| id.trim().is_empty())
                 && owned.iter().any(|root| key.0.starts_with(root));

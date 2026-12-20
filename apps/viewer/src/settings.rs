@@ -718,7 +718,7 @@ impl Settings {
                 "load_group_routing" => s.load_group_routing = v != "false",
                 "load_group_patterns" => s.load_group_patterns = v != "false",
                 "ni_wine_prefix" => s.ni_wine_prefixes.push(PathBuf::from(v)),
-                "library_folder" => s.library_folders.push(PathBuf::from(v)),
+                "library_folder" if !v.trim().is_empty() => s.library_folders.push(PathBuf::from(v)),
                 "count_in_bars" => s.count_in_bars = v.parse().unwrap_or(1),
                 "input_quantize" => s.input_quantize = v == "true",
                 "check_updates" => s.check_updates = v != "false",

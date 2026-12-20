@@ -39,6 +39,9 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
              directories TEXT NOT NULL,
              revision INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS missing_manual_roots (
+             path TEXT PRIMARY KEY NOT NULL CHECK (path <> '')
+         );
          CREATE TABLE IF NOT EXISTS browser_ready_catalogs (
              kind TEXT NOT NULL,
              user INTEGER NOT NULL,
@@ -80,6 +83,7 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
         "native_selection",
         "native_items",
         "browser_pending_folders",
+        "missing_manual_roots",
     ] {
         for operation in ["INSERT", "UPDATE", "DELETE"] {
             let trigger = format!("browser_revision_{table}_{operation}");
@@ -93,6 +97,8 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
                                 OR json_extract(OLD.item,'$.kind') IS NOT json_extract(NEW.item,'$.kind')";
             let (condition, revoke) = match (table, operation) {
                 ("native_items", "INSERT") => (String::new(), String::new()),
+                // Removing a missing-root marker can only admit previously hidden rows.
+                ("missing_manual_roots", "DELETE") => (String::new(), String::new()),
                 ("native_items", "UPDATE") => {
                     (format!("WHEN {displaces} OR OLD.item IS NOT NEW.item"), format!("{floor} AND ({displaces});"))
                 }
