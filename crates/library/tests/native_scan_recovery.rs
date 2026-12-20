@@ -236,31 +236,12 @@ fn dual_index_refresh(
     let local = sample_folder(t.path(), "Samples-local", "Local.wav");
     let manual = vec![Root { path: configure(&removable), factory: true, product: None }, local.clone()];
     let offline = t.path().join("Offline");
-    let ni_path = testing::fixture(t.path());
-    {
-        let db = rusqlite::Connection::open(&ni_path).unwrap();
-        db.execute("UPDATE k_content_path SET path=?1 WHERE id=1", [removable.to_str().unwrap()]).unwrap();
-        db.execute(
-            "UPDATE k_sound_info SET file_name=?1, name='External', content_path_id=1 WHERE id=20",
-            [removable.join("Bank/External.wav").to_str().unwrap()],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO p_sound_info_Oneshot_2 SELECT id,name,NULL,NULL,NULL,content_path_id,NULL FROM k_sound_info WHERE id=20",
-            [],
-        )
-        .unwrap();
-    }
+    let ni_path = maschine_samples(t.path(), &removable, None);
     let original_ni = std::fs::read(&ni_path).unwrap();
     let index = t.path().join("db");
     let mut lib = Library::new(Some(ni_path.clone()), &index).unwrap();
     let mut reader = lib.browser_catalog_reader().unwrap();
 
-    let check = |lib: &mut Library, reader: &mut Library, expected: &[&str]| {
-        assert_eq!(factory_sample_names(reader), expected);
-        let query = Query { kind: Kind::OneShot, ..Default::default() };
-        assert_eq!(lib.query(&query).items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), expected);
-    };
     let initial = if start_without_resolved_root { vec![local.clone()] } else { manual.clone() };
     scan(&mut lib, Default::default(), initial);
     assert_eq!(factory_sample_names(&mut reader), ["External", "Local"]);
@@ -269,7 +250,7 @@ fn dual_index_refresh(
     std::fs::rename(&removable, &offline).unwrap();
     leave_behind(&removable, &offline);
     scan(&mut lib, Default::default(), manual.clone());
-    check(&mut lib, &mut reader, expected_offline);
+    check_sample_names(&mut lib, &mut reader, expected_offline);
 
     if removable.is_dir() {
         #[cfg(unix)]
@@ -280,7 +261,7 @@ fn dual_index_refresh(
     }
     std::fs::rename(&offline, &removable).unwrap();
     scan(&mut lib, Default::default(), manual.clone());
-    check(&mut lib, &mut reader, &["External", "Local"]);
+    check_sample_names(&mut lib, &mut reader, &["External", "Local"]);
 
     std::fs::rename(&removable, &offline).unwrap();
     scan(&mut lib, Default::default(), manual.clone());
@@ -294,6 +275,130 @@ fn dual_index_refresh(
     assert!(reader.usable_browser_catalog(BrowserContext { kind: Kind::OneShot, user: false }).is_none());
     assert_eq!(factory_sample_names(&mut reader), ["Local"]);
     assert_eq!(std::fs::read(ni_path).unwrap(), original_ni);
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_tracks_maschines_dangling_and_retargeted_directory_alias() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let t = tempfile::tempdir().unwrap();
+    let removable = sample_folder(t.path(), "Samples/Bank", "External.wav").path.parent().unwrap().to_path_buf();
+    let local = sample_folder(t.path(), "Samples-local", "Local.wav");
+    let other = sample_folder(t.path(), "Other", "Unrelated.wav");
+    let alternate = sample_folder(t.path(), "Alternate/Bank", "External.wav").path.parent().unwrap().to_path_buf();
+    let alias = t.path().join("Alias");
+    let offline = t.path().join("Offline");
+    // Use a relative target and two links so the missing Bank resolves through both.
+    let link = t.path().join("Link");
+    symlink("Samples", &link).unwrap();
+    symlink("Link", &alias).unwrap();
+    let manual = vec![Root { path: removable.clone(), factory: true, product: None }, local];
+    let ni_path = maschine_samples(t.path(), &alias, Some(&other.path.join("Unrelated.wav")));
+    let original_ni = fs::read(&ni_path).unwrap();
+    let index = t.path().join("db");
+    let mut lib = Library::new(Some(ni_path.clone()), &index).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    let mut reader = lib.browser_catalog_reader().unwrap();
+    check_sample_names(&mut lib, &mut reader, &["External", "Local", "Unrelated"]);
+
+    fs::rename(&removable, &offline).unwrap();
+    // Refresh from a cold process to rule out reliance on transient query caches.
+    let mut lib = Library::new(Some(ni_path.clone()), &index).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    check_sample_names(&mut lib, &mut reader, &["Local", "Unrelated"]);
+
+    fs::remove_file(&link).unwrap();
+    symlink(&alternate, &link).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    check_sample_names(&mut lib, &mut reader, &["External", "Local", "Unrelated"]);
+    assert_eq!(alias.join("Bank/External.wav").canonicalize().unwrap(), alternate.join("Bank/External.wav").canonicalize().unwrap());
+
+    fs::remove_file(&link).unwrap();
+    symlink("Samples", &link).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    check_sample_names(&mut lib, &mut reader, &["Local", "Unrelated"]);
+
+    fs::rename(&offline, &removable).unwrap();
+    scan(&mut lib, Default::default(), manual);
+    check_sample_names(&mut lib, &mut reader, &["External", "Local", "Unrelated"]);
+    assert_eq!(fs::read(ni_path).unwrap(), original_ni);
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_keeps_previously_hidden_samples_hidden_during_partial_recovery() {
+    use std::fs;
+
+    if is_root() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let removable = sample_folder(t.path(), "Samples/Bank", "External.wav").path.parent().unwrap().to_path_buf();
+    let local = sample_folder(t.path(), "Samples-local", "Local.wav");
+    let other = sample_folder(t.path(), "Other", "Unrelated.wav");
+    let offline = t.path().join("Offline");
+    let manual = vec![Root { path: removable.clone(), factory: true, product: None }, local];
+    let ni_path = maschine_samples(t.path(), &removable, Some(&other.path.join("Unrelated.wav")));
+    let original_ni = fs::read(&ni_path).unwrap();
+    let mut lib = Library::new(Some(ni_path.clone()), &t.path().join("db")).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    let mut reader = lib.browser_catalog_reader().unwrap();
+    check_sample_names(&mut lib, &mut reader, &["External", "Local", "Unrelated"]);
+
+    fs::rename(&removable, &offline).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    check_sample_names(&mut lib, &mut reader, &["Local", "Unrelated"]);
+
+    let bank = removable.join("Bank");
+    fs::create_dir_all(&bank).unwrap();
+    set_mode(&bank, 0o000);
+    let partial = scan(&mut lib, Default::default(), manual.clone());
+    set_mode(&bank, 0o755);
+    assert!(partial.issues.iter().any(|issue| issue.contains("Bank")));
+    check_sample_names(&mut lib, &mut reader, &["Local", "Unrelated"]);
+
+    // Even a second uncertain walk must keep the same visibility.
+    set_mode(&bank, 0o000);
+    scan(&mut lib, Default::default(), manual.clone());
+    set_mode(&bank, 0o755);
+    check_sample_names(&mut lib, &mut reader, &["Local", "Unrelated"]);
+
+    fs::copy(offline.join("Bank/External.wav"), bank.join("External.wav")).unwrap();
+    scan(&mut lib, Default::default(), manual);
+    check_sample_names(&mut lib, &mut reader, &["External", "Local", "Unrelated"]);
+    assert_eq!(fs::read(ni_path).unwrap(), original_ni);
+}
+
+fn maschine_samples(dir: &Path, root: &Path, unrelated: Option<&Path>) -> std::path::PathBuf {
+    let path = testing::fixture(dir);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE k_content_path SET path=?1 WHERE id=1", [root.to_str().unwrap()]).unwrap();
+    db.execute(
+        "UPDATE k_sound_info SET file_name=?1, name='External', content_path_id=1 WHERE id=20",
+        [root.join("Bank/External.wav").to_str().unwrap()],
+    )
+    .unwrap();
+    if let Some(unrelated) = unrelated {
+        db.execute(
+            "INSERT INTO k_sound_info (id, name, file_name, content_path_id) VALUES (21, 'Unrelated', ?1, 2)",
+            [unrelated.to_str().unwrap()],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO p_sound_info_Oneshot_2 SELECT id,name,NULL,NULL,NULL,content_path_id,NULL FROM k_sound_info WHERE id IN (20, 21)",
+        [],
+    )
+    .unwrap();
+    path
+}
+
+#[track_caller]
+fn check_sample_names(lib: &mut Library, reader: &mut Library, expected: &[&str]) {
+    assert_eq!(factory_sample_names(reader), expected);
+    let query = Query { kind: Kind::OneShot, ..Default::default() };
+    assert_eq!(lib.query(&query).items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), expected);
 }
 
 fn sample_folder(dir: &Path, folder: &str, file: &str) -> Root {

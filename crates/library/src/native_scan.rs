@@ -55,7 +55,7 @@ pub(crate) struct Scanner {
     owned: Vec<PathBuf>,
     known: std::collections::HashMap<String, i64>,
     alias_paths: AliasPaths,
-    maschine_paths: Option<Vec<PathBuf>>,
+    maschine_paths: Option<manual_visibility::IndexedPaths>,
     tags: NativeTagSources,
     /// Files saved since the scan began, which its walk may have passed already.
     saved: HashSet<String>,
@@ -113,7 +113,7 @@ impl Library {
             None
         } else {
             match self.ni.as_ref().map(ni::NiIndex::indexed_paths).transpose() {
-                Ok(paths) => paths,
+                Ok(paths) => paths.map(manual_visibility::IndexedPaths::new),
                 Err(error) => {
                     issues.push(format!("Maschine indexed paths: {error}"));
                     manifest = None;
@@ -233,7 +233,7 @@ impl Scanner {
     }
 
     fn hide_missing_manual_root(&mut self, lib: &Library, path: &Path) -> Result<(), String> {
-        let (changed, revoked) = manual_visibility::missing(&lib.own.db, path)?;
+        let (changed, revoked) = manual_visibility::missing(&lib.own.db, path, self.maschine_paths.as_ref())?;
         self.changed |= changed;
         self.revoked |= revoked;
         self.prune_manual(lib, path, &HashSet::new(), &[])
@@ -343,7 +343,7 @@ impl Scanner {
                                 &lib.own.db,
                                 &root.path,
                                 walk.resolved.as_deref(),
-                                self.maschine_paths.as_deref(),
+                                self.maschine_paths.as_ref(),
                                 &walk.seen,
                                 &walk.unread,
                             )?;

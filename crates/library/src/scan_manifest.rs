@@ -10,8 +10,8 @@ use std::{
 };
 
 // Bump when scan rules change independently of the NI metadata reader.
-// Version 5 records the visibility of manual roots and their Maschine rows.
-const FORMAT: u32 = 5;
+// Version 6 includes Maschine directory aliases in manual folder visibility.
+const FORMAT: u32 = 6;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

@@ -1,10 +1,47 @@
 //! Scan results used to hide stale Maschine rows without modifying Maschine's index.
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::ErrorKind,
     path::{Path, PathBuf},
 };
+
+/// Raw Maschine spellings and the additional paths reached through directory aliases.
+pub(super) struct IndexedPaths {
+    raw: Vec<PathBuf>,
+    aliases: Vec<(PathBuf, usize)>,
+}
+
+impl IndexedPaths {
+    pub fn new(raw: Vec<PathBuf>) -> Self {
+        let mut directories = HashMap::new();
+        let mut aliases = Vec::new();
+        for (index, path) in raw.iter().enumerate() {
+            let Some((parent, name)) = path.parent().zip(path.file_name()) else { continue };
+            let resolved = directories.entry(parent).or_insert_with(|| resolve_path(parent));
+            if let Some(resolved) = resolved {
+                let target = resolved.join(name);
+                if target != *path {
+                    aliases.push((target, index));
+                }
+            }
+        }
+        aliases.sort_unstable();
+        Self { raw, aliases }
+    }
+
+    /// The first path is the spelling in Maschine's database. The second matches the prefix.
+    fn under<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = (&'a Path, &'a Path)> {
+        let raw_start = self.raw.partition_point(|path| path.as_path() < root);
+        let alias_start = self.aliases.partition_point(|(path, _)| path.as_path() < root);
+        self.raw[raw_start..].iter().take_while(move |path| path.starts_with(root)).map(|path| (path.as_path(), path.as_path())).chain(
+            self.aliases[alias_start..]
+                .iter()
+                .take_while(move |(path, _)| path.starts_with(root))
+                .map(|(path, index)| (self.raw[*index].as_path(), path.as_path())),
+        )
+    }
+}
 
 #[derive(Default, PartialEq)]
 struct Hidden {
@@ -14,6 +51,12 @@ struct Hidden {
 }
 
 impl Hidden {
+    fn hid(&self, root: &Path, path: &Path, matched: &Path) -> bool {
+        let path = path.to_string_lossy();
+        self.absent.binary_search_by(|old| old.as_str().cmp(&path)).is_ok()
+            || (self.missing && (matched.starts_with(root) || self.alias.as_deref().is_some_and(|alias| matched.starts_with(alias))))
+    }
+
     fn any(&self) -> bool {
         self.missing || !self.absent.is_empty()
     }
@@ -64,12 +107,31 @@ pub(super) fn remove_unconfigured(db: &Connection, manual: &[crate::user::Root])
     Ok(changed)
 }
 
-pub(super) fn missing(db: &Connection, root: &Path) -> Result<(bool, bool), String> {
+pub(super) fn missing(db: &Connection, root: &Path, indexed: Option<&IndexedPaths>) -> Result<(bool, bool), String> {
     let (resolved, previous) = stored(db, root)?;
-    let resolved = resolved.map(PathBuf::from).or_else(|| resolve_missing_path(root));
+    let resolved = resolved.map(PathBuf::from).or_else(|| resolve_path(root));
     // A vanished alias must not hide a target that Maschine can still load.
-    let alias = resolved.as_ref().filter(|path| path.as_path() != root && is_missing_directory(path));
-    let hidden = Hidden { missing: true, alias: alias.map(|path| path.to_string_lossy().into_owned()), absent: Vec::new() };
+    let alias = resolved.as_deref().filter(|path| *path != root && is_missing_directory(path));
+    let absent = if let Some(paths) = indexed {
+        [Some(root), alias]
+            .into_iter()
+            .flatten()
+            .flat_map(|prefix| paths.under(prefix))
+            // The roots already cover the original spellings. Only record outside aliases.
+            .filter(|(path, _)| !path.starts_with(root) && !alias.is_some_and(|alias| path.starts_with(alias)))
+            .filter(|(path, matched)| match path.metadata() {
+                Ok(_) => false,
+                Err(error) if missing_kind(error.kind()) => true,
+                Err(_) => previous.hid(root, path, matched),
+            })
+            .map(|(path, _)| path.to_string_lossy().into_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    } else {
+        previous.absent.clone()
+    };
+    let hidden = Hidden { missing: true, alias: alias.map(|path| path.to_string_lossy().into_owned()), absent };
     publish(db, root, resolved.as_deref(), previous, hidden)
 }
 
@@ -77,7 +139,7 @@ pub(super) fn scanned(
     db: &Connection,
     root: &Path,
     resolved: Option<&Path>,
-    indexed: Option<&[PathBuf]>,
+    indexed: Option<&IndexedPaths>,
     seen: &HashSet<String>,
     unread: &[PathBuf],
 ) -> Result<(bool, bool), String> {
@@ -86,26 +148,26 @@ pub(super) fn scanned(
     let mut absent = BTreeSet::new();
     if let Some(paths) = indexed {
         for prefix in [Some(root), resolved.as_deref().filter(|path| *path != root)].into_iter().flatten() {
-            let start = paths.partition_point(|path| path.as_path() < prefix);
-            for path in paths[start..].iter().take_while(|path| path.starts_with(prefix)) {
-                let relative = path.strip_prefix(prefix).unwrap();
+            for (path, matched) in paths.under(prefix) {
+                let relative = matched.strip_prefix(prefix).unwrap();
                 let candidate = root.join(relative);
                 if seen.contains(candidate.to_string_lossy().as_ref()) {
                     continue;
                 }
-                let indexed_path = path.to_string_lossy();
-                let previously_absent = || previous.absent.binary_search_by(|old| old.as_str().cmp(&indexed_path)).is_ok();
+                // A scan can open the root while a child is still unavailable. Keep each
+                // affected row's previous visibility, including a previous whole-root hide.
+                let previously_absent = || previous.hid(root, path, matched);
                 let confirmed_absent = if unread.iter().any(|path| candidate.starts_with(path)) {
                     previously_absent()
                 } else {
-                    match candidate.metadata() {
+                    match path.metadata() {
                         Ok(_) => false,
                         Err(e) if missing_kind(e.kind()) => true,
                         Err(_) => previously_absent(),
                     }
                 };
                 if confirmed_absent {
-                    absent.insert(indexed_path.into_owned());
+                    absent.insert(path.to_string_lossy().into_owned());
                 }
             }
         }
@@ -142,15 +204,23 @@ fn publish(db: &Connection, root: &Path, resolved: Option<&Path>, previous: Hidd
     Ok((changed, changed && hidden.any()))
 }
 
-fn resolve_missing_path(path: &Path) -> Option<PathBuf> {
-    // A dangling final symlink exposes its target even when canonicalize fails.
-    let target = std::fs::read_link(path).ok().map(|target| path.parent().unwrap_or(Path::new("")).join(target));
-    let path = target.as_deref().unwrap_or(path);
-    let absolute = std::path::absolute(path).ok()?;
-    absolute.ancestors().find_map(|ancestor| {
-        let real = ancestor.canonicalize().ok()?;
-        Some(index_path(&real).join(absolute.strip_prefix(ancestor).ok()?))
-    })
+fn resolve_path(path: &Path) -> Option<PathBuf> {
+    resolve_absolute(&std::path::absolute(path).ok()?, 40)
+}
+
+fn resolve_absolute(path: &Path, links_left: usize) -> Option<PathBuf> {
+    match path.canonicalize() {
+        Ok(real) => return Some(index_path(&real)),
+        Err(error) if missing_kind(error.kind()) || error.kind() == ErrorKind::PermissionDenied => {}
+        Err(_) => return None,
+    }
+    let parent = path.parent()?;
+    // Follow dangling directory links too. The suffix stays attached to the target
+    // of the current link, so a link retargeted to a healthy folder is released.
+    if let Ok(target) = std::fs::read_link(path) {
+        return resolve_absolute(&parent.join(target), links_left.checked_sub(1)?);
+    }
+    Some(resolve_absolute(parent, links_left)?.join(path.file_name()?))
 }
 
 fn is_missing_directory(path: &Path) -> bool {
