@@ -58,10 +58,12 @@ pub(crate) fn named(card: &dyn Card) -> Result<String, String> {
         return Ok(id);
     }
     let id: String = crate::sync_server::random::<16>().iter().map(|b| format!("{b:02x}")).collect();
-    let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-    file.write_all(id.as_bytes()).map_err(|e| e.to_string())?;
+    let file = std::env::temp_dir().join(format!("deckard-sync-{id}"));
+    std::fs::write(&file, &id).map_err(|e| format!("{}: {e}", file.display()))?;
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    card.send(file.path(), ID, now, &Tally::default())?;
+    let sent = card.send(&file, ID, now, &Tally::default());
+    let _ = std::fs::remove_file(&file);
+    sent?;
     Ok(id)
 }
 
