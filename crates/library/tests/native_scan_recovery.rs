@@ -328,6 +328,17 @@ fn refresh_tracks_maschines_dangling_and_retargeted_directory_alias() {
 #[cfg(unix)]
 #[test]
 fn refresh_keeps_previously_hidden_samples_hidden_during_partial_recovery() {
+    partial_recovery(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_keeps_samples_hidden_through_a_maschine_index_outage() {
+    partial_recovery(true);
+}
+
+#[cfg(unix)]
+fn partial_recovery(interrupt_index: bool) {
     use std::fs;
 
     if is_root() {
@@ -353,6 +364,14 @@ fn refresh_keeps_previously_hidden_samples_hidden_during_partial_recovery() {
     let bank = removable.join("Bank");
     fs::create_dir_all(&bank).unwrap();
     set_mode(&bank, 0o000);
+    if interrupt_index {
+        let offline_index = t.path().join("offline.db");
+        fs::rename(&ni_path, &offline_index).unwrap();
+        scan(&mut lib, Default::default(), manual.clone());
+        let query = Query { kind: Kind::OneShot, ..Default::default() };
+        assert_eq!(lib.query(&query).items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["Local"]);
+        fs::rename(&offline_index, &ni_path).unwrap();
+    }
     let partial = scan(&mut lib, Default::default(), manual.clone());
     set_mode(&bank, 0o755);
     assert!(partial.issues.iter().any(|issue| issue.contains("Bank")));

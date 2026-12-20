@@ -132,7 +132,7 @@ pub(super) fn missing(db: &Connection, root: &Path, indexed: Option<&IndexedPath
         previous.absent.clone()
     };
     let hidden = Hidden { missing: true, alias: alias.map(|path| path.to_string_lossy().into_owned()), absent };
-    publish(db, root, resolved.as_deref(), previous, hidden)
+    publish(db, root, resolved.as_deref(), &previous, &hidden)
 }
 
 pub(super) fn scanned(
@@ -145,37 +145,40 @@ pub(super) fn scanned(
 ) -> Result<(bool, bool), String> {
     let (last_resolved, previous) = stored(db, root)?;
     let resolved = resolved.map(index_path);
+    let remembered = resolved.as_deref().or_else(|| last_resolved.as_deref().map(Path::new));
+    let Some(paths) = indexed else {
+        // A missing file list cannot refine whole-root or per-file visibility.
+        // Keep both forms until a scan can check the Maschine rows again.
+        return publish(db, root, remembered, &previous, &previous);
+    };
+
     let mut absent = BTreeSet::new();
-    if let Some(paths) = indexed {
-        for prefix in [Some(root), resolved.as_deref().filter(|path| *path != root)].into_iter().flatten() {
-            for (path, matched) in paths.under(prefix) {
-                let relative = matched.strip_prefix(prefix).unwrap();
-                let candidate = root.join(relative);
-                if seen.contains(candidate.to_string_lossy().as_ref()) {
-                    continue;
+    for prefix in [Some(root), resolved.as_deref().filter(|path| *path != root)].into_iter().flatten() {
+        for (path, matched) in paths.under(prefix) {
+            let relative = matched.strip_prefix(prefix).unwrap();
+            let candidate = root.join(relative);
+            if seen.contains(candidate.to_string_lossy().as_ref()) {
+                continue;
+            }
+            // A scan can open the root while a child is still unavailable. Keep each
+            // affected row's previous visibility, including a previous whole-root hide.
+            let previously_absent = || previous.hid(root, path, matched);
+            let confirmed_absent = if unread.iter().any(|path| candidate.starts_with(path)) {
+                previously_absent()
+            } else {
+                match path.metadata() {
+                    Ok(_) => false,
+                    Err(e) if missing_kind(e.kind()) => true,
+                    Err(_) => previously_absent(),
                 }
-                // A scan can open the root while a child is still unavailable. Keep each
-                // affected row's previous visibility, including a previous whole-root hide.
-                let previously_absent = || previous.hid(root, path, matched);
-                let confirmed_absent = if unread.iter().any(|path| candidate.starts_with(path)) {
-                    previously_absent()
-                } else {
-                    match path.metadata() {
-                        Ok(_) => false,
-                        Err(e) if missing_kind(e.kind()) => true,
-                        Err(_) => previously_absent(),
-                    }
-                };
-                if confirmed_absent {
-                    absent.insert(path.to_string_lossy().into_owned());
-                }
+            };
+            if confirmed_absent {
+                absent.insert(path.to_string_lossy().into_owned());
             }
         }
     }
-    let absent = if indexed.is_some() { absent.into_iter().collect() } else { previous.absent.clone() };
-    let hidden = Hidden { absent, ..Hidden::default() };
-    let resolved = resolved.as_deref().or_else(|| last_resolved.as_deref().map(Path::new));
-    publish(db, root, resolved, previous, hidden)
+    let hidden = Hidden { absent: absent.into_iter().collect(), ..Hidden::default() };
+    publish(db, root, remembered, &previous, &hidden)
 }
 
 fn stored(db: &Connection, root: &Path) -> Result<(Option<String>, Hidden), String> {
@@ -191,7 +194,7 @@ fn stored(db: &Connection, root: &Path) -> Result<(Option<String>, Hidden), Stri
     }
 }
 
-fn publish(db: &Connection, root: &Path, resolved: Option<&Path>, previous: Hidden, hidden: Hidden) -> Result<(bool, bool), String> {
+fn publish(db: &Connection, root: &Path, resolved: Option<&Path>, previous: &Hidden, hidden: &Hidden) -> Result<(bool, bool), String> {
     let absent = serde_json::to_string(&hidden.absent).map_err(|e| e.to_string())?;
     db.execute(
         "INSERT INTO manual_root_visibility VALUES (?1, ?2, ?3, ?4, ?5)
