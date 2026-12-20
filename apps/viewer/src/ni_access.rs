@@ -247,9 +247,13 @@ impl NiAccess {
     pub(crate) fn from_system(home: Option<&Path>) -> NiAccess {
         let there = Path::new("/etc/systemd/system").join(SERVICE).is_file() && Path::new("/ni/shared/Native Access").is_dir();
         match (home, crate::ssh::system_systemctl()) {
-            (Some(home), Some(systemctl)) if there => {
-                NiAccess::with(Tools { systemctl, at: AT.into(), file: home.join("ni/access.json"), second: Duration::from_secs(1), code: CODE })
-            }
+            (Some(home), Some(systemctl)) if there => NiAccess::with(Tools {
+                systemctl,
+                at: AT.into(),
+                file: home.join("ni/access.json"),
+                second: Duration::from_secs(1),
+                code: CODE,
+            }),
             _ => NiAccess::default(),
         }
     }
