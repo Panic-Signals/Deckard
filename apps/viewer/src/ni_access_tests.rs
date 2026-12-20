@@ -137,7 +137,8 @@ fn a_code_is_approved_and_what_the_account_owns_is_activated() {
     (st.never, st.checked) = (false, 2);
     drop(st);
     let v = until(&mut ni, "done", |v| !v.busy);
-    assert_eq!(v.status, "All activated: restart the Maschine+");
+    assert_eq!(v.status, "All activated: press RESTART");
+    assert!(v.restart && !ni.restarting(), "offered, not done by itself");
     assert_eq!(v.account, "owner@example.com");
     let got: Vec<_> = v.products.iter().map(|p| (p.title.as_str(), p.tag.as_str())).collect();
     assert_eq!(got, [("Kontakt 6 Player", "Activated"), ("Raum", "Activated")], "installed ones only");
@@ -145,7 +146,9 @@ fn a_code_is_approved_and_what_the_account_owns_is_activated() {
     assert_eq!(calls(dir.path()), "start deckard-ni-access.service\nstop deckard-ni-access.service\n", "on only while needed");
     // After a restart it's still known.
     let again = NiAccess::with(ni.tools.clone().unwrap()).view();
-    assert_eq!((again.account, again.products.len()), ("owner@example.com".into(), 2));
+    assert_eq!((again.account, again.products.len(), again.restart), ("owner@example.com".into(), 2, false));
+    ni.act(NiAsk::Restart);
+    assert!(ni.restarting());
 }
 
 #[test]
@@ -200,6 +203,7 @@ fn signing_out_keeps_what_was_activated() {
     ni.sign_out();
     let v = until(&mut ni, "signed out", |v| !v.busy);
     assert_eq!((v.status.as_str(), v.account.as_str(), v.products.len()), ("Signed out", "", 2));
+    assert!(v.restart, "what it activated still waits for it");
     assert!(!s.lock().unwrap().signed_in);
 }
 

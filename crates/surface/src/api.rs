@@ -309,6 +309,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("ni_sign_in", () => Action::Ni(crate::NiAsk::SignIn));
     request!("ni_sign_out", () => Action::Ni(crate::NiAsk::SignOut));
     request!("ni_cancel", () => Action::Ni(crate::NiAsk::Cancel));
+    request!("ni_restart", () => Action::Ni(crate::NiAsk::Restart));
     request!("folder_up", () => Action::FolderUp);
     request!("stop", () => Action::Stop);
     request!("record", (on: bool, count_in: Option<bool>) => Action::Record { on, count_in: count_in.unwrap_or(false) });
@@ -1699,6 +1700,7 @@ fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
             let n = lua.create_table()?;
             n.set("available", v.ni.available)?;
             n.set("busy", v.ni.busy)?;
+            n.set("restart", v.ni.restart)?;
             n.set("status", v.ni.status.as_str())?;
             n.set("account", v.ni.account.as_str())?;
             n.set("code", v.ni.code.as_str())?;

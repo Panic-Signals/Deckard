@@ -122,6 +122,8 @@ pub struct NiView {
     pub code: String,
     pub address: String,
     pub qr: std::sync::Arc<Vec<String>>,
+    /// Activated since DECKARD started: the plug-ins find it once it starts again.
+    pub restart: bool,
     pub products: Vec<NiProduct>,
 }
 
@@ -132,13 +134,14 @@ pub struct NiProduct {
     pub tag: String,
 }
 
-/// What Settings ▸ NI ACCOUNT asks for: signing in and activating, signing out, or
-/// stopping what it does.
+/// What Settings ▸ NI ACCOUNT asks for: signing in and activating, signing out, stopping
+/// what it does, or DECKARD started again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NiAsk {
     SignIn,
     SignOut,
     Cancel,
+    Restart,
 }
 
 /// FILE ▸ FOLDERS: one folder's folders and projects, under the top one (the SD card

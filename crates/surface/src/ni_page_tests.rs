@@ -37,7 +37,7 @@ fn waiting() -> View {
 
 fn done() -> View {
     let mut v = plus();
-    (v.ni.account, v.ni.status) = ("owner@example.com".into(), "All activated: restart the Maschine+".into());
+    (v.ni.account, v.ni.status) = ("owner@example.com".into(), "All activated: press RESTART".into());
     v.ni.products = (1..=9).map(|n| NiProduct { title: format!("Product {n}"), tag: "Activated".into() }).collect();
     v
 }
@@ -75,6 +75,16 @@ fn signed_in_it_lists_the_products_and_signs_out() {
     s.event(&Event::Wheel(5), &v, Instant::now());
     assert!(shows(&s, &v, "Product 9") && !shows(&s, &v, "Product 1"), "scrolled to the end: {:?}", s.screen_text(&v));
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_7"), [Action::Ni(NiAsk::SignOut)]);
+}
+
+#[test]
+fn once_activated_it_offers_to_restart_deckard() {
+    let (mut s, mut v) = (Surface::new(), done());
+    on_the_tab(&mut s, &v);
+    assert!(!shows(&s, &v, "RESTART"), "activated before this start: nothing to restart for");
+    v.ni.restart = true;
+    assert!(shows(&s, &v, "RESTART") && !shows(&s, &v, "ACTIVATE"), "{:?}", s.screen_text(&v));
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::Ni(NiAsk::Restart)]);
 }
 
 #[test]

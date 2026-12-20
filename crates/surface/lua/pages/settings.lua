@@ -448,7 +448,7 @@ function settings.button(name, down)
     local ni = deckard.state().ni
     if not ni.available then return true end
     if name == "SCREEN_8" then
-      if ni.busy then deckard.ni_cancel() else deckard.ni_sign_in() end
+      if ni.busy then deckard.ni_cancel() elseif ni.restart then deckard.ni_restart() else deckard.ni_sign_in() end
     elseif ni.account ~= "" and not ni.busy then
       deckard.ni_sign_out()
     end
@@ -866,7 +866,8 @@ function settings.draw(screen, theme)
   end
   if t.jam then buttons[8] = { text = s.jam_share.on and "STOP" or "START", selected = s.jam_share.on } end
   if t.ni and s.ni.available then
-    buttons[8] = { text = s.ni.busy and "CANCEL" or (s.ni.account ~= "" and "ACTIVATE" or "SIGN IN"), selected = s.ni.busy }
+    local ask = s.ni.busy and "CANCEL" or s.ni.restart and "RESTART" or s.ni.account ~= "" and "ACTIVATE" or "SIGN IN"
+    buttons[8] = { text = ask, selected = s.ni.busy or s.ni.restart }
     if s.ni.account ~= "" and not s.ni.busy then buttons[7] = { text = "SIGN OUT" } end
   end
   widgets.buttons(screen, theme, buttons)

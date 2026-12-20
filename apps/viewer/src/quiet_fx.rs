@@ -16,8 +16,9 @@ pub(crate) struct QuietFx {
 
 impl QuietFx {
     /// What to say at `now` about the `silent` effects (each one's name, and the frames
-    /// of sound it has swallowed), if anything: not while nothing plays.
-    pub(crate) fn say(&mut self, silent: &[(String, u64)], now: Instant) -> Option<String> {
+    /// of sound it has swallowed), if anything: not while nothing plays. `activated` since
+    /// they were loaded: they only need DECKARD to start again.
+    pub(crate) fn say(&mut self, silent: &[(String, u64)], activated: bool, now: Instant) -> Option<String> {
         let frames = silent.iter().map(|(_, n)| n).sum();
         let playing = frames > std::mem::replace(&mut self.seen, frames);
         if silent.is_empty() {
@@ -30,7 +31,8 @@ impl QuietFx {
         let mut names: Vec<&str> = silent.iter().map(|(n, _)| n.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        Some(format!("{} demo over: SETTINGS > NI ACCOUNT", names.join(", ")))
+        let restart = if activated { " > RESTART" } else { "" };
+        Some(format!("{} demo over: SETTINGS > NI ACCOUNT{restart}", names.join(", ")))
     }
 }
 
@@ -44,7 +46,7 @@ impl crate::App {
             .filter_map(|(_, p)| Some((p.name().to_string(), p.quiet().silent_for(p.sample_rate())?)))
             .collect();
         let now = Instant::now();
-        if let Some(text) = self.notice.quiet.say(&silent, now) {
+        if let Some(text) = self.notice.quiet.say(&silent, self.wifi.ni.wants_restart(), now) {
             self.status = text.clone();
             self.notice.show(text, now);
         }

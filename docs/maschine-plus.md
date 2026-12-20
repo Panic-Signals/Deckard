@@ -266,7 +266,9 @@ Instruments account:
 2. SETTINGS, then jog wheel ▼ and ▶ ▶ for the NI ACCOUNT tab, and SIGN IN (display button 8).
 3. Scan the QR code with your phone, or open the address shown and type the code. Sign in
    with the account you set the Maschine+ up with, and approve the code.
-4. When the display says they're activated, save your project and restart the Maschine+.
+4. When the display says they're activated, press RESTART (display button 8). Only DECKARD
+   starts again, not the Maschine+, and your project comes back with its unsaved changes.
+   Plug-ins loaded before that are still demos.
 
 The right display lists each product. "Another account's" means the account you signed in
 with doesn't own it: press SIGN OUT, then SIGN IN with the other one. A browser may already

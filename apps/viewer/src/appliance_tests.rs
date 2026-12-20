@@ -189,6 +189,27 @@ fn unsaved_changes_come_back_after_a_power_off() {
     assert!(next.dirty(), "still to be saved");
 }
 
+/// NI ACCOUNT's RESTART: the loop ends, systemd starts DECKARD again, and nobody was asked
+/// about the unsaved changes: they come back even with AUTO BACKUP off.
+#[test]
+fn a_restart_asked_for_keeps_unsaved_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = || App { session_dir: Some(tmp.path().to_path_buf()), ..Default::default() };
+    let mut before = app();
+    before.new_project();
+    before.settings.auto_backup = false;
+    before.doc.as_ref().unwrap().borrow_mut().rename(deckard_doc::Target::Project, "Unsaved").unwrap();
+    assert_eq!(exit_code(&before), 0, "switched off, it stays off");
+    before.wifi.ni.act(deckard_surface::NiAsk::Restart);
+    assert!(!step(&mut before, &egui::Context::default(), &AtomicBool::new(false)));
+    assert_ne!(exit_code(&before), 0, "systemd restarts it on a failure only");
+    leave(&mut before);
+
+    let mut next = app();
+    next.start_project();
+    assert_eq!(next.doc.as_ref().unwrap().borrow().project().name, "Unsaved");
+}
+
 /// The plug-ins a scan finds are taken up windowless too: the browser offers them.
 #[test]
 fn scanned_plugins_are_listed_without_a_window() {

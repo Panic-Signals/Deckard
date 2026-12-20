@@ -246,7 +246,7 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
         app.menu_frame(ui.ctx());
     });
     out.textures_delta.clear();
-    if stop.load(Ordering::SeqCst) {
+    if stop.load(Ordering::SeqCst) || app.wifi.ni.restarting() {
         return false;
     }
     std::thread::sleep(FRAME.saturating_sub(start.elapsed()));
@@ -255,13 +255,21 @@ fn step(app: &mut App, ctx: &egui::Context, stop: &AtomicBool) -> bool {
 
 /// Let go of everything before the process ends. The window asks about unsaved changes
 /// before it quits, so quitting gives them up; switching the Maschine+ off asks nobody:
-/// they're kept, and the next start brings them back.
+/// they're kept, and the next start brings them back. (After RESTART, with AUTO BACKUP off
+/// too: it goes straight on.)
 fn leave(app: &mut App) {
     eframe::App::on_exit(app);
+    app.settings.auto_backup |= app.wifi.ni.restarting();
     if app.dirty() && app.settings.auto_backup {
         app.keep_session();
         app.session_written();
     }
+}
+
+/// How the process ends: deckard.service starts it again after a failure only, so
+/// RESTART ends as one ("try again", sysexits' EX_TEMPFAIL).
+fn exit_code(app: &App) -> i32 {
+    if app.wifi.ni.restarting() { 75 } else { 0 }
 }
 
 /// Run DECKARD windowless until it's told to stop.
@@ -325,6 +333,7 @@ pub fn run() {
         cards.check(&mut app);
     }
     leave(&mut app);
+    let code = exit_code(&app);
     drop(app);
     // Everything is saved and let go of. Leave without the exit handlers: Reaktor 6's
     // frees a pointer it doesn't own (`free(): invalid pointer`), and every power-off
@@ -335,8 +344,10 @@ pub fn run() {
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
         // SAFETY: nothing runs after this; the process ends here.
-        unsafe { libc::_exit(0) };
+        unsafe { libc::_exit(code) };
     }
+    #[cfg(not(unix))]
+    std::process::exit(code);
 }
 
 #[cfg(test)]

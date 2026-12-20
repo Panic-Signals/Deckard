@@ -81,6 +81,11 @@ pub(crate) struct NiAccess {
     address: String,
     qr: Arc<Vec<String>>,
     job: Option<(Receiver<News>, Arc<AtomicBool>)>,
+    /// Activated since DECKARD started: the plug-ins loaded before are still demos, and
+    /// stay so until it starts again.
+    restart: bool,
+    /// RESTART was pressed.
+    restarting: bool,
 }
 
 /// The worker's end: what it needs, and whether to go on.
@@ -232,7 +237,7 @@ fn outcome(products: &[Product]) -> String {
         (_, _, n) if n > 0 => "Some belong to another NI account".into(),
         (_, n, _) if n > 0 => format!("{n} couldn't be activated: try again"),
         (0, ..) => "No products found".into(),
-        _ => "All activated: restart the Maschine+".into(),
+        _ => "All activated: press RESTART".into(),
     }
 }
 
@@ -300,7 +305,18 @@ impl NiAccess {
             NiAsk::SignIn => self.sign_in(),
             NiAsk::SignOut => self.sign_out(),
             NiAsk::Cancel => self.cancel(),
+            NiAsk::Restart => self.restarting = true,
         }
+    }
+
+    /// DECKARD is to start again (src/appliance.rs), for the plug-ins to find their licences.
+    pub(crate) fn restarting(&self) -> bool {
+        self.restarting
+    }
+
+    /// Activated, though not for the plug-ins already loaded.
+    pub(crate) fn wants_restart(&self) -> bool {
+        self.restart
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -323,7 +339,12 @@ impl NiAccess {
                 News::Done(done) => {
                     self.job = None;
                     match done {
-                        Ok((kept, says)) => (self.kept, self.status) = (kept, says),
+                        Ok((kept, says)) => {
+                            let of = |tag| kept.products.iter().any(|(_, t)| t == tag);
+                            // (While some couldn't be, ACTIVATE is there to try again.)
+                            self.restart |= !kept.account.is_empty() && of(ACTIVATED) && !of(DEMO);
+                            (self.kept, self.status) = (kept, says);
+                        }
                         Err(e) => self.status = e,
                     }
                 }
@@ -341,6 +362,7 @@ impl NiAccess {
             code: self.code.clone(),
             address: self.address.clone(),
             qr: if waiting { self.qr.clone() } else { Default::default() },
+            restart: self.restart,
             products: self.kept.products.iter().map(|(title, tag)| NiProduct { title: title.clone(), tag: tag.clone() }).collect(),
         }
     }
