@@ -22,6 +22,10 @@ pub(crate) mod job;
 #[cfg(test)]
 #[path = "plus/job_tests.rs"]
 mod job_tests;
+pub(crate) mod moved;
+#[cfg(test)]
+#[path = "plus/moved_tests.rs"]
+mod moved_tests;
 pub(crate) mod places;
 pub(crate) mod plan;
 #[cfg(test)]
@@ -76,6 +80,8 @@ pub(crate) enum Answer {
     Synced(job::Outcome),
     /// The settings of the Maschine+ at an address, after a change (true) or only asked for.
     Unit(String, bool, Result<crate::unit_settings::Now, String>),
+    /// The Maschine+ paired at the first address answers at the second now.
+    Moved(String, String),
     Failed(String),
 }
 
@@ -106,6 +112,8 @@ pub(crate) struct Plus {
     wizard: wizard::Wizard,
     pub(crate) unit: unit::Panel,
     plugins: plugins::Watch,
+    /// Addresses asked whether they're a Maschine+ paired before ([`moved`]).
+    asked: std::collections::HashSet<String>,
 }
 
 impl Plus {
@@ -279,6 +287,8 @@ impl crate::App {
                         self.plus.unit.answered(changed, r);
                     }
                 }
+                Answer::Moved(from, to) => self.plus_moved(&from, &to),
+                Answer::Failed(e) if e.is_empty() => {}
                 Answer::Failed(e) => self.plus.message = e,
             }
         }

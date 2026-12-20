@@ -291,6 +291,7 @@ impl crate::App {
     fn plus_units(&mut self, ui: &mut Ui) {
         let mut found = self.plus.finder.as_ref().map(find::Finder::found).unwrap_or_default();
         found.extend(self.plus.typed.iter().filter(|t| !found.iter().any(|f| f.address == t.address)).cloned().collect::<Vec<_>>());
+        self.plus_recognise(&found);
         let units = self.plus.store().units.clone();
         let busy = self.plus.busy();
         for f in &found {

@@ -475,3 +475,24 @@ fn a_maschine_on_the_network_can_be_forgotten() {
     assert_eq!(h.state().plus.target, None);
     h.get_by_label("Pair");
 }
+
+/// A Maschine+ paired before, found at a new address (the router gave it another): it's
+/// the same one, kept with its pairing at the new address, and connected to there.
+#[test]
+fn a_maschine_at_a_new_address_is_the_one_paired() {
+    let mut a = app(Step::Connect);
+    a.plus.look = None;
+    a.plus.typed = vec![find::Found { name: "DECKARD on deckard-plus".into(), address: "192.0.2.9".into() }];
+    // (Asked already: the answer is sent below.)
+    a.plus.asked.insert("192.0.2.9".into());
+    let tx = quiet(&mut a);
+    let mut h = harness(a);
+    tx.send(Answer::Moved(unit().address, "192.0.2.9".into())).unwrap();
+    h.run_steps(3);
+    let app = h.state_mut();
+    let moved = store::Unit { address: "192.0.2.9".into(), ..unit() };
+    assert_eq!(app.plus.store().units, [moved.clone()]);
+    assert_eq!(app.plus.target, Some(Target::Wifi(moved)));
+    assert!(h.query_by_label("Pair").is_none());
+    assert_eq!(h.query_all_by_label("Forget it").count(), 1);
+}
