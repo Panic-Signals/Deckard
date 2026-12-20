@@ -392,6 +392,62 @@ fn a_shared_manual_folder_keeps_its_samples_and_migrates_both_libraries() {
 
 #[cfg(unix)]
 #[test]
+fn shared_folder_with_a_native_hard_link_twin() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let second = t.path().join("Second/Second hit.wav");
+    let twin = t.path().join("First/Twin.wav");
+    std::fs::hard_link(&second, &twin).unwrap();
+    scan(&mut lib, discovery, vec![manual]);
+    let second = native_sample(&mut lib, &second);
+    let twin = native_sample(&mut lib, &twin);
+    assert_ne!(second.native_key, twin.native_key);
+    assert!(second.favorite);
+    assert!(!twin.favorite);
+}
+
+#[cfg(unix)]
+#[test]
+fn favorite_uses_the_link_target_at_each_native_publication() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let a = t.path().join("First/Moving A.wav");
+    let b = t.path().join("Second/Moving B.wav");
+    native_one_shot(&a);
+    native_one_shot(&b);
+    let alias = manual.path.join("Moving.wav");
+    let routes = t.path().join("Routes");
+    std::fs::create_dir(&routes).unwrap();
+    let target = routes.join("Target");
+    std::os::unix::fs::symlink("../First/Moving A.wav", &target).unwrap();
+    std::os::unix::fs::symlink("../Routes/Target", &alias).unwrap();
+    lib.set_favorite(&alias, true);
+
+    let first = discovery.installations[0].id.clone();
+    let second = discovery.installations[1].id.clone();
+    lib.begin_scan(ScanRequest { generation: 2, discovery, manual: vec![manual] }).unwrap();
+    await_two_file_publication(&mut lib, &first);
+    assert!(native_sample(&mut lib, &a).favorite);
+
+    // The Preferences folder's own directory entries stay unchanged.
+    let replacement = routes.join("Replacement");
+    std::os::unix::fs::symlink("../Second/Moving B.wav", &replacement).unwrap();
+    std::fs::rename(replacement, target).unwrap();
+    await_two_file_publication(&mut lib, &second);
+    assert!(native_sample(&mut lib, &b).favorite);
+}
+
+#[cfg(unix)]
+fn await_two_file_publication(lib: &mut Library, product: &str) {
+    assert!((0..1000).any(|_| {
+        let progress = lib.scan_step(1).unwrap();
+        assert!(!progress.finished);
+        progress.product_status.get(product).is_some_and(|status| status == "Indexed (2 files)")
+    }));
+}
+
+#[cfg(unix)]
+#[test]
 fn an_alias_restored_between_libraries_keeps_its_native_favorite() {
     restored_alias_keeps_native_favorite(false);
 }

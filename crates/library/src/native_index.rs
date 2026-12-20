@@ -1,5 +1,5 @@
 //! Native content shares the user's connection; publication and favorite migration are atomic.
-use crate::{Item, Query, user::UserIndex};
+use crate::{Item, Query, native_alias_paths::AliasPaths, user::UserIndex};
 use deckard_ni_content::{Availability, DiscoveryReport, Installation, select_installations};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
@@ -195,7 +195,7 @@ pub(crate) fn stage_unread(db: &Connection, product: &str, unread: &[std::path::
     }
     Ok(())
 }
-pub(crate) fn publish(db: &Connection, product: &str) -> Result<(bool, bool), String> {
+pub(crate) fn publish(db: &Connection, product: &str, paths: &mut AliasPaths) -> Result<(bool, bool), String> {
     let changed = |sql| db.query_row(sql, [product], |r| r.get::<_, bool>(0)).map_err(|e| e.to_string());
     let removed = changed(
         "SELECT EXISTS(SELECT 1 FROM native_items n WHERE n.product=?1 AND NOT EXISTS
@@ -217,7 +217,7 @@ pub(crate) fn publish(db: &Connection, product: &str) -> Result<(bool, bool), St
     db.execute_batch("SAVEPOINT native_publish").map_err(|e| e.to_string())?;
     let tx = db;
     let before = db.total_changes();
-    migrate_aliases(tx, product)?;
+    migrate_aliases(tx, product, paths)?;
     for table in ["favorites", "not_favorites"] {
         tx.execute(&format!("INSERT OR IGNORE INTO {table}(path) SELECT s.key FROM native_staging s JOIN {table} f ON f.path=CASE WHEN json_extract(s.item,'$.reaktor_snapshot') IS NULL THEN s.path ELSE s.path||'#'||json_extract(s.item,'$.uuid') END WHERE s.product=?1 AND NOT EXISTS(SELECT 1 FROM native_migrations m WHERE m.key=s.key)"),[product]).map_err(|e|e.to_string())?;
     }
@@ -389,43 +389,23 @@ pub(crate) fn products(own: &UserIndex, q: &crate::Query) -> Result<Vec<String>,
 
 /// Legacy manual paths may be symlink aliases of the registered path. Migrate
 /// these once by physical file, then remove only their factory ownership rows.
-fn migrate_aliases(db: &Connection, product: &str) -> Result<(), String> {
-    struct LegacyPath {
-        path: String,
-        factory: bool,
-        favorite: bool,
-        suppressed: bool,
-    }
-
-    #[derive(Default)]
-    struct LegacyGroup {
-        unresolved: Vec<LegacyPath>,
-        targets: Option<HashMap<PathBuf, Vec<LegacyPath>>>,
-    }
-
-    // Sample fresh file metadata at each publication. A stale canonical
-    // path could transfer a favorite to the wrong product or miss the
-    // one opportunity to transfer it to the right product.
-    let mut legacy = HashMap::<_, LegacyGroup>::new();
+fn migrate_aliases(db: &Connection, product: &str, paths: &mut AliasPaths) -> Result<(), String> {
+    paths.begin_publication();
+    let mut aliases = HashMap::<PathBuf, Vec<(String, i64)>>::new();
     let mut st = db
-        .prepare(
-            "SELECT path, MAX(kind=0), MAX(kind=1), MAX(kind=2)
-             FROM (SELECT path,0 AS kind FROM items WHERE user=0
-                   UNION ALL SELECT path,1 FROM favorites
-                   UNION ALL SELECT path,2 FROM not_favorites)
-             GROUP BY path",
-        )
+        .prepare("SELECT path,0 FROM items WHERE user=0 UNION SELECT path,1 FROM favorites UNION SELECT path,2 FROM not_favorites")
         .map_err(|e| e.to_string())?;
-    let rows = st
-        .query_map([], |r| Ok(LegacyPath { path: r.get(0)?, factory: r.get(1)?, favorite: r.get(2)?, suppressed: r.get(3)? }))
-        .map_err(|e| e.to_string())?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(|e| e.to_string())?;
     for row in rows {
-        let old = row.map_err(|e| e.to_string())?;
-        if let Ok(meta) = std::fs::metadata(&old.path) {
-            legacy.entry(file_group(&meta)).or_default().unresolved.push(old);
+        let (path, kind) = row.map_err(|e| e.to_string())?;
+        let old = Path::new(&path);
+        if let Some(real) = paths.canonicalize(old)
+            && real != old
+        {
+            aliases.entry(real).or_default().push((path, kind));
         }
     }
-    if legacy.is_empty() {
+    if aliases.is_empty() {
         return Ok(());
     }
     let mut st = db
@@ -436,52 +416,18 @@ fn migrate_aliases(db: &Connection, product: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     for row in rows {
         let (key, path, new) = row.map_err(|e| e.to_string())?;
-        let path = Path::new(&path);
-        let Ok(meta) = path.metadata() else { continue };
-        let Some(group) = legacy.get_mut(&file_group(&meta)) else { continue };
-        // Metadata only rules out unrelated files. Hard links (and,
-        // on non-Unix, equal sizes) still require an exact path match.
-        let targets = group.targets.get_or_insert_with(|| {
-            let mut targets = HashMap::<_, Vec<_>>::new();
-            for old in group.unresolved.drain(..) {
-                let alias = Path::new(&old.path);
-                if let Ok(real) = alias.canonicalize()
-                    && real != alias
-                {
-                    targets.entry(real).or_default().push(old);
-                }
-            }
-            targets
-        });
-        if targets.is_empty() {
-            continue;
-        }
-        let Ok(real) = path.canonicalize() else { continue };
-        let Some(aliases) = targets.get(&real) else { continue };
-        for old in aliases {
-            if old.factory {
-                db.execute("DELETE FROM items WHERE path=?1 AND user=0", [&old.path]).map_err(|e| e.to_string())?;
-            }
-            if new && old.favorite {
-                db.execute("INSERT OR IGNORE INTO favorites VALUES(?1)", [&key]).map_err(|e| e.to_string())?;
-            }
-            if new && old.suppressed {
-                db.execute("INSERT OR IGNORE INTO not_favorites VALUES(?1)", [&key]).map_err(|e| e.to_string())?;
+        let real = paths.canonicalize(Path::new(&path));
+        let Some(old) = real.as_ref().and_then(|p| aliases.get(p)) else { continue };
+        for (alias, kind) in old {
+            if *kind == 0 {
+                db.execute("DELETE FROM items WHERE path=?1 AND user=0", [alias]).map_err(|e| e.to_string())?;
+            } else if new {
+                let table = if *kind == 1 { "favorites" } else { "not_favorites" };
+                db.execute(&format!("INSERT OR IGNORE INTO {table} VALUES(?1)"), [&key]).map_err(|e| e.to_string())?;
             }
         }
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn file_group(meta: &std::fs::Metadata) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-    (meta.dev(), meta.ino())
-}
-
-#[cfg(not(unix))]
-fn file_group(meta: &std::fs::Metadata) -> u64 {
-    meta.len()
 }
 
 pub(crate) fn unavailable_roots(db: &Connection) -> Vec<std::path::PathBuf> {
