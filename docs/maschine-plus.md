@@ -312,21 +312,6 @@ This password and the one for [the files](#files-from-a-browser) are kept on the
 files only DECKARD and root can read. They aren't encrypted: someone with the stick in hand
 could read them. Writing a new DECKARD image erases them.
 
-### With a key, from the SD card
-
-The drive has no passwords and SSH is off. To switch it on, put your SSH public key on the SD
-card as `DECKARD/authorized_keys` (one key per line, as in `~/.ssh/authorized_keys`). With the
-card in, the drive allows SSH for those keys only (and the password, if you turned SSH on in
-SETTINGS):
-
-```sh
-ssh root@deckard-plus.local
-```
-
-The Maschine+ needs a network for that ([Wi-Fi](#wi-fi), or Ethernet through a USB adapter).
-Remove the file from the card and those keys log in no more from the next start; SSH is off then too,
-unless it's on in SETTINGS.
-
 ## What's on the drive
 
 The image is Native Instruments' Maschine+ developer image (Maschine Plus Lab) with DECKARD
