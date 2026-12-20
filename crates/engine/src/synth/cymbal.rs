@@ -27,6 +27,8 @@ mod memo;
 mod metal;
 mod res;
 mod ride;
+#[cfg(test)]
+mod ride_tests;
 mod rtmod;
 
 use super::Synth;
@@ -60,7 +62,7 @@ const FIELDS: [(&str, f64); 13] = [
 /// `NI::DSP::CymbalProcessor` and its wrapper.
 pub struct Cymbal {
     crash: Box<metal::Metal>,
-    ride: Box<metal::Metal>,
+    ride: Box<Ride>,
     /// +0x80: the shared parameters (mode, tune, decay, impact, width, velocity scale).
     shared: [f32; 6],
     /// +0x98: the last note's velocity (0..1).

@@ -6,7 +6,7 @@ Sixteen drum engines are DECKARD's own designs, not ports of Maschine's DSP:
 - **Snare:** Airy, Vintage, Chrome, Iron (`synth/snare/modal.rs`), Breaker (`synth/snare/breaker.rs`); also Sharp's body and wires, under its ported attack (`synth/snare/disco.rs`)
 - **Tom:** Floor, High (`synth/tom/modal.rs`)
 - **Perc:** Kettle (`synth/perc/kettle.rs`)
-- **Cymbal:** Crash, Ride (`synth/cymbal/metal.rs`)
+- **Cymbal:** Crash (`synth/cymbal/metal.rs`), Ride (`synth/cymbal/ride.rs`)
 - **Hi-hat:** Hybrid (`synth/hihat/hybrid.rs`)
 
 ## Why
@@ -139,3 +139,17 @@ by the octave-band score over each engine's renders, DECKARD's own renders:
 The level is within 0.2 dB of Maschine's in half the renders and 2.8 dB in the worst (Push at
 Punch 0). Notes far from 60 are the weakest renders. None of them null
 against Maschine. The table of figures at the defaults above predates this.
+
+The Cymbal's Ride was rebuilt on 2026-12-20 (`synth/cymbal/ride.rs`). The `modal_lite` version
+missed the stick strike by 22–24 dB in the first 3 ms (its 12 ms `swell` swallowed the strike
+and `Impact` barely moved it), mapped `Tail` to attack swell instead of diffuse sustain, choked
+the ringing wash on every repeated strike in a groove, had static sine-only tails with no
+diffusion, and boomed 26–32 dB at 250 Hz at high Tune / low Edge. The dedicated Ride engine
+combines four clean-room layers: a crisp wooden stick impact (`Impact`), a continuously excited
+72-mode bronze plate + 1.7–9.2 kHz bell bank (phase-coherent additive retriggering, monotonic
+0..1-clamped `Tune` + note), a bronze strike-bloom / metallic wash / wide stereo `Character`
+splash, and an 8-line Walsh-Hadamard FDN diffuse tail controlled by `Tail`, `Width`, and
+`Character`. Over 21 renders (defaults, knob extremes, velocities 30–127, 8th-note groove, and
+factory Ride presets) against Maschine 3, the mean octave-band spectral difference is 2.9 dB
+and the 8th-note groove envelope difference is 1.0 dB. It isn't a port, so it doesn't null
+against Maschine.
