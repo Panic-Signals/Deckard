@@ -187,6 +187,9 @@ mod loop_cursor;
 #[cfg(test)]
 mod loop_cursor_tests;
 mod loops;
+mod lua_highlight;
+#[cfg(test)]
+mod lua_highlight_tests;
 #[cfg(test)]
 mod macro_surface_tests;
 #[cfg(test)]
@@ -308,6 +311,12 @@ mod scale_lock_tests;
 mod scene_tempo_tests;
 #[cfg(test)]
 mod scope_lock_tests;
+mod script_files;
+#[cfg(test)]
+mod script_files_tests;
+mod script_workshop;
+#[cfg(test)]
+mod script_workshop_tests;
 mod scrolling_sampler;
 mod serve_pairing;
 #[cfg(test)]
@@ -2911,6 +2920,7 @@ impl App {
             C::SessionRecord => self.toggle_session_record(),
             C::SessionRecorderWindow => self.session_window_open = !self.session_window_open,
             C::DebugConsole => self.toggle_debug_console(),
+            C::ScriptWorkshop => self.toggle_script_workshop(),
             C::ShowController => self.show_controller = !self.show_controller,
             C::ShowMk3Panel(place) => {
                 let open = !matches!(place, menu::PanelPlace::Hidden);
@@ -15936,6 +15946,7 @@ impl App {
             }
         }
         project_save::show(self, ctx);
+        self.script_workshop_window(ctx);
         if self.save_dialog.is_some() {
             layout::save_dialog::show(self, ctx);
         }

@@ -36,6 +36,17 @@ page:
 
 DECKARD reloads a script when you save it. Delete your copy to get DECKARD's back.
 
+### The script workshop
+
+With debug mode on (**Preferences ▸ General ▸ Debug mode**), **View ▸ Script Workshop**
+opens a window for this work: your scripts in a list (untick one to switch it off without
+deleting it; **New from DECKARD's…** makes the copy for you), an editor that loads the
+script as you save it, and the MK3's two screens as the scripts draw them. The display
+buttons, the knobs, the jog wheel and every named button can be worked from the window,
+so a page can be tried with no controller connected. A script error shows under the
+editor with its line marked, and the **Lua** line runs an expression in the loaded
+scripts (`deckard.state().page`).
+
 ### Wrapping a built-in script
 
 Instead of copying a whole script, a replacement file can load DECKARD's shipped version

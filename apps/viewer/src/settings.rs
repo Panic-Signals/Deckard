@@ -199,6 +199,8 @@ pub struct Settings {
     pub debug_mode: bool,
     /// The debug console is showing (in debug mode).
     pub debug_console: bool,
+    /// The script workshop's window is showing (in debug mode).
+    pub debug_workshop: bool,
     /// Feature flags by name ([`crate::debug_flags`]); one this build doesn't know is kept.
     pub flags: std::collections::BTreeMap<String, bool>,
     /// An MK3 panel on screen beside the window (`--mk3-panel`): what the device shows,
@@ -562,6 +564,7 @@ impl Default for Settings {
             relative_strips: false,
             debug_mode: false,
             debug_console: true,
+            debug_workshop: false,
             flags: Default::default(),
             mk3_panel: false,
             serve: None,
@@ -809,6 +812,7 @@ impl Settings {
                 "show_overlay" => s.show_overlay = v == "true",
                 "debug_mode" => s.debug_mode = v == "true",
                 "debug_console" => s.debug_console = v != "false",
+                "debug_workshop" => s.debug_workshop = v == "true",
                 "mk3_panel" => s.mk3_panel = v == "true",
                 "panel_viewport" => s.panel_viewport = v == "true",
                 "jam_panel" => s.jam_panel = v == "true",
@@ -1174,6 +1178,7 @@ impl Settings {
         out += &format!("show_overlay = {}\n", self.show_overlay);
         out += &format!("debug_mode = {}\n", self.debug_mode);
         out += &format!("debug_console = {}\n", self.debug_console);
+        out += &format!("debug_workshop = {}\n", self.debug_workshop);
         out += &crate::debug_flags::to_text(&self.flags);
         out += &format!("mk3_panel = {}\n", self.mk3_panel);
         out += &format!("panel_viewport = {}\n", self.panel_viewport);

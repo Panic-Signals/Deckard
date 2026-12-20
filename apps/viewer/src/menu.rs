@@ -90,6 +90,8 @@ pub enum Command {
     SessionRecorderWindow,
     /// The debug console along the bottom of the window (in debug mode).
     DebugConsole,
+    /// The script workshop's window (in debug mode).
+    ScriptWorkshop,
 }
 
 /// ⌘ + `key` (+ Shift).
@@ -270,6 +272,7 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
     if app.settings.debug_mode {
         view.push(Item::Separator);
         view.push(cmd("Debug Console", Command::DebugConsole).checked(app.debug_console_open()));
+        view.push(cmd("Script Workshop", Command::ScriptWorkshop).checked(app.script_workshop_open()));
     }
 
     let scripts = app.scripts.is_some();
