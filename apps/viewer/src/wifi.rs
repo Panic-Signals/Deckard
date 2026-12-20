@@ -13,6 +13,8 @@ pub(crate) use deckard_surface::WifiNetwork as Network;
 
 /// How long a connection may take before nmcli gives up.
 const CONNECT_WAIT: &str = "30";
+/// How long after the hotspot the network joined before may take to come back.
+const REJOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The hotspot's connection in NetworkManager (kept, with its password, for next time),
 /// and the network it makes.
 const HOTSPOT: &str = "DECKARD Hotspot";
@@ -21,8 +23,9 @@ pub(crate) const HOTSPOT_SSID: &str = "DECKARD Plus";
 enum Done {
     /// The networks, the hotspot's password if it is on, and the address.
     Scanned(Result<(Vec<Network>, Option<String>, String), String>),
-    /// The hotspot on (its password and address) or off.
-    Hotspot(Result<Option<(String, String)>, String>),
+    /// The hotspot on (its password and address) or off (the networks then, and the address).
+    Hotspot(Result<(String, String), String>),
+    HotspotOff(Result<(Vec<Network>, String), String>),
     /// The network, and its address once connected (or why it didn't), then the list.
     Connected(String, Result<String, String>, Vec<Network>),
     /// The network it was on is left (or why not).
@@ -38,6 +41,8 @@ pub(crate) struct Wifi {
     job: Option<Receiver<Done>>,
     /// The hotspot's password while it is on.
     hotspot: Option<String>,
+    /// Saved networks that refused the password kept: CONNECT asks for it again.
+    refused: Vec<String>,
     /// The Maschine+'s address on the network it's on.
     address: String,
     /// Settings ▸ NI ACCOUNT, signed in to over the network.
@@ -134,12 +139,20 @@ fn hotspot_password(nmcli: &PathBuf) -> String {
     run(nmcli, &["-s", "-g", "802-11-wireless-security.psk", "connection", "show", HOTSPOT]).unwrap_or_default().trim().to_string()
 }
 
-/// Turn the hotspot on (making it the first time, with a new password) or off.
-fn set_hotspot(nmcli: &PathBuf, on: bool) -> Result<Option<(String, String)>, String> {
-    if !on {
-        run(nmcli, &["connection", "down", HOTSPOT])?;
-        return Ok(None);
+/// Turn the hotspot off, and wait for the network joined before it, which NetworkManager
+/// joins again by itself: the networks, and the address there (empty: none came back).
+fn stop_hotspot(nmcli: &PathBuf) -> Result<(Vec<Network>, String), String> {
+    run(nmcli, &["connection", "down", HOTSPOT])?;
+    let until = std::time::Instant::now() + REJOIN_WAIT;
+    let joined = || connections(nmcli, true).iter().any(|c| c != HOTSPOT) && address(nmcli).is_some();
+    while !joined() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
+    Ok((list(nmcli, false).unwrap_or_default(), address(nmcli).unwrap_or_default()))
+}
+
+/// Turn the hotspot on (making it the first time, with a new password).
+fn start_hotspot(nmcli: &PathBuf) -> Result<(String, String), String> {
     if connections(nmcli, false).iter().any(|c| c == HOTSPOT) {
         run(nmcli, &["-w", CONNECT_WAIT, "connection", "up", HOTSPOT])?;
     } else {
@@ -167,7 +180,7 @@ fn set_hotspot(nmcli: &PathBuf, on: bool) -> Result<Option<(String, String)>, St
         // (Not on by itself after a restart: the network joined before comes back.)
         let _ = run(nmcli, &["connection", "modify", HOTSPOT, "connection.autoconnect", "no"]);
     }
-    Ok(Some((hotspot_password(nmcli), address(nmcli).unwrap_or_default())))
+    Ok((hotspot_password(nmcli), address(nmcli).unwrap_or_default()))
 }
 
 /// The networks around (searching again with `rescan`), the saved ones marked.
@@ -302,7 +315,7 @@ impl Wifi {
         if self.nmcli.is_some() && self.job.is_none() {
             self.status = if on { "Starting the hotspot…" } else { "Stopping the hotspot…" }.into();
         }
-        self.start(move |nmcli| Done::Hotspot(set_hotspot(nmcli, on)));
+        self.start(move |nmcli| if on { Done::Hotspot(start_hotspot(nmcli)) } else { Done::HotspotOff(stop_hotspot(nmcli)) });
     }
 
     /// Join `ssid`, with `password` for a secured network not saved yet.
@@ -312,11 +325,19 @@ impl Wifi {
         }
         let ssid = ssid.to_string();
         self.start(move |nmcli| {
+            let is_saved = || connections(nmcli, false).contains(&ssid);
+            let forget = || while is_saved() && run(nmcli, &["connection", "delete", "id", &ssid]).is_ok() {};
             let mut args = vec!["-w", CONNECT_WAIT, "device", "wifi", "connect", ssid.as_str()];
             if let Some(p) = password.as_deref() {
+                // (In place of one saved that was refused.)
+                forget();
                 args.extend(["password", p]);
             }
             let res = run(nmcli, &args).map(|_| address(nmcli).unwrap_or_default());
+            if res.is_err() && password.is_some() {
+                // (nmcli keeps the network with the password that didn't work.)
+                forget();
+            }
             Done::Connected(ssid, res, list(nmcli, false).unwrap_or_default())
         });
     }
@@ -330,22 +351,23 @@ impl Wifi {
                 self.networks = nets;
                 self.address = address;
                 self.hotspot = hotspot;
-                self.status = if self.hotspot.is_some() {
-                    "Hotspot on".into()
-                } else {
-                    self.networks.iter().find(|n| n.in_use).map_or_else(|| "Not connected".into(), |n| format!("Connected to {}", n.ssid))
-                };
+                self.status = if self.hotspot.is_some() { "Hotspot on".into() } else { self.joined().unwrap_or("Not connected".into()) };
             }
-            Done::Hotspot(Ok(Some((password, address)))) => {
+            Done::Hotspot(Ok((password, address))) => {
                 self.left();
                 self.hotspot = Some(password);
                 self.address = address.clone();
                 self.status = if address.is_empty() { "Hotspot on".into() } else { format!("Hotspot on ({address})") };
             }
-            Done::Hotspot(Ok(None)) => {
+            Done::HotspotOff(Ok((nets, address))) => {
                 self.hotspot = None;
-                self.status = "Hotspot off".into();
+                self.address = address;
+                if !nets.is_empty() {
+                    self.networks = nets;
+                }
+                self.status = self.joined().unwrap_or("Hotspot off".into());
             }
+            Done::HotspotOff(Err(e)) => self.status = format!("Couldn't stop the hotspot: {e}"),
             Done::Left(Ok(())) => {
                 self.left();
                 self.address.clear();
@@ -358,9 +380,15 @@ impl Wifi {
                 if !nets.is_empty() {
                     self.networks = nets;
                 }
-                if let Ok(a) = &res {
-                    self.hotspot = None;
-                    self.address = a.clone();
+                self.refused.retain(|r| *r != ssid);
+                match &res {
+                    Ok(a) => {
+                        self.hotspot = None;
+                        self.address = a.clone();
+                    }
+                    // (What NetworkManager says of a wrong password.)
+                    Err(e) if e.contains("Secrets were required") => self.refused.push(ssid.clone()),
+                    Err(_) => {}
                 }
                 self.status = match res {
                     Ok(a) if a.is_empty() => format!("Connected to {ssid}"),
@@ -369,7 +397,15 @@ impl Wifi {
                 };
             }
         }
+        for n in self.networks.iter_mut().filter(|n| self.refused.contains(&n.ssid)) {
+            n.saved = false;
+        }
         true
+    }
+
+    /// "Connected to <the network it's on>".
+    fn joined(&self) -> Option<String> {
+        self.networks.iter().find(|n| n.in_use).map(|n| format!("Connected to {}", n.ssid))
     }
 
     pub(crate) fn view(&self) -> deckard_surface::WifiView {

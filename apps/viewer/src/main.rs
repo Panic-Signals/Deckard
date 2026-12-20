@@ -3479,7 +3479,10 @@ impl App {
         let (in_device, out_device) = if asio {
             (self.settings.asio_device.clone(), self.settings.asio_device.clone())
         } else {
-            (self.settings.output_device.clone().or(default_in), self.settings.output_device.clone().or(default_out))
+            (
+                self.settings.output_device.as_deref().and_then(|d| devices::input_with(d, &inputs)).or(default_in),
+                self.settings.output_device.clone().or(default_out),
+            )
         };
         let (in_channels, out_channels) = (channels_of(&inputs, &in_device), channels_of(&outputs, &out_device));
         ui.separator();

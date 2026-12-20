@@ -46,17 +46,22 @@ case "$*" in
     *"connection up DECKARD Hotspot"*) touch "$d/HOTSPOT" ;;
     *"connection down DECKARD Hotspot"*) rm -f "$d/HOTSPOT" ;;
     *"802-11-wireless-security.psk"*) echo 'k3ep-it-s4fe' ;;
-    *"--active"*) if [ -e "$d/HOTSPOT" ]; then echo 'DECKARD Hotspot:802-11-wireless'; fi ;;
+    *"--active"*)
+        if [ -e "$d/HOTSPOT" ]; then echo 'DECKARD Hotspot:802-11-wireless'
+        elif [ -e "$d/HOME_IN_USE" ]; then echo 'Home:802-11-wireless'; fi ;;
+    *"connection delete id "*) sed -i.bak "/^${{@: -1}}:/d" "$d/profiles" ;;
     *"connection show"*)
+        cat "$d/profiles" 2> /dev/null
         echo 'Saved Place:802-11-wireless'; echo 'Wired:802-3-ethernet'
         if [ -e "$d/MADE" ]; then echo 'DECKARD Hotspot:802-11-wireless'; fi ;;
     *"device disconnect"*) rm -f "$d/HOME_IN_USE" ;;
     *"device wifi connect"*)
-        if [ "${{@: -1}}" = wrong ]; then echo "Error: Connection activation failed: Secrets were required, but not provided." >&2; exit 4; fi
+        grep -q "^$6:" "$d/profiles" 2> /dev/null || echo "$6:802-11-wireless" >> "$d/profiles"
+        if [ -e "$d/REFUSED" ] && [ "$7" != password ] || [ "${{@: -1}}" = wrong ]; then echo "Error: Connection activation failed: Secrets were required, but not provided." >&2; exit 4; fi
         touch "$d/HOME_IN_USE"
         echo "Device 'wlp1s0' successfully activated" ;;
     *"DEVICE,TYPE"*) echo 'wlp1s0:wifi'; echo 'lo:loopback' ;;
-    *"IP4.ADDRESS"*) echo '192.168.1.23/24' ;;
+    *"IP4.ADDRESS"*) if [ -e "$d/HOTSPOT" ]; then echo '10.42.0.1/24'; else echo '192.168.1.23/24'; fi ;;
 esac
 "#,
             d = dir.display()
@@ -162,9 +167,12 @@ fn the_hotspot_starts_with_a_password_to_show_and_stops() {
     assert!(v.networks.iter().all(|n| !n.in_use), "it left the network it was on");
     let made = calls(dir.path());
     assert!(made.contains("device|wifi|hotspot|ifname|wlp1s0|con-name|DECKARD Hotspot|ssid|DECKARD Plus|password|"), "{made}");
+    assert_eq!(v.address, "10.42.0.1");
     w.hotspot(false);
     settle(&mut w);
-    assert!(!w.view().hotspot);
+    let v = w.view();
+    assert!(!v.hotspot);
+    assert_eq!((v.address.as_str(), v.status.as_str()), ("192.168.1.23", "Connected to Home"), "on the network it left again");
     assert!(calls(dir.path()).contains("connection|down|DECKARD Hotspot"));
     // The next time: the same network, its password kept.
     w.hotspot(true);
@@ -205,4 +213,47 @@ fn a_hotspot_password_is_ten_letters_and_digits() {
     assert_eq!(p.len(), 10);
     assert!(p.chars().all(|c| c.is_ascii_alphanumeric()), "{p}");
     assert_ne!(p, crate::wifi::new_password());
+}
+
+/// A password typed wrong isn't kept: the network asks for it again.
+#[test]
+fn a_wrong_password_isnt_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Wifi::with(fake(dir.path()));
+    w.connect("Home", Some("wrong".into()));
+    settle(&mut w);
+    let home = |w: &Wifi| w.view().networks.into_iter().find(|n| n.ssid == "Home").unwrap();
+    assert!(!home(&w).saved);
+    w.scan();
+    settle(&mut w);
+    assert!(!home(&w).saved, "{}", calls(dir.path()));
+    w.connect("Home", Some("right".into()));
+    settle(&mut w);
+    assert!(home(&w).saved && home(&w).in_use);
+}
+
+/// A saved network whose password was changed at the router asks for the new one, which
+/// takes the old one's place.
+#[test]
+fn a_saved_network_that_refuses_asks_for_its_password_again() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("profiles"), "Home:802-11-wireless\n").unwrap();
+    std::fs::write(dir.path().join("REFUSED"), "").unwrap();
+    let mut w = Wifi::with(fake(dir.path()));
+    let home = |w: &Wifi| w.view().networks.into_iter().find(|n| n.ssid == "Home").unwrap();
+    w.scan();
+    settle(&mut w);
+    assert!(home(&w).saved);
+    w.connect("Home", None);
+    settle(&mut w);
+    assert!(!home(&w).saved, "asked for at the next CONNECT: {}", w.view().status);
+    w.look();
+    settle(&mut w);
+    assert!(!home(&w).saved, "still, after the list is read again");
+    w.connect("Home", Some("new one".into()));
+    settle(&mut w);
+    assert!(home(&w).saved && home(&w).in_use);
+    let calls = calls(dir.path());
+    let (old, new) = (calls.find("connection|delete|id|Home").unwrap(), calls.find("password|new one").unwrap());
+    assert!(old < new, "{calls}");
 }

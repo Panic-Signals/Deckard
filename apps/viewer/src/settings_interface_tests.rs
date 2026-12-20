@@ -27,3 +27,19 @@ fn an_input_device_saved_before_is_left_out() {
     assert_eq!(s.input_device_in_use().as_deref(), Some("UltraLite-mk5"));
     assert!(!s.to_text().contains("input_device"));
 }
+
+/// The interface the Maschine+ plays through for now isn't the one chosen: that stays saved.
+#[test]
+fn an_interface_used_for_now_isnt_saved() {
+    let mut s = Settings::default();
+    s.set_output_device(Some("UltraLite-mk5".into()));
+    s.use_output_device(Some("Plus".into()));
+    s.use_output_device(Some("Dock".into()));
+    assert_eq!(s.output_device_in_use().as_deref(), Some("Dock"));
+    assert_eq!(Settings::parse(&s.to_text()).output_device.as_deref(), Some("UltraLite-mk5"));
+    s.set_output_device(Some("Dock".into()));
+    assert_eq!(Settings::parse(&s.to_text()).output_device.as_deref(), Some("Dock"), "chosen now");
+    let mut none = Settings::default();
+    none.use_output_device(Some("Plus".into()));
+    assert_eq!(Settings::parse(&none.to_text()).output_device, None, "none chosen, none saved");
+}

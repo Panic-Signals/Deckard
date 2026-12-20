@@ -171,8 +171,28 @@ pub fn open_output(name: Option<&str>) -> Result<Opened, String> {
 
 /// The input device called `name` (see [`input_devices`]; `None`: the system's
 /// default), with the configuration to open it with.
+///
+/// Speakers have no input of their own: the one that goes with them is opened instead
+/// ([`input_with`]), else the system's default.
 pub fn open_input(name: Option<&str>) -> Result<Opened, String> {
-    open(name, Dir::In)
+    let opened = open(name, Dir::In);
+    let Some(wanted) = name.filter(|_| opened.is_err() && driver() == AudioDriver::System) else { return opened };
+    let inputs = input_devices();
+    let has_its_own = inputs.iter().any(|(n, _)| n == wanted);
+    if has_its_own || !output_devices().iter().any(|(n, _)| n == wanted) {
+        return opened;
+    }
+    open(input_with(wanted, &inputs).as_deref(), Dir::In)
+}
+
+/// Of `inputs` ([`input_devices`]), the one that goes with the interface called `interface`:
+/// its own, or on Windows, which names an interface's outputs and inputs apart ("Speakers
+/// (UMC204HD)", "Line (UMC204HD)"), the one in the same brackets.
+pub fn input_with(interface: &str, inputs: &[(String, usize)]) -> Option<String> {
+    let brackets = |n: &str| n.find('(').filter(|_| n.ends_with(')')).map(|i| n[i..].to_string());
+    let whose = brackets(interface);
+    let own = inputs.iter().find(|(n, _)| n == interface);
+    own.or_else(|| inputs.iter().find(|(n, _)| whose.is_some() && brackets(n) == whose)).map(|(n, _)| n.clone())
 }
 
 fn default_config(d: &cpal::Device, dir: Dir) -> Result<cpal::SupportedStreamConfig, String> {

@@ -35,6 +35,9 @@ pub struct Settings {
     pub input_levels: [f64; 2],
     /// The output device (Preferences > Audio); `None`: the system's default output.
     pub output_device: Option<String>,
+    /// The device chosen, while DECKARD plays through another for now (the Maschine+, by what's
+    /// plugged in): this one is saved.
+    pub chosen_output: Option<Option<String>>,
     /// Routing > Output: the interface channel each of the 32 output channels (Out 1 L
     /// … Out 16 R) plays on, or not connected (then it isn't offered anywhere).
     pub output_routing: Vec<Option<usize>>,
@@ -510,6 +513,7 @@ impl Default for Settings {
             input_routing: default_routing(),
             input_levels: [0.75; 2],
             output_device: None,
+            chosen_output: None,
             output_routing: default_routing(),
             input_aliases: vec![String::new(); CHANNELS],
             output_aliases: vec![String::new(); CHANNELS],
@@ -1000,8 +1004,21 @@ impl Settings {
         self.keep_routing("in");
         self.keep_routing("out");
         self.output_device = device;
+        self.chosen_output = None;
         self.load_routing("in");
         self.load_routing("out");
+    }
+
+    /// Play through `device` for now, as [`Settings::set_output_device`], the one chosen kept.
+    pub fn use_output_device(&mut self, device: Option<String>) {
+        let chosen = self.output_chosen().map(str::to_string);
+        self.set_output_device(device);
+        self.chosen_output = Some(chosen);
+    }
+
+    /// The output device chosen (it may play through another for now).
+    pub fn output_chosen(&self) -> Option<&str> {
+        self.chosen_output.as_ref().unwrap_or(&self.output_device).as_deref()
     }
 
     /// Ask for another audio system: its devices' routings come back.
@@ -1297,7 +1314,7 @@ impl Settings {
             "link = {}\nlink_start_stop = {}\nmidi_sync = {sync}\nclock_send_offset_ms = {}\nclock_receive_offset_ms = {}\n",
             self.link, self.link_start_stop, self.clock_send_offset_ms, self.clock_receive_offset_ms
         );
-        if let Some(d) = &self.output_device {
+        if let Some(d) = self.output_chosen() {
             out += &format!("output_device = {d}\n");
         }
         if self.audio_driver == AudioDriver::Asio {

@@ -16,8 +16,8 @@ trap 'rm -rf "$tmp"' EXIT
 # An nmcli that logs each call as one line of |-joined arguments, and answers with
 # TYPE, MODE, LOCKED (the connection's BSSID) and SEEN (the access points, nmcli -g style).
 setup() {
-    rm -rf "${tmp:?}/bin" "${tmp:?}/calls"
-    mkdir -p "$tmp/bin"
+    rm -rf "${tmp:?}/bin" "${tmp:?}/calls" "${tmp:?}/run"
+    mkdir -p "$tmp/bin" "$tmp/run"
     : > "$tmp/calls"
     cat > "$tmp/bin/nmcli" <<'EOF'
 #!/usr/bin/env bash
@@ -34,7 +34,7 @@ EOF
 }
 
 run() {
-    CALLS="$tmp/calls" PATH="$tmp/bin:$PATH" CONNECTION_UUID=u-1 bash "$stay" "$@" > /dev/null 2>&1
+    CALLS="$tmp/calls" DECKARD_RUN="$tmp/run" PATH="$tmp/bin:$PATH" CONNECTION_UUID=u-1 bash "$stay" "$@" > /dev/null 2>&1
     wait
     sleep 0.1
 }
@@ -63,12 +63,14 @@ SEEN="$two" LOCKED="6C:4B:B4:FC:1F:24" run wlp1s0 up
 check "already locked: left alone (no coming up again and again)" '! called "modify" && ! called "connection|up"'
 
 setup
+SEEN="$two" run wlp1s0 up
+: > "$tmp/calls"
 SEEN="$two" LOCKED="6C:4B:B4:FC:1F:24" run wlp1s0 down
-check "down with its access point still there (coming up again): the lock stays" '! called "modify"'
-
-setup
-SEEN='no:6C\\\\:4B\\\\:B4\\\\:FC\\\\:1F\\\\:2C\n' LOCKED="6C:4B:B4:FC:1F:24" run wlp1s0 down
-check "its access point gone: the lock is let go" 'called "connection|modify|uuid|u-1|802-11-wireless.bssid|"'
+check "down to come up again with the lock: the lock stays" '! called "modify"'
+SEEN="$two" LOCKED="6C:4B:B4:FC:1F:24" run wlp1s0 up
+SEEN="$two" LOCKED="6C:4B:B4:FC:1F:24" run wlp1s0 down
+check "its access point gone, though still among those seen last: the lock is let go" \
+    'called "connection|modify|uuid|u-1|802-11-wireless.bssid|"'
 
 setup
 SEEN="$two" MODE=ap run wlp1s0 up

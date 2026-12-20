@@ -9,10 +9,12 @@
 #
 # up:   the connection is locked to the access point it's on, and comes up again once to
 #       take the lock.
-# down: the lock is let go when that access point is gone (another is joined, and locked).
+# down: the lock is let go, so that another access point can be joined (and locked) when
+#       this one is gone. Not when it's down to come up again with the lock. (What was seen
+#       last is no help: an access point stays listed for minutes after it went.)
 # boot: locks are let go, so a Maschine+ moved elsewhere finds its network again.
 #
-# DECKARD_NM_CONNECTIONS: the saved connections (tests).
+# DECKARD_NM_CONNECTIONS: the saved connections, DECKARD_RUN: /run (tests).
 set -uo pipefail
 
 connections="${DECKARD_NM_CONNECTIONS:-/etc/NetworkManager/system-connections}"
@@ -39,17 +41,21 @@ field() { nmcli -g "$1" connection show uuid "$uuid" 2> /dev/null | sed 's/\\//g
 mode="$(field 802-11-wireless.mode)"
 [ -z "$mode" ] || [ "$mode" = infrastructure ] || exit 0
 locked="$(field 802-11-wireless.bssid)"
-# The access points in sight ("yes:" the one joined), as NetworkManager saw them last.
-seen="$(nmcli -g ACTIVE,BSSID device wifi list ifname "$iface" --rescan no 2> /dev/null | sed 's/\\//g')"
+# There while the connection comes up again with its lock.
+again="${DECKARD_RUN:-/run}/deckard-wifi-stay.$uuid"
 
 if [ "$action" = up ]; then
-    on="$(printf '%s\n' "$seen" | sed -n 's/^yes://p' | head -n 1)"
+    rm -f "$again"
+    on="$(nmcli -g ACTIVE,BSSID device wifi list ifname "$iface" --rescan no 2> /dev/null | sed 's/\\//g' | sed -n 's/^yes://p' | head -n 1)"
     if [ -z "$locked" ] && [ -n "$on" ]; then
         nmcli connection modify uuid "$uuid" 802-11-wireless.bssid "$on"
+        : > "$again"
         # (Not waited for: the dispatcher waits for this script.)
         nmcli connection up uuid "$uuid" > /dev/null 2>&1 &
     fi
-elif [ -n "$locked" ] && ! grep -qiF -- ":$locked" <<< "$seen"; then
+elif [ -e "$again" ]; then
+    rm -f "$again"
+elif [ -n "$locked" ]; then
     nmcli connection modify uuid "$uuid" 802-11-wireless.bssid ""
 fi
 exit 0

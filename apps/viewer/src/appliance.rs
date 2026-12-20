@@ -165,8 +165,6 @@ pub fn after_change(before: &[Card], now: &[Card], current: Option<&str>, saved:
 /// and back when the one in use is pulled out.
 struct CardWatch {
     outs: Vec<Card>,
-    /// The interface the settings named at start-up, to go back to.
-    saved_out: Option<String>,
     at: Instant,
 }
 
@@ -176,8 +174,8 @@ fn present(cards: Vec<(String, String)>) -> Vec<Card> {
 }
 
 impl CardWatch {
-    fn new(saved_out: Option<String>) -> CardWatch {
-        CardWatch { outs: present(deckard_engine::devices::output_cards_present()), saved_out, at: Instant::now() }
+    fn new() -> CardWatch {
+        CardWatch { outs: present(deckard_engine::devices::output_cards_present()), at: Instant::now() }
     }
 
     fn check(&mut self, app: &mut App) {
@@ -190,8 +188,8 @@ impl CardWatch {
             return;
         }
         // (The interface, its inputs with it.)
-        if let Some(d) = after_change(&self.outs, &outs, app.settings.output_device.as_deref(), self.saved_out.as_deref()) {
-            app.settings.set_output_device(Some(d.clone()));
+        if let Some(d) = after_change(&self.outs, &outs, app.settings.output_device.as_deref(), app.settings.output_chosen()) {
+            app.settings.use_output_device(Some(d.clone()));
             app.recorder.release_input();
             app.restart_output();
             app.status = format!("audio: {d}");
@@ -319,9 +317,9 @@ pub fn run() {
     app.samples.mirrors = std::env::var_os("DECKARD_STORAGE").map(PathBuf::from).into_iter().chain([card.clone()]).map(sent).collect();
     app.ssh.refresh();
     app.wifi.ni = crate::ni_access::NiAccess::from_system(std::env::var_os("HOME").map(PathBuf::from).as_deref());
-    let mut cards = CardWatch::new(app.settings.output_device.clone());
+    let mut cards = CardWatch::new();
     let card = choose_card(&deckard_engine::devices::output_card_ids(), app.settings.output_device.as_deref());
-    app.settings.set_output_device(card);
+    app.settings.use_output_device(card);
     app.boot =
         Some(Boot::new(crate::boot::all_steps(None).into_iter().filter(|s| !matches!(s, Step::Settings | Step::UpdateCheck)).collect()));
     app.boot_to_end();
