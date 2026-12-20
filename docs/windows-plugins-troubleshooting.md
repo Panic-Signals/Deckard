@@ -11,7 +11,19 @@ missing. This page is for when a piece doesn't do its part.
 **Limitation:** the Maschine+ has Linux versions of some of NI's plug-ins, but they aren't
 supported on a computer. DECKARD can only activate them on the Maschine+ itself
 ([how](maschine-plus.md#activating-native-instruments-plug-ins)). On a computer, use the
-Windows versions, activated with Native Access in Wine (next section).
+Windows versions, activated with Native Access in Wine (see
+[below](#activating-nis-plug-ins)).
+
+How the pieces fit:
+
+| Piece                        | Where                                                     |
+| ---------------------------- | --------------------------------------------------------- |
+| Wine                         | `wine --version`                                          |
+| yabridge                     | `~/.local/share/yabridge` (`yabridgectl`, `libyabridge-vst3.so`, `yabridge-host.exe`) |
+| Plug-ins installed into Wine | `~/.wine/drive_c/Program Files/Common Files/VST3`         |
+| yabridge's bundles for them  | `~/.vst3/yabridge/<name>.vst3`, made by `yabridgectl sync` |
+| DECKARD's plug-in list       | Preferences ▸ Plug-ins, after **Rescan**                   |
+| yabridge's own log           | `/tmp/yabridge.log` when started as shown below            |
 
 ## Activating NI's plug-ins
 
@@ -27,17 +39,6 @@ in it:
 Native Instruments doesn't support Linux, and how well Native Access runs depends on its
 version and Wine's: some people report that it doesn't start, download or activate. If a
 plug-in opens as a demo, look in Native Access first: DECKARD can't activate it.
-
-How the pieces fit:
-
-| Piece                        | Where                                                     |
-| ---------------------------- | --------------------------------------------------------- |
-| Wine                         | `wine --version`                                          |
-| yabridge                     | `~/.local/share/yabridge` (`yabridgectl`, `libyabridge-vst3.so`, `yabridge-host.exe`) |
-| Plug-ins installed into Wine | `~/.wine/drive_c/Program Files/Common Files/VST3`         |
-| yabridge's bundles for them  | `~/.vst3/yabridge/<name>.vst3`, made by `yabridgectl sync` |
-| DECKARD's plug-in list       | Preferences ▸ Plug-ins, after **Rescan**                   |
-| yabridge's own log           | `/tmp/yabridge.log` when started as shown below            |
 
 ## A plug-in I installed doesn't show up after Rescan
 
