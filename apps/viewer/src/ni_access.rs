@@ -66,6 +66,8 @@ struct Tools {
     file: PathBuf,
     /// A second (shorter in tests).
     second: Duration,
+    /// A code's life ([`CODE`]; shorter in tests).
+    code: u32,
 }
 
 #[derive(Default)]
@@ -142,7 +144,7 @@ impl Worker {
             return Err("No code from Native Instruments: is the Maschine+ online?".into());
         }
         let _ = self.tell.send(News::Code { code, address, url });
-        for _ in 0..CODE / every {
+        for _ in 0..self.tools.code / every {
             self.wait(every)?;
             // (Refused, 403, until it's approved.)
             let ok = fields(&self.ask(Ask::CheckForAccess, &[])?).iter().any(|(n, v)| *n == 1 && v.int() == 200);
@@ -246,7 +248,7 @@ impl NiAccess {
         let there = Path::new("/etc/systemd/system").join(SERVICE).is_file() && Path::new("/ni/shared/Native Access").is_dir();
         match (home, crate::ssh::system_systemctl()) {
             (Some(home), Some(systemctl)) if there => {
-                NiAccess::with(Tools { systemctl, at: AT.into(), file: home.join("ni/access.json"), second: Duration::from_secs(1) })
+                NiAccess::with(Tools { systemctl, at: AT.into(), file: home.join("ni/access.json"), second: Duration::from_secs(1), code: CODE })
             }
             _ => NiAccess::default(),
         }

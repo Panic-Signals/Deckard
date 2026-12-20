@@ -104,7 +104,7 @@ fn stand(dir: &Path, s: Stand) -> (NiAccess, Arc<Mutex<Stand>>) {
         }
     });
     let systemctl = crate::ssh_tests::fake(dir);
-    let tools = Tools { systemctl, at, file: dir.join("access.json"), second: Duration::from_millis(4) };
+    let tools = Tools { systemctl, at, file: dir.join("access.json"), second: Duration::from_millis(4), code: CODE };
     (NiAccess::with(tools), s)
 }
 
@@ -182,10 +182,13 @@ fn cancel_ends_the_wait_and_switches_the_service_off() {
 #[test]
 fn a_code_nobody_approves_expires() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut ni, _s) = stand(dir.path(), Stand { never: true, ..Default::default() });
+    let (mut ni, s) = stand(dir.path(), Stand { never: true, ..Default::default() });
+    // (A whole code's life in short sleeps is more than 20 s on CI's Mac.)
+    ni.tools.as_mut().unwrap().code = 15;
     ni.sign_in();
     let v = until(&mut ni, "expired", |v| !v.busy);
     assert_eq!(v.status, "The code has expired: SIGN IN again");
+    assert_eq!(s.lock().unwrap().checked, 3, "asked every 5 s of its 15");
 }
 
 #[test]
