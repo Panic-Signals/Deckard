@@ -55,21 +55,28 @@ addEventListener(
   { passive: false }
 );
 
-// A pinch that survives a reload shrinks the visible area without firing `resize`, so the page
-// would keep its old fit and draw past the edge. Re-fit whenever the visible area changes — and
-// follow it when it is *panned*, not just zoomed: the fit sizes the surface inside the layout
-// viewport, which a zoom can leave showing a corner of the page rather than the panel.
+// A zoom that gets in all the same (an accessibility setting, a pinch before the page was ready)
+// can't be pinched back out, as the gestures are refused above, and a reload keeps it. So it is
+// made harmless: while zoomed, the page is laid out in what is visible, where it is visible, and
+// the panel fills the screen at any zoom. The transform carries the fixed join card and status
+// line along. Unzoomed (an on-screen keyboard changes the visible area too), nothing is moved.
 let visibleFrame = 0;
 let lastWidth = 0;
 let lastHeight = 0;
 
 function followVisibleArea() {
   const view = window.visualViewport;
-  if (!view) return;
-  // Only a change in size needs a re-fit. The offsets are deliberately not acted on: these pages
-  // are `overflow: hidden`, so nothing can scroll to them, and re-issuing a scroll that cannot take
-  // would fight the pan on every event. The fit below sizes the surface to the visible area, which
-  // is the part that can be helped; a pan of a refused gesture is not.
+  const style = document.body.style;
+  if (view.scale > 1.01) {
+    style.position = "fixed";
+    style.left = style.top = "0";
+    style.width = view.width + "px";
+    style.height = view.height + "px";
+    style.transform = "translate(" + view.offsetLeft + "px," + view.offsetTop + "px)";
+  } else {
+    for (const name of ["position", "left", "top", "width", "height", "transform"]) style[name] = "";
+  }
+  // The panels fit themselves to the visible area's size: a zoom changes it without a `resize`.
   if (view.width !== lastWidth || view.height !== lastHeight) {
     lastWidth = view.width;
     lastHeight = view.height;
@@ -90,6 +97,7 @@ if (window.visualViewport) {
   lastHeight = window.visualViewport.height;
   window.visualViewport.addEventListener("resize", scheduleVisibleArea);
   window.visualViewport.addEventListener("scroll", scheduleVisibleArea);
+  followVisibleArea();
 }
 
 // iOS/iPadOS is excluded on purpose. In Safari's fullscreen, "drag down to exit" is a system
