@@ -295,7 +295,10 @@ impl crate::App {
         let busy = self.plus.busy();
         for f in &found {
             match units.iter().find(|u| u.address == f.address) {
-                Some(u) => self.plus_target_row(ui, &f.name, &format!("On your network at {}", f.address), Target::Wifi(u.clone())),
+                Some(u) => {
+                    self.plus_target_row(ui, &f.name, &format!("On your network at {}", f.address), Target::Wifi(u.clone()));
+                    self.plus_forget(ui, u);
+                }
                 None => {
                     if self.unit_row(ui, &f.name, &format!("On your network at {}", f.address), Some(("Pair", !busy))) {
                         let address = f.address.clone();
@@ -311,10 +314,7 @@ impl crate::App {
         // Paired before, not found now (another network, or switched off): still offered.
         for u in units.iter().filter(|u| !found.iter().any(|f| f.address == u.address)) {
             self.plus_target_row(ui, &u.name, &format!("Paired before, at {}", u.address), Target::Wifi(u.clone()));
-            if self.plus.target.as_ref() != Some(&Target::Wifi(u.clone())) && draw::link(ui, "Forget it").clicked() {
-                self.plus.store().units.retain(|x| x.address != u.address);
-                self.plus.save();
-            }
+            self.plus_forget(ui, u);
         }
         if found.is_empty() && units.is_empty() {
             ui.horizontal(|ui| {
@@ -371,6 +371,21 @@ impl crate::App {
                 }
             });
         });
+    }
+
+    /// Forget it: the pairing, and the Maschine+ if it's the one connected; on the network,
+    /// it's then offered to pair with again.
+    fn plus_forget(&mut self, ui: &mut Ui, u: &store::Unit) {
+        if !draw::link(ui, "Forget it").clicked() {
+            return;
+        }
+        self.plus.store().units.retain(|x| x.address != u.address);
+        self.plus.save();
+        if self.plus.target.as_ref() == Some(&Target::Wifi(u.clone())) {
+            self.plus.target = None;
+            self.plus.look = None;
+        }
+        self.plus.message.clear();
     }
 
     /// The row of something that can be synced with, and the button that connects to it.

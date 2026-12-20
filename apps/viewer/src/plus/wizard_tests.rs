@@ -458,3 +458,20 @@ fn a_maschine_that_forgot_this_computer_is_paired_again() {
     assert_eq!(app.plus.target, None);
     assert!(app.plus.message.contains("Pair"), "{}", app.plus.message);
 }
+
+/// A Maschine+ paired before can be forgotten also while it's on the network: then it's
+/// offered to pair with again.
+#[test]
+fn a_maschine_on_the_network_can_be_forgotten() {
+    let mut a = app(Step::Connect);
+    a.plus.look = None;
+    a.plus.typed = vec![find::Found { name: unit().name, address: unit().address }];
+    let _tx = quiet(&mut a);
+    let mut h = harness(a);
+    assert!(h.query_by_label("Pair").is_none());
+    h.get_by_label("Forget it").click();
+    h.run_steps(3);
+    assert!(h.state_mut().plus.store().units.is_empty());
+    assert_eq!(h.state().plus.target, None);
+    h.get_by_label("Pair");
+}
