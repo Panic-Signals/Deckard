@@ -2,10 +2,10 @@
 use crate::{Item, Query, user::UserIndex};
 use deckard_ni_content::{Availability, DiscoveryReport, Installation, select_installations};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use std::path::{Path, PathBuf};
 
-/// One scan's resolutions of legacy paths, including missing paths and non-aliases.
+/// One scan's successful resolutions of legacy paths, including non-aliases.
 pub(crate) type AliasPaths = HashMap<String, Option<PathBuf>>;
 
 pub(crate) fn initialize(db: &Connection) -> Result<(), String> {
@@ -394,18 +394,22 @@ pub(crate) fn products(own: &UserIndex, q: &crate::Query) -> Result<Vec<String>,
 /// these once by physical file, then remove only their factory ownership rows.
 fn migrate_aliases(db: &Connection, product: &str, alias_paths: &mut AliasPaths) -> Result<(), String> {
     let mut aliases = HashMap::<PathBuf, Vec<(String, i64)>>::new();
-    // Rows and favorite overrides can change between products. Read the current
-    // rows, but resolve each distinct legacy path only once per scan.
+    // Read current rows between products. A path that failed to resolve may
+    // become available before a later product records its favorite migration.
     let mut st = db
         .prepare("SELECT path,0 FROM items WHERE user=0 UNION SELECT path,1 FROM favorites UNION SELECT path,2 FROM not_favorites")
         .map_err(|e| e.to_string())?;
     let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(|e| e.to_string())?;
     for row in rows {
         let (path, kind) = row.map_err(|e| e.to_string())?;
-        let target = alias_paths.entry(path.clone()).or_insert_with(|| {
-            let old = Path::new(&path);
-            old.canonicalize().ok().filter(|real| real != old)
-        });
+        let target = match alias_paths.entry(path.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let old = Path::new(&path);
+                let Ok(real) = old.canonicalize() else { continue };
+                entry.insert((real != old).then_some(real))
+            }
+        };
         if let Some(real) = target {
             aliases.entry(real.clone()).or_default().push((path, kind));
         }

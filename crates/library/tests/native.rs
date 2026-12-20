@@ -342,10 +342,8 @@ fn legacy_alias_favorite_migrates_and_does_not_leave_a_stale_row_after_move() {
     assert!(lib.query(&Query::default()).items[0].favorite);
 }
 #[cfg(unix)]
-#[test]
-fn a_shared_manual_folder_keeps_its_samples_and_migrates_both_libraries() {
-    let t = tempfile::tempdir().unwrap();
-    let shared = t.path().join("Shared");
+fn shared_manual_folder(dir: &Path) -> (Library, DiscoveryReport, Root) {
+    let shared = dir.join("Shared");
     std::fs::create_dir(&shared).unwrap();
     let shared_hit = shared.join("Shared hit.wav");
     // One mono, signed 16-bit PCM frame at 44.1 kHz.
@@ -354,19 +352,28 @@ fn a_shared_manual_folder_keeps_its_samples_and_migrates_both_libraries() {
     let manual = Root { path: shared.clone(), factory: true, product: Some("Shared".into()) };
     let mut discovery = DiscoveryReport { complete_sources: vec!["fixture".into()], ..Default::default() };
     for (product, name) in [("First", "First hit.wav"), ("Second", "Second hit.wav")] {
-        let root = t.path().join(product);
+        let root = dir.join(product);
         std::fs::create_dir(&root).unwrap();
         native_one_shot(&root.join(name));
         std::os::unix::fs::symlink(&root, shared.join(product)).unwrap();
         discovery.installations.push(Installation::registered("fixture", product, Some(root), None));
     }
 
-    let mut lib = Library::new(None, &t.path().join("db")).unwrap();
+    let mut lib = Library::new(None, &dir.join("db")).unwrap();
     scan(&mut lib, DiscoveryReport::default(), vec![manual.clone()]);
     assert_eq!(lib.query(&Query::default()).items.len(), 3);
-    for path in [shared.join("First/First hit.wav"), shared.join("Second/Second hit.wav"), shared_hit.clone()] {
+    for path in [shared.join("First/First hit.wav"), shared.join("Second/Second hit.wav"), shared_hit] {
         lib.set_favorite(&path, true);
     }
+    (lib, discovery, manual)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_manual_folder_keeps_its_samples_and_migrates_both_libraries() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let shared_hit = manual.path.join("Shared hit.wav");
     scan(&mut lib, discovery, vec![manual]);
 
     let r = lib.query(&Query::default());
@@ -381,6 +388,35 @@ fn a_shared_manual_folder_keeps_its_samples_and_migrates_both_libraries() {
         assert_eq!(item.native_key.is_some(), native);
         assert!(item.favorite);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_alias_restored_between_libraries_keeps_its_native_favorite() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let link = manual.path.join("Second");
+    let hidden = t.path().join("Offline link");
+    std::fs::rename(&link, &hidden).unwrap();
+    let first = &discovery.installations[0].id;
+    lib.begin_scan(ScanRequest { generation: 2, discovery: discovery.clone(), manual: vec![manual.clone()] }).unwrap();
+    assert!((0..1000).any(|_| {
+        let progress = lib.scan_step(1).unwrap();
+        progress.product_status.get(first).is_some_and(|status| status == "Indexed (1 files)")
+    }));
+    std::fs::rename(hidden, link).unwrap();
+    assert!((0..1000).any(|_| lib.scan_step(2).unwrap().finished));
+
+    let second_is_favorite = |lib: &mut Library| {
+        let results = lib.query(&Query::default());
+        let second = results.items.iter().find(|item| item.name == "Second hit").unwrap();
+        assert_eq!(second.path, t.path().join("Second/Second hit.wav"));
+        assert!(second.native_key.is_some());
+        second.favorite
+    };
+    let after_restore = second_is_favorite(&mut lib);
+    scan(&mut lib, discovery, vec![manual]);
+    assert_eq!([after_restore, second_is_favorite(&mut lib)], [true, true], "favorite after restore and after a full rescan");
 }
 
 #[test]
