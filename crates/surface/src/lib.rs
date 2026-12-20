@@ -1182,6 +1182,8 @@ pub enum Action {
     /// Join the network the page chose ([`Surface::take_wifi`]: its name, and the
     /// password typed, if one was).
     WifiConnect,
+    /// Leave the network it's on, until one is joined again (or the next start).
+    WifiDisconnect,
     /// Turn the Maschine+'s hotspot on or off.
     WifiHotspot(bool),
     /// SSH on (with the password the page typed, if one was: [`Surface::take_ssh_password`];

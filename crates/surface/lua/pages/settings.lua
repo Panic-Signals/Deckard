@@ -253,6 +253,8 @@ local ni_first = 1
 
 -- PASSWORDS pressed: the WI-FI tab's buttons do what they do with SHIFT.
 local changing = false
+-- HOTSPOT was pressed while on a network: whether to leave it.
+local asking = false
 
 local function shifted()
   return changing or deckard.held("SHIFT")
@@ -266,7 +268,7 @@ end
 local function select(n)
   if n < 1 or n > #TABS or n == tab then return end
   tab = n
-  changing = false
+  changing, asking = false, false
   deckard.remember("settings.tab", tostring(n))
   pages = paged.new(#TABS[n].pages)
   if TABS[n].wifi and wifi().available then deckard.wifi_look() end
@@ -300,7 +302,7 @@ local function switch(opts, on, kept, set)
     set(not on)
     return
   end
-  changing = false
+  changing, asking = false, false
   name.text({
     title = opts.title,
     field = opts.field,
@@ -345,6 +347,20 @@ local function connect()
   else
     deckard.wifi_connect(n.ssid)
   end
+end
+
+-- The network it's on, and whether the page asks about leaving it for the hotspot.
+local function joined()
+  for _, n in ipairs(wifi().networks) do
+    if n.in_use and not wifi().hotspot then return n.ssid end
+  end
+end
+local function leaving() return asking and joined() ~= nil end
+
+-- The network chosen is the one it's on. (On the hotspot, it's on none.)
+local function on_chosen()
+  local nets, i = networks()
+  return nets[i] ~= nil and nets[i].in_use and not wifi().hotspot
 end
 
 local function page()
@@ -455,14 +471,21 @@ function settings.button(name, down)
     return true
   end
   if name == "WHEEL" then
-    if down and on_wifi then connect() end
+    if down and on_wifi and not leaving() then connect() end
     return true
   end
   local n = tonumber(name:match("^SCREEN_(%d)$"))
   if not n then return end
   if down and (n == 5 or n == 6) then select(tab + (n == 6 and 1 or -1)) end
+  if down and on_wifi and leaving() and (n == 7 or n == 8) then
+    asking = false
+    if n == 8 then deckard.wifi_hotspot(true) end
+    return true
+  end
   if down and on_wifi and n == 7 and wifi().available then deckard.wifi_scan() end
-  if down and on_wifi and n == 8 then connect() end
+  if down and on_wifi and n == 8 then
+    if on_chosen() then deckard.wifi_disconnect() else connect() end
+  end
   if down and not on_wifi and n == 8 then name_channel() end
   if down and not on_wifi and n == 7 and cv_knob() then deckard.setting("out_cv", 1, cv_knob().index) end
   if down and on_wifi and n == 1 and has_passwords() then changing = not changing end
@@ -471,7 +494,8 @@ function settings.button(name, down)
   if down and on_wifi and n == 4 and wifi().available then
     -- (SHIFT: forget the paired desktops; every display button here is taken.)
     if not shifted() then
-      deckard.wifi_hotspot(not wifi().hotspot)
+      asking = joined() ~= nil and not asking
+      if joined() == nil then deckard.wifi_hotspot(not wifi().hotspot) end
     elseif #wifi().paired > 0 then
       deckard.sync_forget()
       changing = false
@@ -728,6 +752,12 @@ local function draw_wifi(screen, theme)
     screen:label(12, y, 100, 20, "PAIRED", small, "left", "center")
     screen:label(112, y, 356, 20, table.concat(w.paired, ", "), style, "left", "center")
   end
+  if leaving() then
+    screen:label(480, 84, 480, 24, "Disconnect from " .. joined() .. "?", theme.styles.head or style, "center", "center")
+    screen:label(480, 116, 480, 18, "The Maschine+ can't be on Wi-Fi and a hotspot at once.", small, "center", "center")
+    screen:label(480, 138, 480, 18, "Computers and tablets join the hotspot instead.", small, "center", "center")
+    return
+  end
   local nets, at = networks()
   if #nets == 0 then
     screen:label(480, 100, 480, 24, w.busy and "Searching…" or "No networks found", style, "center", "center")
@@ -862,7 +892,11 @@ function settings.draw(screen, theme)
       buttons[4] = #s.wifi.paired > 0 and { text = "UNPAIR" } or nil
     end
     buttons[7] = { text = s.wifi.busy and "SEARCHING" or "SEARCH" }
-    buttons[8] = { text = "CONNECT", disabled = #s.wifi.networks == 0 }
+    buttons[8] = { text = on_chosen() and "DISCONNECT" or "CONNECT", disabled = #s.wifi.networks == 0 }
+    if leaving() then
+      buttons[4].selected = true
+      buttons[7], buttons[8] = { text = "CANCEL" }, { text = "START", selected = true }
+    end
   end
   if t.jam then buttons[8] = { text = s.jam_share.on and "STOP" or "START", selected = s.jam_share.on } end
   if t.ni and s.ni.available then

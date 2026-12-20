@@ -50,6 +50,7 @@ case "$*" in
     *"connection show"*)
         echo 'Saved Place:802-11-wireless'; echo 'Wired:802-3-ethernet'
         if [ -e "$d/MADE" ]; then echo 'DECKARD Hotspot:802-11-wireless'; fi ;;
+    *"device disconnect"*) rm -f "$d/HOME_IN_USE" ;;
     *"device wifi connect"*)
         if [ "${{@: -1}}" = wrong ]; then echo "Error: Connection activation failed: Secrets were required, but not provided." >&2; exit 4; fi
         touch "$d/HOME_IN_USE"
@@ -149,12 +150,16 @@ fn a_saved_or_open_network_connects_without_a_password() {
 fn the_hotspot_starts_with_a_password_to_show_and_stops() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = Wifi::with(fake(dir.path()));
+    w.connect("Home", Some("right".into()));
+    settle(&mut w);
+    assert!(w.view().networks[0].in_use);
     w.hotspot(true);
     settle(&mut w);
     let v = w.view();
     assert!(v.hotspot, "{}", v.status);
     assert_eq!((v.hotspot_name.as_str(), v.hotspot_password.as_str()), ("DECKARD Plus", "k3ep-it-s4fe"));
     assert!(v.status.starts_with("Hotspot on"), "{}", v.status);
+    assert!(v.networks.iter().all(|n| !n.in_use), "it left the network it was on");
     let made = calls(dir.path());
     assert!(made.contains("device|wifi|hotspot|ifname|wlp1s0|con-name|DECKARD Hotspot|ssid|DECKARD Plus|password|"), "{made}");
     w.hotspot(false);
@@ -166,6 +171,22 @@ fn the_hotspot_starts_with_a_password_to_show_and_stops() {
     settle(&mut w);
     assert!(w.view().hotspot);
     assert!(calls(dir.path()).contains("connection|up|DECKARD Hotspot"), "{}", calls(dir.path()));
+}
+
+#[test]
+fn a_network_is_left_and_stays_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Wifi::with(fake(dir.path()));
+    w.connect("Home", Some("right".into()));
+    settle(&mut w);
+    assert!(w.view().networks[0].in_use);
+    w.disconnect();
+    settle(&mut w);
+    let v = w.view();
+    assert_eq!((v.status.as_str(), v.address.as_str()), ("Disconnected", ""));
+    assert!(v.networks.iter().any(|n| n.ssid == "Home") && v.networks.iter().all(|n| !n.in_use));
+    // (The device, not the connection: one from the SD card's wifi.txt has another name.)
+    assert!(calls(dir.path()).contains("device|disconnect|wlp1s0"), "{}", calls(dir.path()));
 }
 
 #[test]

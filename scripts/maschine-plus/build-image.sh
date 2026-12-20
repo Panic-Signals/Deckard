@@ -76,6 +76,9 @@ systemctl --root="$R" enable deckard.service ni.mount deckard-ssh-keys.service d
 systemctl --root="$R" mask ni-maschine-plus-demo.service ni-mh1071-console.service
 # No network logins or open services by default: SSH comes on with a key on the SD card.
 systemctl --root="$R" disable sshd.socket rpcbind.socket rpcbind.service ni-mcp-proxy.socket
+# The base system's own address server: it holds the port NetworkManager's needs, and the
+# hotspot (Settings > WI-FI) couldn't start.
+systemctl --root="$R" disable dnsmasq.service
 usermod --root "$R" --lock root
 
 cleanup

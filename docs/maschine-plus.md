@@ -100,7 +100,8 @@ Maschine+ hasn't joined before asks for it first, typed as a project's name is: 
 jog wheel for the character, press it to type it, ▲ ▼ for the rows (the last row holds the
 symbols), then CONNECT. The Maschine+ keeps the network and joins it at every start.
 It keeps the password of every network it joined, so you can go from one to another and back
-without typing them again. SEARCH looks again.
+without typing them again. SEARCH looks again. With the network it's on chosen, CONNECT is
+DISCONNECT: it then joins none until you choose one, or until the next start.
 
 A network can have several access points under one name (a router's 2.4 and 5 GHz radios,
 a mesh). The Maschine+ keeps to the one it joined, so its address doesn't change while it
@@ -115,7 +116,8 @@ With no Wi-Fi around, or no router, the Maschine+ can make its own network: pres
 Plus`, and the password to join it with from a computer, a phone or a tablet; the
 Maschine+ is at `10.42.0.1` on it. The password stays the same from then on. Press HOTSPOT
 again to turn it off, or join another network; after a restart the Maschine+ joins the
-network it was on before.
+network it was on before. If it's on a network, it asks first whether to disconnect from it:
+START (display button 8) or CANCEL.
 
 The Maschine+'s own Wi-Fi does one at a time: while it's a hotspot, it isn't on your
 network.

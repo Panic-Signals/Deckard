@@ -62,10 +62,21 @@ fn opening_the_wifi_tab_lists_the_networks_and_search_searches() {
     // (Looking, not searching: a search lets the Wi-Fi move to another access point of the
     // network, and a router can give it another address there.)
     assert_eq!(on_wifi_tab(&mut s, &v), [Action::WifiLook]);
-    for t in ["Home", "Cafe", "Studio", "Connected to Home", "SEARCH", "CONNECT"] {
+    for t in ["Home", "Cafe", "Studio", "Connected to Home", "SEARCH", "DISCONNECT"] {
         assert!(shows(&s, &v, t), "{t}: {:?}", s.screen_text(&v));
     }
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_7"), [Action::WifiScan], "SEARCH again");
+}
+
+#[test]
+fn the_network_its_on_is_left_with_the_same_button() {
+    let (mut s, mut v) = (Surface::new(), wifi_view());
+    on_wifi_tab(&mut s, &v);
+    assert!(shows(&s, &v, "DISCONNECT") && !shows(&s, &v, "CONNECT"), "{:?}", s.screen_text(&v));
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::WifiDisconnect]);
+    v.wifi.networks[0].in_use = false;
+    assert!(shows(&s, &v, "CONNECT") && !shows(&s, &v, "DISCONNECT"));
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::WifiConnect], "and back");
 }
 
 #[test]
@@ -134,8 +145,30 @@ fn where_deckard_doesnt_set_wifi_the_tab_says_so() {
 }
 
 #[test]
+fn hotspot_asks_before_it_leaves_the_network_its_on() {
+    let (mut s, v) = (Surface::new(), wifi_view());
+    on_wifi_tab(&mut s, &v);
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_4").is_empty(), "asked first");
+    for t in ["Disconnect from Home?", "CANCEL", "START"] {
+        assert!(shows(&s, &v, t), "{t}: {:?}", s.screen_text(&v));
+    }
+    assert!(press(&mut s, &v, "BUTTON_WHEEL").is_empty(), "the hidden list isn't chosen from");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_7").is_empty(), "CANCEL");
+    assert!(shows(&s, &v, "Cafe") && !shows(&s, &v, "START"));
+    press(&mut s, &v, "BUTTON_SCREEN_4");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_8"), [Action::WifiHotspot(true)]);
+    assert!(!shows(&s, &v, "START"), "answered");
+    // Another tab drops the question.
+    press(&mut s, &v, "BUTTON_SCREEN_4");
+    press(&mut s, &v, "BUTTON_WHEEL_UP");
+    press(&mut s, &v, "BUTTON_WHEEL_DOWN");
+    assert!(!shows(&s, &v, "START"));
+}
+
+#[test]
 fn hotspot_turns_on_and_shows_how_to_join() {
     let (mut s, mut v) = (Surface::new(), wifi_view());
+    v.wifi.networks[0].in_use = false;
     on_wifi_tab(&mut s, &v);
     assert!(shows(&s, &v, "HOTSPOT"), "{:?}", s.screen_text(&v));
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::WifiHotspot(true)]);
@@ -291,6 +324,11 @@ fn render_wifi() {
     v.wifi.address = "10.42.0.1".into();
     v.wifi.paired = vec!["Studio Mac".into()];
     write(&s.picture(&v), "wifi-everything.png");
+    (v.wifi.hotspot, v.wifi.address, v.wifi.status) = (false, "192.168.1.50".into(), "Connected to Home (192.168.1.50)".into());
+    turn(&mut s, &v, -9);
+    write(&s.picture(&v), "wifi-connected.png");
+    press(&mut s, &v, "BUTTON_SCREEN_4");
+    write(&s.picture(&v), "wifi-ask.png");
     let (mut s, v) = (Surface::new(), view());
     on_wifi_tab(&mut s, &v);
     write(&s.picture(&v), "settings-wifi-desktop.png");

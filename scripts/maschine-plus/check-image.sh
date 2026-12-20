@@ -65,7 +65,7 @@ for unit in deckard.service ni.mount deckard-ssh-keys.service deckard-wifi.servi
     [ "$(state "$unit")" = enabled ] || bad "$unit is not enabled ($(state "$unit"))"
 done
 for unit in ni-maschine-plus-demo.service ni-mh1071-console.service sshd.socket sshd.service \
-    rpcbind.socket rpcbind.service ni-mcp-proxy.socket; do
+    rpcbind.socket rpcbind.service ni-mcp-proxy.socket dnsmasq.service; do
     case "$(state "$unit")" in
         masked | disabled | "") ;;
         *) bad "$unit would start ($(state "$unit"))" ;;

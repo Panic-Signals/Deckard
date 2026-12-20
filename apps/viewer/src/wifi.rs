@@ -25,6 +25,8 @@ enum Done {
     Hotspot(Result<Option<(String, String)>, String>),
     /// The network, and its address once connected (or why it didn't), then the list.
     Connected(String, Result<String, String>, Vec<Network>),
+    /// The network it was on is left (or why not).
+    Left(Result<(), String>),
 }
 
 #[derive(Default)]
@@ -278,6 +280,23 @@ impl Wifi {
         });
     }
 
+    /// Leave the network it's on. NetworkManager joins none by itself then, until one is
+    /// chosen or the Maschine+ starts again.
+    pub(crate) fn disconnect(&mut self) {
+        if self.nmcli.is_some() && self.job.is_none() {
+            self.status = "Disconnecting…".into();
+        }
+        self.start(|nmcli| {
+            let dev = wifi_device(nmcli).ok_or_else(|| "no Wi-Fi device".to_string());
+            Done::Left(dev.and_then(|dev| run(nmcli, &["device", "disconnect", &dev])).map(|_| ()))
+        });
+    }
+
+    /// On no network any more; the list stays.
+    fn left(&mut self) {
+        self.networks.iter_mut().for_each(|n| n.in_use = false);
+    }
+
     /// Turn the hotspot on or off.
     pub(crate) fn hotspot(&mut self, on: bool) {
         if self.nmcli.is_some() && self.job.is_none() {
@@ -318,6 +337,7 @@ impl Wifi {
                 };
             }
             Done::Hotspot(Ok(Some((password, address)))) => {
+                self.left();
                 self.hotspot = Some(password);
                 self.address = address.clone();
                 self.status = if address.is_empty() { "Hotspot on".into() } else { format!("Hotspot on ({address})") };
@@ -326,6 +346,12 @@ impl Wifi {
                 self.hotspot = None;
                 self.status = "Hotspot off".into();
             }
+            Done::Left(Ok(())) => {
+                self.left();
+                self.address.clear();
+                self.status = "Disconnected".into();
+            }
+            Done::Left(Err(e)) => self.status = format!("Couldn't disconnect: {e}"),
             Done::Hotspot(Err(e)) => self.status = format!("Couldn't start the hotspot: {e}"),
             Done::Scanned(Err(e)) => self.status = format!("Couldn't search: {e}"),
             Done::Connected(ssid, res, nets) => {

@@ -8179,6 +8179,7 @@ impl App {
             A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),
             A::WifiConnect => self.wifi_connect_typed(),
             A::WifiHotspot(on) => self.wifi.hotspot(on),
+            A::WifiDisconnect => self.wifi.disconnect(),
             A::Ask(what) => {
                 self.confirm_choice = match what {
                     "save" => Some(0),

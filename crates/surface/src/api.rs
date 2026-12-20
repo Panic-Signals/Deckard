@@ -309,6 +309,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("ni_sign_in", () => Action::Ni(crate::NiAsk::SignIn));
     request!("ni_sign_out", () => Action::Ni(crate::NiAsk::SignOut));
     request!("ni_cancel", () => Action::Ni(crate::NiAsk::Cancel));
+    request!("wifi_disconnect", () => Action::WifiDisconnect);
     request!("ni_restart", () => Action::Ni(crate::NiAsk::Restart));
     request!("folder_up", () => Action::FolderUp);
     request!("stop", () => Action::Stop);
