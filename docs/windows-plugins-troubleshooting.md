@@ -8,6 +8,11 @@ you install the plug-in into Wine, yabridge makes a Linux VST3 bundle for it in
 **Preferences ▸ Plug-ins ▸ Windows plug-ins** shows each piece and installs what's
 missing. This page is for when a piece doesn't do its part.
 
+**Limitation:** the Maschine+ has Linux versions of some of NI's plug-ins, but they aren't
+supported on a computer. DECKARD can only activate them on the Maschine+ itself
+([how](maschine-plus.md#activating-native-instruments-plug-ins)). On a computer, use the
+Windows versions, activated with Native Access in Wine.
+
 How the pieces fit:
 
 | Piece                        | Where                                                     |

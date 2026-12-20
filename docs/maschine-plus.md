@@ -282,6 +282,9 @@ removes them, and you sign in again. SIGN OUT forgets the sign-in and keeps the 
 The Maschine+'s own activations don't change. Libraries you sync from your computer aren't
 activated yet.
 
+This works on the Maschine+ only. DECKARD can't activate these Linux plug-ins on a Linux
+computer; there, use the [Windows versions through Wine](windows-plugins-troubleshooting.md).
+
 ## Logging in over SSH
 
 On the Maschine+: SETTINGS ▸ WI-FI, then SSH (display button 2). DECKARD makes up a

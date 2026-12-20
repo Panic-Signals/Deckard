@@ -591,6 +591,8 @@ tests it kept their settings when it re-saved the project.
     offers to build yabridge from its source instead (**Build yabridge**, after
     **Install build tools…**). When a plug-in doesn't show up or its window doesn't
     answer, see [Windows plug-ins on Linux: troubleshooting](docs/windows-plugins-troubleshooting.md).
+    The Linux plug-ins that come with a Maschine+ aren't supported on a computer:
+    DECKARD can only activate them on the Maschine+ itself.
   - **Windows:** `Common Files\VST3` (system-wide and per user), `VstPlugins`,
     `Steinberg\VstPlugins`, `Native Instruments\VSTPlugins 64 bit` and
     `Common Files\VST2`.
