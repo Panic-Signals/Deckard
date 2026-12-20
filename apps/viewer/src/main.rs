@@ -89,6 +89,9 @@ mod theme_editor;
 mod web_icon;
 #[cfg(test)]
 mod web_icon_tests;
+mod win_paint_guard;
+#[cfg(all(test, windows))]
+mod win_paint_guard_tests;
 
 /// The version shown: the release's (`DECKARD_VERSION`, set by the build scripts), else
 /// the crate's.
@@ -509,6 +512,7 @@ fn main() {
         "DECKARD",
         options,
         Box::new(move |cc| {
+            win_paint_guard::install(cc);
             layout::style(&cc.egui_ctx);
             let mut app = App {
                 midi_devices: midi_devices::MidiDevices::new(menu::settings_dir().map(|d| d.join("controller"))),
@@ -550,7 +554,10 @@ fn main() {
                 // The frame loop runs startup, a step a frame; there are no flags to apply.
                 return Ok(Box::new(app));
             }
-            app.boot_to_end();
+            {
+                let _paint_guard = win_paint_guard::enter();
+                app.boot_to_end();
+            }
             app.boot = None;
             app.group = group;
             app.focus_scene(scene);
@@ -15453,6 +15460,7 @@ impl App {
     }
     /// One frame of the whole window.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        let _paint_guard = win_paint_guard::enter();
         let ctx = &ui.ctx().clone();
         self.poll_native_libraries(ctx);
         if self.finish_quit(ctx) {
