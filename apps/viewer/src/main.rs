@@ -374,6 +374,9 @@ mod surface_step_mod_tests;
 mod surface_strip;
 #[cfg(test)]
 mod surface_strip_tests;
+mod sync_batch;
+#[cfg(test)]
+mod sync_batch_tests;
 mod sync_server;
 #[cfg(test)]
 mod sync_server_tests;

@@ -3,6 +3,10 @@
 //! copying libraries, Maschine content, projects and Linux plug-ins over Wi-Fi or to its
 //! SD card in a card reader; projects changed on the Maschine+ come back.
 
+pub(crate) mod batch;
+#[cfg(test)]
+#[path = "plus/batch_tests.rs"]
+mod batch_tests;
 pub(crate) mod card;
 #[cfg(test)]
 #[path = "plus/card_tests.rs"]

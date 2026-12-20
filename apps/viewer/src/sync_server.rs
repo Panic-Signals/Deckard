@@ -315,6 +315,10 @@ pub(crate) fn handle(
                 Err(e) => reply(s, "500 Internal Server Error", "text/plain", e.to_string().as_bytes()),
             }
         }
+        ("POST", "batch") => match crate::sync_batch::receive(root, body, req.length) {
+            Ok(failed) => json(s, "200 OK", &serde_json::json!({ "failed": failed })),
+            Err(e) => reply(s, "400 Bad Request", "text/plain", e.to_string().as_bytes()),
+        },
         _ => reply(s, "404 Not Found", "text/plain", b"not found"),
     }
 }

@@ -35,6 +35,10 @@ pub(crate) trait Card: Send + Sync {
     fn fetch(&self, path: &str, to: &Path, modified: u64, t: &Tally) -> Result<(), String>;
     /// `from` to the card's `path`, modified at `modified`.
     fn send(&self, from: &Path, path: &str, modified: u64, t: &Tally) -> Result<(), String>;
+    /// Each of `files` sent: whether it was.
+    fn send_many(&self, files: &[super::batch::Outgoing], t: &Tally) -> Vec<Result<(), String>> {
+        files.iter().map(|o| self.send(&o.from, &o.path, o.modified, t)).collect()
+    }
     /// Ask the Maschine+ to look for libraries newly on its card.
     fn rescan(&self);
     /// What tells this card from another ([`ID`] on it); none: it was never synced.
@@ -245,7 +249,7 @@ impl Card for Reader {
 pub(crate) struct Wifi {
     pub address: String,
     pub token: String,
-    agent: ureq::Agent,
+    pub(super) agent: ureq::Agent,
 }
 
 /// `s` with what a URL path can't hold %-encoded (`/`s kept).
@@ -393,22 +397,11 @@ impl Card for Wifi {
     }
 
     fn send(&self, from: &Path, path: &str, modified: u64, t: &Tally) -> Result<(), String> {
-        let f = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
-        let length = f.metadata().map_err(|e| e.to_string())?.len();
-        let mut body = Counted { inner: Local { file: f, failed: None }, t };
-        let sent = self
-            .agent
-            .put(self.url("files", path))
-            .header("Authorization", format!("Bearer {}", self.token))
-            .header("Content-Length", length.to_string())
-            .header("X-Deckard-Modified", modified.to_string())
-            .send(ureq::SendBody::from_reader(&mut body));
-        match (sent, body.inner.failed) {
-            (Ok(_), _) => Ok(()),
-            (Err(_), _) if t.cancel.load(Ordering::Relaxed) => Err("cancelled".into()),
-            (Err(_), Some(why)) => Err(format!("{}: {why}", from.display())),
-            (Err(e), None) => Err(failed(e)),
-        }
+        self.send_one(from, path, modified, t)
+    }
+
+    fn send_many(&self, files: &[super::batch::Outgoing], t: &Tally) -> Vec<Result<(), String>> {
+        self.batch(files, t)
     }
 
     fn rescan(&self) {
@@ -424,6 +417,28 @@ impl Card for Wifi {
             Ok(mut res) => Ok(id_in(&res.body_mut().read_to_string().map_err(failed)?)),
             Err(ureq::Error::StatusCode(404)) => Ok(None),
             Err(e) => Err(failed(e)),
+        }
+    }
+}
+
+impl Wifi {
+    /// `from` to the card's `path`, in a request of its own.
+    pub(super) fn send_one(&self, from: &Path, path: &str, modified: u64, t: &Tally) -> Result<(), String> {
+        let f = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
+        let length = f.metadata().map_err(|e| e.to_string())?.len();
+        let mut body = Counted { inner: Local { file: f, failed: None }, t };
+        let sent = self
+            .agent
+            .put(self.url("files", path))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Content-Length", length.to_string())
+            .header("X-Deckard-Modified", modified.to_string())
+            .send(ureq::SendBody::from_reader(&mut body));
+        match (sent, body.inner.failed) {
+            (Ok(_), _) => Ok(()),
+            (Err(_), _) if t.cancel.load(Ordering::Relaxed) => Err("cancelled".into()),
+            (Err(_), Some(why)) => Err(format!("{}: {why}", from.display())),
+            (Err(e), None) => Err(failed(e)),
         }
     }
 }

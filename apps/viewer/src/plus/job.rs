@@ -2,6 +2,7 @@
 //! out (src/plus/plan.rs), the free space checked, then projects brought back and
 //! everything chosen sent. Progress and Cancel go through [`Progress`].
 
+use super::batch::{self, Outgoing};
 use super::card::{Card, STICK, Tally, named, stamp, walk};
 use super::desk::{self, Kind, Library, ProjectFiles, Shelf, UserFolder};
 use super::places::Places;
@@ -323,13 +324,24 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
             out.records.extend(step.old);
         }
     }
-    for (to, (from, s)) in sends {
+    let outgoing = sends.into_iter().map(|(path, (from, s))| Outgoing { from, path, modified: s.modified, size: s.size });
+    for group in batch::groups(outgoing.collect()) {
         if p.cancelled() {
             break;
         }
-        p.say(format!("Sending {}", name(&to)));
-        let ok = card.send(&from, &to, s.modified, &p.tally);
-        new |= done(ok, &mut out);
+        let results = match &group[..] {
+            [o] => {
+                p.say(format!("Sending {}", name(&o.path)));
+                vec![card.send(&o.from, &o.path, o.modified, &p.tally)]
+            }
+            _ => {
+                p.say(format!("Sending {} and {} more", name(&group[0].path), group.len() - 1));
+                card.send_many(&group, &p.tally)
+            }
+        };
+        for ok in results {
+            new |= done(ok, &mut out);
+        }
     }
     out.cancelled = p.cancelled();
     if new {
