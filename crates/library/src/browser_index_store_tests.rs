@@ -23,6 +23,7 @@ fn metadata_refresh_preserves_the_prepared_catalog_until_the_preset_moves() {
     let mut lib = Library::new(None, &path).unwrap();
     let install = deckard_ni_content::Installation::registered("fixture", "Synth", Some(dir.path().into()), None);
     let owner = install.product_id.clone();
+    let mut aliases = Default::default();
     crate::native_index::catalog(&lib.own.db, &deckard_ni_content::DiscoveryReport { installations: vec![install], ..Default::default() })
         .unwrap();
     let mut item = crate::Item {
@@ -34,16 +35,16 @@ fn metadata_refresh_preserves_the_prepared_catalog_until_the_preset_moves() {
         ..Default::default()
     };
     crate::native_index::stage(&lib.own.db, &owner, "old fingerprint", &item).unwrap();
-    assert_eq!(crate::native_index::publish(&lib.own.db, &owner).unwrap(), (true, false));
+    assert_eq!(crate::native_index::publish(&lib.own.db, &owner, &mut aliases).unwrap(), (true, false));
     lib.prepare_browser_catalogs().unwrap();
 
     crate::native_index::stage(&lib.own.db, &owner, "same metadata", &item).unwrap();
-    assert_eq!(crate::native_index::publish(&lib.own.db, &owner).unwrap(), (false, false));
+    assert_eq!(crate::native_index::publish(&lib.own.db, &owner, &mut aliases).unwrap(), (false, false));
     assert!(lib.browser_catalogs_current());
 
     item.author = "Updated author".into();
     crate::native_index::stage(&lib.own.db, &owner, "new fingerprint", &item).unwrap();
-    assert_eq!(crate::native_index::publish(&lib.own.db, &owner).unwrap(), (true, false));
+    assert_eq!(crate::native_index::publish(&lib.own.db, &owner, &mut aliases).unwrap(), (true, false));
     drop(lib);
     let lib = Library::new(None, &path).unwrap();
     let context = BrowserContext { kind: Kind::Instrument, user: false };
@@ -51,7 +52,7 @@ fn metadata_refresh_preserves_the_prepared_catalog_until_the_preset_moves() {
 
     item.path = dir.path().join("moved.nksf");
     crate::native_index::stage(&lib.own.db, &owner, "moved fingerprint", &item).unwrap();
-    assert_eq!(crate::native_index::publish(&lib.own.db, &owner).unwrap(), (true, true));
+    assert_eq!(crate::native_index::publish(&lib.own.db, &owner, &mut aliases).unwrap(), (true, true));
     assert!(lib.usable_browser_catalog(context).is_none());
 }
 

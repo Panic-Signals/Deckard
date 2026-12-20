@@ -2,6 +2,51 @@ use super::*;
 use deckard_library::{BrowserContext, FilterSelection, Kind, ScanRequest};
 
 #[test]
+fn a_preferences_folder_sample_can_be_previewed_after_a_multi_library_scan() {
+    use deckard_engine::{edit::write_wav, sample::Sample};
+    use deckard_ni_content::{DiscoveryReport, Installation};
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("Added Library");
+    std::fs::create_dir(&folder).unwrap();
+    let hit = folder.join("Added hit.wav");
+    write_wav(&hit, &Sample { rate: 44_100, frames: vec![[0.5; 2]; 441] }).unwrap();
+    let lib = Library::new(None, &tmp.path().join("index.db")).unwrap();
+    let manual = vec![Root { path: folder, factory: true, product: Some("Added".into()) }];
+    let (jobs, _events) = mpsc::channel();
+    let jobs = Arc::new(jobs);
+    let (progress, reports) = mpsc::channel();
+    let catalogs = catalog_worker::Catalogs::start(lib, Arc::downgrade(&jobs), progress, Arc::default());
+    let installations = ["First", "Second"].map(|product| {
+        let path = tmp.path().join(product);
+        std::fs::create_dir(&path).unwrap();
+        Installation::registered("fixture", product, Some(path), None)
+    });
+    let discovery = DiscoveryReport { installations: installations.into(), ..Default::default() };
+    catalogs.scan(ScanRequest { generation: 1, discovery, manual }, true);
+    loop {
+        let report = reports.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        if report.finished {
+            assert_eq!(report.product_status.len(), 2);
+            break;
+        }
+    }
+
+    let snapshot = catalogs.snapshot(BrowserContext { kind: Kind::OneShot, user: false }, false).unwrap();
+    let results = snapshot.catalog.project(&FilterSelection::default(), &Query::default()).results;
+    let item = results.items.iter().find(|item| item.name == "Added hit").unwrap();
+    assert_eq!(item.product.as_deref(), Some("Added"));
+    let preview = prehear_file(item).expect("the sample is available for preview");
+    assert_eq!(preview, hit);
+    let audio = Sample::load(&preview).unwrap();
+    assert_eq!(audio.rate, 44_100);
+    assert_eq!(audio.frames.len(), 441);
+    assert!(audio.frames[0][0] > 0.4, "preview audio is silent");
+}
+
+#[test]
 fn first_category_and_warm_edits_run_while_scan_reader_is_blocked_then_swap_to_complete_snapshot() {
     use crate::browser_filters::FilterChange;
     use std::sync::Barrier;

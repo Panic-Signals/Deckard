@@ -52,6 +52,7 @@ pub(crate) struct Scanner {
     progress: ScanProgress,
     owned: Vec<PathBuf>,
     known: std::collections::HashMap<String, i64>,
+    alias_paths: index::AliasPaths,
     tags: NativeTagSources,
     /// Files saved since the scan began, which its walk may have passed already.
     saved: HashSet<String>,
@@ -114,6 +115,7 @@ impl Library {
             walk: None,
             owned,
             known,
+            alias_paths: Default::default(),
             tags: NativeTagSources::default(),
             saved: HashSet::new(),
             manifest,
@@ -269,7 +271,7 @@ impl Scanner {
                     match walk.root {
                         Root::Native(i) => {
                             index::stage_unread(&lib.own.db, &i.product_id, &walk.unread)?;
-                            let (changed, revoked) = index::publish(&lib.own.db, &i.product_id)?;
+                            let (changed, revoked) = index::publish(&lib.own.db, &i.product_id, &mut self.alias_paths)?;
                             self.changed |= changed;
                             self.revoked |= revoked;
                         }

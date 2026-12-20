@@ -341,6 +341,48 @@ fn legacy_alias_favorite_migrates_and_does_not_leave_a_stale_row_after_move() {
     assert_eq!(lib.query(&Query::default()).items.len(), 1);
     assert!(lib.query(&Query::default()).items[0].favorite);
 }
+#[cfg(unix)]
+#[test]
+fn a_shared_manual_folder_keeps_its_samples_and_migrates_both_libraries() {
+    let t = tempfile::tempdir().unwrap();
+    let shared = t.path().join("Shared");
+    std::fs::create_dir(&shared).unwrap();
+    let shared_hit = shared.join("Shared hit.wav");
+    // One mono, signed 16-bit PCM frame at 44.1 kHz.
+    std::fs::write(&shared_hit, b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data\x02\0\0\0\0\x40")
+        .unwrap();
+    let manual = Root { path: shared.clone(), factory: true, product: Some("Shared".into()) };
+    let mut discovery = DiscoveryReport { complete_sources: vec!["fixture".into()], ..Default::default() };
+    for (product, name) in [("First", "First hit.wav"), ("Second", "Second hit.wav")] {
+        let root = t.path().join(product);
+        std::fs::create_dir(&root).unwrap();
+        native_one_shot(&root.join(name));
+        std::os::unix::fs::symlink(&root, shared.join(product)).unwrap();
+        discovery.installations.push(Installation::registered("fixture", product, Some(root), None));
+    }
+
+    let mut lib = Library::new(None, &t.path().join("db")).unwrap();
+    scan(&mut lib, DiscoveryReport::default(), vec![manual.clone()]);
+    assert_eq!(lib.query(&Query::default()).items.len(), 3);
+    for path in [shared.join("First/First hit.wav"), shared.join("Second/Second hit.wav"), shared_hit.clone()] {
+        lib.set_favorite(&path, true);
+    }
+    scan(&mut lib, discovery, vec![manual]);
+
+    let r = lib.query(&Query::default());
+    assert_eq!(r.items.len(), 3);
+    for (name, path, native) in [
+        ("First hit", t.path().join("First/First hit.wav"), true),
+        ("Second hit", t.path().join("Second/Second hit.wav"), true),
+        ("Shared hit", shared_hit, false),
+    ] {
+        let item = r.items.iter().find(|i| i.name == name).unwrap();
+        assert_eq!(item.path, path);
+        assert_eq!(item.native_key.is_some(), native);
+        assert!(item.favorite);
+    }
+}
+
 #[test]
 fn optional_maschine_uuid_survives_native_enrichment() {
     let t = tempfile::tempdir().unwrap();
