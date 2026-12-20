@@ -168,18 +168,81 @@ fn an_empty_manual_path_keeps_both_sample_folders_in_the_browser() {
 
 #[test]
 fn refresh_hides_maschine_rows_from_a_disconnected_configured_folder() {
+    dual_index_refresh(|root| root.into(), false, |_, _| {}, &["Local"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_hides_maschine_rows_when_a_configured_symlink_loses_its_target() {
+    dual_index_refresh(
+        |root| {
+            let alias = root.with_file_name("Alias");
+            std::os::unix::fs::symlink(root, &alias).unwrap();
+            alias
+        },
+        false,
+        |_, _| {},
+        &["Local"],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_resolves_the_accessible_parent_of_a_missing_configured_folder() {
+    dual_index_refresh(
+        |root| {
+            let parent = root.parent().unwrap();
+            let alias = parent.join("Alias");
+            std::os::unix::fs::symlink(parent, &alias).unwrap();
+            alias.join(root.file_name().unwrap())
+        },
+        true,
+        |_, _| {},
+        &["Local"],
+    );
+}
+
+#[test]
+fn refresh_hides_absent_maschine_rows_under_an_empty_mount_directory() {
+    dual_index_refresh(|root| root.into(), false, |root, _| std::fs::create_dir(root).unwrap(), &["Local"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_preserves_maschine_rows_under_an_unreadable_subtree() {
+    if is_root() {
+        return;
+    }
+    dual_index_refresh(
+        |root| root.into(),
+        false,
+        |root, _| {
+            let bank = root.join("Bank");
+            std::fs::create_dir_all(&bank).unwrap();
+            set_mode(&bank, 0o000);
+        },
+        &["External", "Local"],
+    );
+}
+
+fn dual_index_refresh(
+    configure: impl FnOnce(&Path) -> std::path::PathBuf,
+    start_without_resolved_root: bool,
+    leave_behind: impl Fn(&Path, &Path),
+    expected_offline: &[&str],
+) {
     let t = tempfile::tempdir().unwrap();
-    let removable = sample_folder(t.path(), "Samples", "External.wav");
+    let removable = sample_folder(t.path(), "Samples/Bank", "External.wav").path.parent().unwrap().to_path_buf();
     let local = sample_folder(t.path(), "Samples-local", "Local.wav");
-    let manual = vec![removable.clone(), local.clone()];
+    let manual = vec![Root { path: configure(&removable), factory: true, product: None }, local.clone()];
     let offline = t.path().join("Offline");
     let ni_path = testing::fixture(t.path());
     {
         let db = rusqlite::Connection::open(&ni_path).unwrap();
-        db.execute("UPDATE k_content_path SET path=?1 WHERE id=1", [removable.path.to_str().unwrap()]).unwrap();
+        db.execute("UPDATE k_content_path SET path=?1 WHERE id=1", [removable.to_str().unwrap()]).unwrap();
         db.execute(
             "UPDATE k_sound_info SET file_name=?1, name='External', content_path_id=1 WHERE id=20",
-            [removable.path.join("External.wav").to_str().unwrap()],
+            [removable.join("Bank/External.wav").to_str().unwrap()],
         )
         .unwrap();
         db.execute(
@@ -189,23 +252,37 @@ fn refresh_hides_maschine_rows_from_a_disconnected_configured_folder() {
         .unwrap();
     }
     let original_ni = std::fs::read(&ni_path).unwrap();
-    let mut lib = Library::new(Some(ni_path.clone()), &t.path().join("db")).unwrap();
+    let index = t.path().join("db");
+    let mut lib = Library::new(Some(ni_path.clone()), &index).unwrap();
     let mut reader = lib.browser_catalog_reader().unwrap();
 
-    scan(&mut lib, Default::default(), manual.clone());
+    let check = |lib: &mut Library, reader: &mut Library, expected: &[&str]| {
+        assert_eq!(factory_sample_names(reader), expected);
+        let query = Query { kind: Kind::OneShot, ..Default::default() };
+        assert_eq!(lib.query(&query).items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), expected);
+    };
+    let initial = if start_without_resolved_root { vec![local.clone()] } else { manual.clone() };
+    scan(&mut lib, Default::default(), initial);
     assert_eq!(factory_sample_names(&mut reader), ["External", "Local"]);
+    lib = Library::new(Some(ni_path.clone()), &index).unwrap();
 
-    std::fs::rename(&removable.path, &offline).unwrap();
+    std::fs::rename(&removable, &offline).unwrap();
+    leave_behind(&removable, &offline);
     scan(&mut lib, Default::default(), manual.clone());
-    assert_eq!(factory_sample_names(&mut reader), ["Local"]);
-    let query = Query { kind: Kind::OneShot, ..Default::default() };
-    assert_eq!(lib.query(&query).items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["Local"]);
+    check(&mut lib, &mut reader, expected_offline);
 
-    std::fs::rename(&offline, &removable.path).unwrap();
+    if removable.is_dir() {
+        #[cfg(unix)]
+        if removable.join("Bank").is_dir() {
+            set_mode(&removable.join("Bank"), 0o755);
+        }
+        std::fs::rename(&removable, t.path().join("Placeholder")).unwrap();
+    }
+    std::fs::rename(&offline, &removable).unwrap();
     scan(&mut lib, Default::default(), manual.clone());
-    assert_eq!(factory_sample_names(&mut reader), ["External", "Local"]);
+    check(&mut lib, &mut reader, &["External", "Local"]);
 
-    std::fs::rename(&removable.path, &offline).unwrap();
+    std::fs::rename(&removable, &offline).unwrap();
     scan(&mut lib, Default::default(), manual.clone());
     assert_eq!(factory_sample_names(&mut reader), ["Local"]);
     // Removing the folder from the scan request releases its Maschine rows.
@@ -221,7 +298,7 @@ fn refresh_hides_maschine_rows_from_a_disconnected_configured_folder() {
 
 fn sample_folder(dir: &Path, folder: &str, file: &str) -> Root {
     let path = dir.join(folder);
-    std::fs::create_dir(&path).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
     std::fs::write(path.join(file), b"RIFF\x04\0\0\0WAVE").unwrap();
     Root { path, factory: true, product: None }
 }

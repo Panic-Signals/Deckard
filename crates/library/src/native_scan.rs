@@ -1,6 +1,6 @@
 use crate::{
-    browser_index_store::scan_revision, native_alias_paths::AliasPaths, native_index as index, native_tag_sources::NativeTagSources,
-    scan_manifest::ScanManifest, *,
+    browser_index_store::scan_revision, manual_visibility, native_alias_paths::AliasPaths, native_index as index,
+    native_tag_sources::NativeTagSources, scan_manifest::ScanManifest, *,
 };
 use deckard_ni_content::{
     Availability, DiscoveryReport, Installation,
@@ -40,6 +40,7 @@ impl Root {
 }
 struct Walk {
     root: Root,
+    resolved: Option<PathBuf>,
     stack: Vec<(PathBuf, ReadDir)>,
     visited: HashSet<PathBuf>,
     seen: HashSet<String>,
@@ -54,6 +55,7 @@ pub(crate) struct Scanner {
     owned: Vec<PathBuf>,
     known: std::collections::HashMap<String, i64>,
     alias_paths: AliasPaths,
+    maschine_paths: Option<Vec<PathBuf>>,
     tags: NativeTagSources,
     /// Files saved since the scan began, which its walk may have passed already.
     saved: HashSet<String>,
@@ -77,7 +79,9 @@ impl Library {
         request.manual.retain(|root| !root.path.as_os_str().is_empty());
         self.cancel_scan()?;
         self.refresh_external_sources()?;
-        self.clear_unconfigured_missing_roots(&request.manual)?;
+        if manual_visibility::remove_unconfigured(&self.own.db, &request.manual)? {
+            self.invalidate_browser(false);
+        }
         let before = index::browser_installations(&self.own.db)?;
         let (installations, revision) = index::catalog(&self.own.db, &request.discovery)?;
         if index::browser_installations(&self.own.db)? != before {
@@ -104,7 +108,19 @@ impl Library {
         // successful batch may install a new record for the whole library.
         self.own.db.execute("DELETE FROM scan_manifest", []).map_err(|e| e.to_string())?;
         let owned_roots = index::owned_roots(&self.own.db);
-        let manifest = ScanManifest::new(scope, &installations, &owned_roots).ok();
+        let mut manifest = ScanManifest::new(scope, &installations, &owned_roots).ok();
+        let maschine_paths = if request.manual.is_empty() {
+            None
+        } else {
+            match self.ni.as_ref().map(ni::NiIndex::indexed_paths).transpose() {
+                Ok(paths) => paths,
+                Err(error) => {
+                    issues.push(format!("Maschine indexed paths: {error}"));
+                    manifest = None;
+                    None
+                }
+            }
+        };
         let owned = owned_roots.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect();
         let mut roots: VecDeque<_> =
             installations.into_iter().filter(|i| i.availability == Availability::Available && i.root.is_some()).map(Root::Native).collect();
@@ -119,6 +135,7 @@ impl Library {
             owned,
             known,
             alias_paths: Default::default(),
+            maschine_paths,
             tags: NativeTagSources::default(),
             saved: HashSet::new(),
             manifest,
@@ -127,22 +144,6 @@ impl Library {
             progress: ScanProgress { generation: request.generation, issues, ..Default::default() },
         });
         Ok(None)
-    }
-
-    fn clear_unconfigured_missing_roots(&mut self, manual: &[user::Root]) -> Result<(), String> {
-        let db = &self.own.db;
-        let stale: Vec<_> =
-            missing_manual_roots(db)?.into_iter().filter(|path| !manual.iter().any(|root| root.path == Path::new(path))).collect();
-        if stale.is_empty() {
-            return Ok(());
-        }
-        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
-        for path in stale {
-            tx.execute("DELETE FROM missing_manual_roots WHERE path=?1", [path]).map_err(|e| e.to_string())?;
-        }
-        tx.commit().map_err(|e| e.to_string())?;
-        self.invalidate_browser(false);
-        Ok(())
     }
 
     pub fn cancel_scan(&mut self) -> Result<(), String> {
@@ -175,12 +176,6 @@ impl Library {
         }
         result.map(|_| progress)
     }
-}
-
-pub(super) fn missing_manual_roots(db: &rusqlite::Connection) -> Result<Vec<String>, String> {
-    let mut statement = db.prepare("SELECT path FROM missing_manual_roots").map_err(|e| e.to_string())?;
-    let paths = statement.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
-    paths.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
 impl Scanner {
@@ -237,16 +232,11 @@ impl Scanner {
         Ok(())
     }
 
-    fn set_manual_root_missing(&mut self, lib: &Library, path: &Path, missing: bool) -> Result<(), String> {
-        let sql = if missing {
-            "INSERT OR IGNORE INTO missing_manual_roots VALUES (?1)"
-        } else {
-            "DELETE FROM missing_manual_roots WHERE path=?1"
-        };
-        let changed = lib.own.db.execute(sql, [path.to_string_lossy()]).map_err(|e| e.to_string())? > 0;
+    fn hide_missing_manual_root(&mut self, lib: &Library, path: &Path) -> Result<(), String> {
+        let (changed, revoked) = manual_visibility::missing(&lib.own.db, path)?;
         self.changed |= changed;
-        self.revoked |= changed && missing;
-        Ok(())
+        self.revoked |= revoked;
+        self.prune_manual(lib, path, &HashSet::new(), &[])
     }
 
     fn step(&mut self, lib: &mut Library, budget: usize) -> Result<(), String> {
@@ -264,7 +254,8 @@ impl Scanner {
                 let metadata = root.path().metadata();
                 match std::fs::read_dir(root.path()) {
                     Ok(rd) => {
-                        let canonical = root.path().canonicalize().unwrap_or_else(|_| root.path().to_path_buf());
+                        let resolved = root.path().canonicalize().ok();
+                        let canonical = resolved.clone().unwrap_or_else(|| root.path().to_path_buf());
                         match metadata {
                             Ok(meta) => Self::observe(&mut self.manifest, root.path(), &meta, Some(canonical.clone())),
                             Err(_) => self.manifest = None,
@@ -272,12 +263,10 @@ impl Scanner {
                         if let Root::Native(i) = &root {
                             self.progress.product_status.insert(i.id.clone(), "Indexing…".into());
                         }
-                        if let Root::Manual(root) = &root {
-                            self.set_manual_root_missing(lib, &root.path, false)?;
-                        }
                         self.walk = Some(Walk {
                             stack: vec![(root.path().to_path_buf(), rd)],
                             root,
+                            resolved,
                             visited: HashSet::from([canonical]),
                             seen: HashSet::new(),
                             unread: Vec::new(),
@@ -296,10 +285,9 @@ impl Scanner {
                                 self.revoked = true;
                                 self.progress.product_status.insert(i.id.clone(), "Unreadable — cached index retained".into());
                             }
-                            Root::Manual(root) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                            Root::Manual(root) if manual_visibility::missing_kind(e.kind()) => {
                                 // The configured path is gone. A later scan can index it again when it returns.
-                                self.set_manual_root_missing(lib, &root.path, true)?;
-                                self.prune_manual(lib, &root.path, &HashSet::new(), &[])?;
+                                self.hide_missing_manual_root(lib, &root.path)?;
                             }
                             Root::Manual(_) => {}
                         }
@@ -312,7 +300,8 @@ impl Scanner {
                 let walk = self.walk.take().unwrap();
                 // Files that couldn't be read don't count against the rest, unless the
                 // whole folder went away under the walk (an unplugged disk).
-                let failed = !walk.unread.is_empty() && std::fs::read_dir(walk.root.path()).is_err();
+                let root_error = if walk.unread.is_empty() { None } else { std::fs::read_dir(walk.root.path()).err() };
+                let failed = root_error.is_some();
                 if let Root::Native(i) = &walk.root {
                     let status = if failed {
                         "Scan failed — cached index retained".into()
@@ -350,9 +339,23 @@ impl Scanner {
                             self.revoked |= revoked;
                         }
                         Root::Manual(root) => {
+                            let (changed, revoked) = manual_visibility::scanned(
+                                &lib.own.db,
+                                &root.path,
+                                walk.resolved.as_deref(),
+                                self.maschine_paths.as_deref(),
+                                &walk.seen,
+                                &walk.unread,
+                            )?;
+                            self.changed |= changed;
+                            self.revoked |= revoked;
                             self.prune_manual(lib, &root.path, &walk.seen, &walk.unread)?;
                         }
                     }
+                } else if let Root::Manual(root) = &walk.root
+                    && root_error.is_some_and(|e| manual_visibility::missing_kind(e.kind()))
+                {
+                    self.hide_missing_manual_root(lib, &root.path)?;
                 }
                 continue;
             };

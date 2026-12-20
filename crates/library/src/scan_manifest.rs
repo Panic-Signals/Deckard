@@ -10,8 +10,8 @@ use std::{
 };
 
 // Bump when scan rules change independently of the NI metadata reader.
-// Version 4 invalidates records that may have omitted unreadable user presets.
-const FORMAT: u32 = 4;
+// Version 5 records the visibility of manual roots and their Maschine rows.
+const FORMAT: u32 = 5;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
