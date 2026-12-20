@@ -15,14 +15,14 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 card=/run/media/mmcblk0p1/DECKARD
-no_passwords="$tmp/root/etc/ssh/sshd_config.d/deckard.conf"
+no_passwords="$tmp/root/etc/default/ssh"
 root_keys="$tmp/root/root/.ssh/authorized_keys"
 
 setup() {
     rm -rf "${tmp:?}/home" "${tmp:?}/bin" "${tmp:?}/calls" "${tmp:?}/root"
     mkdir -p "$tmp/home" "$tmp/bin" "$tmp/root$card"
     : > "$tmp/calls"
-    for tool in chpasswd passwd systemctl; do
+    for tool in chpasswd passwd usermod systemctl; do
         printf '#!/usr/bin/env bash\necho "%s $* $(cat 2>/dev/null </dev/stdin | tr -d "\\n")" >> "$CALLS"\n' "$tool" > "$tmp/bin/$tool"
         chmod 755 "$tmp/bin/$tool"
     done
@@ -66,14 +66,15 @@ setup
 echo 'ssh-ed25519 A me' > "$tmp/root$card/authorized_keys"
 run_keys
 check "the card's keys log in, passwords don't" \
-    'grep -q "A me" "$root_keys" && grep -q "^PasswordAuthentication no" "$no_passwords" && grep -q "^systemctl start sshd.socket" "$tmp/calls"'
+    'grep -q "A me" "$root_keys" && grep -q "^SSHD_OPTS=.*PasswordAuthentication=no" "$no_passwords" && grep -qF "usermod -p * root" "$tmp/calls" && grep -q "^systemctl start sshd.socket" "$tmp/calls"'
 
 printf 'Moog-1234' > "$tmp/home/ssh-password"
 run on
 check "SSH on in Settings takes passwords again" '[ ! -e "$no_passwords" ] && grep -q "A me" "$root_keys"'
 
+: > "$tmp/calls"
 PASSWORD_SSH=1 run_keys
-check "and still does after a restart with the card in" '[ ! -e "$no_passwords" ] && grep -q "A me" "$root_keys"'
+check "and still does after a restart with the card in" '! grep -q usermod "$tmp/calls" && [ ! -e "$no_passwords" ] && grep -q "A me" "$root_keys"'
 
 rm "$tmp/root$card/authorized_keys"
 : > "$tmp/calls"

@@ -9,7 +9,8 @@ keys="$root/run/media/mmcblk0p1/DECKARD/authorized_keys"
 installed="$root/root/.ssh/authorized_keys"
 # A copy of what came from the card, to know it by.
 from_card="$root/root/.ssh/deckard-from-card"
-no_passwords="$root/etc/ssh/sshd_config.d/deckard.conf"
+# (What sshd@.service starts sshd with. This sshd reads no sshd_config.d.)
+no_passwords="$root/etc/default/ssh"
 
 if [ ! -f "$keys" ]; then
     if [ -f "$from_card" ] && cmp -s "$from_card" "$installed"; then rm -f "$installed"; fi
@@ -24,6 +25,8 @@ chmod 600 "$installed" "$from_card"
 if systemctl is-enabled --quiet sshd.socket; then
     rm -f "$no_passwords"
 else
-    printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitEmptyPasswords no\n' > "$no_passwords"
+    echo 'SSHD_OPTS="-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitEmptyPasswords=no"' > "$no_passwords"
+    # No password, but not locked ("!"): this sshd turns keys away from a locked account too.
+    usermod -p '*' root
 fi
 systemctl start sshd.socket

@@ -12,7 +12,7 @@ case "${1:-}" in
         [ "${#pw}" -ge 8 ] || { echo "the password needs 8 characters at least" >&2; exit 1; }
         printf 'root:%s\n' "$pw" | chpasswd
         # (The card's keys had passwords refused: ssh-keys.sh.)
-        rm -f "${DECKARD_ROOT:-}/etc/ssh/sshd_config.d/deckard.conf"
+        rm -f "${DECKARD_ROOT:-}/etc/default/ssh"
         systemctl enable --now sshd.socket
         ;;
     off)
