@@ -393,11 +393,28 @@ fn a_shared_manual_folder_keeps_its_samples_and_migrates_both_libraries() {
 #[cfg(unix)]
 #[test]
 fn an_alias_restored_between_libraries_keeps_its_native_favorite() {
+    restored_alias_keeps_native_favorite(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_retargeted_alias_restored_between_libraries_keeps_its_native_favorite() {
+    restored_alias_keeps_native_favorite(true);
+}
+
+#[cfg(unix)]
+fn restored_alias_keeps_native_favorite(redirected: bool) {
     let t = tempfile::tempdir().unwrap();
     let (mut lib, discovery, manual) = shared_manual_folder(t.path());
     let link = manual.path.join("Second");
     let hidden = t.path().join("Offline link");
     std::fs::rename(&link, &hidden).unwrap();
+    if redirected {
+        let mirror = t.path().join("Mirror");
+        std::fs::create_dir(&mirror).unwrap();
+        std::fs::copy(t.path().join("Second/Second hit.wav"), mirror.join("Second hit.wav")).unwrap();
+        std::os::unix::fs::symlink(mirror, &link).unwrap();
+    }
     let first = &discovery.installations[0].id;
     lib.begin_scan(ScanRequest { generation: 2, discovery: discovery.clone(), manual: vec![manual.clone()] }).unwrap();
     assert!((0..1000).any(|_| {
@@ -407,16 +424,35 @@ fn an_alias_restored_between_libraries_keeps_its_native_favorite() {
     std::fs::rename(hidden, link).unwrap();
     assert!((0..1000).any(|_| lib.scan_step(2).unwrap().finished));
 
-    let second_is_favorite = |lib: &mut Library| {
-        let results = lib.query(&Query::default());
-        let second = results.items.iter().find(|item| item.name == "Second hit").unwrap();
-        assert_eq!(second.path, t.path().join("Second/Second hit.wav"));
-        assert!(second.native_key.is_some());
-        second.favorite
-    };
-    let after_restore = second_is_favorite(&mut lib);
+    let path = t.path().join("Second/Second hit.wav");
+    let after_restore = native_sample(&mut lib, &path).favorite;
+    scan(&mut lib, discovery.clone(), vec![manual.clone()]);
+    let item = native_sample(&mut lib, &path);
+    assert_eq!([after_restore, item.favorite], [true, true], "favorite after restore and after a full rescan");
+    lib.set_favorite_item(&item, false);
     scan(&mut lib, discovery, vec![manual]);
-    assert_eq!([after_restore, second_is_favorite(&mut lib)], [true, true], "favorite after restore and after a full rescan");
+    assert!(!native_sample(&mut lib, &path).favorite);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_separate_hard_link_does_not_transfer_a_favorite() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let path = t.path().join("Second/Second hit.wav");
+    let mirror = t.path().join("Mirror");
+    std::fs::create_dir(&mirror).unwrap();
+    std::fs::hard_link(&path, mirror.join("Second hit.wav")).unwrap();
+    let link = manual.path.join("Second");
+    std::fs::rename(&link, t.path().join("Offline link")).unwrap();
+    std::os::unix::fs::symlink(mirror, link).unwrap();
+    scan(&mut lib, discovery, vec![manual]);
+    assert!(!native_sample(&mut lib, &path).favorite);
+}
+
+#[cfg(unix)]
+fn native_sample(lib: &mut Library, path: &Path) -> Item {
+    lib.query(&Query::default()).items.into_iter().find(|item| item.path == path && item.native_key.is_some()).unwrap()
 }
 
 #[test]

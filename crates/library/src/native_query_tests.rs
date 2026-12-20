@@ -132,7 +132,7 @@ fn factory_snapshot_migrates_only_the_matching_old_favorite() {
         native_index::stage(&lib.own.db, "product", "test", &item).unwrap();
         keys.push(key);
     }
-    native_index::publish(&lib.own.db, "product", &mut Default::default()).unwrap();
+    native_index::publish(&lib.own.db, "product").unwrap();
     let favorites = lib.own.favorite_keys();
     assert!(!favorites.contains(&keys[0]));
     assert!(favorites.contains(&keys[1]));
