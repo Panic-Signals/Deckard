@@ -11,7 +11,22 @@ missing. This page is for when a piece doesn't do its part.
 **Limitation:** the Maschine+ has Linux versions of some of NI's plug-ins, but they aren't
 supported on a computer. DECKARD can only activate them on the Maschine+ itself
 ([how](maschine-plus.md#activating-native-instruments-plug-ins)). On a computer, use the
-Windows versions, activated with Native Access in Wine.
+Windows versions, activated with Native Access in Wine (next section).
+
+## Activating NI's plug-ins
+
+Native Access activates NI's plug-ins in Wine, as it does on Windows. DECKARD takes no part
+in it:
+
+1. Run Native Instruments' Windows installer for Native Access with `wine`, then start
+   Native Access and sign in with your Native Instruments account.
+2. Install the products you own there. Native Access activates them for this computer.
+3. In DECKARD, press **Sync now** under Preferences ▸ Plug-ins ▸ Windows plug-ins, then
+   **Rescan**.
+
+Native Instruments doesn't support Linux, and how well Native Access runs depends on its
+version and Wine's: some people report that it doesn't start, download or activate. If a
+plug-in opens as a demo, look in Native Access first: DECKARD can't activate it.
 
 How the pieces fit:
 
