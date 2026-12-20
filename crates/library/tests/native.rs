@@ -423,18 +423,25 @@ fn favorite_uses_the_link_target_at_each_native_publication() {
     std::os::unix::fs::symlink("../Routes/Target", &alias).unwrap();
     lib.set_favorite(&alias, true);
 
+    let routes_dir = std::fs::File::open(&routes).unwrap();
+    let modified = routes_dir.metadata().unwrap().modified().unwrap();
     let first = discovery.installations[0].id.clone();
     let second = discovery.installations[1].id.clone();
-    lib.begin_scan(ScanRequest { generation: 2, discovery, manual: vec![manual] }).unwrap();
+    lib.begin_scan(ScanRequest { generation: 2, discovery: discovery.clone(), manual: vec![manual.clone()] }).unwrap();
     await_two_file_publication(&mut lib, &first);
     assert!(native_sample(&mut lib, &a).favorite);
 
-    // The Preferences folder's own directory entries stay unchanged.
+    // The Preferences folder is untouched, and the changed directory keeps its old mtime.
     let replacement = routes.join("Replacement");
     std::os::unix::fs::symlink("../Second/Moving B.wav", &replacement).unwrap();
     std::fs::rename(replacement, target).unwrap();
+    routes_dir.set_modified(modified).unwrap();
+    assert_eq!(routes_dir.metadata().unwrap().modified().unwrap(), modified);
     await_two_file_publication(&mut lib, &second);
-    assert!(native_sample(&mut lib, &b).favorite);
+    let at_publication = native_sample(&mut lib, &b).favorite;
+    assert!((0..1000).any(|_| lib.scan_step(64).unwrap().finished));
+    scan(&mut lib, discovery, vec![manual]);
+    assert_eq!([at_publication, native_sample(&mut lib, &b).favorite], [true, true], "favorite at publication and after a full rescan");
 }
 
 #[cfg(unix)]

@@ -31,20 +31,18 @@ impl AliasPaths {
     }
 
     pub fn canonicalize(&mut self, path: &Path) -> Option<PathBuf> {
+        // Reusing entries across publications relies on the Unix change time
+        // and directory identity in Stamp. A replacement can preserve mtime.
+        if !cfg!(unix) {
+            return path.canonicalize().ok();
+        }
+
         let mut links_left = 40;
         self.resolve(path, None, &mut links_left).map(|(path, _)| path).or_else(|| path.canonicalize().ok())
     }
 
     fn resolve(&mut self, path: &Path, parent: Option<&Path>, links_left: &mut usize) -> Option<(PathBuf, bool)> {
-        let mut current = if path.is_absolute() {
-            path.ancestors().last()?.to_path_buf()
-        } else {
-            // A drive-relative or root-relative link on Windows needs OS resolution.
-            if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
-                return None;
-            }
-            parent?.to_path_buf()
-        };
+        let mut current = if path.is_absolute() { path.ancestors().last()?.to_path_buf() } else { parent?.to_path_buf() };
         let mut directory = true;
         for component in path.components() {
             if !directory {
@@ -73,8 +71,7 @@ impl AliasPaths {
             }
         }
         let bytes = path.as_os_str().as_encoded_bytes();
-        let requires_directory =
-            bytes.ends_with(b"/") || bytes.ends_with(b"/.") || (cfg!(windows) && (bytes.ends_with(b"\\") || bytes.ends_with(b"\\.")));
+        let requires_directory = bytes.ends_with(b"/") || bytes.ends_with(b"/.");
         (!requires_directory || directory).then_some((current, directory))
     }
 
@@ -102,7 +99,7 @@ impl AliasPaths {
         }
         let path = dir.join(name);
         let metadata = fs::symlink_metadata(&path).ok()?;
-        let entry = if is_link(&metadata) {
+        let entry = if metadata.is_symlink() {
             Entry::Link(path.read_link().ok()?)
         } else {
             // Let platforms that normalize names or prefixes supply the path.
@@ -113,15 +110,4 @@ impl AliasPaths {
         directory.entries.insert(name.to_owned(), entry.clone());
         Some(entry)
     }
-}
-
-fn is_link(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    metadata.is_symlink()
 }
