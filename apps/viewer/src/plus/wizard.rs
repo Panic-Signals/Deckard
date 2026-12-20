@@ -332,13 +332,18 @@ impl crate::App {
         let choice = self.plus_choice(&look);
         self.plus.look = Some(look);
         let mut files = desk::Files { samples: self.samples.empty_with_libraries() };
+        let cards = self.plus.store().cards.clone();
         let progress = Arc::new(Progress::default());
         let old = self.plus.wizard.check.replace(Check { progress: progress.clone(), totals: None });
         if let Some(old) = old {
             old.progress.tally.cancel.store(true, Ordering::Relaxed);
         }
         self.plus.ask(move || {
-            let totals = job::prepare(target.card().as_ref(), &choice, &mut files, &progress).map(|p| p.totals());
+            let card = target.card();
+            let totals = choice
+                .since(card.as_ref(), &cards)
+                .and_then(|c| job::prepare(card.as_ref(), &c, &mut files, &progress))
+                .map(|p| p.totals());
             Answer::Checked(progress, totals)
         });
     }

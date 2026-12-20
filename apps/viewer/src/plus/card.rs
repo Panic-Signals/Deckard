@@ -37,6 +37,32 @@ pub(crate) trait Card: Send + Sync {
     fn send(&self, from: &Path, path: &str, modified: u64, t: &Tally) -> Result<(), String>;
     /// Ask the Maschine+ to look for libraries newly on its card.
     fn rescan(&self);
+    /// What tells this card from another ([`ID`] on it); none: it was never synced.
+    fn id(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
+/// The card's file that tells it from another, so what the last sync left on one card isn't
+/// taken for what's on the next.
+pub(crate) const ID: &str = "DECKARD/.sync-id";
+
+/// The id in that file's `text`.
+fn id_in(text: &str) -> Option<String> {
+    Some(text.trim().to_string()).filter(|t| !t.is_empty() && t.len() <= 64)
+}
+
+/// The card's id, one made for it if it has none.
+pub(crate) fn named(card: &dyn Card) -> Result<String, String> {
+    if let Some(id) = card.id()? {
+        return Ok(id);
+    }
+    let id: String = crate::sync_server::random::<16>().iter().map(|b| format!("{b:02x}")).collect();
+    let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    file.write_all(id.as_bytes()).map_err(|e| e.to_string())?;
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    card.send(file.path(), ID, now, &Tally::default())?;
+    Ok(id)
 }
 
 /// A reader that counts into `t` and stops when it's cancelled.
@@ -48,7 +74,8 @@ struct Counted<'a, R> {
 impl<R: Read> Read for Counted<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.t.cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            // (Not `Interrupted`: what copies tries that again.)
+            return Err(io::Error::other("cancelled"));
         }
         let n = self.inner.read(buf)?;
         self.t.bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -153,8 +180,14 @@ impl Reader {
 
 impl Card for Reader {
     fn list(&self, dir: &str) -> Result<Listing, String> {
-        let mut out = Listing::new();
-        walk(&self.root, &self.at(dir)?, &mut out);
+        let (mut out, at) = (Listing::new(), self.at(dir)?);
+        // (Not there is empty; what can't be read isn't.)
+        if let Err(e) = std::fs::read_dir(&at)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(format!("{}: {e}", at.display()));
+        }
+        walk(&self.root, &at, &mut out);
         Ok(out)
     }
 
@@ -195,6 +228,15 @@ impl Card for Reader {
     }
 
     fn rescan(&self) {}
+
+    fn id(&self) -> Result<Option<String>, String> {
+        let file = self.at(ID)?;
+        match std::fs::read_to_string(&file) {
+            Ok(t) => Ok(id_in(&t)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", file.display())),
+        }
+    }
 }
 
 /// A Maschine+ over Wi-Fi: `address` (host, or host:port) and the token pairing gave.
@@ -217,8 +259,17 @@ pub(crate) fn encode(s: &str) -> String {
     out
 }
 
+/// How long a Maschine+ may say and take nothing, in the middle of a file, before it's lost.
+const LOST: Duration = Duration::from_secs(60);
+
 pub(super) fn agent() -> ureq::Agent {
+    patient(LOST)
+}
+
+fn patient(lost: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .timeout_per_read(Some(lost))
+        .timeout_per_write(Some(lost))
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .build()
@@ -228,6 +279,7 @@ pub(super) fn agent() -> ureq::Agent {
 pub(super) fn failed(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(401) => "the Maschine+ doesn't know this computer: pair again".into(),
+        ureq::Error::StatusCode(429) => "too many wrong codes were given: the Maschine+ shows a new one in 15 minutes".into(),
         ureq::Error::StatusCode(n) => format!("the Maschine+ answered {n}"),
         e => format!("can't reach the Maschine+: {e}"),
     }
@@ -268,6 +320,12 @@ pub(crate) fn pair(address: &str, code: &str, name: &str) -> Result<String, Stri
 impl Wifi {
     pub(crate) fn new(address: &str, token: &str) -> Wifi {
         Wifi { address: address.to_string(), token: token.to_string(), agent: agent() }
+    }
+
+    /// [`Wifi::new`], lost after `lost`.
+    #[cfg(test)]
+    pub(crate) fn patient(address: &str, token: &str, lost: Duration) -> Wifi {
+        Wifi { agent: patient(lost), ..Wifi::new(address, token) }
     }
 
     fn url(&self, what: &str, path: &str) -> String {
@@ -354,5 +412,13 @@ impl Card for Wifi {
             .post(format!("http://{}/_deckard/rescan", self.address))
             .header("Authorization", format!("Bearer {}", self.token))
             .send_empty();
+    }
+
+    fn id(&self) -> Result<Option<String>, String> {
+        match self.agent.get(self.url("files", ID)).header("Authorization", format!("Bearer {}", self.token)).call() {
+            Ok(mut res) => Ok(id_in(&res.body_mut().read_to_string().map_err(failed)?)),
+            Err(ureq::Error::StatusCode(404)) => Ok(None),
+            Err(e) => Err(failed(e)),
+        }
     }
 }

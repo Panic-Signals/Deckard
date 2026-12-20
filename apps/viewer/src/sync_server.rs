@@ -26,9 +26,11 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::file_server::{Roots, reply};
 use crate::unit_settings::{Ask, Now};
 
-/// How long a pairing code is good for, and the wrong tries it takes.
+/// How long a pairing code is good for.
 const CODE_LIFE: Duration = Duration::from_secs(120);
+/// The wrong codes taken, one code after another, before pairing waits for [`WAIT`].
 const TRIES: u8 = 5;
+const WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// A desktop paired with this Maschine+.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,13 +42,16 @@ pub(crate) struct Paired {
 struct Code {
     digits: String,
     made: Instant,
-    tries: u8,
 }
 
 /// What the server's threads and the app share: pairing, and what the app is asked to do.
 #[derive(Default)]
 pub(crate) struct SyncState {
     code: Option<Code>,
+    /// Wrong codes since a desktop last paired (or since the last wait).
+    wrong: u8,
+    /// Too many: no code is made until then.
+    wait_until: Option<Instant>,
     paired: Vec<Paired>,
     paired_changed: bool,
     open: Option<String>,
@@ -66,29 +71,40 @@ impl SyncState {
         &self.paired
     }
 
-    /// A new pairing code (replacing one there was).
-    pub(crate) fn ask_code(&mut self, now: Instant) -> String {
-        let n = u32::from_le_bytes(random::<4>()) % 1_000_000;
-        let digits = format!("{n:06}");
-        self.code = Some(Code { digits: digits.clone(), made: now, tries: 0 });
-        digits
+    /// A pairing code, shown from now on: the one showing already, or a new one. None: too
+    /// many wrong ones were given, and it's not time yet.
+    pub(crate) fn ask_code(&mut self, now: Instant) -> Option<String> {
+        if self.wait_until.is_some_and(|t| now < t) {
+            return None;
+        }
+        self.wait_until = None;
+        let digits = match self.code_showing(now) {
+            Some(code) => code.to_string(),
+            None => format!("{:06}", u32::from_le_bytes(random::<4>()) % 1_000_000),
+        };
+        self.code = Some(Code { digits: digits.clone(), made: now });
+        Some(digits)
     }
 
     /// The code to show, while it's good.
     pub(crate) fn code_showing(&self, now: Instant) -> Option<&str> {
-        self.code.as_ref().filter(|c| now.saturating_duration_since(c.made) < CODE_LIFE && c.tries < TRIES).map(|c| c.digits.as_str())
+        self.code.as_ref().filter(|c| now.saturating_duration_since(c.made) < CODE_LIFE).map(|c| c.digits.as_str())
     }
 
     /// Pair desktop `name` with `code`: its token, if the code is the one showing.
     pub(crate) fn redeem(&mut self, code: &str, name: &str, now: Instant) -> Option<String> {
         let good = self.code_showing(now)?.to_string();
-        if code != good {
-            if let Some(c) = &mut self.code {
-                c.tries += 1;
+        if !crate::secret::same(&good, code) {
+            self.wrong += 1;
+            if self.wrong >= TRIES {
+                self.wrong = 0;
+                self.code = None;
+                self.wait_until = Some(now + WAIT);
             }
             return None;
         }
         self.code = None;
+        self.wrong = 0;
         let token: String = random::<32>().iter().map(|b| format!("{b:02x}")).collect();
         let name = name.trim();
         self.paired.push(Paired {
@@ -206,8 +222,11 @@ pub(crate) fn handle(
             )
         }
         ("POST", "pair") => {
-            state.lock().unwrap().ask_code(now);
-            reply(s, "202 Accepted", "text/plain", b"the code is on the Maschine+'s screen")
+            let code = state.lock().unwrap().ask_code(now);
+            match code {
+                Some(_) => reply(s, "202 Accepted", "text/plain", b"the code is on the Maschine+'s screen"),
+                None => reply(s, "429 Too Many Requests", "text/plain", b"too many wrong codes: wait 15 minutes"),
+            }
         }
         ("POST", r) if r.starts_with("pair/") => {
             let name = read_body(body)?;
@@ -249,6 +268,13 @@ pub(crate) fn handle(
             let Some(dir) = root.resolve(r.strip_prefix("list").unwrap_or("")) else {
                 return reply(s, "404 Not Found", "text/plain", b"not found");
             };
+            // (A folder that isn't there is empty; one that can't be read isn't: the desktop
+            // would take its files for gone.)
+            if let Err(e) = std::fs::read_dir(&dir)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return reply(s, "500 Internal Server Error", "text/plain", e.to_string().as_bytes());
+            }
             let mut files = Vec::new();
             list(root, &dir, &mut files);
             json(s, "200 OK", &serde_json::json!({ "files": files }))

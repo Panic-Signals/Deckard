@@ -2,10 +2,11 @@
 //! out (src/plus/plan.rs), the free space checked, then projects brought back and
 //! everything chosen sent. Progress and Cancel go through [`Progress`].
 
-use super::card::{Card, STICK, Tally, stamp, walk};
+use super::card::{Card, STICK, Tally, named, stamp, walk};
 use super::desk::{self, Kind, Library, ProjectFiles, Shelf, UserFolder};
 use super::places::Places;
-use super::plan::{self, Desk, Inputs, Listing, Move, Record, Stamp};
+use super::plan::{self, Desk, Inputs, Listing, Move, Past, Record, Stamp};
+use super::store::Store;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -30,8 +31,19 @@ pub(crate) struct Choice {
     pub projects: Vec<Desk>,
     /// Linux plug-in bundles to send.
     pub plugins: Vec<PathBuf>,
+    /// The project open in DECKARD here.
+    pub open_here: Option<PathBuf>,
     pub records: Vec<Record>,
     pub left: Vec<(String, Stamp)>,
+}
+
+impl Choice {
+    /// With what the last sync with this card left, of `cards`.
+    pub(crate) fn since(mut self, card: &dyn Card, cards: &BTreeMap<String, Past>) -> Result<Choice, String> {
+        let past = Store::past(cards, card.id()?.as_deref());
+        (self.records, self.left) = (past.records, past.left);
+        Ok(self)
+    }
 }
 
 #[derive(Default)]
@@ -57,6 +69,8 @@ impl Progress {
 /// How it went: the records and left files to remember for the next sync.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
+    /// The card they're of; none: it wasn't got to, and what's remembered stays.
+    pub card: Option<String>,
     pub records: Vec<Record>,
     pub left: Vec<(String, Stamp)>,
     pub copied: usize,
@@ -78,10 +92,12 @@ struct Listings<'a> {
 }
 
 impl Listings<'_> {
-    fn stamp(&mut self, path: &str) -> Option<Stamp> {
+    fn stamp(&mut self, path: &str) -> Result<Option<Stamp>, String> {
         let root = listing_root(path);
-        let card = self.card;
-        self.got.entry(root.clone()).or_insert_with(|| card.list(&root).unwrap_or_default()).get(path).copied()
+        if !self.got.contains_key(&root) {
+            self.got.insert(root.clone(), self.card.list(&root)?);
+        }
+        Ok(self.got[&root].get(path).copied())
     }
 }
 
@@ -205,7 +221,7 @@ pub(crate) fn prepare(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles,
         walk(&l.path, &l.path, &mut found);
         // (One the Maschine+ downloaded has the same files with other times.)
         let to = places.path(&l.card(), c.libraries_to_card);
-        let there = card.list(&to).unwrap_or_default();
+        let there = card.list(&to)?;
         found.retain(|rel, s| there.get(&format!("{to}/{rel}")).is_none_or(|t| t.size != s.size));
         for (rel, s) in found {
             add(l.path.join(&rel), format!("{to}/{rel}"), s);
@@ -219,12 +235,25 @@ pub(crate) fn prepare(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles,
     p.say("Comparing with what's on the Maschine+…");
     let mut listings = Listings { card, got: HashMap::new() };
     let ours: Listing = sends.iter().map(|(to, (_, s))| (to.clone(), *s)).collect();
-    let theirs: Listing = ours.keys().filter_map(|to| Some((to.clone(), listings.stamp(to)?))).collect();
+    let mut theirs = Listing::new();
+    for to in ours.keys() {
+        if let Some(s) = listings.stamp(to)? {
+            theirs.insert(to.clone(), s);
+        }
+    }
     let changed = plan::differing(&ours, &theirs);
     sends.retain(|to, _| changed.binary_search(to).is_ok());
 
     let (card_free, _) = card.space()?;
     Ok(Prepared { projects, sends, free: (places.stick.map_or(0, |s| s.0), card_free) })
+}
+
+/// [`run`], with what the last sync with this card left taken from `cards`.
+pub(crate) fn sync(card: &dyn Card, c: Choice, cards: &BTreeMap<String, Past>, files: &mut dyn ProjectFiles, p: &Progress) -> Outcome {
+    match c.since(card, cards).and_then(|c| Ok((c, named(card)?))) {
+        Ok((c, id)) => Outcome { card: Some(id), ..run(card, &c, files, p) },
+        Err(e) => Outcome { errors: vec![e], ..Outcome::default() },
+    }
 }
 
 pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: &Progress) -> Outcome {
@@ -242,6 +271,10 @@ pub(crate) fn run(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles, p: 
         }
     };
     out.records = projects.keep;
+    for p in &projects.waiting {
+        let name = name(&p.to_string_lossy()).to_string();
+        out.errors.push(format!("{name} changed on the Maschine+, and it's open here: save and close it, then sync again"));
+    }
     let mut listings = Listings { card, got: HashMap::new() };
     p.files_total.store(totals.send + totals.back, Ordering::Relaxed);
     p.bytes_total.store(totals.bytes, Ordering::Relaxed);
@@ -322,7 +355,7 @@ fn recordings(
         if to.exists() || p.cancelled() {
             continue;
         }
-        let modified = listings.stamp(&path).map_or(0, |s| s.modified);
+        let modified = listings.stamp(&path).ok().flatten().map_or(0, |s| s.modified);
         p.files_total.fetch_add(1, Ordering::Relaxed);
         match card.fetch(&path, &to, modified, &p.tally) {
             Ok(()) => {
@@ -426,16 +459,18 @@ pub(crate) fn survey(card: &dyn Card, c: &Choice, files: &mut dyn ProjectFiles) 
 fn plan_projects(card: &dyn Card, c: &Choice, desk: &[Desk], open: Option<&str>) -> Result<plan::Projects, String> {
     let mut all = plan::Projects::default();
     let exists = |p: &Path| p.exists();
-    for (n, f) in c.folders.iter().enumerate().filter(|(_, f)| f.has_projects()) {
+    // (By the name the desktop's projects have it under.)
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let open_here = c.open_here.as_deref().map(|open| {
+        let (open, known) = (real(open), c.records.iter().map(|r| &r.desktop).chain(desk.iter().map(|d| &d.path)));
+        known.into_iter().find(|p| real(p) == open).cloned().unwrap_or(open)
+    });
+    for f in c.folders.iter().filter(|f| f.has_projects()) {
         let card_dir = format!("{}/Projects", f.card);
         let under = |p: &str| p.starts_with(&format!("{card_dir}/"));
-        // Maschine's own folder is listed even when it isn't there yet; the others only
-        // when the card has them.
-        let listing = match card.list(&card_dir) {
-            Ok(l) => l,
-            Err(e) if n == 0 => return Err(e),
-            Err(_) => Listing::new(),
-        };
+        // (One that isn't there yet is empty. One that can't be listed isn't: what changed
+        // in it would be sent over.)
+        let listing = card.list(&card_dir)?;
         // A project synced before stays where it went; a new one goes with its folder.
         let goes_here = |d: &Desk| match c.records.iter().find(|r| r.desktop == d.path) {
             Some(r) => under(&r.card),
@@ -451,12 +486,14 @@ fn plan_projects(card: &dyn Card, c: &Choice, desk: &[Desk], open: Option<&str>)
             desk: &mine,
             card: &listing,
             open,
+            open_here: open_here.as_deref(),
             home: &home,
             card_dir: &card_dir,
             exists: &exists,
         });
         all.steps.extend(p.steps);
         all.keep.extend(p.keep);
+        all.waiting.extend(p.waiting);
     }
     // Records under no user folder's Projects (none expected) are kept as they were.
     all.keep.extend(c.records.iter().filter(|r| !c.folders.iter().any(|f| r.card.starts_with(&format!("{}/Projects/", f.card)))).cloned());

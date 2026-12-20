@@ -171,8 +171,10 @@ impl crate::App {
             sample_folders: s.sample_folders.clone(),
             projects: desk::desks(&look.projects, &|p| s.projects.iter().any(|c| c == p)),
             plugins: s.plugins.iter().filter(|p| look.plugins.contains(p)).cloned().collect(),
-            records: s.records.clone(),
-            left: s.left.clone(),
+            open_here: self.path.clone(),
+            // (By the card, once it's asked which it is: `Choice::since`.)
+            records: Vec::new(),
+            left: Vec::new(),
         }
     }
 
@@ -186,6 +188,7 @@ impl crate::App {
         let mut files = desk::Files { samples: self.samples.empty_with_libraries() };
         let mut choice =
             self.plus_choice(&Look { libraries: Vec::new(), plugins: Vec::new(), projects: Vec::new(), survey: Err(String::new()) });
+        let cards = self.plus.store().cards.clone();
         self.plus.message = "Looking at this computer's libraries and at the Maschine+. The first time can take a minute.".into();
         self.plus.ask(move || {
             let libraries = desk::libraries(&library_folders);
@@ -198,7 +201,8 @@ impl crate::App {
             choice.chosen_libraries.clear();
             // (Sized whether chosen or not.)
             choice.pictures = crate::plugin_pictures::ni_image_root();
-            let survey = job::survey(target.card().as_ref(), &choice, &mut files);
+            let card = target.card();
+            let survey = choice.since(card.as_ref(), &cards).and_then(|c| job::survey(card.as_ref(), &c, &mut files));
             Answer::Looked(Box::new(Look { libraries, plugins, projects, survey }))
         });
     }
@@ -211,7 +215,8 @@ impl crate::App {
         let progress = Arc::new(job::Progress::default());
         self.plus.running = Some(progress.clone());
         self.plus_go(wizard::Step::Syncing);
-        self.plus.ask(move || Answer::Synced(job::run(target.card().as_ref(), &choice, &mut files, &progress)));
+        let cards = self.plus.store().cards.clone();
+        self.plus.ask(move || Answer::Synced(job::sync(target.card().as_ref(), choice, &cards, &mut files, &progress)));
     }
 
     /// Take what background requests brought.
@@ -258,9 +263,9 @@ impl crate::App {
                 }
                 Answer::Synced(o) => {
                     self.plus_finished(&o);
-                    let s = self.plus.store();
-                    s.records = o.records;
-                    s.left = o.left;
+                    if let Some(id) = o.card {
+                        self.plus.store().synced(id, plan::Past { records: o.records, left: o.left });
+                    }
                     self.plus.save();
                     self.plus_look();
                 }

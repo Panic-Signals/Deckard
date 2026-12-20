@@ -13,6 +13,17 @@ pub(crate) struct Found {
 
 const SERVICE: &str = "_deckard._tcp.local.";
 
+/// The Maschine+ a service is. Not every `_deckard._tcp` is one: the desktop's Tablet View
+/// announces its panels so too, and only a Maschine+ names the sync's path.
+pub(crate) fn unit(s: &mdns_sd::ResolvedService) -> Option<Found> {
+    if s.get_property_val_str("path") != Some("/_deckard/") {
+        return None;
+    }
+    let ip = s.addresses.iter().map(|a| a.to_ip_addr()).find(|a| a.is_ipv4())?;
+    let address = if s.port == 80 { ip.to_string() } else { format!("{ip}:{}", s.port) };
+    Some(Found { name: mdns_sd::instance_name_unescaped(&s.fullname), address })
+}
+
 /// Looks for Maschine+ units while it's kept.
 pub(crate) struct Finder {
     daemon: Option<mdns_sd::ServiceDaemon>,
@@ -31,12 +42,10 @@ impl Finder {
                     while let Ok(event) = rx.recv() {
                         match event {
                             mdns_sd::ServiceEvent::ServiceResolved(s) => {
-                                let Some(ip) = s.addresses.iter().map(|a| a.to_ip_addr()).find(|a| a.is_ipv4()) else { continue };
-                                let address = if s.port == 80 { ip.to_string() } else { format!("{ip}:{}", s.port) };
-                                let name = mdns_sd::instance_name_unescaped(&s.fullname);
+                                let Some(new) = unit(&s) else { continue };
                                 let mut f = found.lock().unwrap();
-                                f.retain(|x| x.name != name);
-                                f.push(Found { name, address });
+                                f.retain(|x| x.name != new.name);
+                                f.push(new);
                             }
                             mdns_sd::ServiceEvent::ServiceRemoved(_, full) => {
                                 let name = mdns_sd::instance_name_unescaped(&full);

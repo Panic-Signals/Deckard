@@ -21,14 +21,14 @@ impl Places {
     pub(crate) fn look(card: &dyn Card) -> Result<Places, String> {
         let stick = card.stick()?;
         let on_stick = if stick.is_some() { card.folders(&format!("{STICK}/Native Instruments"))? } else { Vec::new() };
-        let samples = |dir: &str| -> BTreeSet<String> {
-            if stick.is_none() { BTreeSet::new() } else { card.list(dir).unwrap_or_default().into_keys().collect() }
+        let samples = |dir: &str| -> Result<BTreeSet<String>, String> {
+            if stick.is_none() { Ok(BTreeSet::new()) } else { Ok(card.list(dir)?.into_keys().collect()) }
         };
         Ok(Places {
             on_stick,
             on_card: card.folders("Native Instruments")?,
-            samples_on_stick: samples(&format!("{STICK}/{FROM_DESKTOP}")),
-            samples_on_card: samples(FROM_DESKTOP),
+            samples_on_stick: samples(&format!("{STICK}/{FROM_DESKTOP}"))?,
+            samples_on_card: samples(FROM_DESKTOP)?,
             stick,
         })
     }

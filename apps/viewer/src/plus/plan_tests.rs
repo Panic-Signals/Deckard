@@ -26,13 +26,14 @@ struct Case {
     desk: Vec<Desk>,
     card: Listing,
     open: Option<String>,
+    open_here: Option<PathBuf>,
     files: BTreeSet<PathBuf>,
 }
 
 impl Case {
     fn new(desk: Vec<Desk>, card: Listing) -> Case {
         let files = desk.iter().map(|d| d.path.clone()).collect();
-        Case { records: Vec::new(), left: Vec::new(), desk, card, open: None, files }
+        Case { records: Vec::new(), left: Vec::new(), desk, card, open: None, open_here: None, files }
     }
 
     fn plan(&self) -> Projects {
@@ -43,6 +44,7 @@ impl Case {
             desk: &self.desk,
             card: &self.card,
             open: self.open.as_deref(),
+            open_here: self.open_here.as_deref(),
             home: Path::new("/Users/a/Maschine 3/Projects"),
             card_dir: DIR,
             exists: &exists,
@@ -204,4 +206,19 @@ fn a_stick_path_comes_back_under_from_maschine() {
         from_maschine("/data/deckard/files/Native Instruments/Utopia/k.wav", user),
         Some(("USB stick/Native Instruments/Utopia/k.wav".into(), user.join("From Maschine+/USB stick/Native Instruments/Utopia/k.wav")))
     );
+}
+
+/// A project open in DECKARD here isn't replaced by the Maschine+'s: its edits may not be
+/// in its file yet. It waits; once it's saved here too, each goes beside the other.
+#[test]
+fn the_project_open_here_is_never_replaced() {
+    let mut c = Case::new(vec![desk("/Users/a/Song.mxprj", at(100, 5))], card(&[("Song.mxprj", at(120, 9))]));
+    c.records = vec![record("/Users/a/Song.mxprj", "Song.mxprj", at(100, 5))];
+    c.open_here = Some("/Users/a/Song.mxprj".into());
+    let p = c.plan();
+    assert_eq!((moves(&p), &p.keep, &p.waiting), (Vec::new(), &c.records, &vec![PathBuf::from("/Users/a/Song.mxprj")]));
+    c.desk[0].at = at(101, 12);
+    let p = c.plan();
+    assert!(p.waiting.is_empty());
+    assert_eq!(moves(&p)[0], fetch("Song.mxprj", "/Users/a/Song (Maschine+).mxprj"));
 }

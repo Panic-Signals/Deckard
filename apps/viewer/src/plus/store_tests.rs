@@ -1,8 +1,19 @@
 use super::desk::Library;
 use super::find::cards;
-use super::plan::{Record, Stamp};
+use super::plan::{Past, Record, Stamp};
 use super::store::*;
 use std::path::PathBuf;
+
+fn song(modified: u64) -> Past {
+    Past {
+        records: vec![Record {
+            desktop: PathBuf::from("/Users/a/Song.mxprj"),
+            card: "Native Instruments/Maschine 3/Projects/Song.mxprj".into(),
+            at: Stamp { size: 9, modified },
+        }],
+        left: vec![("Native Instruments/Maschine 3/Projects/Old.mxprj".into(), Stamp { size: 3, modified: 4 })],
+    }
+}
 
 #[test]
 fn what_the_sync_remembers_comes_back_as_it_was() {
@@ -16,12 +27,7 @@ fn what_the_sync_remembers_comes_back_as_it_was() {
         pictures: true,
         projects: vec![PathBuf::from("/Users/a/Song.mxprj")],
         plugins: vec![PathBuf::from("/Users/a/Linux plug-ins/Surge XT.vst3")],
-        records: vec![Record {
-            desktop: PathBuf::from("/Users/a/Song.mxprj"),
-            card: "Native Instruments/Maschine 3/Projects/Song.mxprj".into(),
-            at: Stamp { size: 9, modified: 7 },
-        }],
-        left: vec![("Native Instruments/Maschine 3/Projects/Old.mxprj".into(), Stamp { size: 3, modified: 4 })],
+        cards: [("c1".to_string(), song(7)), ("c2".to_string(), song(8))].into(),
         speed: 4_200_000,
     };
     let dir = tempfile::tempdir().unwrap();
@@ -101,4 +107,34 @@ fn ticking_everything_leaves_out_what_cannot_play_there() {
     let mut s = Store::default();
     s.tick_all(&look);
     assert_eq!(s.libraries, ["Monark"]);
+}
+
+/// What one card's sync left says nothing of another's. What was kept before cards were
+/// told apart goes to the first one synced, and to no other.
+#[test]
+fn each_card_is_remembered_by_itself() {
+    let mut s = Store::from_json(
+        r#"{"records": [{"desktop": "/Users/a/Song.mxprj", "card": "Native Instruments/Maschine 3/Projects/Song.mxprj",
+            "size": 9, "modified": 7}],
+            "left": [{"card": "Native Instruments/Maschine 3/Projects/Old.mxprj", "size": 3, "modified": 4}]}"#,
+    );
+    assert!(s.chosen());
+    assert_eq!(Store::past(&s.cards, None), song(7));
+    assert_eq!(Store::past(&s.cards, Some("c1")), song(7));
+    s.synced("c1".into(), song(8));
+    assert_eq!(Store::past(&s.cards, Some("c1")), song(8));
+    assert_eq!(Store::past(&s.cards, Some("c2")), Past::default());
+    assert_eq!(Store::past(&s.cards, None), Past::default());
+}
+
+/// The desktop's Tablet View announces its panels as DECKARD services too: they're no
+/// Maschine+ to pair with.
+#[test]
+fn only_a_maschine_is_found() {
+    let service = |name: &str, txt: &[(&str, &str)]| {
+        mdns_sd::ServiceInfo::new("_deckard._tcp.local.", name, "x.local.", "192.168.1.9", 80, txt).unwrap().as_resolved_service()
+    };
+    assert_eq!(super::find::unit(&service("Jam", &[])), None);
+    let found = super::find::unit(&service("DECKARD on deckard-plus", &[("path", "/_deckard/")])).unwrap();
+    assert_eq!((found.name.as_str(), found.address.as_str()), ("DECKARD on deckard-plus", "192.168.1.9"));
 }

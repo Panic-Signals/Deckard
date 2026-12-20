@@ -212,3 +212,57 @@ fn the_password_is_kept() {
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
 }
+
+/// A request whose head never ends is refused, not kept in memory until there's none left.
+#[test]
+fn an_endless_request_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = serving(dir.path());
+    let mut s = TcpStream::connect(("127.0.0.1", f.port())).unwrap();
+    s.set_write_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut sent = 0;
+    // (No line end: the server takes what fits in a head and hangs up.)
+    while sent < 64 << 20 {
+        match s.write(&[b'a'; 64 * 1024]) {
+            Ok(n) => sent += n,
+            Err(_) => break,
+        }
+    }
+    assert!(sent < 64 << 20, "it took {sent} bytes");
+}
+
+/// Someone guessing at one address waits out each wrong password; who types the right one
+/// at another gets in meanwhile.
+#[test]
+fn guessing_keeps_nobody_else_out() {
+    use crate::file_login::{Given, Login};
+    let login = std::sync::Arc::new(Login::default());
+    login.set(PASSWORD);
+    let (them, me) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
+    let guess = {
+        let login = login.clone();
+        std::thread::spawn(move || login.give("a guess", them))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let began = std::time::Instant::now();
+    assert!(matches!(login.give(PASSWORD, me), Given::Cookie(_)));
+    assert_eq!(login.give(PASSWORD, them), Given::Wait, "not even looked at");
+    assert!(began.elapsed() < std::time::Duration::from_millis(500));
+    assert_eq!(guess.join().unwrap(), Given::Wrong);
+    assert!(matches!(login.give(PASSWORD, them), Given::Cookie(_)));
+}
+
+/// One address can't take every connection there is.
+#[test]
+fn connections_from_one_address_are_few() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = serving(dir.path());
+    let held: Vec<TcpStream> = (0..16).map(|_| TcpStream::connect(("127.0.0.1", f.port())).unwrap()).collect();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mut one_more = TcpStream::connect(("127.0.0.1", f.port())).unwrap();
+    one_more.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    assert_eq!(one_more.read(&mut [0; 16]).unwrap_or(0), 0, "closed");
+    drop(held);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(raw(f.port(), "GET / HTTP/1.1", b"").0, 401, "room again");
+}

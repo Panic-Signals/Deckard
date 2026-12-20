@@ -16,7 +16,7 @@ fn unit(dir: &std::path::Path) -> (App, String, String) {
     app.ssh = Ssh::with(crate::ssh_tests::fake(dir), dir.join("ssh-password"));
     let token = {
         let mut s = app.file_server.sync().lock().unwrap();
-        let code = s.ask_code(Instant::now());
+        let code = s.ask_code(Instant::now()).unwrap();
         s.redeem(&code, "Studio Mac", Instant::now()).unwrap()
     };
     app.file_server.refresh();

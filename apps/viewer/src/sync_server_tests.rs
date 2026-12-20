@@ -28,7 +28,7 @@ fn paired(root: &Path) -> (FileServer, String) {
     let mut f = FileServer::with(root.to_path_buf(), vec![0]);
     let token = {
         let mut s = f.sync().lock().unwrap();
-        let code = s.ask_code(Instant::now());
+        let code = s.ask_code(Instant::now()).unwrap();
         s.redeem(&code, "Studio Mac", Instant::now()).unwrap()
     };
     f.refresh();
@@ -44,7 +44,7 @@ fn json(body: &str) -> serde_json::Value {
 fn a_code_pairs_once() {
     let mut s = SyncState::default();
     let now = Instant::now();
-    let code = s.ask_code(now);
+    let code = s.ask_code(now).unwrap();
     assert_eq!(code.len(), 6);
     assert!(code.bytes().all(|b| b.is_ascii_digit()));
     assert_eq!(s.code_showing(now), Some(code.as_str()), "shown on the controller");
@@ -63,9 +63,9 @@ fn a_code_pairs_once() {
 fn a_code_ends_after_two_minutes_or_five_wrong_tries() {
     let mut s = SyncState::default();
     let now = Instant::now();
-    let code = s.ask_code(now);
+    let code = s.ask_code(now).unwrap();
     assert_eq!(s.redeem(&code, "Late", now + Duration::from_secs(121)), None);
-    let code = s.ask_code(now);
+    let code = s.ask_code(now).unwrap();
     let wrong = if code == "000000" { "111111" } else { "000000" };
     for _ in 0..5 {
         assert_eq!(s.redeem(wrong, "Guess", now), None);
@@ -78,7 +78,7 @@ fn a_code_ends_after_two_minutes_or_five_wrong_tries() {
 fn forgetting_unpairs_every_desktop() {
     let mut s = SyncState::default();
     let now = Instant::now();
-    let code = s.ask_code(now);
+    let code = s.ask_code(now).unwrap();
     let token = s.redeem(&code, "Studio Mac", now).unwrap();
     s.forget();
     assert!(!s.authorized(&token));
@@ -219,4 +219,40 @@ fn a_folders_subfolders_are_named() {
     assert_eq!((status, json(&body)["folders"].as_array().unwrap().len()), (200, 0));
     let (status, _) = ask(f.port(), "GET /_deckard/folders/Native%20Instruments HTTP/1.1", b"");
     assert_eq!(status, 401);
+}
+
+/// Wrong guesses count from one code to the next, so asking for new codes is no way to go
+/// on guessing: after five, pairing waits a quarter of an hour.
+#[test]
+fn new_codes_give_no_more_guesses() {
+    let mut s = SyncState::default();
+    let now = Instant::now();
+    let (mut guessed, mut at) = (0, now);
+    for _ in 0..20 {
+        s.ask_code(at);
+        for _ in 0..3 {
+            if s.code_showing(at).is_some() {
+                assert_eq!(s.redeem("not it", "Guess", at), None);
+                guessed += 1;
+            }
+        }
+        at += Duration::from_secs(1);
+    }
+    assert_eq!(guessed, 5);
+    let later = now + Duration::from_secs(16 * 60);
+    s.ask_code(later);
+    let code = s.code_showing(later).expect("a code again").to_string();
+    assert!(s.redeem(&code, "Studio Mac", later).is_some());
+}
+
+/// Asking again while a code is showing doesn't take it away from who's typing it.
+#[test]
+fn asking_again_keeps_the_code_showing() {
+    let mut s = SyncState::default();
+    let now = Instant::now();
+    s.ask_code(now);
+    let code = s.code_showing(now).unwrap().to_string();
+    let soon = now + Duration::from_secs(30);
+    s.ask_code(soon);
+    assert_eq!(s.code_showing(soon), Some(code.as_str()));
 }

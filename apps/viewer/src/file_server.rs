@@ -13,8 +13,9 @@
 //!   PUT  /folder/file    a file uploaded (the body; written beside, then put in place)
 //!   PUT  /folder/new/    a folder made
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,41 @@ use std::time::Duration;
 const PORTS: [u16; 2] = [80, 8080];
 /// A request's head, at most.
 const HEAD_MAX: usize = 16 * 1024;
+/// Requests answered at a time: from everyone, and from one address.
+const MOST: usize = 64;
+const MOST_EACH: usize = 16;
+/// How long a connection may stand still before it's closed.
+const STILL: Duration = Duration::from_secs(30);
+
+/// The requests being answered, by address.
+type Crowd = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
+/// A place among them, given up when it's dropped.
+struct Place(Crowd, IpAddr);
+
+impl Place {
+    /// None: there's no room.
+    fn take(crowd: &Crowd, from: IpAddr) -> Option<Place> {
+        let mut c = crowd.lock().unwrap();
+        if c.values().sum::<usize>() >= MOST || c.get(&from).is_some_and(|n| *n >= MOST_EACH) {
+            return None;
+        }
+        *c.entry(from).or_default() += 1;
+        Some(Place(crowd.clone(), from))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut c = self.0.lock().unwrap();
+        if let Some(n) = c.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                c.remove(&self.1);
+            }
+        }
+    }
+}
 
 struct Running {
     port: u16,
@@ -213,13 +249,14 @@ fn size(n: u64) -> String {
 
 /// One connection: a request read, answered, closed.
 fn serve(root: &Roots, browse: &AtomicBool, login: &Login, sync: &Mutex<SyncState>, mut s: TcpStream) -> io::Result<()> {
-    s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    s.set_read_timeout(Some(STILL))?;
+    s.set_write_timeout(Some(STILL))?;
     let mut r = BufReader::new(s.try_clone()?);
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let before = head.len();
-        r.read_until(b'\n', &mut head)?;
-        if head.len() == before || head.len() > HEAD_MAX {
+        (&mut r).take((HEAD_MAX - before) as u64).read_until(b'\n', &mut head)?;
+        if head.len() == before || (head.len() == HEAD_MAX && !head.ends_with(b"\r\n\r\n")) {
             return reply(&mut s, "400 Bad Request", "text/plain", b"bad request");
         }
     }
@@ -443,15 +480,19 @@ impl FileServer {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let (browse, login, sync) = (self.browse.clone(), self.login.clone(), self.sync.clone());
+        let crowd = Crowd::default();
         let thread = std::thread::Builder::new()
             .name("file-server".into())
             .spawn(move || {
                 while !flag.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((s, _)) => {
+                        Ok((s, from)) => {
+                            // (No room: closed, and asked again by whoever wants it.)
+                            let Some(place) = Place::take(&crowd, from.ip()) else { continue };
                             let (root, browse, login, sync) = (root.clone(), browse.clone(), login.clone(), sync.clone());
                             let _ = s.set_nonblocking(false);
                             std::thread::spawn(move || {
+                                let _place = place;
                                 let _ = serve(&root, &browse, &login, &sync, s);
                             });
                         }

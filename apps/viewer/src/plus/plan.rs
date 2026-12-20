@@ -26,6 +26,14 @@ pub(crate) struct Record {
     pub at: Stamp,
 }
 
+/// What the last sync left with one card.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Past {
+    pub records: Vec<Record>,
+    /// The card's projects left there, as they were.
+    pub left: Vec<(String, Stamp)>,
+}
+
 /// A project on the desktop.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Desk {
@@ -55,7 +63,9 @@ pub(crate) struct Inputs<'a> {
     pub left: &'a [(String, Stamp)],
     pub desk: &'a [Desk],
     pub card: &'a Listing,
+    /// The project open on the Maschine+, and the one open here.
     pub open: Option<&'a str>,
+    pub open_here: Option<&'a Path>,
     pub home: &'a Path,
     pub card_dir: &'a str,
     pub exists: &'a dyn Fn(&Path) -> bool,
@@ -66,6 +76,8 @@ pub(crate) struct Inputs<'a> {
 pub(crate) struct Projects {
     pub steps: Vec<Step>,
     pub keep: Vec<Record>,
+    /// Projects changed on the Maschine+ that wait: they're open here.
+    pub waiting: Vec<PathBuf>,
 }
 
 /// The rules (the design's "Projects in both directions"):
@@ -73,6 +85,7 @@ pub(crate) struct Projects {
 /// - Coming back, first. A project changed on the Maschine+ since the last sync replaces
 ///   the desktop's, unless the desktop's changed too: then it comes back beside it, as
 ///   "<name> (Maschine+)", and the desktop's goes beside the card's, as "<name> (Desktop)".
+///   One open in DECKARD here waits for the next sync: its edits aren't in the file yet.
 ///   One the desktop doesn't know (made there, or left there and changed since) comes
 ///   back to `home`; one already on both sides alike is only remembered.
 /// - Sending, the chosen ones. Changed only on the desktop, it replaces the card's, but
@@ -100,8 +113,13 @@ pub(crate) fn projects(i: &Inputs) -> Projects {
             if now == records[n].at {
                 continue;
             }
+            let changed_here = desk_at(&records[n].desktop).is_some_and(|d| d != records[n].at);
+            if !changed_here && i.open_here == Some(records[n].desktop.as_path()) {
+                out.waiting.push(records[n].desktop.clone());
+                continue;
+            }
             let r = records.remove(n);
-            if desk_at(&r.desktop).is_some_and(|d| d != r.at) {
+            if changed_here {
                 let to = beside(&r.desktop, "Maschine+", &|p| (i.exists)(p) || desk_taken.contains(p));
                 desk_taken.insert(to.clone());
                 split.push((r.desktop.clone(), r.card.clone()));

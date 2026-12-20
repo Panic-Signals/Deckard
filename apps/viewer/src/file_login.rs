@@ -2,8 +2,9 @@
 //! gave it gets a cookie, good until the password changes or DECKARD restarts. Plain HTTP,
 //! so it keeps the network's other people out, not someone listening to the network.
 
+use std::collections::HashSet;
 use std::io::{self, BufRead, Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -13,7 +14,8 @@ use crate::secret::same;
 const COOKIE: &str = "deckard";
 /// The browsers let in at a time, the oldest let go of first.
 const MOST: usize = 32;
-/// What a wrong password costs, one at a time, so there's no guessing it.
+/// What a wrong password costs, one at a time from each address, so there's no guessing it
+/// (and someone guessing keeps nobody else out).
 const WRONG: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -23,10 +25,20 @@ struct Known {
     sessions: Vec<String>,
 }
 
+/// What typing a password brought.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Given {
+    Cookie(String),
+    Wrong,
+    /// Not looked at: the address still waits out a wrong one.
+    Wait,
+}
+
 #[derive(Default)]
 pub(crate) struct Login {
     known: Mutex<Known>,
-    trying: Mutex<()>,
+    /// The addresses waiting out a wrong password.
+    trying: Mutex<HashSet<IpAddr>>,
 }
 
 /// `url`'s path, as a place on this server (`//host/` would be another's).
@@ -65,7 +77,8 @@ impl Login {
             let mut typed = String::new();
             body.take(length.min(1024)).read_to_string(&mut typed)?;
             let typed = typed.strip_prefix("password=").and_then(|p| decode(&p.replace('+', " "))).unwrap_or_default();
-            if let Some(cookie) = self.give(&typed) {
+            let given = self.give(&typed, s.peer_addr()?.ip());
+            if let Given::Cookie(cookie) = given {
                 return write!(
                     s,
                     "HTTP/1.1 303 See Other\r\nLocation: {}\r\nSet-Cookie: {COOKIE}={cookie}; Path=/; HttpOnly; SameSite=Strict\r\n\
@@ -73,26 +86,31 @@ impl Login {
                     here(url)
                 );
             }
-            wrong = "That's not the password.";
+            wrong = if given == Given::Wait { "Wait a moment, then type it again." } else { "That's not the password." };
         }
         reply(s, "401 Unauthorized", "text/html; charset=utf-8", page(wrong).as_bytes())
     }
 
-    /// A cookie for the right password.
-    fn give(&self, typed: &str) -> Option<String> {
-        let _one = self.trying.lock().unwrap();
+    /// A cookie for the right password, typed at `from`.
+    pub(crate) fn give(&self, typed: &str, from: IpAddr) -> Given {
+        // (Looked at under the password's lock: two at once aren't both tried.)
         let mut known = self.known.lock().unwrap();
+        if self.trying.lock().unwrap().contains(&from) {
+            return Given::Wait;
+        }
         if known.password.is_empty() || !same(&known.password, typed) {
+            self.trying.lock().unwrap().insert(from);
             drop(known);
             std::thread::sleep(WRONG);
-            return None;
+            self.trying.lock().unwrap().remove(&from);
+            return Given::Wrong;
         }
         let cookie: String = crate::sync_server::random::<32>().iter().map(|b| format!("{b:02x}")).collect();
         if known.sessions.len() == MOST {
             known.sessions.remove(0);
         }
         known.sessions.push(cookie.clone());
-        Some(cookie)
+        Given::Cookie(cookie)
     }
 }
 

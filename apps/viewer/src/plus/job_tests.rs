@@ -94,6 +94,7 @@ impl World {
             chosen_libraries: if chosen_library { vec!["Deep Matter".into()] } else { Vec::new() },
             projects: vec![Desk { path: self.song.clone(), at: stamp, chosen: true }],
             plugins: Vec::new(),
+            open_here: None,
             records: Vec::new(),
             left: Vec::new(),
         }
@@ -505,4 +506,89 @@ fn a_folder_named_as_a_sample_isnt_sent() {
     let folder = full(w.kick.parent().unwrap());
     let n = super::desk::needs(&mut Folder(folder.clone()), &w.song, &super::desk::user_folders(&w.user), &[]);
     assert_eq!((n.send.len(), n.missing), (0, vec![folder.path]));
+}
+
+/// A card that fails to list one folder.
+struct Failing(Reader, String);
+
+impl Card for Failing {
+    fn list(&self, dir: &str) -> Result<Listing, String> {
+        if dir == self.1 { Err("the connection was lost".into()) } else { self.0.list(dir) }
+    }
+    fn folders(&self, dir: &str) -> Result<Vec<String>, String> {
+        self.0.folders(dir)
+    }
+    fn space(&self) -> Result<(u64, u64), String> {
+        self.0.space()
+    }
+    fn open(&self) -> Option<String> {
+        None
+    }
+    fn fetch(&self, path: &str, to: &Path, modified: u64, t: &Tally) -> Result<(), String> {
+        self.0.fetch(path, to, modified, t)
+    }
+    fn send(&self, from: &Path, path: &str, modified: u64, t: &Tally) -> Result<(), String> {
+        self.0.send(from, path, modified, t)
+    }
+    fn rescan(&self) {}
+}
+
+/// A folder that can't be listed isn't an empty one: a project changed there would be
+/// taken for gone, and the desktop's sent over it. Nothing is copied.
+#[test]
+fn a_folder_that_cant_be_listed_stops_the_sync() {
+    let w = world();
+    let beat = w.desk.path().join("Maschine 2/Projects/Beat.mxprj");
+    put(&beat, b"beat");
+    let there = "Native Instruments/Maschine 2/Projects";
+    put(&w.card.path().join(there).join("Beat.mxprj"), b"changed there");
+    let at = super::card::stamp(&std::fs::metadata(&beat).unwrap());
+    let mut c = w.choice(false);
+    c.folders = super::desk::user_folders(&w.user);
+    c.projects.push(Desk { path: beat.clone(), at, chosen: true });
+    c.records = vec![super::plan::Record { desktop: beat, card: format!("{there}/Beat.mxprj"), at }];
+    let out = run(&Failing(w.card(), there.into()), &c, &mut w.files(), &Progress::default());
+    assert!(out.errors.iter().any(|e| e.contains("connection was lost")), "{:?}", out.errors);
+    assert_eq!((out.copied, out.records), (0, c.records));
+    assert_eq!(std::fs::read(w.card.path().join(there).join("Beat.mxprj")).unwrap(), b"changed there");
+}
+
+/// Two cards (two Maschine+ units, or a card swapped): the older copy on the second isn't
+/// taken for a change made there, and the desktop's project stays.
+#[test]
+fn a_second_cards_older_copy_doesnt_replace_the_desktops() {
+    let w = world();
+    let at = format!("{CARD_PROJECTS}/Song.mxprj");
+    let second = tempfile::tempdir().unwrap();
+    put(&second.path().join(&at), b"an older song");
+    let mut cards = BTreeMap::new();
+    let mut c = w.choice(false);
+    c.kinds.clear();
+    let out = sync(&w.card(), c.clone(), &cards, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    let first = out.card.unwrap();
+    assert_eq!(w.card().id(), Ok(Some(first.clone())));
+    cards.insert(first.clone(), super::plan::Past { records: out.records, left: out.left });
+
+    let out = sync(&Reader { root: second.path().into() }, c, &cards, &mut w.files(), &Progress::default());
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_ne!(out.card, Some(first));
+    assert_eq!(std::fs::read(&w.song).unwrap(), b"song");
+    assert_eq!(std::fs::read(second.path().join(at)).unwrap(), b"an older song");
+    assert_eq!(std::fs::read(w.user.join("Projects/Song (Maschine+).mxprj")).unwrap(), b"an older song");
+}
+
+/// A project changed on the Maschine+ but open here: left as it is, and said so.
+#[test]
+fn a_project_open_here_waits_and_says_so() {
+    let w = world();
+    let there = format!("{CARD_PROJECTS}/Song.mxprj");
+    put(&w.card.path().join(&there), b"changed there");
+    let mut c = w.choice(false);
+    c.records = vec![super::plan::Record { desktop: w.song.clone(), card: there, at: c.projects[0].at }];
+    c.open_here = Some(w.song.clone());
+    let out = run(&w.card(), &c, &mut w.files(), &Progress::default());
+    assert!(out.errors.len() == 1 && out.errors[0].contains("Song.mxprj") && out.errors[0].contains("open here"), "{:?}", out.errors);
+    assert_eq!(std::fs::read(&w.song).unwrap(), b"song");
+    assert!(out.records.contains(&c.records[0]));
 }

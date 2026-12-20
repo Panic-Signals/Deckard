@@ -2,8 +2,9 @@
 //! `maschine_plus.json`: the paired units, the choices made, and what the last sync left.
 
 use super::desk::{Kind, Shelf};
-use super::plan::{Record, Stamp};
+use super::plan::{Past, Record, Stamp};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,9 +30,9 @@ pub(crate) struct Store {
     pub pictures: bool,
     pub projects: Vec<PathBuf>,
     pub plugins: Vec<PathBuf>,
-    /// One Maschine+'s card: the projects as the last sync left them.
-    pub records: Vec<Record>,
-    pub left: Vec<(String, Stamp)>,
+    /// The projects as the last sync left them, by card ([`super::card::ID`]). Under "",
+    /// what was kept before cards were told apart: the next one synced takes it up.
+    pub cards: BTreeMap<String, Past>,
     /// The last sync's speed, in bytes a second (0: none yet).
     pub speed: u64,
 }
@@ -44,6 +45,17 @@ fn stamp(v: &Value) -> Stamp {
     Stamp { size: v["size"].as_u64().unwrap_or(0), modified: v["modified"].as_u64().unwrap_or(0) }
 }
 
+fn past(v: &Value) -> Past {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    Past {
+        records: list(&v["records"])
+            .iter()
+            .filter_map(|r| Some(Record { desktop: PathBuf::from(r["desktop"].as_str()?), card: r["card"].as_str()?.into(), at: stamp(r) }))
+            .collect(),
+        left: list(&v["left"]).iter().filter_map(|r| Some((r["card"].as_str()?.to_string(), stamp(r)))).collect(),
+    }
+}
+
 impl Store {
     /// Whether anything was chosen or synced before.
     pub(crate) fn chosen(&self) -> bool {
@@ -52,7 +64,7 @@ impl Store {
             && self.libraries.is_empty()
             && self.plugins.is_empty()
             && self.sample_folders.is_empty()
-            && self.records.is_empty())
+            && self.cards.is_empty())
     }
 
     /// What a first sync starts with: the person's own things, and no library (they're
@@ -72,6 +84,17 @@ impl Store {
         self.projects = look.projects.iter().map(|(p, _)| p.clone()).collect();
         self.libraries = look.libraries.iter().filter(|l| l.shelf != Shelf::None).map(|l| l.name.clone()).collect();
         self.plugins = look.plugins.clone();
+    }
+
+    /// What the last sync left with card `id` (none: it has no id yet).
+    pub(crate) fn past(cards: &BTreeMap<String, Past>, id: Option<&str>) -> Past {
+        id.and_then(|id| cards.get(id)).or_else(|| cards.get("")).cloned().unwrap_or_default()
+    }
+
+    /// Remember what a sync left with card `id`.
+    pub(crate) fn synced(&mut self, id: String, past: Past) {
+        self.cards.remove("");
+        self.cards.insert(id, past);
     }
 
     pub(crate) fn from_json(text: &str) -> Store {
@@ -105,15 +128,10 @@ impl Store {
             pictures: v["pictures"].as_bool().unwrap_or(false),
             projects: strings(&v["projects"]).map(PathBuf::from).collect(),
             plugins: strings(&v["plugins"]).map(PathBuf::from).collect(),
-            records: v["records"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| {
-                    Some(Record { desktop: PathBuf::from(r["desktop"].as_str()?), card: r["card"].as_str()?.into(), at: stamp(r) })
-                })
-                .collect(),
-            left: v["left"].as_array().into_iter().flatten().filter_map(|r| Some((r["card"].as_str()?.to_string(), stamp(r)))).collect(),
+            cards: match v["cards"].as_object() {
+                Some(cards) => cards.iter().map(|(id, v)| (id.clone(), past(v))).collect(),
+                None => Some(past(&v)).filter(|p| *p != Past::default()).map(|p| (String::new(), p)).into_iter().collect(),
+            },
         }
     }
 
@@ -130,8 +148,10 @@ impl Store {
             "speed": self.speed,
             "projects": self.projects.iter().map(path).collect::<Vec<_>>(),
             "plugins": self.plugins.iter().map(path).collect::<Vec<_>>(),
-            "records": self.records.iter().map(|r| json!({"desktop": path(&r.desktop), "card": r.card, "size": r.at.size, "modified": r.at.modified})).collect::<Vec<_>>(),
-            "left": self.left.iter().map(|(c, s)| json!({"card": c, "size": s.size, "modified": s.modified})).collect::<Vec<_>>(),
+            "cards": self.cards.iter().map(|(id, p)| (id.clone(), json!({
+                "records": p.records.iter().map(|r| json!({"desktop": path(&r.desktop), "card": r.card, "size": r.at.size, "modified": r.at.modified})).collect::<Vec<_>>(),
+                "left": p.left.iter().map(|(c, s)| json!({"card": c, "size": s.size, "modified": s.modified})).collect::<Vec<_>>(),
+            }))).collect::<serde_json::Map<_, _>>(),
         });
         serde_json::to_string_pretty(&v).unwrap_or_default()
     }
