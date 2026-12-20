@@ -23,6 +23,9 @@ pub enum Step {
     Project(Option<PathBuf>),
     /// Open this project in place of the open one, after startup ([`crate::project_loading`]).
     Replace(PathBuf),
+    /// Build the opened project's engine (its samples) in place of the live one, once
+    /// its plug-ins are loaded.
+    Engine,
     Plugins,
     AudioOutput,
     /// Load the n-th wanted plug-in.
@@ -262,6 +265,7 @@ impl App {
             Step::Catalog => "PLUG-IN CATALOG".into(),
             Step::Project(Some(p)) | Step::Replace(p) => opening(p),
             Step::Project(None) => project_label(&self.start_plan()),
+            Step::Engine => "SAMPLES AND ENGINE".into(),
             Step::Plugins => "PLUG-INS".into(),
             Step::AudioOutput => "AUDIO OUTPUT".into(),
             Step::Plugin(i) => {
@@ -424,6 +428,7 @@ impl App {
                 }
             }
             Step::Replace(path) => self.replace_step(&path),
+            Step::Engine => self.engine_step(),
             Step::Plugins => {
                 boot.wanted = self.wanted_plugins();
                 let n = boot.wanted.len();

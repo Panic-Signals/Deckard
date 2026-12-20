@@ -2129,7 +2129,8 @@ impl App {
             self.midi_input_groups = doc.borrow().project().groups.len();
             // Stop leaves instruments playable. Replace the live engine before the
             // first audition, even when the new document hasn't been edited.
-            if matches!(&self.output, Some(Ok(out)) if out.has_engine()) {
+            // (An open behind the loading terminal does it as a step of its own.)
+            if !project_loading::stepping() && matches!(&self.output, Some(Ok(out)) if out.has_engine()) {
                 self.start_idle_engine(&doc);
             }
             self.doc = Some(doc);

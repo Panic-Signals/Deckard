@@ -115,3 +115,70 @@ fn the_terminal_is_drawn_in_the_middle_of_the_window() {
     out.textures_delta.clear();
     assert!(!out.shapes.is_empty(), "the tube, the log and the bar");
 }
+
+/// The engine (every sample, and any plug-in not yet loaded) is built in a step of its
+/// own after the plug-ins' steps, so the bar has moved before the slow part.
+#[test]
+fn the_engine_is_a_step_after_the_plug_ins() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = project_file(dir.path(), "song.mxprj");
+    let mut app = app_with_a_project();
+    app.open_file(path);
+    app.boot_to_end();
+    let labels: Vec<_> = app.boot.as_ref().unwrap().log.iter().map(|l| l.label.as_str()).collect();
+    assert_eq!(labels, ["OPENING SONG.MXPRJ", "PLUG-INS", "SAMPLES AND ENGINE", "READY"]);
+    assert!(!crate::project_loading::stepping(), "only while the open's step runs");
+}
+
+/// A project that wouldn't open leaves the old one's engine as it is.
+#[test]
+fn no_engine_is_built_for_a_project_that_wont_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.mxprj");
+    std::fs::write(&path, b"not a project").unwrap();
+    let mut app = app_with_a_project();
+    app.open_file(path);
+    app.boot_to_end();
+    let log = &app.boot.as_ref().unwrap().log;
+    let engine = log.iter().find(|l| l.label == "SAMPLES AND ENGINE").unwrap();
+    assert_eq!(engine.outcome, Some(Outcome::Skipped));
+}
+
+/// With an engine live (pads playable after a stop), the open's own step must not build
+/// the new one: that loaded every plug-in and sample with the bar at nothing. It is
+/// built by the engine's step, and plays the opened project's sounds from then.
+#[test]
+fn a_live_engine_is_replaced_by_its_step_not_as_the_project_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kick.mxprj");
+    let mut with_kick = deckard_doc::Document::new_project().unwrap();
+    let kick = deckard_doc::NewModule::Instrument { class: "Kick".into(), params: Vec::new() };
+    with_kick.add_slot(0, 0, 0, &kick).unwrap();
+    std::fs::write(&path, with_kick.to_bytes().unwrap()).unwrap();
+
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    app.new_project();
+    app.ensure_engine();
+    let Some(Ok(out)) = &app.output else {
+        eprintln!("no audio output; skipping");
+        return;
+    };
+    let audition = |e: &mut deckard_engine::Engine| {
+        e.note_hold(0, 0, 60, 100);
+        e.active_voices()
+    };
+    assert_eq!(out.call(audition), Some(0), "the empty project plays nothing");
+    let played = out.plays();
+
+    app.open_file(path);
+    app.boot_next();
+    app.boot_next();
+    assert!(app.error.is_none() && app.path.is_some(), "the project is read");
+    let out = app.output.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(out.plays(), played, "no engine is built while the project is read");
+
+    app.boot_to_end();
+    let out = app.output.as_ref().unwrap().as_ref().unwrap();
+    assert!(out.plays() > played, "the engine's step built it");
+    assert!(out.call(audition).unwrap() > 0, "the opened project's kick plays");
+}

@@ -6,13 +6,31 @@
 //! over a window that looked hung. So an open runs as startup does ([`crate::boot`]),
 //! a step a frame with each step's line drawn before it runs, and this draws that log
 //! and its bar: the splash's terminal, without its logo and links.
+//!
+//! Taking up a document replaces a live engine at once (so pads never play the last
+//! project's sounds), and building an engine loads every plug-in and sample of the
+//! project: inside the first step, the bar at nothing until all of it was up. So while
+//! the open's step runs that is held back ([`stepping`]), the plug-ins load in their
+//! steps, and a step after them builds the engine.
 
 use crate::App;
 use crate::boot::{Boot, Outcome, Step};
 use crate::splash::{DIM, FG, RESULT_COLUMN, bar_text, clip, glow_text, log_lines, vignette};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+thread_local! {
+    /// Whether the open's step is running ([`stepping`]).
+    static STEPPING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a project is being opened as steps right now: the live engine is replaced by
+/// a later step ([`App::engine_step`]), not as the document is taken up.
+pub fn stepping() -> bool {
+    STEPPING.get()
+}
 
 /// How long the terminal stays up at least: long enough to read as a screen, not a
 /// flicker, when a small project is open at once.
@@ -27,7 +45,7 @@ const BAR_WIDTH: usize = 36;
 
 /// The steps that open `path` in place of the open project, shown by [`paint`].
 pub fn opening(path: PathBuf) -> Boot {
-    let mut boot = Boot::new(vec![Step::Replace(path), Step::Plugins, Step::Done]);
+    let mut boot = Boot::new(vec![Step::Replace(path), Step::Plugins, Step::Engine, Step::Done]);
     boot.compact = true;
     boot
 }
@@ -38,15 +56,31 @@ impl App {
         self.boot = Some(opening(path));
     }
 
-    /// The step that opens it: as [`App::open_replacing`], its plug-ins left to the steps
-    /// after it.
+    /// The step that opens it: as [`App::open_replacing`], its plug-ins and its engine
+    /// left to the steps after it.
     pub(crate) fn replace_step(&mut self, path: &Path) -> Outcome {
+        STEPPING.set(true);
         self.open_replacing(path);
+        STEPPING.set(false);
         self.preload_plugins = false;
         match &self.error {
             Some(e) => Outcome::Err(e.clone()),
             None => Outcome::Text(path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())),
         }
+    }
+
+    /// The step after the plug-ins: the opened project's engine in place of the live one
+    /// (what taking it up does at once when it isn't opened as steps), so the pads play
+    /// its sounds. Not when it couldn't be opened: the open project is still the old one.
+    pub(crate) fn engine_step(&mut self) -> Outcome {
+        if self.error.is_some() {
+            return Outcome::Skipped;
+        }
+        match (self.doc.clone(), &self.output) {
+            (Some(doc), Some(Ok(out))) if out.has_engine() => self.start_idle_engine(&doc),
+            _ => self.ensure_idle_engine(),
+        }
+        Outcome::Ok
     }
 }
 
