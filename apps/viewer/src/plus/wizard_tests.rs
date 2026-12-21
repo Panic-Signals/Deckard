@@ -529,9 +529,16 @@ fn the_review_can_go_to_a_card_in_this_computer() {
     h.get_by_label("Maschine+ SD card (recommended)");
     h.get_by_label(&format!("SD card in this computer: {}", card.path().display())).click();
     h.run_steps(2);
+    assert_eq!(h.state().plus.target, Some(Target::Reader(card.path().to_path_buf())));
+    // (Looked at afresh: the card's own look comes, which has no stick as the Maschine+'s had.)
+    let waited = Instant::now();
+    while h.state().plus.busy() && waited.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
     let app = h.state();
-    assert_eq!(app.plus.target, Some(Target::Reader(card.path().to_path_buf())));
-    assert!(app.plus.look.is_none() && app.plus.busy(), "looked at afresh");
+    let look = app.plus.look.as_ref().expect("looked at");
+    assert!(look.survey.as_ref().is_ok_and(|s| s.places.stick.is_none()), "the card's: {:?}", look.survey.as_ref().err());
     assert_eq!(app.plus.wizard.step, Step::Review);
 }
 
