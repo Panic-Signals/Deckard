@@ -496,3 +496,19 @@ fn a_maschine_at_a_new_address_is_the_one_paired() {
     assert!(h.query_by_label("Pair").is_none());
     assert_eq!(h.query_all_by_label("Forget it").count(), 1);
 }
+
+/// The review can ask the Maschine+ again (its SD card changed, say), and stays the review.
+#[test]
+fn the_review_checks_the_maschine_again() {
+    use egui_kittest::kittest::NodeT as _;
+    let mut a = app(Step::Review);
+    a.plus.wizard.go = None;
+    let mut h = harness(a);
+    h.get_by_label("Check again").click();
+    h.run_steps(2);
+    let app = h.state();
+    assert!(app.plus.busy(), "asked");
+    assert!(app.plus.message.starts_with("Looking at"), "{}", app.plus.message);
+    assert_eq!(app.plus.wizard.step, Step::Review);
+    assert!(h.get_by_label("Check again").accesskit_node().is_disabled(), "not twice at once");
+}

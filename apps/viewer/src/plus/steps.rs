@@ -460,6 +460,7 @@ impl crate::App {
         };
         let before = self.plus.store().clone();
         let mut s = before.clone();
+        let mut again = false;
         let area = ui.available_rect_before_wrap();
         let split = area.left() + area.width() * 0.56;
         ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(area.min, pos2(split - 12.0, area.bottom()))), |ui| {
@@ -522,6 +523,8 @@ impl crate::App {
                     wizard::room(ui, wide, Glyph::Stick, "USB stick", space, stick);
                 }
                 wizard::room(ui, wide, Glyph::Card, "SD card", survey.space, card);
+                let tip = "Ask the Maschine+ again what it has and how much room: after changing its SD card, say";
+                again = draw::plain(ui, "Check again", !self.plus.busy()).on_hover_text(tip).clicked();
                 if survey.places.stick.is_some() {
                     ui.add_space(4.0);
                     draw::note(ui, "New libraries, samples and plug-ins go to:");
@@ -535,6 +538,9 @@ impl crate::App {
             *self.plus.store() = s;
             self.plus.save();
             self.plus_check();
+        }
+        if again {
+            self.plus_look();
         }
     }
 
