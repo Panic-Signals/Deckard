@@ -292,3 +292,16 @@ fn pending_directory_names_can_contain_non_utf8_bytes() {
     let reopened = Library::new(Some(ni), &index).unwrap();
     assert!(reopened.browser_catalogs_current());
 }
+
+/// The index is rebuilt from the files, so a commit needn't wait for the drive: on a slow
+/// USB stick (the Maschine+), each did, and scanning held up everything else written to it.
+#[test]
+fn commits_dont_wait_for_the_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::new(None, &dir.path().join("library.db3")).unwrap();
+    let reader = lib.browser_catalog_reader().unwrap();
+    for db in [&lib.own.db, &reader.own.db] {
+        let level: i64 = db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(level, 1, "NORMAL");
+    }
+}

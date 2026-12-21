@@ -10,6 +10,7 @@
 //! (`processSampleStage<0|1|2|4>` at 0x1019689a0…/0x101961b78…, `advanceStage`,
 //! `setSamplerate` 0x1018d07dc / 0x1018b1654, `setNoteOn` 0x1018d1a70 / 0x1018b1850).
 
+use crate::madd::Madd;
 /// `ln(1/8)` (`0xc000a2b1704ff434`): a log stage falls to 1/8 in its time.
 pub(super) const LN8: f64 = f64::from_bits(0xc000_a2b1_704f_f434);
 /// The "never" stage length, `1e30`.
@@ -90,13 +91,13 @@ fn curve(mut y: f64, c: f64, inverted: bool) -> f64 {
         let (k, j) = if s <= 0.0 { (p, rp) } else { (rn2, n2) };
         let j1 = j + 1.0;
         let z = y + j1;
-        let z = (-z).mul_add(k, k);
+        let z = (-z).madd(k, k);
         y = j1 + j1 / z;
     }
     if c > 0.0 {
         let h = y + -0.5;
-        let h = (-h).mul_add(h.abs(), h);
-        y = h.mul_add(2.0, 0.5);
+        let h = (-h).madd(h.abs(), h);
+        y = h.madd(2.0, 0.5);
     }
     y
 }
@@ -171,7 +172,7 @@ impl FreeEnv {
             self.rel_coef = (LN8 / (srd * self.rel_raw)).exp();
         } else {
             self.rel_coef = 0.0;
-            let q = (-self.rel_shape).mul_add(self.rel_shape, 1.0);
+            let q = (-self.rel_shape).madd(self.rel_shape, 1.0);
             self.rel_time = (self.rel_raw + self.rel_raw) / (q * q) + TINY;
             self.inv_rel = 1.0 / self.rel_time;
         }
@@ -226,7 +227,7 @@ impl FreeEnv {
             }
         } else {
             self.rel_coef = 0.0;
-            let q = (-self.rel_shape).mul_add(self.rel_shape, 1.0);
+            let q = (-self.rel_shape).madd(self.rel_shape, 1.0);
             self.rel_time = (d + d) / (q * q) + TINY;
             self.inv_rel = 1.0 / self.rel_time;
             if self.stage == 4 {
@@ -245,7 +246,7 @@ impl FreeEnv {
         self.x = 1.0;
         self.t = 0.0;
         self.advance();
-        self.vel_gain = self.vel_sens.mul_add(vel * vel, 1.0 - self.vel_sens);
+        self.vel_gain = self.vel_sens.madd(vel * vel, 1.0 - self.vel_sens);
     }
 
     /// `advanceStage()`.
@@ -306,7 +307,7 @@ impl FreeEnv {
                 let e = x + -END;
                 let r = if e < 0.0 { 0.0 } else { e * RESCALE + -1.0 + 1.0 };
                 let s = self.sustain as f64;
-                (1.0 - s).mul_add(r, s) as f32
+                (1.0 - s).madd(r, s) as f32
             }
             _ => {
                 let e = x + -END;

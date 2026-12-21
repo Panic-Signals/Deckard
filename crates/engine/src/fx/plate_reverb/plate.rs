@@ -9,6 +9,7 @@
 
 #![allow(clippy::needless_range_loop)] // lane-indexed loops mirror the binary's SIMD lanes
 use super::{c, cos_poly, exp10f, sin_poly};
+use crate::madd::Madd;
 
 /// Lines of the delay network and their buffer length (indices wrap after 21199).
 const LINES: usize = 16;
@@ -63,22 +64,22 @@ fn pow2_approx(z: f32) -> f32 {
 /// pair `k`, `g`), corner `f` Hz. Returns (gain, a, b) of `y = g·(x + a·x₋₁) − b·y₋₁`.
 fn shelf(g: f32, k: f32, k2: f32, f: f32, sr: f32, ab: impl Fn(f32, f32) -> (f32, f32), qn: f32) -> (f32, f32, f32) {
     let s = (g * k).sqrt();
-    let d = (s * s).mul_add(-2.0, g * g + k2);
+    let d = (s * s).madd(-2.0, g * g + k2);
     let mut alpha = 0.0;
     if d != 0.0 {
         let q = qn / d;
         let sg = if q < 0.0 { -1.0 } else { 1.0 };
-        alpha = q - sg * q.mul_add(q, -1.0).sqrt();
+        alpha = q - sg * q.madd(q, -1.0).sqrt();
     }
     let r = f / sr;
     let w = if r < 1.0 { r * PI } else { PI };
     let (a, b) = ab(g, alpha);
     let a = a * 0.5;
     let b = b * 0.5;
-    let t = w.mul_add(0.5, -QUARTER_PI).sin() / w.mul_add(0.5, QUARTER_PI).sin();
-    let n = 1.0 / t.mul_add(alpha, 1.0);
-    let gain = n * t.mul_add(b, a);
-    let x = n * t.mul_add(a, b);
+    let t = w.madd(0.5, -QUARTER_PI).sin() / w.madd(0.5, QUARTER_PI).sin();
+    let n = 1.0 / t.madd(alpha, 1.0);
+    let gain = n * t.madd(b, a);
+    let x = n * t.madd(a, b);
     let bb = (t + alpha) * n;
     (gain, x / gain, bb)
 }
@@ -353,20 +354,20 @@ impl Plate {
         let k: [f32; 4] = [6400.0, 1070.0, 2993.0, 757.0];
         let o = [556.0, 173.0, 1007.0, 968.0];
         for i in 0..4 {
-            self.t60[i] = k[i].mul_add(v[i], o[i]);
+            self.t60[i] = k[i].madd(v[i], o[i]);
         }
-        self.hs1_g = exp10f((1.0 - d).mul_add(3.0, 0.0) / 20.0);
+        self.hs1_g = exp10f((1.0 - d).madd(3.0, 0.0) / 20.0);
         self.high_shelf1();
     }
 
     fn low_shelf_coeffs(&mut self, v: f32) {
-        self.ls_g = exp10f(v.mul_add(34.375, -28.75) / 20.0);
+        self.ls_g = exp10f(v.madd(34.375, -28.75) / 20.0);
         self.low_shelf();
     }
 
     fn high_damp_coeffs(&mut self, v: f32) {
-        self.f_hi = v.mul_add(4851.0, 6000.0);
-        self.hs2_g = exp10f(v.mul_add(4.0, -4.0) / 20.0);
+        self.f_hi = v.madd(4851.0, 6000.0);
+        self.hs2_g = exp10f(v.madd(4.0, -4.0) / 20.0);
         self.high_shelf2();
     }
 
@@ -378,7 +379,7 @@ impl Plate {
             c(0x4030_4548),
             1000.0,
             self.sr,
-            |g, al| ((K - g).mul_add(al, g + K), (g + K).mul_add(al, K - g)),
+            |g, al| ((K - g).madd(al, g + K), (g + K).madd(al, K - g)),
             self.hs1_g * self.hs1_g + c(0xc030_4548),
         );
         self.hs1_k = g;
@@ -392,7 +393,7 @@ impl Plate {
         let gg = self.ls_g;
         // K = 1: sqrt(g·1) is sqrt(g).
         let (g, a, b) =
-            shelf(gg, 1.0, 1.0, 160.0, self.sr, |g, al| ((g + -1.0).mul_add(al, g + 1.0), (g + 1.0).mul_add(al, g + -1.0)), 1.0 - gg * gg);
+            shelf(gg, 1.0, 1.0, 160.0, self.sr, |g, al| ((g + -1.0).madd(al, g + 1.0), (g + 1.0).madd(al, g + -1.0)), 1.0 - gg * gg);
         self.ls_k = g;
         self.ls_a = a;
         self.ls_b = b;
@@ -407,7 +408,7 @@ impl Plate {
             1.0,
             5600.0,
             self.sr,
-            |g, al| ((1.0 - g).mul_add(al, g + 1.0), (g + 1.0).mul_add(al, 1.0 - g)),
+            |g, al| ((1.0 - g).madd(al, g + 1.0), (g + 1.0).madd(al, 1.0 - g)),
             self.hs2_g * self.hs2_g + -1.0,
         );
         self.hs2_k = g;
@@ -487,7 +488,7 @@ impl Plate {
         match idx {
             0 => {
                 self.p_predelay = v;
-                self.tgt[0] = v.mul_add(250.0, 0.0);
+                self.tgt[0] = v.madd(250.0, 0.0);
                 self.dirty = true;
                 self.predelay_index();
             }
@@ -702,8 +703,8 @@ impl Plate {
         }
         if self.inc[5] != 0.0 {
             let w = self.cur[5];
-            let s1 = w.mul_add(-2.0, 1.0) * QUARTER_PI;
-            let x = [s1.max(0.0), (1.0 - w) * QUARTER_PI, (w + 1.0) * QUARTER_PI, (w.mul_add(2.0, 1.0) * QUARTER_PI).min(HALF_PI)];
+            let s1 = w.madd(-2.0, 1.0) * QUARTER_PI;
+            let x = [s1.max(0.0), (1.0 - w) * QUARTER_PI, (w + 1.0) * QUARTER_PI, (w.madd(2.0, 1.0) * QUARTER_PI).min(HALF_PI)];
             for i in 0..4 {
                 let x2 = x[i] * x[i];
                 self.sinv[i] = x[i] * sin_poly(x2);
@@ -722,8 +723,8 @@ impl Plate {
         // Mono sum, then 20 allpasses.
         let mut x = 0.5 * ((0.0 + in_l) + in_r);
         for s in &mut self.ap {
-            let v = s.mul_add(0.9, x);
-            x = v.mul_add(-0.9, *s);
+            let v = s.madd(0.9, x);
+            x = v.madd(-0.9, *s);
             *s = v;
         }
         // The four first-order filters as a pipeline: lane 3 takes the input.
@@ -815,7 +816,7 @@ impl Plate {
             unsafe {
                 *self.pd[ch].get_unchecked_mut(pd_w) = wet[ch];
                 let s = *self.pd[ch].get_unchecked(pd_r);
-                o[ch] = kw.mul_add(s, kd * dry[ch]);
+                o[ch] = kw.madd(s, kd * dry[ch]);
             }
         }
         peak = peak.max(o[0].abs()).max(o[1].abs()).max(wet[0].abs()).max(wet[1].abs());

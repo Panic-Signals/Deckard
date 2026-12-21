@@ -6,6 +6,7 @@
 //! change of mode, the control ticks.
 
 use super::Effect;
+use crate::madd::Madd;
 
 mod burst;
 mod filter;
@@ -259,8 +260,8 @@ impl Effect for PerformFx {
             let (nl, nr) = self.modes[self.mode].frame(gain * x, gain * y, &c);
             let (pl, pr) = self.modes[fade.old].frame(x, y, &c);
             let w = fade.output.tick();
-            *a = (1.0 - w).mul_add(pl, w * nl);
-            *b = (1.0 - w).mul_add(pr, w * nr);
+            *a = (1.0 - w).madd(pl, w * nl);
+            *b = (1.0 - w).madd(pr, w * nr);
             if fade.input.cur >= 0.99 && fade.input.target >= 0.99 && fade.output.cur >= 0.99 && fade.output.target >= 0.99 {
                 let old = fade.old;
                 self.fade = None;

@@ -32,6 +32,8 @@ enum Job {
     Edit(u64, Query, FilterChange),
     Favorite(String, bool),
     Saved(PathBuf),
+    /// List the projects copied into these folders.
+    Projects(Vec<PathBuf>),
     Forget(PathBuf),
     /// Find an item, then ask for the list it's in (see [`locate`]).
     Locate(u64, Query, Find),
@@ -423,6 +425,11 @@ impl Browser {
     pub fn add_saved(&mut self, path: &Path) {
         self.send(Job::Saved(path.to_path_buf()));
         self.refresh();
+    }
+
+    /// Projects copied into `dirs` since they were scanned: listed by the next search.
+    pub fn look_for_projects(&mut self, dirs: Vec<PathBuf>) {
+        self.send(Job::Projects(dirs));
     }
 
     /// Scan `roots` again. The worker replays the latest search when the scan finishes,
@@ -982,6 +989,7 @@ fn run(lib: &mut Library, job: Job) {
     match job {
         Job::Favorite(key, on) => lib.set_favorite_key(&key, on),
         Job::Saved(p) => lib.add_saved(&p),
+        Job::Projects(dirs) => lib.look_for_projects(&dirs),
         Job::Forget(dir) => lib.forget(&dir),
         Job::Query(..) | Job::Edit(..) | Job::Locate(..) | Job::NativeScan(..) | Job::CatalogChanged => {}
     }

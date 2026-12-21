@@ -1,0 +1,8 @@
+# SSH on or off from DECKARD's Settings (deckard-ssh@on, deckard-ssh@off): root's job,
+# which polkit lets DECKARD's user start.
+[Unit]
+Description=Switch SSH %i for DECKARD
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/deckard/ssh.sh %i

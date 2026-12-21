@@ -11,6 +11,7 @@
 
 use super::dsp::env::Kind::{InvLog, LinShape};
 use super::dsp::{self, Mem, clamp01, decay_coef, env, exp_table, exp2_s, smooth, svf};
+use crate::madd::Madd;
 
 const SIZE: usize = 0xa00;
 
@@ -247,7 +248,7 @@ impl Shaker {
                 }
             } else {
                 m.set_d(ENV_R + 0x48, 0.0);
-                let q = (-c).mul_add(c, 1.0);
+                let q = (-c).madd(c, 1.0);
                 let t = 0.0 / (q * q) + f64::from_bits(0x3bc7_9ca1_0000_0000);
                 m.set_d(ENV_R + 0x78, t);
                 let r = 1.0 / t;
@@ -341,7 +342,7 @@ impl Shaker {
         let t = exp_table();
         match idx {
             0 => {
-                let p = clamp01(v).mul_add(80.0, 55.0);
+                let p = clamp01(v).madd(80.0, 55.0);
                 let n = m.u(0x130) as f32 + -60.0;
                 let p = p + n;
                 let p = if p < 55.0 { 55.0 } else { p };
@@ -354,7 +355,7 @@ impl Shaker {
             1 => {
                 let c = clamp01(v);
                 m.set_f(SA + 0x80 + 0x24, c + f32::from_bits(0x3f33_3333));
-                m.set_f(SA + 0x80 + 0x28, c.mul_add(f32::from_bits(0x3f4c_cccd), 0.0));
+                m.set_f(SA + 0x80 + 0x28, c.madd(f32::from_bits(0x3f4c_cccd), 0.0));
                 let g = m.f(P + 4);
                 m.set_f(SA + 0x80 + 0x2c, g);
                 grain_lanes(m, g, m.f(PITCH));
@@ -366,19 +367,19 @@ impl Shaker {
             3 => m.set_u(MODE, round_param(v) as u32),
             4 => {
                 let c = clamp01(v);
-                m.set_f(SA + 0x80, t.db60(c.mul_add(30.0, 15.0)));
-                m.set_f(SA + 0x80 + 0xc, t.db60(c.mul_add(40.0, 15.0)));
+                m.set_f(SA + 0x80, t.db60(c.madd(30.0, 15.0)));
+                m.set_f(SA + 0x80 + 0xc, t.db60(c.madd(40.0, 15.0)));
                 smooth::start(m, SA, 16);
             }
             5 => {
                 let c = clamp01(v);
-                m.set_f(SA + 0x80 + 4, t.db60(c.mul_add(f32::from_bits(0x420c_0000), 5.0)));
+                m.set_f(SA + 0x80 + 4, t.db60(c.madd(f32::from_bits(0x420c_0000), 5.0)));
                 smooth::start(m, SA, 16);
             }
             6 => {
                 let c = clamp01(v);
-                m.set_f(SA + 0x80 + 8, t.db60(c.mul_add(30.0, 15.0)));
-                m.set_f(SA + 0x80 + 0x10, t.db60(c.mul_add(40.0, 15.0)));
+                m.set_f(SA + 0x80 + 8, t.db60(c.madd(30.0, 15.0)));
+                m.set_f(SA + 0x80 + 0x10, t.db60(c.madd(40.0, 15.0)));
                 smooth::start(m, SA, 16);
             }
             7 => perf_set_accent(m, v),
@@ -402,12 +403,12 @@ impl Shaker {
                 let (a, b) = if m.b8(PERF + 0x11) != 0 {
                     (0.5, 0.5)
                 } else {
-                    let s = v * v.abs().mul_add(0.5, 0.5);
-                    let a = clamp01(s).mul_add(0.25, 0.5);
+                    let s = v * v.abs().madd(0.5, 0.5);
+                    let a = clamp01(s).madd(0.25, 0.5);
                     let c = clamp01((s + f32::from_bits(0xbe4c_cccd)) / f32::from_bits(0x3f4c_cccd));
                     let tw = m.f(PERF + 0x20);
                     let k = f32::from_bits(0x3e19_999a);
-                    let b = a - c.mul_add(k, k) * tw;
+                    let b = a - c.madd(k, k) * tw;
                     if m.b8(PERF + 0x12) == 0 { (a, b) } else { (0.5, 0.5) }
                 };
                 m.set_f(SB + 0x60 + 0x24, a);
@@ -420,10 +421,10 @@ impl Shaker {
                     0.5
                 } else {
                     let sw = m.f(PERF + 0x1c);
-                    let s = sw * sw.abs().mul_add(0.5, 0.5);
+                    let s = sw * sw.abs().madd(0.5, 0.5);
                     let k = f32::from_bits(0x3e19_999a);
-                    let c = clamp01((s + f32::from_bits(0xbe4c_cccd)) / f32::from_bits(0x3f4c_cccd)).mul_add(k, k);
-                    let a = clamp01(s).mul_add(0.25, 0.5);
+                    let c = clamp01((s + f32::from_bits(0xbe4c_cccd)) / f32::from_bits(0x3f4c_cccd)).madd(k, k);
+                    let a = clamp01(s).madd(0.25, 0.5);
                     let b = a - c * v;
                     if m.b8(PERF + 0x12) == 0 { b } else { 0.5 }
                 };
@@ -456,7 +457,7 @@ impl Shaker {
                     restart_pattern(m);
                 }
                 if was != 0 {
-                    let d = m.d(PERF + 0x30).mul_add(m.d(PERF + 0x60), m.d(PERF + 0x58));
+                    let d = m.d(PERF + 0x30).madd(m.d(PERF + 0x60), m.d(PERF + 0x58));
                     m.set_d(PERF + 0x58, d);
                 }
                 m.set_x(PERF + 0x30, 0);
@@ -474,7 +475,7 @@ impl Shaker {
             return;
         }
         m.set_u(0x130, note);
-        let p = clamp01(m.f(P)).mul_add(80.0, 55.0);
+        let p = clamp01(m.f(P)).madd(80.0, 55.0);
         let p = (note as f32 + -60.0) + p;
         let p = if p < 55.0 { 55.0 } else { p };
         let p = if p > 135.0 { 135.0 } else { p };
@@ -482,8 +483,8 @@ impl Shaker {
         m.set_f(SA + 0x80 + 0x30, p);
         grain_targets(m, m.f(P + 4), p);
         let c = clamp01(m.f(P + 8));
-        m.set_f(SA + 0x80 + 0x34, (142.0 - p).mul_add(c, p));
-        m.set_f(SA + 0x80 + 0x38, p - c.mul_add(36.0, 0.0));
+        m.set_f(SA + 0x80 + 0x34, (142.0 - p).madd(c, p));
+        m.set_f(SA + 0x80 + 0x38, p - c.madd(36.0, 0.0));
         smooth::snap(m, SA, 16);
         let (want, cur) = (m.u(MODE), m.u(MODE_NOTE));
         let mut want = want;
@@ -731,7 +732,7 @@ impl Shaker {
             svf::set_freq(m, SVF[2], t.hz(m.f(SA + 0x38)));
         }
         let x = nbs + gm * (nhp * srk);
-        let x = x * ((((lv[0] + lv[1]) + lv[2]) + lv[3]) + -1.0).mul_add(mix, 1.0);
+        let x = x * ((((lv[0] + lv[1]) + lv[2]) + lv[3]) + -1.0).madd(mix, 1.0);
         let out = filters(m, x);
         let norm = follower(m, out);
         let (e, blk) = if mode == 0 { (ENV_M, BLK_M) } else { (ENV_R, BLK_R) };
@@ -791,7 +792,7 @@ fn follower(m: &mut Mem, x: f32) -> f32 {
     let f = m.f(FOLLOW);
     let d = x.abs() - f;
     let c = if d > 0.0 { m.f(0x128) } else { m.f(0x12c) };
-    let f = d.mul_add(c, f);
+    let f = d.madd(c, f);
     m.set_f(FOLLOW, f);
     let lo = f32::from_bits(0x3a83_126f);
     if f < lo { lo } else { f }
@@ -806,7 +807,7 @@ fn block(m: &mut Mem, b: usize, ev: f32) -> f32 {
     let mx = if held < ev { ev } else { held };
     let sum = ev + held;
     let k = clamp01(m.f(b + 0x18));
-    let o = (sum - mx).mul_add(k, mx);
+    let o = (sum - mx).madd(k, mx);
     let o = if o < 0.0 { 0.0 } else { o };
     m.set_f(b + 0x10, o);
     let mut f = 1.0;
@@ -820,7 +821,7 @@ fn block(m: &mut Mem, b: usize, ev: f32) -> f32 {
             lim
         };
         m.set_u(b + 0x30, c);
-        let s = (-(c as f32)).mul_add(m.f(b + 0x2c), 1.0);
+        let s = (-(c as f32)).madd(m.f(b + 0x2c), 1.0);
         f = s * (s * s);
     }
     o * f
@@ -859,14 +860,14 @@ fn block_coef(m: &mut Mem, b: usize, t: f32) {
 
 /// Grain decay times (lanes 5–8) from Grain and the pitch.
 fn grain_targets(m: &mut Mem, g: f32, p: f32) {
-    let a = g * g.abs().mul_add(f32::from_bits(0xbf66_6666), f32::from_bits(0x3ff3_3333));
+    let a = g * g.abs().madd(f32::from_bits(0xbf66_6666), f32::from_bits(0x3ff3_3333));
     let b = (p + f32::from_bits(0xc2d2_0000)) / -20.0;
     let a = if a < 0.0 { 0.0 } else { a };
     let b = if b < 0.0 { 0.0 } else { b };
     let a = if a > 1.0 { 1.0 } else { a };
     let b = if b > 1.0 { 1.0 } else { b };
-    let x = f32::from_bits(0xbf4c_cccd).mul_add(a, f32::from_bits(0x3f99_999a));
-    let y = f32::from_bits(0x3f4c_cccc).mul_add(b, 1.0);
+    let x = f32::from_bits(0xbf4c_cccd).madd(a, f32::from_bits(0x3f99_999a));
+    let y = f32::from_bits(0x3f4c_cccc).madd(b, 1.0);
     let k = x * y;
     for (i, c) in [0.005f32, 0.006, 0.007, 0.008].iter().enumerate() {
         m.set_f(SA + 0x80 + 0x14 + 4 * i, c * k);
@@ -880,8 +881,8 @@ fn grain_lanes(m: &mut Mem, g: f32, p: f32) {
 /// Filter pitches (lanes 13, 14) from Filter and the pitch.
 fn filter_lanes(m: &mut Mem, f: f32, p: f32) {
     let c = clamp01(f);
-    m.set_f(SA + 0x80 + 0x34, (142.0 - p).mul_add(c, p));
-    m.set_f(SA + 0x80 + 0x38, p - c.mul_add(36.0, 0.0));
+    m.set_f(SA + 0x80 + 0x34, (142.0 - p).madd(c, p));
+    m.set_f(SA + 0x80 + 0x38, p - c.madd(36.0, 0.0));
     smooth::start(m, SA, 16);
 }
 
@@ -967,22 +968,22 @@ fn perf_set_accent(m: &mut Mem, v: f32) {
     let p = PERF;
     m.set_f(p + 8, v);
     let c = clamp01(v);
-    let a = c.mul_add(f32::from_bits(0x3cf5_c294), f32::from_bits(0x3df5_c28f));
+    let a = c.madd(f32::from_bits(0x3cf5_c294), f32::from_bits(0x3df5_c28f));
     let sp = m.f(p + 0x18);
-    let b = clamp01(v.mul_add(f32::from_bits(0x3ecc_cccd), sp) / f32::from_bits(0x3f33_3333));
-    let b = b.mul_add(f32::from_bits(0x3f33_3333), f32::from_bits(0x3e99_999a));
+    let b = clamp01(v.madd(f32::from_bits(0x3ecc_cccd), sp) / f32::from_bits(0x3f33_3333));
+    let b = b.madd(f32::from_bits(0x3f33_3333), f32::from_bits(0x3e99_999a));
     let a = a * b;
     let a = a * a;
     m.set_b8(SB + 0x90, 1);
     let s = clamp01(sp);
-    let q = s.mul_add(-0.75, f32::from_bits(0x3f4c_cccd));
-    let w = q.abs().mul_add(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3e4c_cccc));
+    let q = s.madd(-0.75, f32::from_bits(0x3f4c_cccd));
+    let w = q.abs().madd(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3e4c_cccc));
     let w = q * w;
-    let z = s.mul_add(f32::from_bits(0xbeb3_3334), f32::from_bits(0x3f19_999a)) - w;
-    let w = z.mul_add(c, w);
-    let s2 = s.mul_add(f32::from_bits(0xbe4c_cccd), f32::from_bits(0x3ecc_cccd));
-    let s2 = s2.mul_add(c, 0.0);
-    let c2 = c.mul_add(f32::from_bits(0x3eb3_3333), f32::from_bits(0x3ecc_cccd));
+    let z = s.madd(f32::from_bits(0xbeb3_3334), f32::from_bits(0x3f19_999a)) - w;
+    let w = z.madd(c, w);
+    let s2 = s.madd(f32::from_bits(0xbe4c_cccd), f32::from_bits(0x3ecc_cccd));
+    let s2 = s2.madd(c, 0.0);
+    let c2 = c.madd(f32::from_bits(0x3eb3_3333), f32::from_bits(0x3ecc_cccd));
     m.set_f(SB + 0x60 + 4, a);
     m.set_f(SB + 0x60 + 8, w);
     m.set_f(SB + 0x60 + 0xc, s2);
@@ -1005,7 +1006,7 @@ fn perf_set_spread(m: &mut Mem, v: f32) {
     smooth::start(m, SB, 12);
     perf_set_accent(m, m.f(p + 8));
     let c = clamp01(m.f(p + 4));
-    m.set_f(SB + 0x60 + 0x1c, c.mul_add(f32::from_bits(0x3cf5_c28f), f32::from_bits(0x3c23_d70a)));
+    m.set_f(SB + 0x60 + 0x1c, c.madd(f32::from_bits(0x3cf5_c28f), f32::from_bits(0x3c23_d70a)));
     let g = accent_spread_gain(m);
     m.set_f(SB + 0x60 + 0x20, g * m.f(p + 0x4c));
     smooth::start(m, SB, 12);
@@ -1017,11 +1018,11 @@ fn swing(m: &mut Mem) {
         (0.5, 0.5, f32::from_bits(0x3e4c_cccd))
     } else {
         let sw = m.f(PERF + 0x1c);
-        let s = sw * sw.abs().mul_add(0.5, 0.5);
-        let a = clamp01(s).mul_add(0.25, 0.5);
+        let s = sw * sw.abs().madd(0.5, 0.5);
+        let a = clamp01(s).madd(0.25, 0.5);
         let c = clamp01((s + f32::from_bits(0xbe4c_cccd)) / f32::from_bits(0x3f4c_cccd));
         let kk = f32::from_bits(0x3e19_999a);
-        let b = a - m.f(PERF + 0x20) * c.mul_add(kk, kk);
+        let b = a - m.f(PERF + 0x20) * c.madd(kk, kk);
         if m.b8(PERF + 0x12) != 0 { (0.5, 0.5, f32::from_bits(0x3e4c_cccd)) } else { (a, b, 1.0) }
     };
     m.set_f(SB + 0x60 + 0x24, a);
@@ -1090,16 +1091,16 @@ fn perf_sample(m: &mut Mem, ramp: bool) {
     let mut d0 = m.d(p + 0x50) + m.d(p + 0x58);
     m.set_d(p + 0x58, d0);
     if m.b8(p + 0x10) != 0 {
-        d0 = m.d(p + 0x30).mul_add(m.d(p + 0x60), d0);
+        d0 = m.d(p + 0x30).madd(m.d(p + 0x60), d0);
     }
     let d0 = d0 - m.f(SB + 0x2c) as f64;
-    let k = d0.mul_add(0.5, 1000.0) as i32;
+    let k = d0.madd(0.5, 1000.0) as i32;
     let s8 = {
         let v = k.wrapping_sub(0x3e8) as f32;
         v + v
     };
     let odd = (1 & !k) as f32;
-    let sw = odd.mul_add(m.f(SB + 0x24), m.f(SB + 0x28) * (1.0 - odd));
+    let sw = odd.madd(m.f(SB + 0x24), m.f(SB + 0x28) * (1.0 - odd));
     let ph = if sw != 0.0 && sw != 1.0 {
         let x = ((d0 - s8 as f64) as f32) * 0.5;
         let y = if x >= sw { (x - sw) / (1.0 - sw) + 1.0 } else { x / sw };
@@ -1107,36 +1108,36 @@ fn perf_sample(m: &mut Mem, ramp: bool) {
     } else {
         0.0
     };
-    let pos = ph.mul_add(2.0, s8);
+    let pos = ph.madd(2.0, s8);
     let st = pos * m.f(p + 0x70) + -0.5 + 10.0;
     let st = (st - ((st + 0.5) as i32 as f32)) + 0.5;
     let shape = if m.u(p + 0x44) == 1 {
         f32::from_bits(0x3f4c_cccd)
     } else {
         let x = (pos as f64 - m.u(p + 0x14) as i32 as f64) as f32;
-        let x = x.mul_add(m.f(p + 0x48), -0.5) + 10.0;
+        let x = x.madd(m.f(p + 0x48), -0.5) + 10.0;
         let x = (x - ((x + 0.5) as i32 as f32)) + 0.5;
         let i = (x * 16.0) as i32;
         let x16 = x * 16.0;
         let fr = clamp01(x16 - x16 as i32 as f32);
         let a = SHAPE[(i & 0xf) as usize];
         let b = SHAPE[(i.wrapping_add(1) & 0xf) as usize];
-        (b - a).mul_add(fr, a) + f32::from_bits(0xbe4c_cccd)
+        (b - a).madd(fr, a) + f32::from_bits(0xbe4c_cccd)
     };
     // The fill level through a one-pole low-pass (+0xa8).
-    let y = m.f(p + 0xb4) * (-m.f(p + 0xb8)).mul_add(m.f(p + 0xa8), m.f(p + 0x78));
+    let y = m.f(p + 0xb4) * (-m.f(p + 0xb8)).madd(m.f(p + 0xa8), m.f(p + 0x78));
     let o = m.f(p + 0xbc) * (m.f(p + 0xa8) + y);
     m.set_f(p + 0xa8, y);
     m.set_f(p + 0xac, o);
-    let g = clamp01(shape.mul_add(clamp01(o), f32::from_bits(0x3e4c_cccd)));
-    let lvl = g.mul_add(f32::from_bits(0x3f7a_e148), f32::from_bits(0x3ca3_d70a));
+    let g = clamp01(shape.madd(clamp01(o), f32::from_bits(0x3e4c_cccd)));
+    let lvl = g.madd(f32::from_bits(0x3f7a_e148), f32::from_bits(0x3ca3_d70a));
     m.set_f(p + 0x6c, lvl);
     let (l1, l2, l3, l4, l5, l6) = (m.f(SB + 4), m.f(SB + 8), m.f(SB + 0xc), m.f(SB + 0x10), m.f(SB + 0x14), m.f(SB + 0x18));
     let d = lvl + -0.5;
     let d = d + d;
-    let up = d.mul_add(l3, l2);
+    let up = d.madd(l3, l2);
     let lim = f32::from_bits(0x3f7e_b852);
-    let mut k1 = -(d.mul_add(l3, l2));
+    let mut k1 = -(d.madd(l3, l2));
     if up > lim {
         k1 = -lim;
     }
@@ -1144,7 +1145,7 @@ fn perf_sample(m: &mut Mem, ramp: bool) {
         k1 = lim;
     }
     let k1 = k1 * (2.0 - k1.abs());
-    let q2 = lvl.mul_add(l5, l4);
+    let q2 = lvl.madd(l5, l4);
     let q2 = if q2 < -lim { -lim } else { q2 };
     let q2 = if q2 > lim { lim } else { q2 };
     let s5 = st + -0.5;
@@ -1159,7 +1160,7 @@ fn perf_sample(m: &mut Mem, ramp: bool) {
     let x = if kc > f32::from_bits(0x38d1_b717) { f32::from_bits(0x3f80_0347) } else { kc + 1.0 };
     let q = 1.0 - x * x;
     // That through a one-pole low-pass (+0x88), input negated.
-    let y = m.f(p + 0x94) * (-(m.f(p + 0x98).mul_add(m.f(p + 0x88), q)));
+    let y = m.f(p + 0x94) * (-(m.f(p + 0x98).madd(m.f(p + 0x88), q)));
     let o2 = m.f(p + 0x9c) * (m.f(p + 0x88) + y);
     m.set_f(p + 0x88, y);
     m.set_f(p + 0x8c, o2);
@@ -1185,7 +1186,7 @@ fn perf_sample(m: &mut Mem, ramp: bool) {
     m.set_f(p + 0xd0, fo);
     let out = if rising {
         let r = e / (e - half);
-        let z = fr.mul_add(r, -(half * r));
+        let z = fr.madd(r, -(half * r));
         let z = (z + z).abs();
         let z = (z + z) + -1.0;
         let w = (z * (2.0 - z.abs())) * 0.5;
@@ -1195,7 +1196,7 @@ fn perf_sample(m: &mut Mem, ramp: bool) {
         let w = w + b;
         let w = o2 - o2 * w;
         let w = b + b / w;
-        let v = (w - l1).mul_add(q2c, l1) * fo;
+        let v = (w - l1).madd(q2c, l1) * fo;
         m.set_f(p + 0x74, v);
         v
     } else {
@@ -1204,7 +1205,7 @@ fn perf_sample(m: &mut Mem, ramp: bool) {
     let fade = clamp01(m.f(p + 0x80) + m.f(p + 0x7c));
     m.set_f(p + 0x7c, fade);
     let held = m.f(p + 0x84);
-    m.set_f(p + 0x68, (out - held).mul_add(fade, held));
+    m.set_f(p + 0x68, (out - held).madd(fade, held));
 }
 
 /// One sample of the Performer variant (`processAudioImpl<2, …>`).
@@ -1217,20 +1218,20 @@ fn sample_performer(m: &mut Mem, nhp: f32, nbs: f32, srk: f32, gm: f32, lv: [f32
     let s1 = m.f(PERF + 0x68);
     let s0 = m.f(SB + 0x20);
     let mix = clamp01((1.0 - s7) * m.f(SA + 0x2c));
-    let f1 = s7.mul_add(5.0, s9) + -2.5;
+    let f1 = s7.madd(5.0, s9) + -2.5;
     svf::set_freq(m, SVF[0], t.hz(f1));
     svf::set_freq(m, SVF[1], t.hz(f1 + 6.0));
-    svf::set_freq(m, SVF[2], t.hz(s7.mul_add(-10.0, s11)));
+    svf::set_freq(m, SVF[2], t.hz(s7.madd(-10.0, s11)));
     let _ = recompute;
     let x = nbs + gm * (nhp * srk);
     let e = (s1 + f32::from_bits(0xba83_126f)) * f32::from_bits(0x3f80_20cd);
-    let x = x * ((((lv[0] + lv[1]) + lv[2]) + lv[3]) + -1.0).mul_add(mix, 1.0);
+    let x = x * ((((lv[0] + lv[1]) + lv[2]) + lv[3]) + -1.0).madd(mix, 1.0);
     let out = filters(m, x);
     let norm = follower(m, out);
     let y = (out * f32::from_bits(0x3dcc_cccd)) / norm * f32::from_bits(0x3fc8_4c40);
     let x = s0 * e * y;
     let st = m.f(HP12K);
-    let h = m.f(HP12K + 0xc) * (-m.f(HP12K + 0x10)).mul_add(st, x);
+    let h = m.f(HP12K + 0xc) * (-m.f(HP12K + 0x10)).madd(st, x);
     let hp = h - st;
     m.set_f(HP12K + 8, hp);
     m.set_f(HP12K, h);

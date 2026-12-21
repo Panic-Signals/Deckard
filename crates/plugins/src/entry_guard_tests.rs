@@ -1,4 +1,4 @@
-//! A plug-in's `bundleEntry` that throws a C++ exception fails the load, rather than
+//! A plug-in's `bundleEntry` (macOS) or `ModuleEntry` (Linux) that throws a C++ exception fails the load, rather than
 //! ending the process in `std::terminate` (src/entry_guard.cpp).
 
 use super::platform::{call_entry, deckard_entry_that_throws};

@@ -5,6 +5,7 @@
 
 use super::sidechain::SidechainFilter;
 use super::{Effect, param};
+use crate::madd::Madd;
 
 /// `10^x` as Apple's libm computes it (Maschine's `exp10f`).
 fn exp10f(x: f32) -> f32 {
@@ -188,7 +189,7 @@ impl Legacy {
     fn process(&mut self, ls: &mut [f32], rs: &mut [f32], sc: Option<(&[f32], &[f32])>) {
         let (n, mask_d, mask_a) = (self.n, self.l - 1, 2 * self.l - 1);
         for (i, (xl, xr)) in ls.iter_mut().zip(rs.iter_mut()).enumerate() {
-            self.g = self.k_thr.mul_add(self.gain_target - self.g, self.g);
+            self.g = self.k_thr.madd(self.gain_target - self.g, self.g);
             let (al, ar) = (*xl * self.g, *xr * self.g);
             // The detector: the side-chain driven by the same gain, or the driven input.
             let (dl, dr) = sc.map_or((al, ar), |(sl, sr)| (sl[i] * self.g, sr[i] * self.g));
@@ -196,7 +197,7 @@ impl Legacy {
             let dlt = p - self.env;
             // The release coefficient is stored as kRel − kAtt and added back to kAtt.
             let k = if dlt > 0.0 { self.k_att } else { (self.k_rel - self.k_att) + self.k_att };
-            self.env = dlt.mul_add(k, self.env);
+            self.env = dlt.madd(k, self.env);
             let g1 = if self.env < 1.0 { 1.0 } else { 1.0 / self.env };
             self.a[self.ai] = al * g1;
             self.a[self.ai + 1] = ar * g1;
@@ -577,20 +578,20 @@ impl Hilbert {
             // With a side-chain the audio isn't driven, the side-chain is.
             let ga = if sc.is_some() { 1.0 } else { gt };
             let (sl, sr) = sc.map_or((*xl, *xr), |(a, b)| (a[i], b[i]));
-            self.al[self.ia] = xl.mul_add(ga, 1e-12);
-            self.ar[self.ia] = xr.mul_add(ga, 1e-12);
-            let dl = sl.mul_add(gt, 1e-12);
-            let dr = sr.mul_add(gt, 1e-12);
+            self.al[self.ia] = xl.madd(ga, 1e-12);
+            self.ar[self.ia] = xr.madd(ga, 1e-12);
+            let dl = sl.madd(gt, 1e-12);
+            let dr = sr.madd(gt, 1e-12);
             self.dbl[self.ib] = 20.0 * dl.abs().log10();
             self.dbr[self.ib] = 20.0 * dr.abs().log10();
             let h = self.hilbert.process(dl, dr);
             let el = h[0].hypot(h[1]);
-            self.env_l = if self.env_l < el { self.c_atk_h } else { self.c_rel_h }.mul_add(self.env_l - el, el);
+            self.env_l = if self.env_l < el { self.c_atk_h } else { self.c_rel_h }.madd(self.env_l - el, el);
             let er = h[2].hypot(h[3]);
-            self.env_r = if self.env_r < er { self.c_atk_h } else { self.c_rel_h }.mul_add(self.env_r - er, er);
+            self.env_r = if self.env_r < er { self.c_atk_h } else { self.c_rel_h }.madd(self.env_r - er, er);
             let lvl = 20.0 * self.env_l.max(self.env_r).max(dl.abs()).max(dr.abs()).log10();
-            self.r = if self.r < lvl { lvl } else { self.c_rel.mul_add(self.r - lvl, lvl) };
-            self.s = self.c06.mul_add(self.s - self.r, self.r);
+            self.r = if self.r < lvl { lvl } else { self.c_rel.madd(self.r - lvl, lvl) };
+            self.s = self.c06.madd(self.s - self.r, self.r);
             let mut gdb = (0.0 - self.s).min(0.0);
             Self::hold(&self.dbl, self.ib, &mut self.hold_l, &mut self.cnt_l, w);
             if gdb + self.hold_l > 0.0 {

@@ -10,6 +10,7 @@
 //! match bit for bit.
 
 use super::{Effect, exp_e, param};
+use crate::madd::Madd;
 
 /// An `f32` constant as Maschine stores it.
 const fn c(bits: u32) -> f32 {
@@ -54,7 +55,7 @@ fn pow01(x: f32) -> f32 {
         let i = s as i32;
         let fr = s - i as f32;
         let (a, b) = (t[i as usize], t[i as usize + 1]);
-        fr.mul_add(b - a, a)
+        fr.madd(b - a, a)
     } else {
         x.powf(c(0x3dcc_cccd))
     }
@@ -70,8 +71,8 @@ fn highpass(arg: f32) -> (f32, f32, f32) {
 /// One step of a first-order section: `b0·x + b1·x1 − a1·y1` (`fmadd`, then `fmsub`).
 #[inline]
 fn section((b0, b1, a1): (f32, f32, f32), x: f32, s: &mut (f32, f32)) -> f32 {
-    let y = b0.mul_add(x, b1 * s.0);
-    let y = (-a1).mul_add(s.1, y);
+    let y = b0.madd(x, b1 * s.0);
+    let y = (-a1).madd(s.1, y);
     *s = (x, y);
     y
 }
@@ -81,7 +82,7 @@ fn section((b0, b1, a1): (f32, f32, f32), x: f32, s: &mut (f32, f32)) -> f32 {
 fn follow(env: &mut f32, x: f32, up: f32, down: f32) {
     let d = x - *env;
     let k = if d > 0.0 { up } else { down };
-    *env = k.mul_add(d, *env);
+    *env = k.madd(d, *env);
 }
 
 /// `x` clamped to `0..=CEIL` as the kernel does it (`fcsel`: NaN passes).
@@ -287,19 +288,19 @@ impl TranDes {
             let t = if t > c(0x3df5_c28f) { c(0x3df5_c28f) } else { t }; // 0.12
             let a = section(self.hp1, t, &mut self.hp1_s).abs();
             let d = a - *e3;
-            *e3 = if d > 0.0 { a } else { self.k_tr_down.mul_add(d, *e3) };
+            *e3 = if d > 0.0 { a } else { self.k_tr_down.madd(d, *e3) };
             let att_term = att * *e3;
             // Sustain: a peak-hold minus a medium follower, and a long follower minus both.
             let d = e - *e4;
-            *e4 = if d > 0.0 { e } else { self.k_hold_down.mul_add(d, *e4) };
+            *e4 = if d > 0.0 { e } else { self.k_hold_down.madd(d, *e4) };
             follow(e5, e, self.k_mid_up, self.k_hold_down);
             let u = clamp_ceil((*e4 - *e5) + c(0xbd23_d70a)); // −0.04
             follow(e6, e, self.k_long_up, self.k_long_down);
             let w = clamp_ceil((*e6 - *e5) - u);
             let sus = self.cur[1];
-            let s = (sus * c(0xbea8_f5c3)).mul_add(*e3, sus * w); // −0.33
+            let s = (sus * c(0xbea8_f5c3)).madd(*e3, sus * w); // −0.33
             let db = (att_term + self.cur[2]) + s;
-            let g = exp_e(db.mul_add(K_DB, 1200.0));
+            let g = exp_e(db.madd(K_DB, 1200.0));
             // The gain, the output 10 Hz high-pass, the clip.
             for (ch, x) in [&mut l[i], &mut r[i]].into_iter().enumerate() {
                 let y = section(hp10, g * *x, &mut self.out[ch]);

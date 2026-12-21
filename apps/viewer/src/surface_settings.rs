@@ -87,8 +87,26 @@ impl App {
         set("quantize", on_off(s.input_quantize));
         set("driver", audio.driver.clone());
         set("device", audio.device.clone());
+        // (DEVICE's list: each interface's channels each way, as the system counts them.)
+        let count = |list: &Option<Vec<(String, usize)>>, d: &str| {
+            list.as_ref().and_then(|l| l.iter().find(|(n, _)| n == d)).map_or(0, |(_, c)| *c)
+        };
+        v.audio_devices = audio
+            .devices
+            .iter()
+            .map(|d| deckard_surface::AudioDevice { name: d.clone(), ins: count(&self.inputs, d), outs: count(&self.outputs, d) })
+            .collect();
         set("sample_rate", audio.rate.to_string());
         set("buffer_size", audio.buffer.to_string());
+        // (Each channel's name, as Routing's Alias gives it.)
+        for (key, aliases) in [("in_alias", &s.input_aliases), ("out_alias", &s.output_aliases)] {
+            for (ch, a) in aliases.iter().enumerate().filter(|(_, a)| !a.trim().is_empty()) {
+                set(&format!("{key}_{}", ch + 1), a.clone());
+            }
+        }
+        for ch in s.cv_channels() {
+            set(&format!("out_cv_{}", ch + 1), "On".into());
+        }
         for (key, map, names) in [("in_route", &audio.input_map, &audio.inputs), ("out_route", &audio.output_map, &audio.outputs)] {
             for ch in 0..crate::settings::CHANNELS {
                 let to = map.get(ch).copied().flatten().and_then(|c| names.get(c).cloned());
@@ -136,6 +154,7 @@ impl App {
         set("touch_auto_write", on_off(s.touch_auto_write));
         set("pad_pictures", on_off(s.pad_pictures));
         set("display_brightness", s.display_brightness.to_string());
+        set("theme", crate::theme_name(&s.controller_theme));
         // The Jam's pad layout, in the manual's own order (Keyboard mode, p. 98).
         // Indices are the plist's (`JamKeyboardLayout`, `JamIsoLayout`, ...); the
         // strings are what `deckard.state().settings.values` carries to the scripts.
@@ -196,9 +215,14 @@ impl App {
                     self.status = format!("Time Signature: {e}");
                 }
             }
-            "device" | "buffer_size" | "in_route" | "out_route" => {
+            "device" | "device_at" | "buffer_size" | "in_route" | "out_route" => {
                 let audio = self.audio_view();
                 let edit = match name {
+                    // (The one chosen from DEVICE's list.)
+                    "device_at" => {
+                        let Some(d) = audio.devices.get(index) else { return };
+                        AudioEdit::Device(d.clone())
+                    }
                     "device" => {
                         let at = audio.devices.iter().position(|d| *d == audio.device).unwrap_or(0) as i64;
                         let Some(d) = audio.devices.get((at + step).clamp(0, audio.devices.len() as i64 - 1).max(0) as usize) else {
@@ -294,6 +318,17 @@ impl App {
             "jam_iso_layout" => self.settings.jam_iso_layout = (self.settings.jam_iso_layout + step).clamp(0, 2),
             "jam_iso_type" => self.settings.jam_iso_type = (self.settings.jam_iso_type + step).clamp(0, 1),
             "jam_iso_dir" => self.settings.jam_iso_dir = (self.settings.jam_iso_dir + step).clamp(0, 1),
+            // (A theme a step, in the order Preferences lists them; it reloads the scripts.)
+            "theme" => {
+                let themes = self.surface.themes();
+                let at = themes.iter().position(|t| *t == self.settings.controller_theme).unwrap_or(0) as i64;
+                if let Some(t) = themes.get((at + step).clamp(0, themes.len() as i64 - 1) as usize) {
+                    self.surface.set_lcd(&self.settings.lcd_mode);
+                    self.surface.set_theme(t);
+                    self.settings.controller_theme = self.surface.theme().to_string();
+                }
+            }
+            "out_cv" => self.cv_toggle(index),
             "display_brightness" => {
                 self.settings.display_brightness = (i64::from(self.settings.display_brightness) + step).clamp(0, 100) as u8;
                 if let Some(m) = &self.mk3 {

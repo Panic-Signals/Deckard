@@ -2,6 +2,7 @@
 //! one-pole de-zipper, the tan series its filters take coefficients by, `__exp10`; and
 //! the strip's own one-pole glide.
 
+use crate::madd::Madd;
 /// `__exp10` from the system math library (10^x in double), which Maschine's Perform FX
 /// call.
 #[cfg(target_os = "macos")]
@@ -78,8 +79,8 @@ pub fn tan5(w: f32) -> f32 {
     let x2 = w * w;
     let x3 = w * x2;
     let x5 = x2 * x3;
-    let g = x3.mul_add(f32::from_bits(0x3eaa_aaab), w);
-    x5.mul_add(f32::from_bits(0x3e08_8889), g)
+    let g = x3.madd(f32::from_bits(0x3eaa_aaab), w);
+    x5.madd(f32::from_bits(0x3e08_8889), g)
 }
 
 /// The same in double.
@@ -87,8 +88,8 @@ pub fn tan5d(w: f64) -> f64 {
     let x2 = w * w;
     let x3 = w * x2;
     let x5 = x2 * x3;
-    let g = x3.mul_add(f64::from_bits(0x3fd5_5555_5555_554f), w);
-    x5.mul_add(f64::from_bits(0x3fc1_1111_1111_1111), g)
+    let g = x3.madd(f64::from_bits(0x3fd5_5555_5555_554f), w);
+    x5.madd(f64::from_bits(0x3fc1_1111_1111_1111), g)
 }
 
 /// A one-pole low-pass in double (trapezoidal), Maschine's parameter de-zipper: `g` from
@@ -112,9 +113,9 @@ impl Tpt {
 
     pub fn tick(&mut self, x: f32) -> f32 {
         let x = f64::from(x);
-        let v = self.h * (-self.g).mul_add(x, self.s * -2.0) + x;
-        let y = self.s.mul_add(2.0, self.g * v);
-        self.s = self.g.mul_add(v, self.s);
+        let v = self.h * (-self.g).madd(x, self.s * -2.0) + x;
+        let y = self.s.madd(2.0, self.g * v);
+        self.s = self.g.madd(v, self.s);
         y as f32
     }
 }

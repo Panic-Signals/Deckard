@@ -15,6 +15,7 @@
 //! (`f32`, fused multiply-adds where Maschine fuses, its libm calls), so the output
 //! matches bit for bit.
 
+use crate::madd::Madd;
 pub(crate) mod drive;
 pub(crate) mod env;
 pub(crate) mod filter;
@@ -476,7 +477,7 @@ impl BassSynth {
             }
             1 | 3 => {
                 // −3..3 octaves, rounded half away from zero.
-                let x = v.mul_add(6.0, -3.0).round();
+                let x = v.madd(6.0, -3.0).round();
                 let o = if i == 1 { &mut self.osc1 } else { &mut self.osc2 };
                 o.m.set_f(0x14, x);
                 o.m.set_f(0x4c, x);
@@ -487,7 +488,7 @@ impl BassSynth {
                 // Cutoff as a MIDI pitch, 10..138.
                 let c = if v > 1.0 { 1.0 } else { v };
                 let c = if v < 0.0 { 0.0 } else { c };
-                let x = (c as f64).mul_add(128.0, 10.0) as f32;
+                let x = (c as f64).madd(128.0, 10.0) as f32;
                 self.cutoff = x;
                 self.ramps[0].aim(x);
                 self.last_cut = -1.0;
@@ -501,7 +502,7 @@ impl BassSynth {
             }
             9 => self.ramps[2].aim(v),
             10 => {
-                self.env.m.set_f(0x38, v.mul_add(40.0, 50.0));
+                self.env.m.set_f(0x38, v.madd(40.0, 50.0));
                 self.env.ev_d(t);
             }
             11 => self.set_drive(v),
@@ -515,7 +516,7 @@ impl BassSynth {
             13 => {
                 let c = if v > 1.0 { 1.0 } else { v };
                 let c = if v < 0.0 { 0.0 } else { c };
-                self.glide_time = (c as f64).mul_add(f32::from_bits(0x411e_6666) as f64, 0.1f32 as f64) as f32;
+                self.glide_time = (c as f64).madd(f32::from_bits(0x411e_6666) as f64, 0.1f32 as f64) as f32;
             }
             _ => {}
         }
@@ -525,7 +526,7 @@ impl BassSynth {
     /// amount glides over 100 ms inside `RxDrive`); negative raises the input gain up to
     /// +20 dB; the output gain falls by 7 dB (positive) or 10 dB (negative) per unit.
     fn set_drive(&mut self, v: f32) {
-        let x = v.mul_add(2.0, -1.0);
+        let x = v.madd(2.0, -1.0);
         self.drive_amt = x;
         let pos = x.max(0.0);
         let d = &mut self.drive.m;
@@ -541,7 +542,7 @@ impl BassSynth {
         let a = x.abs();
         let k: f32 = if x >= 0.0 { -7.0 } else { -10.0 };
         let a = if a > 1.0 { 1.0 } else { a };
-        let db = k.mul_add(a, 0.0);
+        let db = k.madd(a, 0.0);
         let g = exp10(db as f64 * 0.05) as f32;
         self.ramps[4].aim(g);
     }
@@ -654,9 +655,9 @@ impl BassSynth {
     /// The filter's cutoff (as a frequency) and coefficients for a cutoff pitch, envelope
     /// and modulation amount: pitch = cutoff + 128·env·mod, at most 138.
     fn retune(&mut self, cut: f32, modv: f32, e: f32) {
-        let x = (e * modv).mul_add(128.0, cut);
+        let x = (e * modv).madd(128.0, cut);
         let x = x.min(138.0);
-        let d = (x as f64).mul_add(f64::from_bits(0x3fb5_5555_5555_5555), f64::from_bits(0x4008_4039_7fa8_81bf));
+        let d = (x as f64).madd(f64::from_bits(0x3fb5_5555_5555_5555), f64::from_bits(0x4008_4039_7fa8_81bf));
         let f = d.exp2() as f32;
         self.filter.set_freq(f);
         self.last_cut = cut;
@@ -685,7 +686,7 @@ impl BassSynth {
             let b = self.osc2.m.f(0x1c) * f32::from_bits(0x3ecc_cccd);
             let k = (1.0 - self.mix).sqrt();
             let s = self.mix.sqrt() * b;
-            a = k.mul_add(a, s);
+            a = k.madd(a, s);
         }
         let gain = self.ramps[3].cur;
         let cut = self.ramps[0].cur;

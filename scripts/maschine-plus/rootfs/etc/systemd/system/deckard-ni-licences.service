@@ -1,0 +1,16 @@
+# Native Instruments' licences for this drive, where its plug-ins look for them.
+[Unit]
+Description=This drive's Native Instruments licences
+Requires=ni.mount
+After=ni.mount systemd-tmpfiles-setup.service
+Before=deckard.service
+RequiresMountsFor=/data/deckard
+ConditionPathIsDirectory=/ni/shared/Native Access
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/deckard/ni-licences.sh
+
+[Install]
+WantedBy=multi-user.target

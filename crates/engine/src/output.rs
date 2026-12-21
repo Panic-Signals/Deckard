@@ -129,6 +129,8 @@ pub enum Command {
     /// Prehear a sample (`None` stops), at a gain.
     Prehear(Option<Arc<crate::sample::Sample>>, f32),
     Stop,
+    /// Let the engine go (a project left): none plays until the next.
+    Release,
     /// Something played live, and when it happened.
     Live(Instant, Live),
     SetTap(Option<Tap>),
@@ -506,6 +508,15 @@ pub(crate) fn apply(
             }
             None
         }
+        Command::Release => engine.take().map(|mut old| {
+            // As a new engine's Play ends it: its players, plug-in notes, MIDI out and
+            // routes; freed off the audio thread.
+            old.halt_ahead();
+            old.release_plugins();
+            old.end_midi();
+            old.release_routes();
+            Command::Play(old)
+        }),
         Command::Live(at, event) => {
             if let Some(e) = engine.as_mut() {
                 // One block after it happened, at its sample (within this block).
@@ -687,13 +698,13 @@ impl Output {
             let mut applied = 0u64;
             // The master's level the monitor was last heard at.
             let mut monitor_gain = 1.0f32;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let mut promoted = false;
             move |out: &mut [f32], ahead: Duration| {
                 let started = Instant::now();
                 let frames = out.len() / channels;
                 // The audio thread is cpal's, so this is the first chance to raise it.
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 if !promoted {
                     promoted = true;
                     crate::pool::promote_current(frames as u32, rate);
@@ -1040,6 +1051,14 @@ impl Output {
     /// Whether an engine has been sent to play (live notes need one).
     pub fn has_engine(&self) -> bool {
         self.sender.has_engine()
+    }
+
+    /// Let the engine go (a project left): none plays, and the audio thread does no
+    /// work for it, until the next [`Output::play`].
+    pub fn release(&self) {
+        if self.sender.send(Command::Release) {
+            self.sender.has_engine.store(false, Ordering::Release);
+        }
     }
 
     /// Hand the playing engine an edit: `fresh`, built from `project` at the mode
@@ -1452,6 +1471,10 @@ impl Output {
         self.has_engine() && self.telemetry(|t| t.has_engine && !t.finished)
     }
 }
+
+#[cfg(test)]
+#[path = "output_release_tests.rs"]
+mod release_tests;
 
 #[cfg(test)]
 mod tests {

@@ -24,6 +24,7 @@
 //! which this port reproduces (see [`Upd`]). Every operation follows the arm64 assembly
 //! (`mul_add` exactly where it fuses).
 
+use crate::madd::Madd;
 mod env;
 
 use super::Core;
@@ -47,12 +48,12 @@ const THR: f32 = f32::from_bits(0x38d1_b717);
 
 #[inline]
 fn hz(note: f32) -> f32 {
-    exp_e(note.mul_add(5.0, HZ_C))
+    exp_e(note.madd(5.0, HZ_C))
 }
 
 #[inline]
 fn db_time(x: f32) -> f32 {
-    exp_e(x.mul_add(DB_K, DB_C))
+    exp_e(x.madd(DB_K, DB_C))
 }
 
 #[inline]
@@ -86,11 +87,11 @@ fn sine(p: f32) -> f32 {
     let w = p - ((half + p as f64) as i32) as f32;
     let y = (w + w) * PI;
     let y2 = y * y;
-    let s = y2.mul_add(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
-    let s = s.mul_add(y2, f32::from_bits(0xb950_0c03));
-    let s = s.mul_add(y2, f32::from_bits(0x3c08_8885));
-    let s = s.mul_add(y2, f32::from_bits(0xbe2a_aac1));
-    let s = s.mul_add(y2, 1.0);
+    let s = y2.madd(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
+    let s = s.madd(y2, f32::from_bits(0xb950_0c03));
+    let s = s.madd(y2, f32::from_bits(0x3c08_8885));
+    let s = s.madd(y2, f32::from_bits(0xbe2a_aac1));
+    let s = s.madd(y2, 1.0);
     y * s
 }
 
@@ -100,7 +101,7 @@ fn tan_g(g: f32) -> f32 {
     let g2 = g * g;
     let g3 = g * g2;
     let g5 = g2 * g3;
-    g + g5.mul_add(f32::from_bits(0x3e08_8886), g3 * f32::from_bits(0x3eaa_aaaa))
+    g + g5.madd(f32::from_bits(0x3e08_8886), g3 * f32::from_bits(0x3eaa_aaaa))
 }
 
 /// `exp2` approximation (peak-hold factor): `x` rounded to nearest even, a cubic on the
@@ -111,9 +112,9 @@ fn fast_exp2(x: f32) -> f32 {
     let i = if r < 2_147_483_648.0 && r > -2_147_483_648.0 { r as i32 } else { i32::MIN };
     let f = x - i as f32;
     let scale = f32::from_bits((i << 23).wrapping_add(0x3f80_0000) as u32);
-    let p = f.mul_add(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
-    let p = p.mul_add(f, f32::from_bits(0x3f31_6873));
-    let p = p.mul_add(f, 1.0);
+    let p = f.madd(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
+    let p = p.madd(f, f32::from_bits(0x3f31_6873));
+    let p = p.madd(f, 1.0);
     p * scale
 }
 
@@ -143,7 +144,7 @@ impl Svf {
         self.cutoff = c;
         let g = tan_g(self.inv * (c * PI));
         self.g = g;
-        self.d = 1.0 / g.mul_add(self.k + g, 1.0);
+        self.d = 1.0 / g.madd(self.k + g, 1.0);
     }
 
     /// Recompute when `fc` differs from the stored (clamped) cutoff.
@@ -158,13 +159,13 @@ impl Svf {
     fn tick(&mut self, x: f32) -> (f32, f32) {
         let (g, k) = (self.g, self.k);
         let i2 = self.ic1 + self.ic1;
-        let a = self.ic2.mul_add(2.0, g * i2);
-        let b = g.mul_add(k, g * g);
-        let c = i2.mul_add(k, a);
-        let hp = x - self.d * x.mul_add(b, c);
-        let v1 = g.mul_add(hp, self.ic1);
+        let a = self.ic2.madd(2.0, g * i2);
+        let b = g.madd(k, g * g);
+        let c = i2.madd(k, a);
+        let hp = x - self.d * x.madd(b, c);
+        let v1 = g.madd(hp, self.ic1);
         let bp = self.ic1 + v1;
-        let v2 = g.mul_add(bp, self.ic2);
+        let v2 = g.madd(bp, self.ic2);
         self.ic1 = v1;
         self.ic2 = v2;
         (hp, bp)
@@ -194,7 +195,7 @@ impl OnePole {
     /// `y = a·(x − b·s)`, `s = y`; returns `y`.
     #[inline]
     fn step(&mut self, x: f32) -> f32 {
-        let y = self.a * (-self.b).mul_add(self.s, x);
+        let y = self.a * (-self.b).madd(self.s, x);
         self.s = y;
         y
     }
@@ -223,7 +224,7 @@ impl Hold {
         let p = if p < -0.5 { -0.5 } else { p };
         self.phase = if p > 0.5 { 0.5 } else { p };
         // The mix (+0x18) is 1.
-        (h - x).mul_add(1.0, x)
+        (h - x).madd(1.0, x)
     }
 }
 
@@ -501,8 +502,8 @@ impl Classic {
         c.svf3.set(1.0);
         c.hp.set(1.0);
         // Pitch envelope factor for the initial 1 s, and Bit's 10 ms mix envelope.
-        c.pcoef = clamp01(exp_e((l2 / (1.0 + TINY_T)).mul_add(DECAY_K, 1200.0)));
-        c.e3_coef = clamp01(exp_e((l2 / 0.01).mul_add(DECAY_K, 1200.0)));
+        c.pcoef = clamp01(exp_e((l2 / (1.0 + TINY_T)).madd(DECAY_K, 1200.0)));
+        c.e3_coef = clamp01(exp_e((l2 / 0.01).madd(DECAY_K, 1200.0)));
         c.env1.set_samplerate(sr);
         c.env1.set_attack(1e-4);
         c.env2.set_samplerate(sr);
@@ -575,7 +576,7 @@ impl Classic {
 
     /// `setParamTune(v)`: note, pitch envelope, base note, high-pass, decays, grit notes.
     fn set_tune(&mut self, v: f32) {
-        let n = clamp01(v).mul_add(24.0, 41.0) + (self.midi_note as f32 + -60.0);
+        let n = clamp01(v).madd(24.0, 41.0) + (self.midi_note as f32 + -60.0);
         let n = if n < 41.0 { 41.0 } else { n };
         let n = if n > 65.0 { 65.0 } else { n };
         self.note_f = n;
@@ -597,7 +598,7 @@ impl Classic {
             0 => (0.0, 0.0),
             1 => {
                 let p = clamp01(self.punch);
-                (p.mul_add(10.0, -5.0), p.mul_add(22.0, 0.0))
+                (p.madd(10.0, -5.0), p.madd(22.0, 0.0))
             }
             _ => (0.0, 11.0),
         };
@@ -607,8 +608,8 @@ impl Classic {
 
     fn set_grit_notes(&mut self) {
         let g = clamp01(self.grit_inv);
-        self.tgt[SH_NOTE] = g.mul_add(42.0, 30.0) + self.base;
-        self.tgt[F3_NOTE] = g.mul_add(35.0, 40.0) + self.base;
+        self.tgt[SH_NOTE] = g.madd(42.0, 30.0) + self.base;
+        self.tgt[F3_NOTE] = g.madd(35.0, 40.0) + self.base;
     }
 
     fn set_mix(&mut self) {
@@ -627,12 +628,12 @@ impl Classic {
         let f1 = a * f32::from_bits(0x3e19_999a);
         let f4 = a * 0.5;
         let d = clamp01(self.decay);
-        let s7 = d.mul_add(21.0, 25.0);
-        let s3 = d.mul_add(25.0, 0.0);
+        let s7 = d.madd(21.0, 25.0);
+        let s3 = d.madd(25.0, 0.0);
         let s5: f32 = if self.mode > 0 { 28.0 } else { 23.0 };
         let s4 = f4 + s7;
         let v0 = db_time(s4 + -5.0);
-        let s5 = s5.mul_add(d, 24.0);
+        let s5 = s5.madd(d, 24.0);
         let s3 = f1 + s3;
         let v2 = db_time(s4);
         let s4b = f1 + s5;
@@ -747,7 +748,7 @@ impl Classic {
         if chg(PTIME) && self.ptime != cur[PTIME] {
             self.ptime = cur[PTIME];
             let x = (self.pinv * LN2_NEG) / (cur[PTIME] + TINY_T);
-            self.pcoef = clamp01(exp_e(x.mul_add(DECAY_K, 1200.0)));
+            self.pcoef = clamp01(exp_e(x.madd(DECAY_K, 1200.0)));
         }
         let pitch = match upd {
             Upd::Full => true,
@@ -763,7 +764,7 @@ impl Classic {
             } else {
                 v - THR
             };
-            let f = hz(e.mul_add(cur[PDEPTH], cur[BASE]));
+            let f = hz(e.madd(cur[PDEPTH], cur[BASE]));
             self.freq = f;
             self.inc1 = clamp_pm1((f * f32::from_bits(0x3fe0_2a45)) * self.inv1);
             self.inc2 = clamp_pm1(f * self.inv2);
@@ -800,7 +801,7 @@ impl Classic {
         };
         let o1 = amp * (amp * (cur[OSC1] * s1));
         let vel = self.vel;
-        let o2 = (vel * f32::from_bits(0x3fb3_3333) - s2).mul_add(clamp01(clk), s2);
+        let o2 = (vel * f32::from_bits(0x3fb3_3333) - s2).madd(clamp01(clk), s2);
         let mut osc = amp * (o1 + cur[OSC2] * o2);
         // De-click.
         self.dc_prev = self.dc_out;
@@ -808,8 +809,8 @@ impl Classic {
         if self.dc_ph > 0.0 {
             let p = self.dc_ph - self.dc_step;
             let h = p + -0.5;
-            let h = (-h).mul_add(h.abs(), h);
-            let w = h.mul_add(2.0, 0.5);
+            let h = (-h).madd(h.abs(), h);
+            let w = h.madd(2.0, 0.5);
             let add = (self.dc_val + self.dc_acc) * w;
             self.dc_ph = p;
             self.dc_acc += self.dc_slope;
@@ -843,7 +844,7 @@ impl Classic {
             self.env2.set_decay(cur[NDEC]);
         }
         let k07 = f32::from_bits(0x3f33_3333);
-        self.env2.set_release(clamp01(vel).mul_add(k07, k07) * cur[NREL]);
+        self.env2.set_release(clamp01(vel).madd(k07, k07) * cur[NREL]);
         let e2 = self.env2.process();
         if self.pk_last != self.nrel_prev {
             self.pk_last = self.nrel_prev;
@@ -856,7 +857,7 @@ impl Classic {
         let a = self.pk_dec * self.pk_hold;
         self.pk_dec *= self.pk_coef;
         let m = if a < ne { ne } else { a };
-        let r = ((ne + a) - m).mul_add(0.5, m);
+        let r = ((ne + a) - m).madd(0.5, m);
         let r = if r < 0.0 { 0.0 } else { r };
         self.pk_out = r;
         let mut fade = 1.0;
@@ -867,7 +868,7 @@ impl Classic {
                 self.pk_flag = false;
                 self.pk_cnt = self.pk_n;
             }
-            let f = (-(self.pk_cnt as f32)).mul_add(self.pk_invn, 1.0);
+            let f = (-(self.pk_cnt as f32)).madd(self.pk_invn, 1.0);
             fade = f * (f * f);
         }
         let env = r * fade;
@@ -875,7 +876,7 @@ impl Classic {
         let n = n * env;
         let n = if n < -self.clip { -self.clip } else { n };
         let n = if n > self.clip { self.clip } else { n };
-        let nsat = n * (n.abs() * -0.25).mul_add(self.sat, 1.0);
+        let nsat = n * (n.abs() * -0.25).madd(self.sat, 1.0);
         // Gate.
         let gate = match (self.gate, self.gate_state) {
             (false, _) => 1.0,
@@ -884,7 +885,7 @@ impl Classic {
             _ => Self::decay_step(&mut self.gate_state, &mut self.gate_v, self.gate_coef),
         };
         let (sum, k) = if !bit {
-            let vf = clamp01(vel).mul_add(f32::from_bits(0x3eb3_3334), f32::from_bits(0x3f26_6666));
+            let vf = clamp01(vel).madd(f32::from_bits(0x3eb3_3334), f32::from_bits(0x3f26_6666));
             (osc + cur[NAMT] * (vf * nsat), f32::from_bits(0x3f0c_d6a1))
         } else {
             let x = osc + nsat;
@@ -920,11 +921,11 @@ impl Classic {
             } else {
                 v - THR
             };
-            let m3 = clamp01(e3.mul_add(-0.5, 1.0));
+            let m3 = clamp01(e3.madd(-0.5, 1.0));
             if chg(F3_NOTE) {
                 self.svf3.update(hz(cur[F3_NOTE]));
             }
-            let y = ((d2 + sh) - x).mul_add(m3, x) * 4.0;
+            let y = ((d2 + sh) - x).madd(m3, x) * 4.0;
             let (_, bp3) = self.svf3.tick(y);
             let osc_sh = self.sh2.tick(osc);
             (((bp3 * 0.75) * cur[NAMT]) + osc_sh, f32::from_bits(0x3ef2_8566))
@@ -969,8 +970,8 @@ impl Core for Classic {
             }
             6 => {
                 let c = clamp01(v);
-                self.tgt[NCOL] = c.mul_add(48.0, -24.0);
-                let e = c.mul_add(16.0, 45.0) + 40.5;
+                self.tgt[NCOL] = c.madd(48.0, -24.0);
+                let e = c.madd(16.0, 45.0) + 40.5;
                 self.tgt[DTIME] = 1.0 / hz(e);
                 self.mark();
             }

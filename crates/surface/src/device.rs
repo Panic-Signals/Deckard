@@ -421,6 +421,12 @@ fn start(sources: &Sources, id: &str) -> mlua::Result<Run> {
         pinned: Default::default(),
         shown_pin: None,
         oso: None,
+        name: None,
+        wifi: None,
+        ssh_password: None,
+        files_password: None,
+        channel_name: None,
+        memo: Default::default(),
     }));
     api::install(&lua, &shared)?;
     let outs = Rc::new(RefCell::new(Vec::new()));
