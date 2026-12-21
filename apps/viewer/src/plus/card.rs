@@ -104,6 +104,17 @@ impl Read for Local {
 
 /// `from` (`length` bytes) into `to` through `to.part`, modified at `modified`.
 pub(crate) fn write_file(from: &mut dyn Read, length: Option<u64>, to: &Path, modified: u64, t: &Tally) -> Result<(), String> {
+    let part = write_part(from, length, to, modified, t)?;
+    let done = std::fs::File::open(&part).and_then(|f| f.sync_all()).and_then(|()| std::fs::rename(&part, to));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done.map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// [`write_file`] up to its `.part` beside `to`, not yet on the drive nor put in place:
+/// the part.
+fn write_part(from: &mut dyn Read, length: Option<u64>, to: &Path, modified: u64, t: &Tally) -> Result<PathBuf, String> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -117,15 +128,13 @@ pub(crate) fn write_file(from: &mut dyn Read, length: Option<u64>, to: &Path, mo
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file ended early"));
         }
         f.flush()?;
-        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified))?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&part, to)
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified))
     })();
-    if done.is_err() {
+    if let Err(e) = done {
         let _ = std::fs::remove_file(&part);
+        return Err(format!("{}: {e}", to.display()));
     }
-    done.map_err(|e| format!("{}: {e}", to.display()))
+    Ok(part)
 }
 
 /// A file's stamp on this computer.
@@ -231,6 +240,35 @@ impl Card for Reader {
         let mut f = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
         let length = f.metadata().ok().map(|m| m.len());
         write_file(&mut f, length, &self.at(path)?, modified, t)
+    }
+
+    /// Each written beside its file, then all of them onto the card at once, then put in
+    /// place: one at a time, each waiting for the card, a folder of small files took ages.
+    fn send_many(&self, files: &[super::batch::Outgoing], t: &Tally) -> Vec<Result<(), String>> {
+        let mut out = Vec::with_capacity(files.len());
+        let mut parts = Vec::new();
+        for (i, o) in files.iter().enumerate() {
+            let part = self.at(&o.path).and_then(|to| {
+                let mut f = std::fs::File::open(&o.from).map_err(|e| format!("{}: {e}", o.from.display()))?;
+                let length = f.metadata().ok().map(|m| m.len());
+                write_part(&mut f, length, &to, o.modified, t).map(|part| (part, to))
+            });
+            match part {
+                Ok(p) => {
+                    parts.push((i, p));
+                    out.push(Ok(()));
+                }
+                Err(e) => out.push(Err(e)),
+            }
+        }
+        crate::sync_batch::flush(parts.iter().map(|(_, (part, _))| part.as_path()));
+        for (i, (part, to)) in parts {
+            if let Err(e) = std::fs::rename(&part, &to) {
+                let _ = std::fs::remove_file(&part);
+                out[i] = Err(format!("{}: {e}", to.display()));
+            }
+        }
+        out
     }
 
     fn rescan(&self) {}
