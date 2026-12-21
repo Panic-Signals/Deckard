@@ -13,6 +13,7 @@
 use super::c606::{PI, Svf, clamp01, pow2_cubic, tan3};
 use super::env::FreeEnv;
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 /// `log2(10)·3`: dB → exp-table steps (`0x411f73da`).
 const K: f32 = f32::from_bits(0x411f_73da);
@@ -66,7 +67,7 @@ impl OnePole {
     }
 
     fn hp(&mut self, x: f32) -> f32 {
-        let y = self.a * (-self.b).mul_add(self.z, x);
+        let y = self.a * (-self.b).madd(self.z, x);
         let o = y - self.z;
         self.z = y;
         o
@@ -95,7 +96,7 @@ impl Decim {
         };
         let s = if s < -0.5 { -0.5 } else { s };
         self.acc = if s > 0.5 { 0.5 } else { s };
-        (held - y).mul_add(clamp01(self.mix), y)
+        (held - y).madd(clamp01(self.mix), y)
     }
 }
 
@@ -130,8 +131,8 @@ impl Peak {
         let s = self.g * (x - self.x2);
         self.x2 = self.x1;
         self.x1 = x;
-        let s = (-self.c1).mul_add(self.y1, s);
-        let s = (-self.c2).mul_add(self.y2, s);
+        let s = (-self.c1).madd(self.y1, s);
+        let s = (-self.c2).madd(self.y2, s);
         let y = self.norm * s;
         self.y2 = self.y1;
         self.y1 = y;
@@ -160,8 +161,8 @@ fn pow2_bq(x: f32) -> f32 {
     let n = if i < 2_147_483_648.0 && i > -2_147_483_648.0 { i as i32 } else { i32::MIN };
     let e = f32::from_bits(0x3f80_0000u32.wrapping_add((n as u32).wrapping_shl(23)));
     let fr = x - n as f32;
-    let p = fr.mul_add(f32::from_bits(0x3e7d_f3b6), f32::from_bits(0x3f35_3f7d));
-    p.mul_add(fr, 1.0) * e
+    let p = fr.madd(f32::from_bits(0x3e7d_f3b6), f32::from_bits(0x3f35_3f7d));
+    p.madd(fr, 1.0) * e
 }
 
 impl Shelf {
@@ -169,38 +170,38 @@ impl Shelf {
         let f = f32::from_bits;
         let g = self.g2;
         let g2 = g * g;
-        let sp = g2.mul_add(f(0xb2cd_4ca8), f(0x3638_b94f));
-        let sp = sp.mul_add(g2, f(0xb950_0c03));
-        let sp = sp.mul_add(g2, f(0x3c08_8885));
-        let sp = sp.mul_add(g2, f(0xbe2a_aac1));
-        let sin = g * sp.mul_add(g2, 1.0);
-        let cp = g2.mul_add(f(0xb48b_dad9), f(0x37cf_b5a1));
-        let cp = cp.mul_add(g2, f(0xbab6_09bd));
-        let cp = cp.mul_add(g2, f(0x3d2a_aa99));
-        let cp = cp.mul_add(g2, f(0xbeff_f5e8));
-        let cos = g2.mul_add(cp, 1.0);
+        let sp = g2.madd(f(0xb2cd_4ca8), f(0x3638_b94f));
+        let sp = sp.madd(g2, f(0xb950_0c03));
+        let sp = sp.madd(g2, f(0x3c08_8885));
+        let sp = sp.madd(g2, f(0xbe2a_aac1));
+        let sin = g * sp.madd(g2, 1.0);
+        let cp = g2.madd(f(0xb48b_dad9), f(0x37cf_b5a1));
+        let cp = cp.madd(g2, f(0xbab6_09bd));
+        let cp = cp.madd(g2, f(0x3d2a_aa99));
+        let cp = cp.madd(g2, f(0xbeff_f5e8));
+        let cos = g2.madd(cp, 1.0);
         let alpha = (1.0 - self.q) * sin;
         let big_a = pow2_bq(self.gain / 40.0 * f(0x4054_9a80));
         let ap = big_a + 1.0;
         let am = big_a + -1.0;
         let sq = pow2_bq(big_a.ln() * f(0x3fb8_aa3b) * 0.5);
         let s0 = (alpha + alpha) * sq;
-        let s1 = (-am).mul_add(cos, ap);
+        let s1 = (-am).madd(cos, ap);
         let s2 = 1.0 / (s1 + s0);
-        let s3 = am.mul_add(cos, ap);
+        let s3 = am.madd(cos, ap);
         self.b0 = s2 * (big_a * (s3 + s0));
-        self.b1 = big_a * (ap.mul_add(cos, am) * -2.0) * s2;
+        self.b1 = big_a * (ap.madd(cos, am) * -2.0) * s2;
         self.b2 = s2 * (big_a * (s3 - s0));
-        let t = (-ap).mul_add(cos, am);
+        let t = (-ap).madd(cos, am);
         self.a1 = -(s2 * (t + t));
         self.a2 = -(s2 * (s1 - s0));
     }
 
     fn tick(&mut self, x: f32) -> f32 {
-        let w = self.a1.mul_add(self.z1, x);
-        let w = self.a2.mul_add(self.z2, w);
-        let y = self.b0.mul_add(w, self.z1 * self.b1);
-        let y = self.b2.mul_add(self.z2, y);
+        let w = self.a1.madd(self.z1, x);
+        let w = self.a2.madd(self.z2, w);
+        let y = self.b0.madd(w, self.z1 * self.b1);
+        let y = self.b2.madd(self.z2, y);
         self.z2 = self.z1;
         self.z1 = w;
         y
@@ -423,7 +424,7 @@ impl Memory {
             }
             4 => {
                 let a = clamp01(v / f32::from_bits(0x3f37_0a3d));
-                let s1 = a.mul_add(24.0, -24.0);
+                let s1 = a.madd(24.0, -24.0);
                 let b = (v + f32::from_bits(0xbf37_0a3d)) / f32::from_bits(0x3e91_eb86);
                 let b = if b < 0.0 { 0.0 } else { b };
                 let s2 = if b > 1.0 { 12.0 } else { b * 12.0 };
@@ -450,15 +451,15 @@ impl Memory {
         let s1 = 1.0 - x;
         let s1 = s1 * (2.0 - s1);
         let s3 = x * (2.0 - x);
-        let s4 = s1.mul_add(0.0, s3 * -2.0);
+        let s4 = s1.madd(0.0, s3 * -2.0);
         self.tgt[9] = half + (s4 + 125.0);
-        self.tgt[8] = s1.mul_add(0.0, s3 * f32::from_bits(0x3f66_6666));
-        self.tgt[10] = s1.mul_add(0.0, s3 * 3.0);
+        self.tgt[8] = s1.madd(0.0, s3 * f32::from_bits(0x3f66_6666));
+        self.tgt[10] = s1.madd(0.0, s3 * 3.0);
     }
 
     /// `setParamTune(v)`.
     fn set_tune(&mut self, v: f32) {
-        let t = clamp01(v).mul_add(24.0, -12.0) + (self.note as f32 + -60.0);
+        let t = clamp01(v).madd(24.0, -12.0) + (self.note as f32 + -60.0);
         let t = if t < -12.0 { -12.0 } else { t };
         let st = if t > 12.0 { 12.0 } else { t };
         let c = st / -5.0;
@@ -477,21 +478,21 @@ impl Memory {
     /// The pitch frequency, phase-modulation depth and its envelope's decay (shared by
     /// Tune, Decay and Strike).
     fn update_pitch(&mut self) {
-        let f = exp_e(((PITCH[self.source] + 70.0) + self.tune_st).mul_add(5.0, P0));
+        let f = exp_e(((PITCH[self.source] + 70.0) + self.tune_st).madd(5.0, P0));
         self.freq = f;
         let a = f32::from_bits(0x383b_3f2a) / (f.sqrt() * f32::from_bits(0x3bdf_266c));
         let c = clamp01((self.decay_db + f32::from_bits(0xc224_0000)) / -5.0);
         let pm = f32::from_bits(PM_AMT[self.source]) * self.p[2];
-        let k = c.mul_add(f32::from_bits(0xbecc_ccd0), f32::from_bits(0x4019_999a));
+        let k = c.madd(f32::from_bits(0xbecc_ccd0), f32::from_bits(0x4019_999a));
         self.tgt[1] = a * (pm * k);
-        self.pm_decay = c.mul_add(f32::from_bits(0x3df5_c290), f32::from_bits(0x3da3_d70a));
+        self.pm_decay = c.madd(f32::from_bits(0x3df5_c290), f32::from_bits(0x3da3_d70a));
     }
 
     fn set_decay(&mut self, v: f32) {
-        let d = clamp01(v.abs().mul_add(f32::from_bits(0xbe4c_cccd), f32::from_bits(0x3f99_999a)) * v);
-        let db = d.mul_add(34.0, 24.0);
+        let d = clamp01(v.abs().madd(f32::from_bits(0xbe4c_cccd), f32::from_bits(0x3f99_999a)) * v);
+        let db = d.madd(34.0, 24.0);
         self.decay_db = db;
-        self.tgt[3] = exp_e(db.mul_add(K, f32::from_bits(0x4416_8363)));
+        self.tgt[3] = exp_e(db.madd(K, f32::from_bits(0x4416_8363)));
         self.tgt[4] = clamp01((db + -42.0) / -7.0);
         self.update_pitch();
         self.start = true;
@@ -499,11 +500,11 @@ impl Memory {
 
     fn set_strike(&mut self, v: f32) {
         self.p[2] = v;
-        self.tgt[2] = exp_e(clamp01(v).mul_add(10.0, 0.0).mul_add(K, 1200.0));
+        self.tgt[2] = exp_e(clamp01(v).madd(10.0, 0.0).madd(K, 1200.0));
         let s = v * 10.0;
         let s = if s > 1.0 { 1.0 } else { s };
         let s = if s < 0.0 { 0.0 } else { s };
-        self.attack = s.mul_add(f32::from_bits(0xbba3_d70a), f32::from_bits(0x3bc4_9ba6));
+        self.attack = s.madd(f32::from_bits(0xbba3_d70a), f32::from_bits(0x3bc4_9ba6));
         self.update_pitch();
         self.start = true;
     }
@@ -688,7 +689,7 @@ impl Memory {
         let e4 = self.env4.tick();
         let pm = self.cur[1] * (bpa * e4);
         let pos = self.pos;
-        let idx = pm.mul_add(44100.0, pos);
+        let idx = pm.madd(44100.0, pos);
         let pu = pos as u32;
         self.pos = (pos - pu as f32) + (pu & MASK) as f32;
         let idx = idx + 1_310_720.0;
@@ -702,13 +703,13 @@ impl Memory {
         let f3 = f * f2;
         let h = (f3 + f3) + f2 * -3.0;
         let h0 = h + 1.0;
-        let h1 = f + f2.mul_add(-2.0, f3);
+        let h1 = f + f2.madd(-2.0, f3);
         let h3 = f3 - f2;
-        let y = h0.mul_add(x0, -(h * x1));
-        let y = h1.mul_add(d1, y);
-        let y = h3.mul_add(d2, y);
+        let y = h0.madd(x0, -(h * x1));
+        let y = h1.madd(d1, y);
+        let y = h3.madd(d2, y);
         if rc(0) {
-            let r = exp_e(self.cur[0].mul_add(f32::from_bits(0x3f66_6666), f32::from_bits(0x4307_0f5c)).mul_add(5.0, P0));
+            let r = exp_e(self.cur[0].madd(f32::from_bits(0x3f66_6666), f32::from_bits(0x4307_0f5c)).madd(5.0, P0));
             self.dec1.rate = r * self.inv;
         }
         if rc(7) {
@@ -718,7 +719,7 @@ impl Memory {
         let mut y = self.hp250.hp(y);
         if distress {
             if rc(9) {
-                let r = exp_e(self.cur[9].mul_add(5.0, P0));
+                let r = exp_e(self.cur[9].madd(5.0, P0));
                 self.dec2.rate = r * self.inv;
             }
             if rc(8) {
@@ -739,7 +740,7 @@ impl Memory {
             let k = f32::from_bits(0x4125_105d) / (a * f32::from_bits(0x4057_4bc6));
             let k = if k < f32::from_bits(0x3c23_d70a) { f32::from_bits(0x3c23_d70a) } else { k };
             let k = if k > 100.0 { 100.0 } else { k };
-            self.eq1.set(g, g * k, a.mul_add(a, -1.0) * k);
+            self.eq1.set(g, g * k, a.madd(a, -1.0) * k);
         }
         if rc(6) {
             let g = tan3((self.cur[6] * PI) * self.inv);
@@ -747,31 +748,31 @@ impl Memory {
             self.eq2.set(g, g * k, f32::from_bits(0x4138_00c0));
         }
         let b1 = self.eq1.bp(y);
-        let o1 = self.eq1.gain.mul_add(b1, y);
+        let o1 = self.eq1.gain.madd(b1, y);
         let b2 = self.eq2.bp(o1);
-        let eqg = exp_e((self.cur[5] * -0.5).mul_add(K, 1200.0));
-        let x = self.eq2.gain.mul_add(b2, o1) * eqg;
+        let eqg = exp_e((self.cur[5] * -0.5).madd(K, 1200.0));
+        let x = self.eq2.gain.madd(b2, o1) * eqg;
         let (_, bpb) = self.svf_b.tick(x);
         let d = bpb.abs() - self.fol;
         let c = if d > 0.0 { self.fol_att } else { self.fol_rel };
         self.fol += d * c;
         let norm = if self.fol > f32::from_bits(0x3c23_d70a) { 3.0 / self.fol } else { 300.0 };
         let e1 = self.env1.tick();
-        let drive = exp_e((e1 * 8.0).mul_add(K, 1200.0));
+        let drive = exp_e((e1 * 8.0).madd(K, 1200.0));
         let s14 = x * norm;
         let hp = self.hp8k.hp(s14);
         if rc(2) {
-            self.env2.set_gain(self.cur[2].mul_add(f32::from_bits(0x3e99_999a), f32::from_bits(0x3f19_999a)));
+            self.env2.set_gain(self.cur[2].madd(f32::from_bits(0x3e99_999a), f32::from_bits(0x3f19_999a)));
         }
         let e3 = self.env3.tick() + f32::from_bits(0xbcf5_c28f);
         let e3 = if e3 < 0.0 { 0.0 } else { e3 };
-        let s8 = self.cur[2].mul_add(e1, e3);
+        let s8 = self.cur[2].madd(e1, e3);
         let e2 = self.env2.tick();
-        let new = self.vel * (e2 - s8).mul_add(clamp01(self.cur[4]), s8);
+        let new = self.vel * (e2 - s8).madd(clamp01(self.cur[4]), s8);
         let old = self.xf_k * self.xf_prev;
         self.xf_k *= self.xf_coef;
         let mx = if old < new { new } else { old };
-        let lv = ((old + new) - mx).mul_add(clamp01(self.xf_mix), mx);
+        let lv = ((old + new) - mx).madd(clamp01(self.xf_mix), mx);
         let lv = if lv < 0.0 { 0.0 } else { lv };
         self.level = lv;
         let mut fade = 1.0;
@@ -783,14 +784,14 @@ impl Memory {
                 self.fade_len
             };
             self.fade_n = n;
-            let f = (n as f32).mul_add(-self.fade_inv, 1.0);
+            let f = (n as f32).madd(-self.fade_inv, 1.0);
             fade = f * (f * f);
         }
-        let s2 = ((drive + -1.0) + f32::from_bits(0x3f33_3333)).mul_add(hp, s14);
+        let s2 = ((drive + -1.0) + f32::from_bits(0x3f33_3333)).madd(hp, s14);
         let s = s2 * (lv * fade);
         let s = if s < -self.clip { -self.clip } else { s };
         let s = if s > self.clip { self.clip } else { s };
-        let s = s * (s.abs() * -0.25).mul_add(self.knee, 1.0);
+        let s = s * (s.abs() * -0.25).madd(self.knee, 1.0);
         let s = self.hp200.hp(s);
         let s = if self.gate { s * self.gate_env.tick() } else { s };
         let ch = self.choke.tick();

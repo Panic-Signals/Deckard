@@ -5,7 +5,9 @@
 //! (except by Grit). The wrapper calls `processControlRate` every 128 samples and
 //! `processAudio` in chunks of at most 16.
 
+use crate::madd::Madd;
 mod bd;
+mod bd_designs;
 mod dusty;
 mod env;
 mod grit;
@@ -394,7 +396,7 @@ impl Kick {
         // The Velocity parameter bends the curve: v³ at +1, flat at 0, (1−v)³ at −1.
         let s = self.shared[6];
         let x = if s < 0.0 { v } else { 1.0 - v };
-        let g = (-x).mul_add(s.abs(), 1.0);
+        let g = (-x).madd(s.abs(), 1.0);
         let g = g * (g * g);
         match self.mode {
             0 => self.sub.note_on(g, note),

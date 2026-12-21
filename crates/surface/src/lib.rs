@@ -8,7 +8,7 @@
 //! Nothing here is from NI's controller scripts.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,13 +22,149 @@ pub mod device;
 pub mod lcd;
 mod leds;
 mod names;
+pub mod pad_pictures;
 mod screen;
+mod screen_pace;
 mod sources;
+mod sources_watch;
 pub mod theme_file;
 pub mod widget;
 
 pub use screen::{FONTS, PICTURE_ALPHA, Picture};
 pub use sources::SHIPPED;
+
+/// How the last save under a typed name went (the naming page, FILE ▸ SAVE AS and SAVE
+/// COPY on the displays).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NamingView {
+    /// The name asked for is a project already there: replace it?
+    pub taken: String,
+    /// Counts the saves made: the page closes when it goes up.
+    pub saved: u32,
+    /// Why the last one wasn't saved.
+    pub error: String,
+}
+
+/// A Wi-Fi network around (Settings ▸ WI-FI).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    /// 0–100.
+    pub signal: u8,
+    /// It needs a password.
+    pub secure: bool,
+    /// Connected to it now.
+    pub in_use: bool,
+    /// Joined before: it connects without the password.
+    pub saved: bool,
+}
+
+/// Wi-Fi, where DECKARD sets it (the Maschine+).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiView {
+    /// There is Wi-Fi to set here.
+    pub available: bool,
+    /// A search or a connection is under way.
+    pub busy: bool,
+    pub networks: Vec<WifiNetwork>,
+    /// How it is ("Connected to Home (192.168.1.23)", "Searching…").
+    pub status: String,
+    /// The Maschine+ is a hotspot, its network named `hotspot_name`, joined with
+    /// `hotspot_password`.
+    pub hotspot: bool,
+    pub hotspot_name: String,
+    pub hotspot_password: String,
+    /// The Maschine+'s address on the network it's on (or its hotspot's).
+    pub address: String,
+    /// SSH can be switched here; it's on; root's password (empty: none kept yet), also
+    /// while it's off.
+    pub ssh_available: bool,
+    pub ssh: bool,
+    pub ssh_password: String,
+    /// The file server can be switched here; it's on, answering on `files_port`.
+    pub files_available: bool,
+    pub files: bool,
+    pub files_port: u16,
+    /// The file pages' password (empty: none kept yet), also while they're off.
+    pub files_password: String,
+    /// The desktops paired for sync (their names).
+    pub paired: Vec<String>,
+}
+
+/// The Jam's page, shared with a tablet or phone (Settings ▸ VIRTUAL JAM).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct JamShareView {
+    pub on: bool,
+    /// Where the page is ("192.168.1.82:8787"), and the code it asks for when it's typed.
+    pub address: String,
+    pub code: String,
+    /// How many are on it.
+    pub connected: usize,
+    /// What's wrong, if something is.
+    pub note: String,
+    /// The QR code that joins it, its quiet zone included: a row of '1' (black) and '0'
+    /// each. Empty: no address to join at.
+    pub qr: std::sync::Arc<Vec<String>>,
+}
+
+/// Native Instruments' plug-ins on the Maschine+, activated for the drive with the owner's
+/// account (Settings ▸ NI ACCOUNT).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NiView {
+    /// They're activated here (elsewhere, Native Access does it).
+    pub available: bool,
+    pub busy: bool,
+    pub status: String,
+    /// Signed in as (empty: not signed in).
+    pub account: String,
+    /// The code to approve, and where (empty: none waits); the same address, the code in
+    /// it, as a QR code ([`JamShareView::qr`]).
+    pub code: String,
+    pub address: String,
+    pub qr: std::sync::Arc<Vec<String>>,
+    /// Activated since DECKARD started: the plug-ins find it once it starts again.
+    pub restart: bool,
+    pub products: Vec<NiProduct>,
+}
+
+/// An installed product and how it is ("Activated").
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NiProduct {
+    pub title: String,
+    pub tag: String,
+}
+
+/// What Settings ▸ NI ACCOUNT asks for: signing in and activating, signing out, stopping
+/// what it does, or DECKARD started again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NiAsk {
+    SignIn,
+    SignOut,
+    Cancel,
+    Restart,
+}
+
+/// FILE ▸ FOLDERS: one folder's folders and projects, under the top one (the SD card
+/// on the Maschine+, the home folder elsewhere).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FolderView {
+    /// The top folder's name, as shown ("SD card").
+    pub root: String,
+    /// The folder shown, under the top one ("old songs/2019"; empty at the top).
+    pub path: String,
+    /// It's the top one: nothing further up.
+    pub top: bool,
+    /// Its folders, then its projects (without ".mxprj").
+    pub entries: Vec<FolderEntry>,
+    /// The folder just come back up from, to be chosen again.
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FolderEntry {
+    pub name: String,
+    pub folder: bool,
+}
 
 /// The app's question about unsaved changes (before New, Open, Revert or Quit).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -52,6 +188,9 @@ pub struct View {
     pub master_volume: f64,
     /// The master level in dB (−∞ silent).
     pub master_db: f64,
+    /// The audio thread's load (0..1, whole percents) for the CPU meter; `None` with no
+    /// audio out.
+    pub cpu_load: Option<f32>,
     pub playing: bool,
     pub recording: bool,
     pub looping: bool,
@@ -64,6 +203,9 @@ pub struct View {
     pub touch_auto_write: bool,
     /// The focus stays where it's put: picking another group's pattern doesn't move it.
     pub keep_focus: bool,
+    /// The pads' Focus mode is Pinned: a pad's hit doesn't focus its sound (On Trigger
+    /// does). The app's, as its Pad view's On Focus shows it.
+    pub focus_pinned: bool,
     /// A touchstrip moves its value by the finger's travel instead of setting it where it lands.
     pub relative_strips: bool,
     pub fixed_velocity: bool,
@@ -83,6 +225,9 @@ pub struct View {
     /// the bank (0..15), as `deckard_model::scale_tables` lists them.
     pub scale_bank: i64,
     pub scale_kind: i64,
+    /// The software's piano roll is folded to the scale (Fold to Scale): Keyboard mode's
+    /// rows on the screens are too.
+    pub scale_fold: bool,
     /// The user chords: 16 sets of 12, each the semitones above the root it plays
     /// (none: an empty chord).
     pub user_chords: Vec<Vec<Vec<i64>>>,
@@ -94,6 +239,17 @@ pub struct View {
     pub recent: Vec<String>,
     /// The question about unsaved changes that waits for its answer, if one does.
     pub ask: Option<AskView>,
+    /// The project has a file: SAVE saves it there (else it's named first).
+    pub project_file: bool,
+    pub wifi: WifiView,
+    pub jam_share: JamShareView,
+    pub ni: NiView,
+    pub naming: NamingView,
+    /// FILE ▸ FOLDERS.
+    pub folders: FolderView,
+    /// A message for a few seconds, shown in the info bar in the name's place (a
+    /// project's plug-ins that aren't available).
+    pub notice: Option<String>,
     /// What the Settings page (SETTINGS) shows.
     pub settings: SettingsView,
     /// Lock's snapshots and settings.
@@ -152,6 +308,8 @@ pub struct View {
     pub sampling: SamplingView,
     /// A group or sound is loading: the name, shown over both screens until it's in.
     pub loading: Option<String>,
+    /// The focused group's pads' pictures, while Pad mode's page shows ([`pad_pictures`]).
+    pub pad_pictures: Vec<pad_pictures::PadPicture>,
 }
 
 /// The app's sampler and recorder as the Sampling page's tabs show them.
@@ -194,15 +352,23 @@ pub struct NoSample {
 
 /// The library as BROWSE shows it: the content kind (from 0: Projects, Groups,
 /// Sounds, Instruments, Effects, Loops, One-shots), user content (else factory), the
-/// products and the one chosen, the three attributes (Type, Sub-type, Character: the
-/// values and the one chosen), the results (name, a favourite) and the one focused.
+/// products and the one chosen, the filter rows, the results (name, a favourite) and
+/// the one focused.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrowserView {
+    /// Revision of the catalog choices used to decode input indices.
+    pub filter_revision: u64,
     pub kind: usize,
     pub user: bool,
+    pub vendors: Vec<String>,
+    pub vendor: Option<usize>,
     pub products: Vec<String>,
     pub product: Option<usize>,
+    pub banks: [(Vec<String>, Option<usize>); 2],
+    /// Choices and focused selection for Type, Sub-Type and either third-level Type or Character.
     pub attributes: [(Vec<String>, Option<usize>); 3],
+    /// All selected indices in each attribute row. Older producers can supply only the focus.
+    pub attribute_selected: [Vec<usize>; 3],
     pub results: Vec<(String, bool)>,
     pub focus: usize,
     /// A search is running.
@@ -218,11 +384,16 @@ pub struct BrowserView {
 impl Default for BrowserView {
     fn default() -> BrowserView {
         BrowserView {
+            filter_revision: 0,
             kind: 0,
             user: false,
+            vendors: Vec::new(),
+            vendor: None,
             products: Vec::new(),
             product: None,
+            banks: Default::default(),
             attributes: Default::default(),
+            attribute_selected: Default::default(),
             results: Vec::new(),
             focus: 0,
             busy: false,
@@ -238,8 +409,11 @@ impl Default for BrowserView {
 pub enum Browse {
     Kind(usize),
     User(bool),
+    Vendor(Option<usize>),
     Product(Option<usize>),
-    /// Attribute `.0` (0 Type, 1 Sub-type, 2 Character) to value `.1` (`None`: all).
+    /// Bank (0) or Sub-bank (1), selected by index (None: all).
+    Bank(usize, Option<usize>),
+    /// Attribute row `.0` to value `.1` (`None`: clear the row).
     Attribute(usize, Option<usize>),
     /// Move the result focus by this much.
     Focus(i64),
@@ -403,9 +577,19 @@ pub struct SettingsView {
     pub midi_outputs: Vec<(String, bool)>,
     /// The lines beside AUDIO's knobs: the device's status, its latencies.
     pub audio_status: Vec<String>,
+    /// The interfaces DEVICE chooses among, in its order.
+    pub audio_devices: Vec<AudioDevice>,
     /// Link joined, and the other applications in its session.
     pub link: bool,
     pub link_peers: u64,
+}
+
+/// An audio interface, and how many channels it has each way.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioDevice {
+    pub name: String,
+    pub ins: usize,
+    pub outs: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -451,6 +635,13 @@ pub struct SoundView {
     /// The pitches of its notes that have just started (sequenced or played): what its
     /// pad, and in Keyboard mode each note's pad, flashes white for.
     pub hits: Vec<i64>,
+    /// The pitches held down live (pads, a MIDI keyboard, the software's keys): with
+    /// `hits`, the rows the MK3's piano rolls light, as the software's does.
+    pub held: Vec<i64>,
+    /// Velocities for recent note starts (parallel to `hits`).
+    pub hit_vels: Vec<u8>,
+    /// Pitches currently held (sustained).
+    pub held_notes: Vec<i64>,
     /// The Mixer: its level (dB, −∞ silent), pan (−1..1), meters (left, right;
     /// amplitude), headroom (its loudest since reset; amplitude) and plug-ins.
     pub mix: MixView,
@@ -893,6 +1084,8 @@ pub enum Action {
     ModulesVisible(bool),
     PageGroup(usize),
     FixedVelocity(bool),
+    /// The pads' Focus mode: Pinned (a pad's hit leaves the focus) or On Trigger.
+    FocusPinned(bool),
     KeyboardMode(bool),
     /// Set one of the focused sound's Pad mode settings: `choke_group`, `link_group`
     /// (0 none, 1–8), `choke_mode`, `link_mode` (0 Send, 1 Receive).
@@ -965,6 +1158,50 @@ pub enum Action {
     /// The answer to [`View::ask`]: `save` (then go on), `discard` (go on without
     /// saving) or `cancel`.
     Ask(&'static str),
+    /// Save the project under the name typed on the naming page ([`Surface::take_name`]),
+    /// in the user folder's Projects: as a copy, or as its file; `replace`: over a
+    /// project of that name.
+    SaveNamed {
+        copy: bool,
+        replace: bool,
+    },
+    /// FILE ▸ FOLDERS shown: read the folder again.
+    FolderLook,
+    /// FILE ▸ FOLDERS: open entry `n` (from 0, as [`FolderView::entries`]): into a
+    /// folder, or load a project.
+    FolderOpen(usize),
+    /// FILE ▸ FOLDERS: back up a folder.
+    FolderUp,
+    /// Unpair every desktop paired for sync (Settings ▸ WI-FI, SHIFT + HOTSPOT).
+    SyncForget,
+    /// Search for Wi-Fi networks.
+    WifiScan,
+    /// List the Wi-Fi networks seen last, without a search (opening the tab: a search lets
+    /// the Wi-Fi move to another access point, and get another address there).
+    WifiLook,
+    /// Join the network the page chose ([`Surface::take_wifi`]: its name, and the
+    /// password typed, if one was).
+    WifiConnect,
+    /// Leave the network it's on, until one is joined again (or the next start).
+    WifiDisconnect,
+    /// Turn the Maschine+'s hotspot on or off.
+    WifiHotspot(bool),
+    /// SSH on (with the password the page typed, if one was: [`Surface::take_ssh_password`];
+    /// else the one kept) or off.
+    Ssh(bool),
+    /// The file server on (with the password the page typed, if one was:
+    /// [`Surface::take_files_password`]) or off.
+    Files(bool),
+    /// Share the Jam's page with a tablet or phone, or stop.
+    JamShare(bool),
+    /// Settings ▸ NI ACCOUNT.
+    Ni(NiAsk),
+    /// Name one of DECKARD's input (or output) channels, from 0 (In 1 L), as the page
+    /// typed it ([`Surface::take_channel_name`]; empty: its own name again).
+    ChannelName {
+        input: bool,
+        channel: usize,
+    },
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),
@@ -1065,6 +1302,13 @@ pub enum Action {
         knob: usize,
         inc: f64,
     },
+    /// The focused sound's notes starting in any step marked in `pads` (bit 0 the first
+    /// pad's; pad `n` the step at `from + n × length`, `length` long) become the selection.
+    SelectSteps {
+        from: i64,
+        length: i64,
+        pads: u16,
+    },
     /// Touch Auto-write: Control knob `.0` (0..8) is held, Auto-write on, so its value
     /// is written as modulation where the song is (as often as the pages tick).
     TouchWrite(usize),
@@ -1137,6 +1381,8 @@ pub enum Action {
     SongView(bool),
     /// MIX shows the software's Mixer view (else closes it).
     MixerView(bool),
+    /// SETTINGS shows or closes the desktop Preferences window.
+    Preferences(bool),
     /// Focus section `.0` (while the song plays, it plays next).
     FocusSection(usize),
     /// The Song view's edits of the focused section: `create` (a new one after it),
@@ -1149,6 +1395,8 @@ pub enum Action {
     /// The focused section's length (ticks); no longer Auto.
     SectionLength(i64),
     Browse(Browse),
+    /// A filter index from the indicated Browser view.
+    BrowseAt(Browse, u64),
     /// The Plug-in page's SHIFT layer, on the focused slot: `edit` (its plug-in's
     /// window), `move_left` / `move_right` (swap it with the slot before or after),
     /// `bypass` (on or off), `remove`.
@@ -1312,6 +1560,19 @@ pub(crate) struct Shared {
     pub shown_pin: Option<(String, String)>,
     /// The Jam script's focused OSO page, as `deckard.oso` last published it.
     pub oso: Option<OsoPage>,
+    /// The name typed for [`Action::SaveNamed`], until the app takes it.
+    pub name: Option<String>,
+    /// The network and password for [`Action::WifiConnect`], until the app takes them.
+    pub wifi: Option<(String, Option<String>)>,
+    /// Root's password for [`Action::Ssh`], until the app takes it.
+    pub ssh_password: Option<String>,
+    /// The file pages' password for [`Action::Files`], until the app takes it.
+    pub files_password: Option<String>,
+    /// The name for [`Action::ChannelName`], until the app takes it.
+    pub channel_name: Option<String>,
+    /// What the scripts keep across a reload (`deckard.remember`, `deckard.recall`): a
+    /// new theme reloads them, and a page stays as it was.
+    pub memo: Rc<RefCell<HashMap<String, String>>>,
 }
 
 impl Shared {
@@ -1349,10 +1610,15 @@ pub struct Surface {
     frames: u64,
     /// Pictures the scripts can draw ([`Surface::add_picture`]).
     pictures: screen::Pictures,
+    external_picture_revision: std::cell::Cell<u64>,
     /// Held-page buttons pinned open (`EVENTS`, `SCENE`, `PATTERN`…), kept across script
     /// reloads and saved in preferences.
     pinned: BTreeSet<String>,
     shown_pin: Option<(String, String)>,
+    /// [`Shared::memo`], kept here across reloads.
+    memo: Rc<RefCell<HashMap<String, String>>>,
+    /// How often [`outputs`](Surface::outputs) draws the screens.
+    pace: screen_pace::ScreenPace,
 }
 
 impl Default for Surface {
@@ -1383,8 +1649,11 @@ impl Surface {
             filter_drawn: std::cell::Cell::new(false),
             frames: 0,
             pictures: Default::default(),
+            external_picture_revision: std::cell::Cell::new(0),
             pinned: BTreeSet::new(),
             shown_pin: None,
+            memo: Rc::default(),
+            pace: Default::default(),
         };
         s.load();
         s
@@ -1460,6 +1729,31 @@ impl Surface {
     }
 
     /// The page shown.
+    /// The name typed for the last [`Action::SaveNamed`] (once).
+    pub fn take_name(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().name.take())
+    }
+
+    /// The name for the last [`Action::ChannelName`] (once).
+    pub fn take_channel_name(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().channel_name.take())
+    }
+
+    /// The password for the last [`Action::Ssh`] (once).
+    pub fn take_ssh_password(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().ssh_password.take())
+    }
+
+    /// The password typed for the last [`Action::Files`] (once).
+    pub fn take_files_password(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().files_password.take())
+    }
+
+    /// The network (and password) for the last [`Action::WifiConnect`] (once).
+    pub fn take_wifi(&self) -> Option<(String, Option<String>)> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().wifi.take())
+    }
+
     pub fn page(&self) -> String {
         self.run.as_ref().map_or(FIRST_PAGE.to_string(), |r| r.shared.borrow().page.clone())
     }
@@ -1476,7 +1770,15 @@ impl Surface {
             self.shown_pin = sh.shown_pin.clone();
         }
         let page = self.run.as_ref().map_or(FIRST_PAGE.to_string(), |r| r.shared.borrow().page.clone());
-        match start(&self.sources, page, &self.theme, lcd::look(&self.lcd_mode), self.pinned.clone(), self.shown_pin.clone()) {
+        match start(
+            &self.sources,
+            page,
+            &self.theme,
+            lcd::look(&self.lcd_mode),
+            self.pinned.clone(),
+            self.shown_pin.clone(),
+            self.memo.clone(),
+        ) {
             Ok(run) => {
                 run.lua.set_app_data(self.pictures.clone());
                 let mapping_error = run.lua.app_data_ref::<MappingErrors>().and_then(|e| e.0.first().cloned());
@@ -1559,6 +1861,18 @@ impl Surface {
         }
     }
 
+    /// Draw the screens in [`outputs`](Surface::outputs) at most once every `gap`, but at
+    /// once after the controller's input (zero, the default: on every call).
+    pub fn set_screen_gap(&mut self, gap: Duration) {
+        self.pace.gap = gap;
+    }
+
+    /// How long until a screen picture [`outputs`](Surface::outputs) put off is due, if
+    /// it put one off: the app wakes then.
+    pub fn screen_owed(&self) -> Option<Duration> {
+        self.pace.owed(Instant::now())
+    }
+
     /// Whether a button or pad is held (the pages may be timing it: `tick` wants
     /// calling often).
     pub fn holding(&self) -> bool {
@@ -1595,7 +1909,7 @@ impl Surface {
             return false;
         }
         self.checked = Some(now);
-        self.reload()
+        self.sources.changed_lately() && self.load()
     }
 
     /// Load the scripts again if the user's files changed.
@@ -1608,7 +1922,8 @@ impl Surface {
         let run = self.run.as_ref()?;
         {
             let mut sh = run.shared.borrow_mut();
-            if *sh.view != *v {
+            // (The view given by `share_view` is the one held: nothing to compare.)
+            if !std::ptr::eq(&*sh.view, v) && *sh.view != *v {
                 sh.set_view(Rc::new(v.clone()));
             }
             if let Some(now) = now {
@@ -1655,7 +1970,8 @@ impl Surface {
         // (A question about unsaved changes shows over the page until it's answered.)
         let page = {
             let sh = run.shared.borrow();
-            if sh.view.ask.is_some() { "ask".to_string() } else { sh.page.clone() }
+            // (Saving a new project from the question names it first, over the question.)
+            if sh.view.ask.is_some() && sh.page != "name" { "ask".to_string() } else { sh.page.clone() }
         };
         let mut out = Vec::new();
         match page_table(&run.lua, &page) {
@@ -1706,15 +2022,21 @@ impl Surface {
 
     /// One MK3 event, at `now`: what the app should do.
     pub fn event(&mut self, ev: &Event, v: &View, now: Instant) -> Vec<Action> {
+        self.pace.input = true;
         let r = self.with(v, Some(now), |run| match *ev {
             Event::Button(hw, down) => {
                 let name = names::button(hw);
+                // A shortcut such as SHIFT + MUTE consumes the press before it becomes a held modifier.
+                let shift = run.shared.borrow().held.contains("SHIFT");
+                if down && shift && self.call_global(run, "shift_button", name.as_str()) {
+                    return;
+                }
                 {
                     let mut sh = run.shared.borrow_mut();
                     if down {
                         sh.held.insert(name.clone());
-                    } else {
-                        sh.held.remove(&name);
+                    } else if !sh.held.remove(&name) {
+                        return; // The shortcut consumed the press, even if SHIFT was released first.
                     }
                 }
                 self.dispatch(run, "button", (name, down));
@@ -1809,12 +2131,30 @@ impl Surface {
     /// three times).
     pub fn outputs(&mut self, v: &View) -> (PadSetup, Leds, Option<(u64, screen::Picture)>) {
         let all = PadSetup { play: true, keys: None, chords: None };
-        let Some((pads, leds, p)) =
-            self.with(v, None, |run| (self.pads_in(run, all), self.leds_in(run), self.draw_picture_in(run, v))).map(|(res, _)| res)
+        let draw = self.pace.due(Instant::now(), self.pictures_changed.get());
+        let Some((pads, leds, p)) = self
+            .with(v, None, |run| (self.pads_in(run, all), self.leds_in(run), draw.then(|| self.draw_picture_in(run, v))))
+            .map(|(res, _)| res)
         else {
             return (all, leds::blank(), None);
         };
-        (pads, leds, self.changed_picture(p))
+        (pads, leds, p.and_then(|p| self.changed_picture(p)))
+    }
+
+    /// What the scripts see, from now on `v`: the app's one copy of this frame's view,
+    /// which the calls given `&*v` then take as it is, not compared and copied again.
+    pub fn share_view(&mut self, v: &Rc<View>) {
+        let Some(run) = &self.run else { return };
+        let mut sh = run.shared.borrow_mut();
+        if Rc::ptr_eq(&sh.view, v) {
+            return;
+        }
+        if *sh.view == **v {
+            // (The same values: what the scripts made from them stays.)
+            sh.view = v.clone();
+        } else {
+            sh.set_view(v.clone());
+        }
     }
 
     fn changed_picture(&mut self, p: screen::Picture) -> Option<(u64, screen::Picture)> {
@@ -1878,6 +2218,14 @@ impl Surface {
     pub fn add_picture(&self, key: &str, thumb: bool, w: usize, h: usize, px: Vec<[u8; 4]>) {
         if px.len() == w * h {
             self.pictures.borrow_mut().insert((key.to_string(), thumb), std::sync::Arc::new(screen::Image { w, h, px }));
+            self.pictures_changed.set(true);
+        }
+    }
+
+    /// Drop cached external assets on catalog refresh while retaining the app's built-ins.
+    pub fn refresh_external_pictures(&self, revision: u64, keep: &[&str]) {
+        if self.external_picture_revision.replace(revision) != revision {
+            self.pictures.borrow_mut().retain(|(key, _), _| keep.contains(&key.as_str()));
             self.pictures_changed.set(true);
         }
     }
@@ -1987,6 +2335,12 @@ impl Surface {
                 if let Err(e) = f.call::<()>((ud.clone(), theme.clone())) {
                     self.set_error(e);
                 }
+            }
+            if let Ok(g) = run.lua.named_registry_value::<Table>("deckard.global")
+                && let Ok(Some(f)) = g.get::<Option<Function>>("after_draw")
+                && let Err(e) = f.call::<()>((ud.clone(), theme.clone()))
+            {
+                self.set_error(e);
             }
             self.filter_drawn.set(widget::filter_drawn());
             ud.take::<screen::Picture>()
@@ -2143,6 +2497,7 @@ fn start(
     look: lcd::Look,
     pinned: BTreeSet<String>,
     shown_pin: Option<(String, String)>,
+    memo: Rc<RefCell<HashMap<String, String>>>,
 ) -> mlua::Result<Run> {
     // No file, process or OS access: the scripts only get the `deckard` API.
     let lua = Lua::new_with(StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH, LuaOptions::default())?;
@@ -2159,6 +2514,12 @@ fn start(
         pinned,
         shown_pin,
         oso: None,
+        name: None,
+        wifi: None,
+        ssh_password: None,
+        files_password: None,
+        channel_name: None,
+        memo,
     }));
     api::install(&lua, &shared)?;
     sources::install_require(&lua, sources.clone())?;
@@ -2230,11 +2591,21 @@ fn pad_setup(t: &Table) -> mlua::Result<PadSetup> {
 }
 
 #[cfg(test)]
+mod audio_page_tests;
+#[cfg(test)]
+mod browse_gesture_tests;
+#[cfg(test)]
 mod chain_strip_tests;
 #[cfg(test)]
 mod chord_tests;
 #[cfg(test)]
+mod cpu_meter_tests;
+#[cfg(test)]
 mod device_tests;
+#[cfg(test)]
+mod folders_page_tests;
+#[cfg(test)]
+mod jam_share_page_tests;
 #[cfg(test)]
 mod jam_tests;
 #[cfg(test)]
@@ -2242,11 +2613,31 @@ mod launchpad_tests;
 #[cfg(test)]
 mod mikro_tests;
 #[cfg(test)]
+mod naming_tests;
+#[cfg(test)]
+mod ni_page_tests;
+#[cfg(test)]
+mod pad_pictures_tests;
+#[cfg(test)]
+mod pitch_rows_tests;
+#[cfg(test)]
 mod sampling_tests;
+#[cfg(test)]
+mod screen_pace_tests;
+#[cfg(test)]
+mod settings_page_tests;
+#[cfg(test)]
+mod step_velocity_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod wifi_page_tests;
 
+#[cfg(test)]
+mod sources_tests;
+#[cfg(test)]
+mod sources_watch_tests;
 #[cfg(test)]
 mod state_tests;

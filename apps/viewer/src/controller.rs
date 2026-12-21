@@ -84,6 +84,8 @@ pub struct Controller {
     /// 960 × 272) and how many times they've changed.
     screens: Option<(Display, deckard_nwl::draw::Canvas)>,
     pub screens_drawn: u64,
+    /// Last time a generic controller changed or played its keyboard route.
+    pub(crate) last_input: Option<Instant>,
     texture: Option<(u64, egui::TextureHandle)>,
     /// The note selection (group, pattern, notes) as last shared with the app.
     selection: Option<(usize, usize, Vec<deckard_model::Note>)>,
@@ -145,6 +147,7 @@ impl Controller {
             model: model.to_string(),
             mod_note,
             last_tick: Instant::now(),
+            last_input: None,
             playing: false,
             recording: false,
             looping: false,
@@ -226,6 +229,10 @@ impl Controller {
     pub fn interval(&self) -> Duration {
         let st = self.host.state.borrow();
         tick_every(st.transport.what.is_some() || (self.sampling && st.sampling_tab == 0))
+    }
+
+    pub fn last_input(&self) -> Option<Instant> {
+        self.last_input
     }
 
     /// Run the app timer if it's due; report transport changes.
@@ -338,6 +345,21 @@ impl Controller {
         let _ = self.host.press(button);
         self.host.tick();
         self.tick(requests);
+    }
+
+    /// Follow the page Maschine's scripts selected after a mode button press.
+    pub fn desktop_action(&self, button: &str) -> Option<deckard_surface::Action> {
+        use deckard_surface::Action;
+        let showing = |name| {
+            let page = self.host.constant(name).ok()?;
+            Some(self.host.state.borrow().hw.page_stack.last().copied() == Some(page))
+        };
+        match button {
+            "BUTTON_MIX" => showing("NI.HW.PAGE_MIXER").map(Action::MixerView),
+            "BUTTON_BROWSE" => showing("NI.HW.PAGE_BROWSE").map(Action::Library),
+            "BUTTON_SETTINGS" => showing("NI.HW.PAGE_SETTINGS").map(Action::Preferences),
+            _ => None,
+        }
     }
 
     /// Hold or release a button.

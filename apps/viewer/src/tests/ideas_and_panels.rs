@@ -426,3 +426,34 @@ fn sampler_strip_panel_edits() {
     assert!((a2 - 0.5).abs() < 0.05, "attack {a} -> {a2}");
     shot(&mut h, "strip-sampler-fx.png");
 }
+
+#[test]
+fn mixer_headers_select_the_chain_for_panel_edits() {
+    use deckard_doc::{Chain, NewModule};
+    use layout::Channel;
+    let mut h = blank_harness(false);
+    let doc = h.state().doc.clone().unwrap();
+    h.state_mut().mixer = true;
+    let sound = Chain::Sound(0, 0);
+    for chain in [sound, Chain::Group(0), Chain::Master] {
+        doc.borrow_mut().add_slot_in(chain, 0, &NewModule::Effect("Compressor")).unwrap();
+    }
+    let knee = |chain| doc.borrow().chain_slots(chain).unwrap()[0].param("knee").unwrap_or_default();
+    let original = knee(sound);
+    for (channel, chain) in [(Channel::Group(0), Chain::Group(0)), (Channel::Master, Chain::Master), (Channel::Sound(0, 0), sound)] {
+        h.state_mut().mixer_sounds = chain == sound;
+        h.run_steps(3);
+        let strips: Vec<(Channel, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-mixer-strips"))).unwrap();
+        let header = strips.iter().find(|(c, _)| *c == channel).unwrap().1.center_top() + egui::vec2(0.0, 10.0);
+        click(&mut h, header);
+        assert_eq!(h.state().chain(), chain);
+        let panels: Vec<(usize, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).unwrap();
+        let r = panels[0].1;
+        let knob = r.min + egui::vec2(156.0, 76.0);
+        assert_eq!(knee(sound), original);
+        drag(&mut h, knob, knob - egui::vec2(0.0, 40.0));
+        assert!(knee(chain) > original + 0.1, "{chain:?}");
+        click(&mut h, r.min + egui::vec2(12.0, 11.0));
+        assert!(!doc.borrow().chain_slots(chain).unwrap()[0].active);
+    }
+}

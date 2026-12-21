@@ -9,6 +9,7 @@
 //! can match bit for bit.
 
 use super::{Effect, exp_e, param};
+use crate::madd::Madd;
 
 /// One delay line: 16384 samples plus 3 guard samples mirroring the first three, so a
 /// 4-sample Hermite read never wraps.
@@ -217,23 +218,23 @@ impl Core {
     /// `processEventInSz` (§3.2).
     fn ev_size(&mut self) {
         let v = self.in_size;
-        let sz = v * v.mul_add(SZ_A, SZ_B);
-        self.tgt[DECAY] = exp_e((sz * -96.0).mul_add(5.0, PITCH_HZ)) * self.inv_sr;
+        let sz = v * v.madd(SZ_A, SZ_B);
+        self.tgt[DECAY] = exp_e((sz * -96.0).madd(5.0, PITCH_HZ)) * self.inv_sr;
         // fmla: (0.5, 0.9) + (1.5 − v, sz)·(2v, −0.5·sz)
-        self.tgt[DEPTH] = (1.5 - v).mul_add(v * 2.0, 0.5);
-        self.tgt[IN_GAIN] = sz.mul_add(sz * -0.5, IN_K);
+        self.tgt[DEPTH] = (1.5 - v).madd(v * 2.0, 0.5);
+        self.tgt[IN_GAIN] = sz.madd(sz * -0.5, IN_K);
         let open = 1.0 - sz;
         let e = (open + -OPEN) * 5.0;
         let pitch = if open > OPEN { e * (e * 12.0) + 30.0 } else { 30.0 };
-        let p_l = sz.mul_add(-16.0, pitch);
-        let p_r = p_l - (v * (2.0 - v)).mul_add(2.0, 1.0);
-        let e_l = exp_e(p_l.mul_add(-5.0, PITCH_HZ));
-        let e_r = exp_e(p_r.mul_add(-5.0, PITCH_HZ));
+        let p_l = sz.madd(-16.0, pitch);
+        let p_r = p_l - (v * (2.0 - v)).madd(2.0, 1.0);
+        let e_l = exp_e(p_l.madd(-5.0, PITCH_HZ));
+        let e_r = exp_e(p_r.madd(-5.0, PITCH_HZ));
         self.tgt[LEN_L] = (e_l * LEN_K) * self.sr;
         self.tgt[LEN_R] = (e_r * LEN_K) * self.sr;
-        let shape = if open > OPEN { (e * -0.4).mul_add(e, 1.0) } else { 1.0 };
+        let shape = if open > OPEN { (e * -0.4).madd(e, 1.0) } else { 1.0 };
         let s = if sz < SZ_MIN { SZ_MIN } else { sz };
-        self.tgt[DIFF] = -(shape * s.mul_add(f32::from_bits(0x3d2a_aaab), 0.5));
+        self.tgt[DIFF] = -(shape * s.madd(f32::from_bits(0x3d2a_aaab), 0.5));
         self.send_targets();
         self.dirty = true;
     }
@@ -242,10 +243,10 @@ impl Core {
     fn ev_lo(&mut self) {
         let a = 1.0 - self.in_lo;
         let db = (a * (2.0 - a)) * -18.0;
-        let g = exp_e((db * 0.5).mul_add(K_DB, 1200.0));
-        let gi = exp_e((db * -0.5).mul_add(K_DB, 1200.0));
-        self.tgt[LO_G] = g.mul_add(g, -1.0);
-        let f = exp_e(a.mul_add(24.0, 40.0).mul_add(5.0, PITCH_HZ));
+        let g = exp_e((db * 0.5).madd(K_DB, 1200.0));
+        let gi = exp_e((db * -0.5).madd(K_DB, 1200.0));
+        self.tgt[LO_G] = g.madd(g, -1.0);
+        let f = exp_e(a.madd(24.0, 40.0).madd(5.0, PITCH_HZ));
         self.tgt[LO_W] = ((self.inv_sr * 0.5) * ((gi * f) * TWO_PI)).tan();
         self.dirty = true;
     }
@@ -254,9 +255,9 @@ impl Core {
     fn ev_hi(&mut self) {
         let a = 1.0 - self.in_hi;
         let db = ((a * (2.0 - a)) * -12.0) * 0.5;
-        let g = exp_e(db.mul_add(K_DB, 1200.0));
-        self.tgt[HI_G] = g.mul_add(g, -1.0);
-        let f = exp_e(a.mul_add(-34.0, 120.0).mul_add(5.0, PITCH_HZ));
+        let g = exp_e(db.madd(K_DB, 1200.0));
+        self.tgt[HI_G] = g.madd(g, -1.0);
+        let f = exp_e(a.madd(-34.0, 120.0).madd(5.0, PITCH_HZ));
         self.tgt[HI_W] = ((self.inv_sr * 0.5) * ((g * f) * TWO_PI)).tan();
         self.dirty = true;
     }
@@ -417,7 +418,7 @@ impl Core {
         // Decay 10^(−60·delay·rate/20) on the two plain delays, fed back crosswise.
         let gain = |d: f32| {
             let x = (d * self.cur[DECAY]) * -60.0;
-            if x <= -144.0 { DECAY_FLOOR } else { exp_e(x.mul_add(K_DB, 1200.0)) }
+            if x <= -144.0 { DECAY_FLOOR } else { exp_e(x.madd(K_DB, 1200.0)) }
         };
         let y = self.y_prev;
         self.f_fb = [y[3] * gain(db[3]), y[2] * gain(db[2]), 0.0, 0.0];

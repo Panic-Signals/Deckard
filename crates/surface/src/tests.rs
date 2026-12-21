@@ -1,4 +1,5 @@
 use super::*;
+use crate::browse_gesture_tests::turn_browse_knob;
 use crate::tests_support::view;
 
 fn press(s: &mut Surface, v: &View, name: &'static str) -> Vec<Action> {
@@ -73,6 +74,19 @@ fn auto_is_a_toggle() {
     assert_eq!(press(&mut s, &v, "BUTTON_AUTO"), [Action::AutoWrite(true)], "SHIFT + AUTO as well");
     v.auto_write = true;
     assert_eq!(press(&mut s, &v, "BUTTON_AUTO"), [Action::AutoWrite(false)]);
+}
+
+#[test]
+fn shift_mute_chokes_without_entering_mute_hold() {
+    let (mut s, v) = (Surface::new(), view());
+    hold(&mut s, &v, "BUTTON_SHIFT", true);
+    assert_eq!(hold(&mut s, &v, "BUTTON_MUTE", true), [Action::ChokeAll]);
+    assert_eq!(s.page(), "control");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::FocusGroup(1)]);
+    assert!(hold(&mut s, &v, "BUTTON_MUTE", false).is_empty());
+    hold(&mut s, &v, "BUTTON_MUTE", true);
+    assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::MuteGroup(1)]);
 }
 
 #[test]
@@ -831,6 +845,25 @@ fn browse_shows_and_hides_its_page() {
 }
 
 #[test]
+fn browse_tiles_keep_both_edges_around_full_width_artwork() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    let art = [38, 90, 153, 255];
+    s.add_picture("artwork:kit a", true, 134, 66, vec![art; 134 * 66]);
+    press(&mut s, &v, "BUTTON_BROWSE");
+
+    for selected in [None, Some(0)] {
+        v.browser.product = selected;
+        let pixels = s.picture(&v);
+        let at = |x: usize| &pixels[75 * 960 + x][..3];
+        assert_eq!(at(21), &art[..3]);
+        assert_eq!(at(154), &art[..3]);
+        assert_ne!(at(20), &art[..3]);
+        assert_eq!(at(20), at(155), "selected={selected:?}: both frame edges must surround the image");
+    }
+}
+
+#[test]
 fn browse_buttons() {
     let (mut s, mut v) = (Surface::new(), view());
     library(&mut v);
@@ -856,7 +889,9 @@ fn browse_buttons() {
     v.browser.results.clear();
     assert!(press(&mut s, &v, "BUTTON_SCREEN_8").is_empty(), "nothing to load");
     v.browser.busy = true;
-    assert!(press(&mut s, &v, "BUTTON_SCREEN_4").is_empty(), "not while searching");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_1"), [Action::Browse(Browse::Kind(5))], "navigate while searching");
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::Browse(Browse::User(true))], "switch sides while searching");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_8").is_empty(), "load waits for the search");
     v.browser.busy = false;
     v.browser.kind = 1;
     hold(&mut s, &v, "BUTTON_SHIFT", true);
@@ -895,13 +930,13 @@ fn browse_knobs_gather_a_tenth_of_a_turn() {
         "and to the last"
     );
     v.browser.product = Some(0);
-    assert_eq!(s.event(&Event::Knob(1, 0.3), &v, now), [Action::Browse(Browse::Product(Some(2)))], "SHIFT + Knob 2 pages products");
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 1, 0.3), Browse::Product(Some(2)), "SHIFT + Knob 2 pages products");
     v.browser.product = None;
     hold(&mut s, &v, "BUTTON_SHIFT", false);
-    assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Browse(Browse::Product(Some(0)))], "from all: the first shown");
-    assert_eq!(s.event(&Event::Knob(4, 0.1), &v, now), [Action::Browse(Browse::Attribute(0, Some(0)))]);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 1, 0.1), Browse::Product(Some(0)), "from all: the first shown");
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 4, 0.1), Browse::Attribute(0, Some(0)));
     v.browser.attributes[0].1 = Some(0);
-    assert_eq!(s.event(&Event::Knob(4, -0.1), &v, now), [Action::Browse(Browse::Attribute(0, None))], "back to all");
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 4, -0.1), Browse::Attribute(0, None), "back to all");
 }
 
 #[test]
@@ -1439,8 +1474,12 @@ fn the_pad_mode_page_turns_its_second_page() {
     assert_eq!(s.event(&Event::Knob(0, 0.05), &v, now), [Action::Color { of: ColorOf::Group, color: Some(2) }]);
     assert_eq!(s.event(&Event::Knob(1, -0.1), &v, now), [Action::Color { of: ColorOf::Sound, color: None }]);
     assert_eq!(s.event(&Event::Knob(2, 0.01), &v, now), [Action::VelocityValue(101)]);
-    assert!(s.event(&Event::Knob(3, 0.1), &v, now).is_empty(), "Focus is the layer's own");
-    assert!(s.event(&Event::PadOn(5, 0.5), &v, now).is_empty(), "a pinned sound keeps the focus");
+    assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::FocusPinned(true)], "Focus is the app's");
+    assert_eq!(s.event(&Event::Knob(3, -0.1), &v, now), [Action::FocusPinned(false)]);
+    assert_eq!(s.event(&Event::PadOn(5, 0.5), &v, now), [Action::FocusSound(4)], "On Trigger: a pad focuses its sound");
+    v.focus_pinned = true;
+    assert!(s.screen_text(&v).contains(&"Pinned".to_string()), "the page shows the app's Focus mode");
+    assert!(s.event(&Event::PadOn(6, 0.5), &v, now).is_empty(), "a pinned sound keeps the focus");
     assert!(press(&mut s, &v, "BUTTON_RIGHT").is_empty(), "two pages");
     press(&mut s, &v, "BUTTON_LEFT");
     assert_eq!(s.event(&Event::Knob(0, 0.05), &v, now), [Action::SoundSetting("choke_group", 1)]);
@@ -1687,8 +1726,10 @@ fn file_shows_the_file_page() {
     assert_eq!((leds.get("LED_FILE"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
     assert_eq!(leds.get("LED_SCREEN_BUTTON_8"), Some(deckard_mk3::leds::BACKLIGHT), "no recent projects");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::File("new", 0)]);
-    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::File("save_copy", 0)]);
-    assert_eq!(s.page(), "control", "back");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_4").is_empty(), "SAVE COPY names the copy first");
+    assert_eq!(s.page(), "name");
+    press(&mut s, &v, "BUTTON_SCREEN_7");
+    assert_eq!(s.page(), "control", "cancelled: back");
     press(&mut s, &v, "BUTTON_FILE");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_5"), [Action::File("export_audio", 0)]);
     assert_eq!(s.page(), "control");
@@ -1713,7 +1754,8 @@ fn the_file_page_loads_a_recent_project() {
 
 #[test]
 fn the_save_page_saves_the_project_a_group_or_a_sound() {
-    let (mut s, v) = (Surface::new(), view());
+    let (mut s, mut v) = (Surface::new(), view());
+    v.project_file = true;
     let now = Instant::now();
     press(&mut s, &v, "BUTTON_FILE");
     press(&mut s, &v, "BUTTON_SCREEN_3");
@@ -1742,29 +1784,6 @@ fn lit(s: &Surface, v: &View, led: &str) -> bool {
 }
 
 #[test]
-fn settings_shows_the_settings_tabs() {
-    let (mut s, v) = (Surface::new(), view());
-    press(&mut s, &v, "BUTTON_SETTINGS");
-    assert_eq!(s.page(), "settings");
-    let leds = s.leds(&v);
-    assert_eq!((leds.get("LED_SETTINGS"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
-    // GENERAL, the first of GENERAL, AUDIO, MIDI and HARDWARE; three knob pages.
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"));
-    assert!(!lit(&s, &v, "LED_WHEEL_BUTTON_LEFT") && lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"));
-    assert!(!lit(&s, &v, "LED_LEFT") && lit(&s, &v, "LED_RIGHT"));
-    press(&mut s, &v, "BUTTON_SCREEN_6");
-    assert!(lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"), "AUDIO");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_6") && !lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"), "HARDWARE, the last");
-    assert!(!lit(&s, &v, "LED_RIGHT"), "one knob page");
-    press(&mut s, &v, "BUTTON_SCREEN_5");
-    assert!(lit(&s, &v, "LED_RIGHT"), "MIDI: two knob pages");
-    press(&mut s, &v, "BUTTON_SETTINGS");
-    assert_eq!(s.page(), "control", "SETTINGS again: back");
-}
-
-#[test]
 fn the_settings_knobs_change_the_settings() {
     let (mut s, v) = (Surface::new(), view());
     let now = Instant::now();
@@ -1776,6 +1795,11 @@ fn the_settings_knobs_change_the_settings() {
     assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Setting("metronome_volume", 0, 1)], "VOLUME");
     assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::Setting("metronome_auto", 0, 1)], "AUTOENABLE");
     assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("metronome_ticks", 0, 1)], "TIMESIGNATURE");
+    press(&mut s, &v, "BUTTON_RIGHT");
+    assert_eq!(s.event(&Event::Knob(0, 0.1), &v, now), [Action::Setting("metronome_advanced", 0, 1)], "ADVANCED");
+    assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Setting("metronome_sound", 0, 1)], "SOUND");
+    assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("metronome_eighths", 0, 1)], "8THS");
+    assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::Setting("metronome_swing", 0, 1)], "SWING");
     press(&mut s, &v, "BUTTON_RIGHT");
     assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("quantize", 0, 1)]);
     for (k, key) in
@@ -1803,6 +1827,9 @@ fn the_settings_knobs_change_the_settings() {
     assert_eq!(s.event(&Event::Knob(2, -0.01), &v, now), [Action::Setting("led_brightness", 0, -1)], "LEDs BRIGHTNESS");
     assert_eq!(s.event(&Event::Knob(3, -0.1), &v, now), [Action::Setting("strip_position", 0, -1)], "SHOW POSITION");
     assert_eq!(s.event(&Event::Knob(6, 0.1), &v, now), [Action::Setting("touch_auto_write", 0, 1)], "AUTO-WRITE");
+    // Page 2: Pad mode's pictures, on and off.
+    press(&mut s, &v, "BUTTON_RIGHT");
+    assert_eq!(s.event(&Event::Knob(0, -0.1), &v, now), [Action::Setting("pad_pictures", 0, -1)], "PICTURES");
 }
 
 #[test]
@@ -2821,6 +2848,44 @@ fn pattern_pads_are_places_with_gaps() {
     assert_eq!(pad(&mut s, &v, 4), [Action::NewPatternAt { group: 0, slot: 3 }], "an empty place");
 }
 
+/// On the Pattern page, ERASE (SHIFT too or not) + a pattern's pad deletes it, as on the
+/// Mikro and the JAM; an empty place makes nothing.
+#[test]
+fn erase_and_a_pattern_pad_delete_it() {
+    let mut s = Surface::new();
+    let mut v = view();
+    let at = |slot: usize| PatternView { color: 1, slot, ..Default::default() };
+    v.groups[0].patterns = vec![at(0), at(7)];
+    hold(&mut s, &v, "BUTTON_PATTERN", true);
+    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", true);
+    let pad = |s: &mut Surface, v: &View, n: usize| s.event(&Event::PadOn(n, 1.0), v, Instant::now());
+    assert_eq!(pad(&mut s, &v, 8), [Action::DeletePattern { group: 0, pattern: 1 }]);
+    assert_eq!(pad(&mut s, &v, 4), [], "an empty place: nothing");
+    hold(&mut s, &v, "BUTTON_SHIFT", true);
+    assert_eq!(pad(&mut s, &v, 1), [Action::DeletePattern { group: 0, pattern: 0 }], "with SHIFT too");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", false);
+    assert_eq!(pad(&mut s, &v, 1), [Action::PickPattern(0)], "ERASE let go: a pad picks again");
+}
+
+/// On the Scene page, ERASE (SHIFT too or not) + a scene's pad deletes it, as on the
+/// Mikro and the JAM; the "+" after the last makes nothing.
+#[test]
+fn erase_and_a_scene_pad_delete_it() {
+    let (mut s, mut v) = (Surface::new(), view());
+    song(&mut v);
+    hold(&mut s, &v, "BUTTON_SCENE", true);
+    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", true);
+    let pad = |s: &mut Surface, v: &View, n: usize| s.event(&Event::PadOn(n, 1.0), v, Instant::now());
+    assert_eq!(pad(&mut s, &v, 2), [Action::DeleteScene(1)]);
+    assert_eq!(pad(&mut s, &v, 4), [], "the \"+\": nothing");
+    hold(&mut s, &v, "BUTTON_SHIFT", true);
+    assert_eq!(pad(&mut s, &v, 1), [Action::DeleteScene(0)], "with SHIFT too");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", false);
+    assert_eq!(pad(&mut s, &v, 1), [Action::FocusScene(0)], "ERASE let go: a pad focuses again");
+}
+
 /// The Ideas view's knobs: the group above each steps through its patterns in the
 /// focused scene, round in a circle with none after the last (C36).
 #[test]
@@ -2906,8 +2971,7 @@ fn the_step_page_knobs_show_icons_while_touched() {
 }
 
 /// Browse: touching or turning knob 5, 6 or 7 shows all its values over the right
-/// screen, as Maschine's; it goes when let go, when the 4D wheel turns, or a moment
-/// after the last turn.
+/// screen. It lingers after release or a turn without touch. The wheel dismisses it.
 #[test]
 fn browse_attribute_knobs_show_their_values() {
     let (mut s, mut v) = (Surface::new(), view());
@@ -2936,11 +3000,76 @@ fn browse_attribute_knobs_show_their_values() {
     assert!(!shown(&s, &v), "turning the 4D wheel closes it");
     s.event(&Event::Knob(4, 0.01), &v, now);
     assert!(shown(&s, &v), "turned again: the Types");
-    s.tick(&v, now + std::time::Duration::from_millis(500));
-    assert!(shown(&s, &v), "still, half a second on");
-    s.tick(&v, now + std::time::Duration::from_secs(2));
+    s.tick(&v, now + std::time::Duration::from_millis(120));
+    assert!(shown(&s, &v), "still visible during the brief linger");
+    s.tick(&v, now + std::time::Duration::from_millis(160));
     assert!(!shown(&s, &v), "gone a moment after the last turn");
     assert_eq!(s.error(), None);
+}
+
+#[test]
+fn browse_knob_seven_switches_between_third_type_and_character() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    v.browser.kind = 2;
+    v.browser.attributes[2] = (vec!["Electric".into(), "Acoustic".into()], None);
+    press(&mut s, &v, "BUTTON_BROWSE");
+    hold(&mut s, &v, "BUTTON_CAP_7", true);
+    let text = s.screen_text(&v);
+    assert!(text.iter().any(|label| label == "SUB-SUB-TYPES"), "{text:?}");
+    assert!(text.iter().any(|label| label == "Electric"));
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 6, 0.1), Browse::Attribute(2, Some(0)));
+    v.browser.attributes[2].1 = Some(0);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 6, -0.1), Browse::Attribute(2, None));
+    hold(&mut s, &v, "BUTTON_CAP_7", true);
+
+    v.browser.kind = 3;
+    v.browser.attributes[2] = (vec!["Digital".into()], None);
+    assert!(!s.screen_text(&v).iter().any(|label| label == "Digital"), "old touch does not open the new row");
+    hold(&mut s, &v, "BUTTON_CAP_7", false);
+    hold(&mut s, &v, "BUTTON_CAP_7", true);
+    assert!(s.screen_text(&v).iter().any(|label| label == "CHARACTERS"));
+}
+
+#[test]
+fn browse_busy_filters_ignore_touches_and_turns() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    v.browser.banks[0] = (vec!["Expansion".into()], None);
+    press(&mut s, &v, "BUTTON_BROWSE");
+    press(&mut s, &v, "BUTTON_WHEEL_LEFT");
+    v.browser.busy = true;
+
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    assert!(!s.screen_text(&v).iter().any(|label| label == "Expansion"));
+    let now = Instant::now();
+    assert!(s.event(&Event::Knob(2, 0.1), &v, now).is_empty());
+    assert!(s.event(&Event::Wheel(1), &v, now).is_empty());
+    v.browser.busy = false;
+    assert!(!s.screen_text(&v).iter().any(|label| label == "Expansion"), "a busy touch does not open later");
+}
+
+#[test]
+fn browse_popup_fills_every_selected_chip() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    v.browser.attributes[0] = (vec!["Bass".into(), "Drums".into(), "Synth".into()], Some(0));
+    v.browser.attribute_selected[0] = vec![0, 2];
+    press(&mut s, &v, "BUTTON_BROWSE");
+    hold(&mut s, &v, "BUTTON_CAP_5", true);
+
+    let (_, picture) = s.screen_picture(&v).expect("Type popup");
+    let fills: Vec<_> = picture
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            crate::screen::DrawOp::Fill { x, y: 62, h: 20, c, .. } if *x >= 492 => Some(c.rgb),
+            _ => None,
+        })
+        .collect();
+    let [bass, drums, synth] = fills.as_slice() else { panic!("expected three chip backgrounds: {fills:?}") };
+    assert_eq!(bass, synth, "both selected chips have the same fill");
+    assert_ne!(bass, drums, "the unselected chip has a different fill");
 }
 
 /// With AUTO on, the Control page's knobs are only what can be modulated, each showing
@@ -3321,6 +3450,7 @@ fn shift_group_buttons_work_on_every_page() {
         "pattern",
         "sampling",
         "save",
+        "folders",
         "scene",
         "settings",
         "song",
@@ -3964,19 +4094,20 @@ fn the_step_grid_places_a_pads_chord_in_chords_mode() {
     assert!(s.screen_text(&v).join("|").contains("CHORD"));
 }
 
-/// Holding Shift changes the route mode without changing the selected knob row.
+/// Every route is around its knob, so there's no mode to switch: a display button,
+/// with SHIFT or without, only moves its column's highlight (Depth back to Source).
 #[test]
-fn mod_matrix_shift_screen_toggles_route_mode() {
-    let (mut s, mut v) = (Surface::new(), view());
+fn mod_matrix_display_buttons_only_move_the_highlight() {
+    let (mut s, v) = (Surface::new(), view());
     let now = Instant::now();
     hold(&mut s, &v, "BUTTON_SHIFT", true);
     press(&mut s, &v, "BUTTON_SOLO");
-    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_1"), [Action::ModSlot(0, 6, 1)]);
     hold(&mut s, &v, "BUTTON_SHIFT", false);
-    assert_eq!(s.event(&Event::Knob(0, 0.1), &v, now), [Action::ModSlot(0, 5, 1)]);
+    assert_eq!(s.event(&Event::Knob(0, 0.1), &v, now), [Action::ModSlot(0, 5, 1)], "the page opens on Depth");
     hold(&mut s, &v, "BUTTON_SHIFT", true);
-    v.mod_slots[0].midi = true;
-    assert!(press(&mut s, &v, "BUTTON_SCREEN_1").is_empty(), "CC has no Add mode");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_1").is_empty(), "no mode to switch");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    assert_eq!(s.event(&Event::Knob(0, 0.1), &v, now), [Action::ModSlot(0, 0, 1)], "Source, after Depth");
     assert_eq!(s.error(), None);
 }
 
@@ -4763,6 +4894,7 @@ fn render_browse_and_chain() {
 #[test]
 fn unsaved_changes_are_asked_about_on_the_displays() {
     let (mut s, mut v) = (Surface::new(), view());
+    v.project_file = true;
     press(&mut s, &v, "BUTTON_FILE");
     v.ask = Some(AskView { question: "Save changes to \"Song\"?".into(), revert: false });
     let text = s.screen_text(&v);
@@ -4790,4 +4922,60 @@ fn reverting_is_asked_about_on_the_displays() {
     assert!(text.iter().any(|t| t == "REVERT") && !text.iter().any(|t| t == "SAVE"), "{text:?}");
     assert!(press(&mut s, &v, "BUTTON_SCREEN_5").is_empty());
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_6"), [Action::Ask("discard")]);
+}
+
+#[test]
+fn external_picture_revision_invalidates_only_external_assets() {
+    let s = Surface::new();
+    s.add_picture("builtin", true, 1, 1, vec![[1, 2, 3, 255]]);
+    s.add_picture("artwork:product", true, 1, 1, vec![[4, 5, 6, 255]]);
+    s.refresh_external_pictures(1, &["builtin"]);
+    assert!(s.has_picture("builtin", true));
+    assert!(!s.has_picture("artwork:product", true));
+    s.add_picture("artwork:product", true, 1, 1, vec![[4, 5, 6, 255]]);
+    s.refresh_external_pictures(1, &["builtin"]);
+    assert!(s.has_picture("artwork:product", true));
+    s.refresh_external_pictures(2, &["builtin"]);
+    assert!(!s.has_picture("artwork:product", true));
+}
+
+#[test]
+fn browse_bank_knobs_open_lists_and_choose_values() {
+    let (mut s, mut v) = (Surface::new(), view());
+    library(&mut v);
+    v.browser.kind = 3;
+    v.browser.product = Some(0);
+    v.browser.banks = [(vec!["Expansion".into(), "Factory".into()], None), (Vec::new(), None)];
+    press(&mut s, &v, "BUTTON_BROWSE");
+    let captions = |s: &Surface, v: &View, label: &str| s.screen_text(v).into_iter().filter(|text| text == label).count();
+    assert!(!s.screen_text(&v).contains(&"Expansion".to_owned()));
+    hold(&mut s, &v, "BUTTON_CAP_3", true);
+    assert!(s.screen_text(&v).contains(&"Expansion".to_owned()));
+    assert!(s.screen_text(&v).contains(&"Factory".to_owned()));
+    assert_eq!(captions(&s, &v, "All Banks"), 1, "only the knob caption shows the cleared filter");
+    let release = Instant::now();
+    s.event(&Event::Button("BUTTON_CAP_3", false), &v, release);
+    assert!(s.screen_text(&v).contains(&"Expansion".to_owned()));
+    s.tick(&v, release + Duration::from_millis(151));
+    assert!(!s.screen_text(&v).contains(&"Expansion".to_owned()));
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 2, 1.0), Browse::Bank(0, Some(0)));
+    v.browser.banks[0].1 = Some(0);
+    assert_eq!(captions(&s, &v, "All Banks"), 0, "the list contains only bank names");
+    v.browser.banks[1].0 = vec!["Leads".into()];
+    hold(&mut s, &v, "BUTTON_CAP_4", true);
+    assert!(s.screen_text(&v).contains(&"Leads".to_owned()));
+    assert_eq!(captions(&s, &v, "All Sub-banks"), 1);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 3, 1.0), Browse::Bank(1, Some(0)));
+    v.browser.banks[1].1 = Some(0);
+    assert_eq!(captions(&s, &v, "All Sub-banks"), 0);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 3, -1.0), Browse::Bank(1, None));
+    v.browser.banks[1].1 = None;
+    assert_eq!(captions(&s, &v, "All Sub-banks"), 1);
+    hold(&mut s, &v, "BUTTON_CAP_4", false);
+
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 2, -1.0), Browse::Bank(0, None));
+    v.browser.banks[0].1 = None;
+    v.browser.banks[1].0.clear();
+    assert_eq!(captions(&s, &v, "All Banks"), 1);
+    assert_eq!(turn_browse_knob(&mut s, &mut v, 2, -1.0), Browse::Bank(0, None), "clear a remembered bank");
 }

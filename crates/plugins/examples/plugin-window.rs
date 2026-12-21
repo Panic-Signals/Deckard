@@ -36,7 +36,7 @@ fn main() {
         #[cfg(windows)]
         editor.pump_messages();
         editor.tick();
-        inst.lock().unwrap().process(512, &t);
+        inst.park(deckard_plugins::Why::Inspect).process(512, &t);
         std::thread::sleep(Duration::from_millis(16));
     }
     println!("{}", if editor.is_open() { "time's up" } else { "closed" });

@@ -10,6 +10,8 @@ use deckard_model::mod_matrix::{CC_MAX, CcRoute, CvRoute, ModSource};
 const LIST_W: f32 = 170.0;
 /// The Mode cell's width (first in the controls row).
 const MODE_W: f32 = 120.0;
+/// Width reserved for the horizontally pannable LFO content.
+const BODY_W: f32 = 1400.0;
 
 /// The lowest pad (1-16) no LFO has; none when all 16 are made.
 pub fn next_free_pad(lfos: &[Lfo]) -> Option<u8> {
@@ -488,23 +490,27 @@ pub fn lfo_panel(ui: &mut Ui, app: &App, d: &deckard_doc::Document, r: Rect, act
             acts.push(Act::FocusLfo(pad));
         }
     }
-    let body = Rect::from_min_max(Pos2::new(list.right() + 14.0, r.top() + 12.0), Pos2::new(r.right() - 14.0, r.bottom() - 8.0));
+    let body_view = Rect::from_min_max(Pos2::new(list.right() + 14.0, r.top() + 12.0), Pos2::new(r.right() - 14.0, r.bottom() - 8.0));
+    let body_width = if app.settings.small_screen_workarounds { BODY_W } else { body_view.width() };
+    let body_off = if app.settings.small_screen_workarounds { crate::layout::hscroll(ui, "lfo-body", body_view, body_width) } else { 0.0 };
+    let body = Rect::from_min_size(Pos2::new(body_view.left() - body_off, body_view.top()), Vec2::new(body_width, body_view.height()));
+    let body_painter = ui.painter_at(body_view);
     let pic = Rect::from_min_size(body.min, Vec2::new(body.width(), (body.height() * 0.4).clamp(70.0, 180.0)));
     // The MIDI CC section, under the controls.
     let cc = Rect::from_min_max(Pos2::new(body.left(), pic.bottom() + 100.0), body.max);
-    cc_section(ui, &painter, &p.lfos, &crate::mod_slots::out_ports(app), &p.cc_routes, cc, acts);
+    cc_section(ui, &body_painter, &p.lfos, &crate::mod_slots::out_ports(app), &p.cc_routes, cc, acts);
     // The CV section, under that.
     let top = (cc.top() + CC_TOP + CC_ROW * p.cc_routes.len() as f32 + 34.0).min(body.bottom());
     let cv = Rect::from_min_max(Pos2::new(body.left(), top), body.max);
     let inactive = deckard_engine::Engine::cv_conflicts(p, app.settings.cv_mask());
-    cv_section(ui, &painter, &p.lfos, &app.settings, &p.cv_routes, &crate::zhora_ui::channels_held(p), &inactive, cv, acts);
+    cv_section(ui, &body_painter, &p.lfos, &app.settings, &p.cv_routes, &crate::zhora_ui::channels_held(p), &inactive, cv, acts);
     let Some(lfo) = focused(&p.lfos, app.lfo_focus) else {
         painter.text(body.left_top(), Align2::LEFT_TOP, "No LFOs yet: add one.", font(12.0), white(110));
         return;
     };
     // The wave.
-    painter.rect_filled(pic, 3.0, s01());
-    painter.hline(pic.x_range(), pic.center().y, Stroke::new(1.0, white(20)));
+    body_painter.rect_filled(pic, 3.0, s01());
+    body_painter.hline(pic.x_range(), pic.center().y, Stroke::new(1.0, white(20)));
     // The window stays two beats (or two seconds).
     // (Every frame: a wave shown twice where it stood reads as two waves to an eye
     // following it.)
@@ -519,7 +525,7 @@ pub fn lfo_panel(ui: &mut Ui, app: &App, d: &deckard_doc::Document, r: Rect, act
     let ink = if lfo.muted { PLAY_ON.gamma_multiply(0.3) } else { PLAY_ON };
     let travel = if lfo.env { 0.0 } else { crate::surface_lfo::lfo_travel(crate::surface_lfo::Viewer::Window, lfo.pad, now) };
     lfo_trace::draw(
-        &painter,
+        &body_painter,
         pic.shrink2(Vec2::new(6.0, 8.0)),
         &samples,
         &lfo.picture_smear(480, now, travel),
@@ -528,21 +534,21 @@ pub fn lfo_panel(ui: &mut Ui, app: &App, d: &deckard_doc::Document, r: Rect, act
     );
     if !lfo.env {
         let x = pic.left() + 6.0 + (pic.width() - 12.0) * deckard_model::lfo::PLAYHEAD;
-        painter.vline(x, (pic.top() + 4.0)..=(pic.bottom() - 4.0), Stroke::new(1.0, white(150)));
+        body_painter.vline(x, (pic.top() + 4.0)..=(pic.bottom() - 4.0), Stroke::new(1.0, white(150)));
         let y = pic.bottom() - 8.0 - (pic.height() - 16.0) * lfo.picture_value(now).clamp(0.0, 1.0);
-        painter.circle_filled(Pos2::new(x, y), 4.0, ink);
+        body_painter.circle_filled(Pos2::new(x, y), 4.0, ink);
         ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-lfo-playhead"), Pos2::new(x, y)));
     }
     // An envelope's note off: a dashed line where the release begins.
     if let Some(off) = lfo.picture_note_off() {
         let x = pic.left() + 6.0 + (pic.width() - 12.0) * off;
         let line = [Pos2::new(x, pic.top() + 4.0), Pos2::new(x, pic.bottom() - 4.0)];
-        painter.extend(egui::Shape::dashed_line(&line, Stroke::new(1.0, white(70)), 4.0, 4.0));
-        painter.text(Pos2::new(x + 4.0, pic.top() + 6.0), Align2::LEFT_TOP, "note off", font(11.0), white(90));
+        body_painter.extend(egui::Shape::dashed_line(&line, Stroke::new(1.0, white(70)), 4.0, 4.0));
+        body_painter.text(Pos2::new(x + 4.0, pic.top() + 6.0), Align2::LEFT_TOP, "note off", font(11.0), white(90));
     }
     // The controls.
     let ctl = Rect::from_min_max(Pos2::new(body.left(), pic.bottom() + 12.0), body.max);
-    let n = controls(ui, &painter, p, lfo, ctl, (app.group, app.sound));
+    let n = controls(ui, &body_painter, p, lfo, ctl, (app.group, app.sound));
     if n != *lfo {
         acts.push(Act::SetLfo(n));
     }

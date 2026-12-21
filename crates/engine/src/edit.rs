@@ -137,85 +137,34 @@ fn resample(x: &[[f32; 2]], ratio: f64) -> Frames {
         .collect()
 }
 
-/// Time-stretch `[a, b)` by `time` (new length / old: 2 = twice as long) and pitch-shift
-/// it by `semitones`, with WSOLA (waveform-similarity overlap-add). Maschine uses
-/// élastique here, which is proprietary; this keeps the same controls.
-pub fn stretch(s: &Sample, r: (usize, usize), time: f64, semitones: f64) -> Sample {
+/// Time-stretch `[a, b)` of `s` by `time` (new length / old: 2 = twice as long) and
+/// pitch-shift it by `semitones`, returning just the stretched selection (`Signalsmith
+/// Stretch`, with linear resampling below `STRETCH_MIN` frames).
+pub fn stretch_range(s: &Sample, r: (usize, usize), time: f64, semitones: f64) -> Sample {
     let (a, b) = clamp_range(s.frames.len(), r);
-    let pitch = 2f64.powf(semitones / 12.0);
-    // Stretch by time·pitch, then resample by pitch: the length becomes time·len and
-    // the pitch moves by `pitch`.
-    let mid = if b - a < WSOLA_MIN {
+    if b - a < STRETCH_MIN || s.rate == 0 {
+        let pitch = 2f64.powf(semitones / 12.0);
         // Too little to stretch: played faster or slower, so its pitch and its length go
         // together (the pitch as asked, where one is).
         let rate = if (pitch - 1.0).abs() > 1e-9 { pitch } else { 1.0 / time.clamp(0.05, 20.0) };
-        resample(&s.frames[a..b], rate)
-    } else {
-        let stretched = wsola(&s.frames[a..b], (time * pitch).clamp(0.05, 20.0), s.rate.max(1) as f64);
-        if (pitch - 1.0).abs() > 1e-9 { resample(&stretched, pitch) } else { stretched }
-    };
+        return with_frames(s, resample(&s.frames[a..b], rate));
+    }
+    crate::render::stretched(s, (a, b), time, semitones)
+}
+
+/// Time-stretch `[a, b)` by `time` (new length / old: 2 = twice as long) and pitch-shift
+/// it by `semitones` with `Signalsmith Stretch`, keeping audio outside `[a, b)` intact.
+pub fn stretch(s: &Sample, r: (usize, usize), time: f64, semitones: f64) -> Sample {
+    let (a, b) = clamp_range(s.frames.len(), r);
+    let mid = stretch_range(s, (a, b), time, semitones);
     let mut out = s.frames[..a].to_vec();
-    out.extend(mid);
+    out.extend(mid.frames);
     out.extend_from_slice(&s.frames[b..]);
     with_frames(s, out)
 }
 
-/// The fewest frames WSOLA stretches: under this there is no room for its windows.
-const WSOLA_MIN: usize = 128;
-
-/// WSOLA: overlap-add windows taken from the input at `1/factor` of the output's pace,
-/// each nudged (within a tolerance) to where it best continues the previous one.
-fn wsola(x: &[[f32; 2]], factor: f64, sr: f64) -> Frames {
-    if x.len() < WSOLA_MIN {
-        return resample(x, 1.0 / factor);
-    }
-    // 40 ms windows, shorter for a short sample (a drum hit, a few cycles) so that it is
-    // stretched too: it was only played faster or slower, which undid a change of pitch.
-    let win = (((sr * 0.04) as usize).max(64).min(x.len() / 4).max(32)) & !1;
-    let hop = win / 2;
-    let tol = win / 4;
-    let out_len = (x.len() as f64 * factor) as usize;
-    let mut out = vec![[0f32; 2]; out_len + win];
-    let mut norm = vec![0f32; out_len + win];
-    let hann: Vec<f32> = (0..win).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / win as f32).cos()).collect();
-    let mono = |i: usize| x.get(i).map_or(0.0, |f| f[0] + f[1]);
-    let mut prev_end: Option<usize> = None; // where the last window's continuation is in x
-    let mut o = 0;
-    while o < out_len {
-        let nominal = ((o as f64 / factor) as usize).min(x.len().saturating_sub(win));
-        // Best offset within ±tol: most similar to the natural continuation.
-        let start = match prev_end {
-            Some(cont) => {
-                let lo = nominal.saturating_sub(tol);
-                let hi = (nominal + tol).min(x.len().saturating_sub(win));
-                (lo..=hi)
-                    .step_by(2)
-                    .max_by(|&p, &q| {
-                        let score = |s: usize| (0..hop).step_by(4).map(|k| mono(cont + k) * mono(s + k)).sum::<f32>();
-                        score(p).total_cmp(&score(q))
-                    })
-                    .unwrap_or(nominal)
-            }
-            None => nominal,
-        };
-        for k in 0..win {
-            if let (Some(f), Some(d)) = (x.get(start + k), out.get_mut(o + k)) {
-                d[0] += f[0] * hann[k];
-                d[1] += f[1] * hann[k];
-                norm[o + k] += hann[k];
-            }
-        }
-        prev_end = Some(start + hop);
-        o += hop;
-    }
-    out.truncate(out_len);
-    for (f, n) in out.iter_mut().zip(&norm) {
-        if *n > 1e-3 {
-            *f = [f[0] / n, f[1] / n];
-        }
-    }
-    out
-}
+/// The fewest frames Signalsmith Stretch runs on: under this it falls back to resampling.
+const STRETCH_MIN: usize = 128;
 
 // ---- slicing --------------------------------------------------------------------------
 

@@ -20,7 +20,7 @@ fn main() {
                 print!("{g}/{s} slot {i} {} ({}): {} saved pages, {saved} knobs", p.name, p.id, p.pages.len());
                 match host.instance(Slot::Sound { group: g, sound: s }, &p.id, &p.name, &p.chunk, 44_100.0) {
                     Ok(inst) => {
-                        let inst = inst.lock().unwrap();
+                        let inst = inst.park(deckard_plugins::Why::Inspect);
                         let all = inst.parameter_list(false);
                         let found = p.pages.iter().flat_map(|pg| &pg.params).filter(|k| all.iter().any(|i| i.id == k.id)).count();
                         println!("; loaded, {} parameters, {found} saved knobs found", all.len());

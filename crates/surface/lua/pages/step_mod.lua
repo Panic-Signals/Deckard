@@ -37,6 +37,7 @@ function page.knob(n, amount)
   return true
 end
 
+page.wheel = step.wheel
 page.pad = step.pad
 page.pad_off = step.pad_off
 

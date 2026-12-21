@@ -113,9 +113,8 @@ fn unnamed_plugin_pages_derive_category_names_from_knobs() {
         id,
         title: title.into(),
         short: title.into(),
-        units: String::new(),
-        steps: 0,
         default: 0.5,
+        ..Default::default()
     };
     let page = |labels: &[&str]| crate::ViewPage {
         name: String::new(),
@@ -724,8 +723,16 @@ fn an_nks_preset_saved_before_browsing_is_listed() {
     save_as(&mut h, deckard_doc::FileItem::Slot(g, s, 0), false, "Early Lead");
     assert!(dir.join("User Content/Synth/Early Lead.nksf").is_file());
     let roots = h.state().library_roots();
-    h.state_mut().browser.start(None, dir.join("library.db3"), roots);
-    h.state_mut().browser.wait();
+    let browser = &mut h.state_mut().browser;
+    browser.start(None, dir.join("library.db3"), roots);
+    // The preset enters the index during the scan, after the initial query can answer.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while browser.scanning {
+        browser.poll();
+        assert!(std::time::Instant::now() < deadline, "initial library scan stalled: {}", browser.scan_status);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(browser.scan_status.starts_with("Library refreshed"), "{}", browser.scan_status);
     act(&mut h, BrowseAct::User(true));
     act(&mut h, BrowseAct::Kind(Kind::Instrument));
     assert_eq!(names(&h), ["Early Lead"]);
@@ -917,19 +924,26 @@ fn mk3_surface_browse_load_button_and_wheel_load_one_shots() {
 
 #[test]
 fn many_types_and_characters_keep_results_on_screen() {
+    use deckard_library::{BrowserProjection, BrowserResults, FacetChoice, Item, TypeFacet};
     use egui_kittest::kittest::Queryable;
     let mut app = App::default();
     app.browser.open = true;
-    app.browser.results.types = (0..60).map(|i| (format!("Type {i:02}"), 10)).collect();
-    app.browser.results.characters = (0..60).map(|i| (format!("Character {i:02}"), 5)).collect();
-    app.browser.results.items = (0..20)
-        .map(|i| deckard_library::Item {
+    let choices =
+        |name, count| (0..60).map(move |i| FacetChoice { key: format!("{i:02}"), label: format!("{name} {i:02}"), count }).collect();
+    let items: Vec<_> = (0..20)
+        .map(|i| Item {
             kind: Kind::Instrument,
             name: format!("Preset {i:02}"),
             path: PathBuf::from(format!("preset-{i:02}.mxinst")),
             ..Default::default()
         })
         .collect();
+    app.browser.projection = Some(BrowserProjection {
+        types: vec![TypeFacet { parent: Vec::new(), choices: choices("Type", 10) }],
+        characters: choices("Character", 5),
+        results: BrowserResults { items: items.into(), ..Default::default() }.into(),
+        ..Default::default()
+    });
     let height = 720.0;
     let mut h = Harness::builder()
         .with_size(egui::vec2(600.0, height))
@@ -1218,4 +1232,264 @@ fn files_tab_right_click_offers_open_file_location() {
     }
     h.run_steps(2);
     assert!(h.query_by_label("Open File Location").is_some(), "FILES entry menu offers Open File Location");
+}
+
+/// The panel's ▶ Prehear asks every frame: the answer is looked up again when the
+/// selection changes, and a preview saved for the same item shows within a second.
+#[test]
+fn prehear_is_looked_up_per_selection_not_per_frame() {
+    let (_tmp, dir) = temp();
+    let item = |file: &str| deckard_library::Item { kind: Kind::Instrument, path: dir.join(file), name: file.into(), ..Default::default() };
+    let mut b = crate::browser::Browser::default();
+    b.set_test_items(vec![item("Lead.nksf"), item("Pad.nksf")]);
+    std::fs::create_dir_all(dir.join(".previews")).unwrap();
+    std::fs::write(dir.join(".previews").join("Pad.nksf.ogg"), b"ogg").unwrap();
+    b.selected = Some(0);
+    assert!(!b.can_prehear_selected());
+    b.selected = Some(1);
+    assert!(b.can_prehear_selected(), "a new selection is looked up");
+    // Its preview gone, the kept answer stands for now.
+    std::fs::remove_file(dir.join(".previews").join("Pad.nksf.ogg")).unwrap();
+    assert!(b.can_prehear_selected());
+    b.selected = Some(0);
+    assert!(!b.can_prehear_selected());
+    b.selected = Some(1);
+    assert!(!b.can_prehear_selected(), "back to it: looked up again");
+}
+
+/// Runs a 50-row list for 200 frames (16 ms apart) with the first row selected, as the
+/// browser's lists do; says whether the last frame still asked for another at once.
+fn still_repainting_after_a_while(scroll: impl Fn(&mut egui::Ui, egui::Rect)) -> bool {
+    let ctx = egui::Context::default();
+    let mut immediate = true;
+    for pass in 0..200 {
+        let input = egui::RawInput {
+            time: Some(f64::from(pass) * 0.016),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::ScrollArea::vertical().id_salt("list").max_height(120.0).show_rows(ui, 20.0, 50, |ui, rows| {
+                for i in rows {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), egui::Sense::hover());
+                    if i == 0 {
+                        scroll(ui, r);
+                    }
+                }
+            });
+        });
+        immediate = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay == std::time::Duration::ZERO;
+        out.textures_delta.clear();
+    }
+    immediate
+}
+
+#[test]
+fn a_selection_at_the_top_of_a_list_lets_the_ui_rest() {
+    // Centring on the first row every frame never settles: egui repaints at once, forever.
+    assert!(still_repainting_after_a_while(|ui, r| ui.scroll_to_rect(r, Some(egui::Align::Center))));
+    // Once per selection, it does.
+    let id = egui::Id::new("list");
+    assert!(!still_repainting_after_a_while(|ui, r| layout::browser::scroll_to_selected(ui, id, 0usize, r)));
+}
+
+/// Steps the selection of a 50-row list down a row every 100 ms, as a controller's encoder
+/// moves it, four times, with frames 2 ms apart (as the window draws when asked at once,
+/// vsync off); how many of the 200 frames asked for another at once.
+fn immediate_frames_while_stepping(list: impl Fn() -> egui::ScrollArea, scroll: impl Fn(&mut egui::Ui, usize, egui::Rect)) -> usize {
+    let ctx = egui::Context::default();
+    let mut immediate = 0;
+    for pass in 0..200usize {
+        let selected = 3 + pass / 50;
+        let input = egui::RawInput {
+            time: Some(pass as f64 * 0.002),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            list().id_salt("list").max_height(120.0).show_rows(ui, 20.0, 50, |ui, rows| {
+                for i in rows {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), egui::Sense::hover());
+                    if i == selected {
+                        scroll(ui, selected, r);
+                    }
+                }
+            });
+        });
+        immediate += usize::from(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay == std::time::Duration::ZERO);
+        out.textures_delta.clear();
+    }
+    immediate
+}
+
+#[test]
+fn stepping_through_a_list_doesnt_keep_the_ui_drawing() {
+    // A glide to each new selection, in a list whose scroll bar fades in and out: the
+    // window draws as fast as it can nearly all the time while stepping.
+    let last = std::cell::Cell::new(usize::MAX);
+    let glide = immediate_frames_while_stepping(egui::ScrollArea::vertical, |ui, selected, r| {
+        if last.replace(selected) != selected {
+            ui.scroll_to_rect(r, Some(egui::Align::Center));
+        }
+    });
+    assert!(glide >= 150, "gliding: {glide} of 200 frames");
+    let id = egui::Id::new("list");
+    let jump = immediate_frames_while_stepping(layout::browser::selection_list, |ui, selected, r| {
+        layout::browser::scroll_to_selected(ui, id, selected, r)
+    });
+    assert!(jump <= 16, "the browser's way: {jump} of 200 frames, a few a step");
+}
+
+#[test]
+fn browser_bank_filters_sync_with_controller_and_quick_browse() {
+    use deckard_library::{Item, Library, Query};
+    use deckard_lua_host::state::BrowseCall;
+
+    let (_tmp, dir) = temp();
+    let path = dir.join("index");
+    let mut lib = Library::new(None, &path).unwrap();
+    for (name, bank) in
+        [("Bass", vec!["", "Expansion", "Basses"]), ("Lead", vec!["Massive", "Expansion", "Leads"]), ("Keys", vec!["Massive", "Factory"])]
+    {
+        lib.add_entry(Item {
+            kind: Kind::Instrument,
+            path: dir.join(if name == "Lead" { "Saved Lead.nmsv".into() } else { format!("{name}.nmsv") }),
+            name: name.into(),
+            product: Some("Massive".into()),
+            bank: bank.into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        });
+    }
+    lib.add_entry(Item {
+        kind: Kind::Instrument,
+        path: dir.join("User preset.nksf"),
+        name: "Saved Lead".into(),
+        product: Some("Another synth".into()),
+        user: true,
+        ..Default::default()
+    });
+    drop(lib);
+    let mut app = App::default();
+    app.browser.start(None, path, vec![]);
+    app.browse(BrowseAct::Kind(Kind::Instrument));
+    app.browser.wait();
+    app.browse(BrowseAct::Product(Some("Massive".into())));
+    app.browser.wait();
+    assert_eq!(app.browser.view().banks[0].0, ["Expansion", "Factory"]);
+    let bass = app.browser.results.items.iter().find(|i| i.name == "Bass").unwrap().clone();
+
+    let from_knob = app.browser.from_controller(BrowseCall::Bank(0, Some(0))).unwrap();
+    app.browse(from_knob);
+    app.browser.wait();
+    assert_eq!(app.browser.view().banks[1].0, ["Basses", "Leads"]);
+    app.browse(BrowseAct::Bank(1, Some("Leads".into())));
+    app.browser.wait();
+    assert_eq!(app.browser.view().banks[1].1, Some(1));
+    assert_eq!(app.browser.results.items[0].name, "Lead");
+
+    let item = app.browser.results.items[0].clone();
+    let old_search = Query { bank: item.bank.clone(), browser_bank: vec![], ..app.browser.query.clone() };
+    app.browser.searches.remember(&item, &old_search);
+    app.browse(BrowseAct::User(true));
+    assert!(app.browser.query.browser_bank.is_empty());
+    app.browser.wait();
+    app.browser.locate_item(Kind::Instrument, "Lead".into());
+    app.browser.wait();
+    assert_eq!(app.browser.query.browser_bank, ["Expansion", "Leads"]);
+    assert_eq!(app.browser.selected_item().unwrap().name, "Lead");
+
+    let compact = Query { bank: vec!["Expansion".into(), "Basses".into()], ..old_search.clone() };
+    app.browser.searches.remember(&bass, &compact);
+    app.browser.locate_item(Kind::Instrument, "Bass".into());
+    app.browser.wait();
+    assert_eq!(app.browser.query.browser_bank, ["Expansion", "Basses"]);
+
+    app.browse(BrowseAct::Bank(0, Some("Factory".into())));
+    app.browser.wait();
+    assert_eq!(app.browser.query.browser_bank, ["Factory"]);
+    assert_eq!(app.browser.results.items[0].name, "Keys");
+    app.browse(BrowseAct::Kind(Kind::Group));
+    assert!(app.browser.query.browser_bank.is_empty());
+    // An old search used the install owner's name. Quick Browse starts with
+    // Sound for plug-ins and must still look in the remembered Instrument kind.
+    let obsolete = Query { product: Some("Expansion".into()), ..old_search };
+    app.browser.searches.remember(&item, &obsolete);
+    app.browse(BrowseAct::User(true));
+    app.browser.wait();
+    app.browser.locate_item(Kind::Sound, "Saved Lead".into());
+    app.browser.wait();
+    assert_eq!(app.browser.query.kind, Kind::Instrument);
+    assert!(!app.browser.query.user);
+    assert_eq!(app.browser.query.product.as_deref(), Some("Massive"));
+    assert_eq!(app.browser.query.browser_bank, ["Expansion", "Leads"]);
+}
+
+impl crate::browser::Browser {
+    pub(crate) fn set_test_items(&mut self, items: Vec<deckard_library::Item>) {
+        self.results = deckard_library::BrowserResults { items: items.into(), ..Default::default() }.into();
+    }
+}
+
+#[test]
+fn factory_snapshot_without_matching_preview_never_plays_a_container_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let preview = dir.path().join(".previews");
+    std::fs::create_dir(&preview).unwrap();
+    std::fs::write(preview.join("Prism.rkplr.ogg"), b"generic preview").unwrap();
+    let item = deckard_library::Item {
+        kind: deckard_library::Kind::Instrument,
+        path: dir.path().join("Prism.rkplr"),
+        uuid: Some("31313131-3131-3131-3131-313131313131".into()),
+        ..Default::default()
+    };
+    assert!(crate::browser::prehear_file_with_nbpl(&item, None).is_none());
+}
+
+/// On the MK3 Browse page, when a fresh list has `browser.selected == None` the screen
+/// already highlights row 0 (`BrowserView::focus == 0`), so the very first clockwise
+/// 4-D wheel click must advance immediately to row 1 (not stall on row 0).
+#[test]
+fn browse_first_4d_wheel_click_advances_from_shown_first_result() {
+    use deckard_library::{Item, Kind};
+    use deckard_mk3::Event;
+
+    let mut app = App::default();
+    app.new_project();
+    app.browser.open = true;
+    app.browser.query.kind = Kind::Instrument;
+    app.browser
+        .set_test_items((1..=10).map(|i| Item { name: format!("Preset {i:02}"), kind: Kind::Instrument, ..Default::default() }).collect());
+    app.browser.selected = None;
+
+    let now = std::time::Instant::now();
+    let send = |app: &mut App, ev: Event| {
+        let view = app.surface_view();
+        let acts = app.surface.event(&ev, &view, now);
+        for a in acts {
+            app.surface_act(a);
+        }
+    };
+
+    send(&mut app, Event::Button("BUTTON_BROWSE", true));
+    send(&mut app, Event::Button("BUTTON_BROWSE", false));
+    assert_eq!(app.surface.page(), "browse");
+    assert_eq!(app.browser.view().focus, 0, "first result is already shown focused");
+
+    // First clockwise click moves from row 0 -> row 1 right away.
+    send(&mut app, Event::Wheel(1));
+    assert_eq!(app.browser.selected, Some(1));
+    assert_eq!(app.browser.view().focus, 1);
+
+    // Second clockwise click moves to row 2; counter-clockwise returns to row 1.
+    send(&mut app, Event::Wheel(1));
+    assert_eq!(app.browser.selected, Some(2));
+    send(&mut app, Event::Wheel(-1));
+    assert_eq!(app.browser.selected, Some(1));
+
+    // After another query leaves `selected = None`, SHIFT + wheel (+7) jumps straight to row 7.
+    app.browser.selected = None;
+    send(&mut app, Event::Button("BUTTON_SHIFT", true));
+    send(&mut app, Event::Wheel(1));
+    send(&mut app, Event::Button("BUTTON_SHIFT", false));
+    assert_eq!(app.browser.selected, Some(7));
 }

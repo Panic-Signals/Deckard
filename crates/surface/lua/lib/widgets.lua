@@ -4,6 +4,7 @@
 -- one starts at x = 480.
 
 local quick_edit = require("lib.quick_edit")
+local pad_picture = require("lib.pad_picture")
 
 local widgets = {}
 
@@ -219,17 +220,45 @@ widgets.COLOUR_NAMES = {
   "Turquoise", "Cyan", "Blue", "Plum", "Violet", "Purple", "Magenta", "Fuchsia",
 }
 
+-- The CPU meter's width, at the info bar's right end.
+widgets.CPU_W = 58
+
+-- The audio thread's load (0..1, nil with no audio out) as the meter writes it.
+function widgets.cpu_text(load)
+  if not load then return "--" end
+  return string.format("%d%%", math.floor(load * 100 + 0.5))
+end
+
+-- The CPU meter in the CPU_W by 24 at x, y: "CPU" and the load, over a thin bar that
+-- fills with it, orange from 70 % and red from 90 % (the window's header meter's steps).
+function widgets.cpu_meter(screen, theme, x, y)
+  local load = deckard.state().cpu
+  local hot = load and (load > 0.9 and widgets.colour(theme, 0, false, true) or load > 0.7 and widgets.colour(theme, 1, false, true))
+  local title, value = style(theme, "info_title"), style(theme, "default", hot or nil)
+  screen:label(x, y + 1, widgets.CPU_W, 14, "CPU", title, "left", "bottom")
+  screen:label(x, y, widgets.CPU_W, 16, widgets.cpu_text(load), value, "right", "bottom")
+  screen:rect(x, y + 19, widgets.CPU_W, 3, "weak")
+  if load and load > 0 then
+    screen:rect(x, y + 19, math.max(1, math.floor(widgets.CPU_W * math.min(load, 1) + 0.5)), 3, hot or "text")
+  end
+end
+
 -- The bar under the left screen's buttons: the focused sound's number (in its colour)
 -- and name, and on the right `values`, laid out from the right edge, each
--- { text, title = true (small and faint) | palette = n (in that colour) }.
+-- { text, title = true (small and faint) | palette = n (in that colour) }, then the CPU
+-- meter at the end.
 function widgets.info_bar(screen, theme, info)
   -- (What the jog wheel just changed shows instead for a moment.)
   local quick = quick_edit.values(deckard.state())
   if quick then info = { number = info.number, palette = info.palette, name = info.name, values = quick } end
+  -- (A notice from the app, such as a project's plug-ins not available, in the name's place.)
+  local notice = deckard.state().notice
+  if notice then info = { number = info.number, palette = info.palette, name = notice } end
   screen:rect(0, 35, 480, 24, "bar")
   screen:rect(0, 35, 24, 24, widgets.colour(theme, info.palette))
   screen:label(0, 35, 24, 24, tostring(info.number or ""), style(theme, "info_number"))
-  local right = 470
+  widgets.cpu_meter(screen, theme, 472 - widgets.CPU_W, 36)
+  local right = 472 - widgets.CPU_W - 12
   for i = #(info.values or {}), 1, -1 do
     local v = info.values[i]
     local st = v.title and style(theme, "info_title") or style(theme, "default", v.palette and widgets.colour(theme, v.palette, false, true))
@@ -300,7 +329,8 @@ end
 
 -- One tile (a group, or a pad): filled in its colour when `on`, else faint, with
 -- `big` (a group's letter) and `name` in the corner. `meter` ({ left, right }, dB) is its
--- level: two slim bars up its right edge while it sounds.
+-- level: two slim bars up its right edge while it sounds. `picture` (a pad's:
+-- lib/pad_picture.lua) goes under its name, which then keeps to one line.
 local function tile(screen, theme, x, y, w, h, t)
   if t.empty then
     screen:rect(x, y, w, h, "pad_empty", theme.corner)
@@ -320,11 +350,18 @@ local function tile(screen, theme, x, y, w, h, t)
     screen:label(x + 7, y + 33, w - 21, 18, t.name or "", style(theme, "default", text), "left", "top")
   else
     local st = style(theme, "pad_label", text)
-    local name_w = w - 9 - (t.meter and 7 or 0)
+    local pic = t.picture
+    local side = t.meter and 7 or 0
+    local name_w = w - 9 - side - (pic and pad_picture.icon_width(pic) or 0)
     local first, second = widgets.wrap(screen, t.name or "", st, name_w)
+    if pic then first, second = t.name or "", "" end
     screen:label(x + 7, y + 4, name_w, 16, first, st, "left", "top")
     if second ~= "" then
       screen:label(x + 7, y + 21, name_w, 16, second, st, "left", "top")
+    end
+    if pic then
+      pad_picture.icon(screen, x + 7 + name_w + 3, y + 7, pic, text)
+      pad_picture.wave(screen, x + 6, y + 23, w - 12 - side, h - 27, pic, text)
     end
   end
   if t.meter then

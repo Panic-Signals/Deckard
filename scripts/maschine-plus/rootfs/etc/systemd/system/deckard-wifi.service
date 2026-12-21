@@ -1,0 +1,14 @@
+# The Wi-Fi network on the SD card (DECKARD/wifi.txt) becomes the stick's own; the file is
+# deleted and DECKARD/wifi-result.txt says how it went. Started when the card is mounted.
+[Unit]
+Description=Wi-Fi from the SD card
+ConditionPathExists=/run/media/mmcblk0p1/DECKARD/wifi.txt
+After=run-media-mmcblk0p1.mount NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/deckard/wifi.sh
+
+[Install]
+WantedBy=run-media-mmcblk0p1.mount

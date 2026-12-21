@@ -100,7 +100,7 @@ impl crate::App {
         let fresh = {
             let d = doc.borrow();
             let name = |o: Owner, bus: usize| {
-                self.samples.plugins.existing(slot_of(o)).and_then(|pl| pl.try_lock().ok().map(|p| p.output_name(bus))).unwrap_or_default()
+                self.samples.plugins.existing(slot_of(o)).and_then(|pl| pl.peek().map(|p| p.output_name(bus))).unwrap_or_default()
             };
             strips_for(d.project(), &heard, name, |n| self.settings.output_pair_on(n))
         };

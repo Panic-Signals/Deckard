@@ -62,6 +62,9 @@ mod prepared;
 pub use prepared::{EditSnapshot, PreparedEdit};
 pub mod remote;
 mod session;
+mod slot_tags;
+#[cfg(test)]
+mod slot_tags_tests;
 
 /// The document as the app's parts share it (all on the UI thread).
 pub type Shared = Rc<RefCell<Document>>;
@@ -222,6 +225,9 @@ pub struct Document {
     /// Invalidated whenever any non-leaf-scalar tree change occurs.
     pub(crate) owner_cache: RefCell<std::collections::HashMap<Target, Option<Box<[u32]>>>>,
     pub(crate) param_cache: RefCell<std::collections::HashMap<Target, std::collections::HashMap<Box<str>, CachedParam>>>,
+    /// A plug-in slot's parameter objects (`plugin_param_objs`) at a revision: the knobs
+    /// look theirs up every frame.
+    pub(crate) plugin_param_cache: plugin_params::ObjsCache,
 }
 
 /// The project file as it would be saved at one moment ([`Document::snapshot`]); `Send`.
@@ -320,6 +326,7 @@ impl Document {
             session_values: Default::default(),
             owner_cache: Default::default(),
             param_cache: Default::default(),
+            plugin_param_cache: Default::default(),
         };
         d.next_oid = max_oid + 1;
         d.read_block();
@@ -400,6 +407,7 @@ impl Document {
     pub(crate) fn clear_path_caches(&self) {
         self.owner_cache.borrow_mut().clear();
         self.param_cache.borrow_mut().clear();
+        self.plugin_param_cache.borrow_mut().clear();
     }
 
     fn owner(&self, t: Target) -> Option<Path> {
@@ -757,7 +765,12 @@ impl Document {
         self.apply_with("Swing", ops, params)
     }
 
+    /// Name a group, sound, pattern or scene. A sound keeps its name when given a
+    /// blank one: Maschine's sounds are never unnamed.
     pub fn rename(&mut self, target: Target, name: &str) -> Result<(), String> {
+        if matches!(target, Target::Sound(..)) && name.trim().is_empty() {
+            return Ok(());
+        }
         self.set("Rename", target, "name", Value::Str(name.to_string()))
     }
 

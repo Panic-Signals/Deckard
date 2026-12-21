@@ -58,6 +58,11 @@ contents:
     dst: /usr/lib/udev/rules.d/50-deckard-maschine-mikro-mk3.rules
     file_info:
       mode: 0644
+
+  - src: scripts/linux/50-deckard-maschine-mikro-mk2.rules
+    dst: /usr/lib/udev/rules.d/50-deckard-maschine-mikro-mk2.rules
+    file_info:
+      mode: 0644
   # The stem separation model's installer: DECKARD runs it (from here, next to
   # /usr/bin) when the model is wanted; it downloads into the user's settings folder.
   - src: scripts/install-demucs.sh

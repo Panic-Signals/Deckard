@@ -4,6 +4,7 @@
 //! to a breakpoint sustain, linear release. Its state is a falling ramp `x` (1 → 0) in
 //! `f64`; the stages map `x` to the level. Field comments give the member offsets.
 
+use crate::madd::Madd;
 /// The stages (`+0x10`).
 const IDLE: u32 = 0;
 const ATTACK: u32 = 1;
@@ -217,7 +218,7 @@ impl FreeEnv {
                 let d = x + -END;
                 let d = if d < 0.0 { 0.0 } else { d * f64::from_bits(0x3ff0_0068_de3a_efe5) };
                 let s = self.sus as f64;
-                self.val = (1.0 - s).mul_add(d, s) as f32;
+                self.val = (1.0 - s).madd(d, s) as f32;
             }
             _ => {
                 let d = x + -END;

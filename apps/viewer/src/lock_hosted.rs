@@ -48,7 +48,7 @@ impl App {
                 {
                     list.iter().map(|info| (info.id, info.steps, params.value(info.id))).collect()
                 } else {
-                    let p = instance.lock().ok()?;
+                    let p = instance.peek_wait();
                     p.parameters().iter().map(|info| (info.id, info.steps, p.knob_value(info.id))).collect()
                 };
                 Some(HostedSnapshot { instance: Arc::downgrade(instance), values })
@@ -73,7 +73,7 @@ impl App {
                 let from = if let Some(params) = instance.params() {
                     snapshot.values.iter().map(|(id, _, _)| params.value(*id)).collect()
                 } else {
-                    let p = instance.lock().ok()?;
+                    let p = instance.peek_wait();
                     snapshot.values.iter().map(|(id, _, _)| p.knob_value(*id)).collect()
                 };
                 Some(HostedGlide { snapshot: snapshot.clone(), from })
@@ -168,7 +168,7 @@ impl App {
                 }
                 continue;
             }
-            let Ok(mut p) = instance.lock() else { continue };
+            let mut p = instance.peek_wait();
             let changes: Vec<_> = glide
                 .snapshot
                 .values

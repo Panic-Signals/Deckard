@@ -13,8 +13,13 @@ use mxprj::decode::Value;
 use std::borrow::Cow;
 
 mod assign;
+mod centred_knob;
 pub(crate) mod channel;
 pub(crate) mod expr_lane;
+mod group_badge;
+mod header;
+pub use header::header;
+mod ideas_grid;
 pub(crate) mod mod_routes;
 mod plugin_pages;
 pub use channel::{GrooveButton, Level, RouteSet};
@@ -23,17 +28,28 @@ mod lfo_panel;
 pub(crate) mod lfo_trace;
 pub(crate) mod matrix_panel;
 mod mixer;
+mod note_brush;
+mod pad_view;
+pub(crate) mod scale_fold;
+mod slot_menu;
+mod small_screen;
+#[cfg(test)]
+pub(crate) use pad_view::shown_id as pad_view_shown;
 pub(crate) mod other_clips;
+#[cfg(test)]
+mod sampler_tune_tests;
 pub mod sampling;
 pub mod save_dialog;
 mod song;
 pub(crate) mod song_menus;
+pub(crate) mod sound_colors;
 pub(crate) mod strip;
 pub(crate) mod value_entry;
 pub(crate) use mixer::silent_master_note;
 #[cfg(test)]
 pub(crate) use mixer::strip_cv_flag;
 pub use mixer::{Channel, MixerSection, MixerSections};
+pub(crate) use small_screen::{hscroll, menu_scroll};
 
 /// The window's surfaces, darkest use first, and what is written on them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,7 +156,6 @@ const PLAY_ON: Color32 = Color32::from_rgb(0xBD, 0xF1, 0x64);
 const REC_ON: Color32 = Color32::from_rgb(0xE3, 0x42, 0x3F);
 
 pub const CONTROLLER_WIDTH: f32 = 450.0;
-const HEADER: f32 = 33.0;
 const STRIP: f32 = 32.0;
 const COLUMN: f32 = 163.0;
 const ROW: f32 = 24.0;
@@ -183,7 +198,7 @@ pub(crate) const PALETTE: [[u8; 3]; 17] = [
 ];
 
 /// The window's writing at strength `a`: white on the ordinary window.
-fn white(a: u8) -> Color32 {
+pub(crate) fn white(a: u8) -> Color32 {
     let i = ink();
     Color32::from_rgba_unmultiplied(i.r(), i.g(), i.b(), a)
 }
@@ -351,8 +366,13 @@ fn group_color(p: &Project, g: usize) -> Color32 {
     palette(p.groups[g].color, g * 2 + 1)
 }
 
-/// Group `g`'s colour, or its sound `s`'s, as a palette index (0..17, 16 white): what
-/// the controller's lights show.
+/// Group `g`'s colour, or its sound `s`'s, as a palette index (0..17, 16 white): what the
+/// controller's lights show.
+///
+/// It is the window's own index, and the virtual panels paint it with the window's table
+/// ([`PALETTE`]): a virtual controller is a picture of this app, so its group button is the same
+/// orange as the group's bar in the arranger. A real MK3 lights its own `LEDColors` table from the
+/// same index — that is the device's business, not the panel's.
 pub(crate) fn colour_index(p: &Project, g: usize, s: Option<usize>) -> usize {
     let slot = |c: Color, default: usize| match c {
         Color::Palette(i) => (i as usize).min(16),
@@ -801,6 +821,7 @@ pub enum Act {
     Exact(Box<Act>),
     SongView(bool),
     PianoRoll(bool),
+    ScaleFold(bool),
     /// The Ideas view has scrolled to the scene asked for.
     ScenesShown,
     ChainTab(ChainTab),
@@ -820,7 +841,7 @@ pub enum Act {
     ToggleLoop,
     /// Move or resize the Song-mode loop region.
     SongLoop(i64, i64),
-    ToggleMetronome,
+    Metronome(crate::metronome_menu::Config),
     /// LINK: join or leave the Ableton Link session.
     ToggleLink,
     ToggleKeys,
@@ -918,6 +939,8 @@ pub enum Act {
     ModRoutes(usize, usize, Vec<deckard_model::mod_matrix::ModRoute>),
     /// Play a pitch while the mouse button is held.
     HoldPitch(usize, usize, i64),
+    /// The pattern editor's Audition and Pad view (`pad_view.rs`).
+    Pad(crate::pad_view::PadAct),
     StartRename(Target),
     Rename(Target, String),
     CancelRename,
@@ -1053,13 +1076,13 @@ pub enum Act {
     /// Mute every other channel of the same level (again: unmute them all).
     Solo(Channel),
     ResetHeadroom(Channel),
-    /// Bypass or enable slot `.2` of sound `.1` in group `.0`.
-    SlotActiveOf(usize, usize, usize, bool),
     /// Focus sound `.1` of group `.0` and show slot `.2` in the SOUND tab (`usize::MAX`:
     /// its channel).
     FocusSlot(usize, usize, usize),
     /// Show this lane under the note area.
     Lane(Lane),
+    /// Show or hide the lane under the note area.
+    LaneCollapsed(bool),
     LanesDialog(bool),
     AddLane(Lane),
     /// Take a MIDI lane off the list, deleting the focused sound's events in it.
@@ -1211,6 +1234,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::FocusSelectedSound(s) => app.focus_selected_sound(s),
             Act::SongView(v) => app.song_view = v,
             Act::PianoRoll(v) => app.piano_roll = v,
+            Act::ScaleFold(on) => app.set_scale_fold(on),
             Act::ScenesShown => app.show_scenes = None,
             Act::ChainTab(t) => app.chain_tab = t,
             Act::Play => app.toggle_play(),
@@ -1228,7 +1252,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             Act::Restart => app.restart(),
             Act::ToggleLoop => app.set_looping(!app.looping),
             Act::SongLoop(start, end) => app.set_song_loop(start, end),
-            Act::ToggleMetronome => app.set_metronome(!app.metronome),
+            Act::Metronome(c) => crate::metronome_menu::apply(c, app),
             Act::ToggleLink => app.toggle_link(),
             Act::ToggleKeys => app.toggle_keys(),
             Act::Stop => {
@@ -1333,6 +1357,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             | Act::MoveAudio { .. }
             | Act::EditMidi { .. } => app.arrange(a),
             Act::Lane(l) => app.lane = l,
+            Act::LaneCollapsed(collapsed) => app.lane_collapsed = collapsed,
             Act::LanesDialog(open) => app.lanes_dialog = open,
             Act::AddLane(l) => {
                 app.lane = l;
@@ -1442,6 +1467,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             }
             Act::StartRename(t) => app.renaming = Some(t),
             Act::HoldPitch(g, snd, pitch) => app.hold_pitch(g, snd, pitch),
+            Act::Pad(a) => app.pad_act(a),
             Act::CancelRename => app.renaming = None,
             Act::Rename(t, name) => {
                 app.renaming = None;
@@ -1538,7 +1564,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                         Err(e) => app.status = format!("can't remove it: {e}"),
                     }
                 }
-                app.plugin_views.clear();
+                app.clear_plugin_views();
             }
             Act::ReplaceSlotIn(c, i, what) => {
                 apply(app, vec![Act::FocusChainSlot(c, i)]);
@@ -1673,6 +1699,7 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
                     MixerSection::Io => m.io = !m.io,
                     MixerSection::Plugins => m.plugins = !m.plugins,
                     MixerSection::Aux => m.aux = !m.aux,
+                    MixerSection::LargeMeters => m.large_meters = !m.large_meters,
                 }
             }
             Act::Cue(t, on) => {
@@ -1723,13 +1750,6 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             }
             Act::ResetHeadroom(ch) => {
                 app.headroom.remove(&ch);
-            }
-            Act::SlotActiveOf(g, s, i, on) => {
-                if let Some(doc) = app.doc.clone()
-                    && let Err(e) = doc.borrow_mut().set_slot_active(g, s, i, on)
-                {
-                    app.status = format!("can't switch it: {e}");
-                }
             }
             Act::FocusSlot(g, s, i) => {
                 if g != app.group {
@@ -2029,7 +2049,61 @@ fn apply_multi_sound_param(
 pub(crate) const LOGO_FONT: &str = "deckard-logo";
 const LOGO_SIZE: f32 = 20.0;
 
+/// The MK3 panel's label family: bold Roboto once the app's fonts are installed, egui's own
+/// proportional face otherwise. A context without the app's fonts (a test harness, a window
+/// created before `style`) paints plain type instead of panicking on a family that is not
+/// there.
+const MK3_FONT: &str = "deckard-mk3";
+const BUILT_IN_MK3_FONT: &[u8] = include_bytes!("../../../crates/surface/fonts/Roboto-Bold.ttf");
+
+pub fn mk3_family(ctx: &egui::Context) -> egui::FontFamily {
+    let family = egui::FontFamily::Name(MK3_FONT.into());
+    if ctx.fonts(|f| f.families().contains(&family)) { family } else { egui::FontFamily::Proportional }
+}
+
 /// The name the emoji font has among the app's fonts.
+/// The face the Jam's labels are painted in.
+///
+/// NI's stylesheet asks for a 600-weight condensed face egui does not have and paints the result
+/// in egui's thin default — the same mismatch the MK3's was. The family is one more name on the
+/// panel faces, so each panel resolves its own fallback.
+const JAM_FONT: &str = "deckard-jam";
+
+/// The Jam's label family: the panel face once the app's fonts are installed, egui's own
+/// proportional family otherwise — a context without the app's fonts paints plain type instead
+/// of panicking on a family that does not exist.
+pub fn jam_family(ctx: &egui::Context) -> egui::FontFamily {
+    let family = egui::FontFamily::Name(JAM_FONT.into());
+    if ctx.fonts(|f| f.families().contains(&family)) { family } else { egui::FontFamily::Proportional }
+}
+
+/// The name the geometric-glyph face has among the app's fonts: the four-way pad's `▲ ◀ ▶ ▼`
+/// and the transport's `◀ ▶`, which neither Roboto nor any face in the tree draws.
+const SYMBOL_FONT: &str = "deckard-symbols";
+
+/// The system faces to try, in order, for [`SYMBOL_FONT`]: the ones every install of each platform
+/// has, whose glyph coverage includes U+25B2/25C0/25B6/25BC. Nothing is shipped — a machine with
+/// none of these paints the glyphs as boxes, which is the failure the panel had before, not worse.
+pub(crate) fn symbol_font() -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    const CANDIDATES: &[&str] = &[
+        "/System/Library/Fonts/Apple Symbols.ttf",
+        "/System/Library/Fonts/Supplemental/Apple Symbols.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/Library/Fonts/Arial Unicode.ttf",
+    ];
+    #[cfg(target_os = "windows")]
+    const CANDIDATES: &[&str] = &["C:\\Windows\\Fonts\\seguisym.ttf", "C:\\Windows\\Fonts\\ARIALUNI.TTF", "C:\\Windows\\Fonts\\arial.ttf"];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    const CANDIDATES: &[&str] = &[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+    ];
+    CANDIDATES.iter().find_map(|path| std::fs::read(path).ok())
+}
+
 const EMOJI_FONT: &str = "deckard-emoji";
 
 /// The logo font built in: Phil Steinschneider's freeware "Blade Runner Movie Font"
@@ -2050,6 +2124,21 @@ pub(crate) fn font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(LOGO_FONT.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
     fonts.families.insert(egui::FontFamily::Name(LOGO_FONT.into()), vec![LOGO_FONT.into()]);
+    fonts.font_data.insert(MK3_FONT.into(), std::sync::Arc::new(egui::FontData::from_static(BUILT_IN_MK3_FONT)));
+    // The four-way pad's arrow glyphs are in none of the faces above, so without this one a `▲`
+    // on a cap is a `?` (see [`SYMBOL_FONT`]). Nothing is shipped: the face is the system's.
+    let symbols = symbol_font();
+    if let Some(bytes) = &symbols {
+        fonts.font_data.insert(SYMBOL_FONT.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes.clone())));
+    }
+    let mut panel_faces = vec![MK3_FONT.into()];
+    if symbols.is_some() {
+        panel_faces.push(SYMBOL_FONT.into());
+    }
+    fonts.families.insert(egui::FontFamily::Name(MK3_FONT.into()), panel_faces.clone());
+    // The Jam's labels are the same face: one copy in the atlas, a second family name so each
+    // panel resolves its own fallback (see [`jam_family`]).
+    fonts.families.insert(egui::FontFamily::Name(JAM_FONT.into()), panel_faces);
     for name in ["plex", "plex-bold", "plex-mono"] {
         if let Some((_, data)) = deckard_surface::FONTS.iter().find(|(n, _)| *n == name) {
             fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(data)));
@@ -2061,12 +2150,18 @@ pub(crate) fn font_definitions() -> egui::FontDefinitions {
     let prop_fallbacks = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
     let mono_fallbacks = fonts.families.get(&egui::FontFamily::Monospace).cloned().unwrap_or_default();
     let mut prop = vec!["plex".into(), EMOJI_FONT.into()];
+    if symbols.is_some() {
+        prop.push(SYMBOL_FONT.into());
+    }
     prop.extend(prop_fallbacks);
     if fonts.font_data.contains_key("Hack") && !prop.iter().any(|f| f == "Hack") {
         prop.push("Hack".into());
     }
     fonts.families.insert(egui::FontFamily::Proportional, prop.clone());
     let mut mono = vec!["plex-mono".into(), EMOJI_FONT.into()];
+    if symbols.is_some() {
+        mono.push(SYMBOL_FONT.into());
+    }
     mono.extend(mono_fallbacks);
     fonts.families.insert(egui::FontFamily::Monospace, mono);
     let mut bold = vec!["plex-bold".into(), EMOJI_FONT.into()];
@@ -2159,45 +2254,11 @@ pub fn dialog_max_width(ctx: &egui::Context) -> f32 {
 /// ([`dialog_max_height`], less the modal's own frame).
 pub fn fit_dialog<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let max = dialog_max_height(ui.ctx()) - 32.0;
-    egui::ScrollArea::vertical().max_height(max).show(ui, add).inner
-}
-
-/// Draws the browser header icon (three equidistant shelf lines on the left and a magnifying glass on the right).
-fn draw_browser_icon(p: &Painter, r: Rect, c: Color32) {
-    let x0 = (r.center().x - 9.0).floor() + 0.5;
-    for i in 0..3 {
-        let x = x0 + i as f32 * 3.0;
-        p.vline(x, (r.center().y - 6.0)..=(r.center().y + 6.0), Stroke::new(1.0, c));
-    }
-    p.circle_stroke(r.center() + Vec2::new(5.5, -1.0), 3.5, Stroke::new(1.2, c));
-    p.line_segment([r.center() + Vec2::new(8.0, 1.5), r.center() + Vec2::new(10.0, 4.5)], Stroke::new(1.5, c));
-}
-
-/// Draws the mixer header icon (three vertical fader tracks with pixel-centred fader caps).
-fn draw_mixer_icon(p: &Painter, r: Rect, c: Color32) {
-    for i in 0..3 {
-        let x = (r.center().x - 6.0 + i as f32 * 6.0).floor() + 0.5;
-        p.vline(x, (r.center().y - 7.0)..=(r.center().y + 7.0), Stroke::new(1.0, c));
-        let y = r.center().y + [3.0, -3.0, 1.0][i];
-        p.rect_filled(Rect::from_center_size(Pos2::new(x, y), Vec2::new(5.0, 2.5)), 0.5, c);
-    }
-}
-
-/// A 32×24-style button drawing its own icon; `on` lights it in `on_color`.
-fn icon_button(ui: &mut Ui, size: Vec2, on: bool, on_color: Color32, tip: &str, draw: impl FnOnce(&Painter, Rect, Color32)) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let color = if on {
-        on_color
-    } else if resp.hovered() {
-        white(200)
-    } else {
-        white(143)
-    };
-    if resp.hovered() {
-        ui.painter().rect_filled(rect.shrink(1.0), 3.0, white(20));
-    }
-    draw(ui.painter(), rect, color);
-    resp.on_hover_text(tip)
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(max)
+        .show(ui, add)
+        .inner
 }
 
 fn triangle(p: &Painter, c: Pos2, r: f32, color: Color32) {
@@ -2208,413 +2269,6 @@ fn triangle(p: &Painter, c: Pos2, r: f32, color: Color32) {
     ));
 }
 
-// ---------------------------------------------------------------------------------------
-// Header
-
-pub fn header(app: &mut App, ui: &mut Ui) {
-    sync_lcd(ui.ctx(), app);
-    let mut acts = Vec::new();
-    egui::Panel::top("header")
-        .exact_size(HEADER)
-        .frame(egui::Frame::new().fill(field()).inner_margin(egui::Margin { left: 6, right: 6, top: 0, bottom: 0 }))
-        .show_separator_line(false)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
-            let full = ui.max_rect();
-            // Where the middle group (the transport, centred) starts.
-            let t = Vec2::new(32.0, 24.0);
-            let display = if app.doc.is_some() { 2.0 * DISPLAY_GAP + DISPLAY_SIZE.x } else { DISPLAY_GAP };
-            let group = t.x * 6.0 + LINK_WIDTH + METRONOME_GAP + t.x + display + t.x * 2.0 + 2.0;
-            // Centred, as Maschine's, but between the left group and the right one (where
-            // they ended last frame): in a narrow window (a laptop's 1280 px) the transport
-            // moves over rather than covering Save. Where it can't fit between them at all,
-            // it stays centred.
-            let (left_end, right_start) = ui.ctx().data(|d| {
-                (
-                    d.get_temp::<f32>(egui::Id::new("header-left-end")).unwrap_or(0.0),
-                    d.get_temp::<f32>(egui::Id::new("header-right-start")).unwrap_or(full.right()),
-                )
-            });
-            let centred = full.center().x - group / 2.0;
-            // (The right group's own spacing already ends it with a gap.)
-            let hi = right_start - group;
-            // A new release's button has its room kept before the transport: all of it
-            // where that fits, else its icon alone (it went unseen in a laptop's window).
-            let rooms = if app.update.available().is_some() { update_button_rooms(ui) } else { [0.0; 2] };
-            let room = rooms.into_iter().find(|r| left_end + r + 8.0 <= hi).unwrap_or(0.0);
-            let lo = left_end + room + 8.0;
-            let mid_left = if lo <= hi { centred.clamp(lo, hi) } else { centred };
-            // Left: the menus, the browser, the Mixer, then save (undo and redo are in Edit),
-            // and a new release's button.
-            ui.horizontal_centered(|ui| {
-                // The DECKARD wordmark and its menu arrow. As Maschine's, clicking it opens
-                // the menus.
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(124.0, HEADER), Sense::click());
-                let resp = resp.on_hover_text("Menus: File, Edit, View, Controller, Help");
-                if resp.hovered() {
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(Pos2::new(r.left() + 6.0, r.center().y - 11.0), Pos2::new(r.right() - 4.0, r.center().y + 11.0)),
-                        3.0,
-                        white(16),
-                    );
-                }
-                let t = deckard_logo(ui.painter(), r.left_center());
-                let c = Pos2::new(t.right() + 9.0, r.center().y + 1.0);
-                ui.painter().add(egui::Shape::convex_polygon(
-                    vec![c + Vec2::new(-4.0, -2.5), c + Vec2::new(4.0, -2.5), c + Vec2::new(0.0, 2.5)],
-                    white(142),
-                    Stroke::NONE,
-                ));
-                // Where the update button has no room at all (a narrow window), a green dot
-                // by the menus' arrow says there's a release: Help ▸ About has it.
-                if app.update.available().is_some() && room == 0.0 {
-                    let dot = Rect::from_center_size(Pos2::new(c.x + 9.0, r.center().y - 6.0), Vec2::splat(7.0));
-                    ui.painter().circle_filled(dot.center(), 3.5, Color32::from_rgb(0x2e, 0x9e, 0x4f));
-                    note_rect(ui, "update-dot", dot);
-                }
-                let menus = crate::menu::menus(app);
-                let mut chosen = Vec::new();
-                egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| {
-                    ui.set_min_width(150.0);
-                    for (title, items) in &menus {
-                        ui.menu_button(*title, |ui| crate::menu::show(ui, items, &mut chosen));
-                    }
-                });
-                if !chosen.is_empty() {
-                    ui.ctx().request_repaint();
-                }
-                app.menu_commands.extend(chosen);
-                ui.add_space(2.0);
-                // The browser (F4): a magnifier over a shelf.
-                if icon_button(ui, Vec2::new(32.0, 24.0), app.browser.open, white(245), "Show or hide the browser (F4)", draw_browser_icon)
-                    .clicked()
-                {
-                    acts.push(Act::Browse(crate::browser::BrowseAct::Toggle));
-                }
-                ui.add_space(2.0);
-                if app.doc.is_some() {
-                    let on = app.mixer;
-                    if icon_button(ui, Vec2::new(32.0, 24.0), on, white(245), "Show or hide the Mixer", draw_mixer_icon).clicked() {
-                        acts.push(Act::ToggleMixer);
-                    }
-                    ui.add_space(2.0);
-                    let on = app.lfos;
-                    if icon_button(ui, Vec2::new(32.0, 24.0), on, white(245), "Show or hide the LFOs", |p, r, c| {
-                        // A circle with a sine through it.
-                        p.circle_stroke(r.center(), 8.0, Stroke::new(1.0, c));
-                        let pts: Vec<Pos2> = (0..=16)
-                            .map(|i| {
-                                let t = i as f32 / 16.0;
-                                Pos2::new(r.center().x - 8.0 + 16.0 * t, r.center().y - 4.0 * (t * std::f32::consts::TAU).sin())
-                            })
-                            .collect();
-                        p.add(egui::Shape::line(pts, Stroke::new(1.0, c)));
-                    })
-                    .clicked()
-                    {
-                        acts.push(Act::ToggleLfos);
-                    }
-                    ui.add_space(4.0);
-                }
-                separator(ui);
-                if let Some(doc) = app.doc.clone() {
-                    let t = Vec2::new(32.0, 24.0);
-                    ui.add_space(4.0);
-                    let d = doc.borrow();
-                    let dirty = d.is_dirty();
-                    let save_tip =
-                        if dirty { "Save (⌘S); the first save keeps the original as .mxprj.bak" } else { "No unsaved changes" };
-                    let save = icon_button(ui, t, dirty, PLAY_ON, save_tip, |p, r, c| {
-                        let b = Rect::from_center_size(r.center(), Vec2::splat(12.0));
-                        p.rect_stroke(b, 1.0, Stroke::new(1.5, c), StrokeKind::Inside);
-                        p.rect_filled(Rect::from_min_size(b.min + Vec2::new(3.0, 0.0), Vec2::new(6.0, 4.0)), 0.0, c);
-                    });
-                    note_rect(ui, "save", save.rect);
-                    if save.clicked() {
-                        acts.push(Act::Save);
-                    }
-                }
-                // (Before the update button, which only shows where there's room for it.)
-                let end = ui.cursor().left();
-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("header-left-end"), end));
-                if let Some(rel) = app.update.available()
-                    && update_button(ui, mid_left, rel.version_text()).is_some_and(|r| r.clicked())
-                {
-                    app.menu_commands.push(crate::menu::Command::About);
-                }
-            });
-            // The middle, centred as Maschine's: the transport and LINK, the metronome, the
-            // display (BPM, SWING, SIG, the position and scene), then follow and the
-            // computer keyboard.
-            let mid_rect = Rect::from_min_size(Pos2::new(mid_left, full.top()), Vec2::new(group, HEADER));
-            let mut mid = ui.new_child(UiBuilder::new().max_rect(mid_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            {
-                let ui = &mut mid;
-                ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
-                let playing = app.playing.is_some();
-                let restart = icon_button(ui, t, false, PLAY_ON, "Restart: play from the beginning", |p, r, c| {
-                    p.rect_filled(Rect::from_center_size(r.center() - Vec2::new(6.0, 0.0), Vec2::new(2.0, 10.0)), 0.0, c);
-                    triangle(p, r.center() + Vec2::new(2.0, 0.0), 5.0, c);
-                });
-                note_rect(ui, "restart", restart.rect);
-                if restart.clicked() {
-                    acts.push(Act::Restart);
-                }
-                // (While MIDI clock leads, it starts and stops the song: PLAY is greyed.)
-                let receiving = app.receiving_clock();
-                let play_tip = if receiving { "Play: the external MIDI clock starts and stops the song" } else { "Play (Space)" };
-                let play = ui.add_enabled_ui(!receiving, |ui| {
-                    icon_button(ui, t, playing, PLAY_ON, play_tip, |p, r, c| triangle(p, r.center(), 6.0, c))
-                });
-                note_rect(ui, "play", play.inner.rect);
-                if play.inner.clicked() {
-                    acts.push(Act::Play);
-                }
-                if icon_button(ui, t, false, PLAY_ON, "Stop", |p, r, c| {
-                    p.rect_filled(Rect::from_center_size(r.center(), Vec2::splat(10.0)), 1.0, c);
-                })
-                .clicked()
-                {
-                    acts.push(Act::Stop);
-                }
-                let rec = icon_button(
-                    ui,
-                    t,
-                    app.recording,
-                    REC_ON,
-                    "Record: notes played go into the patterns playing. Stopped, it arms (PLAY starts it); shift-click counts in first",
-                    |p, r, c| {
-                        p.circle_filled(r.center(), 5.5, c);
-                    },
-                );
-                note_rect(ui, "record", rec.rect);
-                if rec.clicked() {
-                    acts.push(if ui.input(|i| i.modifiers.shift) { Act::RecordCountIn } else { Act::Record });
-                }
-                if icon_button(
-                    ui,
-                    t,
-                    app.auto_write,
-                    REC_ON,
-                    "Auto-write (MK3: AUTO). Red: on, knob moves while the song plays are recorded as modulation, \
-                     overwriting what's there while the knob is touched. Grey: off, knobs just change their value \
-                     (a drag started on a knob's ring still records). Right-click a knob to remove its modulation.",
-                    |p, r, c| {
-                        // A bullseye: two rings and a dot.
-                        let o = r.center();
-                        p.circle_stroke(o, 6.5, Stroke::new(1.3, c));
-                        p.circle_stroke(o, 3.8, Stroke::new(1.3, c));
-                        p.circle_filled(o, 1.5, c);
-                    },
-                )
-                .clicked()
-                {
-                    acts.push(Act::ToggleAutoWrite);
-                }
-                let loop_tip = "Loop: the song starts over at its end (scenes always loop)";
-                let looping = icon_button(ui, t, app.looping, PLAY_ON, loop_tip, |p, r, c| {
-                    // A loop: a rounded frame, an arrowhead on its top edge.
-                    let b = Rect::from_center_size(r.center(), Vec2::new(14.0, 9.0));
-                    p.rect_stroke(b, 3.0, Stroke::new(1.5, c), StrokeKind::Middle);
-                    let tip = Pos2::new(b.center().x + 2.5, b.top());
-                    p.add(egui::Shape::convex_polygon(
-                        vec![tip + Vec2::new(0.0, -3.5), tip + Vec2::new(3.5, 0.0), tip + Vec2::new(0.0, 3.5)],
-                        c,
-                        Stroke::NONE,
-                    ));
-                });
-                note_rect(ui, "loop", looping.rect);
-                if looping.clicked() {
-                    acts.push(Act::ToggleLoop);
-                }
-                let link = link_button(ui, app.link_view());
-                note_rect(ui, "link", link.rect);
-                if link.clicked() {
-                    acts.push(Act::ToggleLink);
-                }
-                ui.add_space(METRONOME_GAP);
-                let metronome = icon_button(ui, t, app.metronome, PLAY_ON, "Metronome (SHIFT + TAP)", |p, r, c| {
-                    // A metronome: its body, and the pendulum leaning over.
-                    let (b, w) = (r.center().y + 6.0, r.center().y - 7.0);
-                    let body = [Pos2::new(r.center().x - 2.5, w), Pos2::new(r.center().x + 2.5, w)];
-                    let s = Stroke::new(1.5, c);
-                    p.line_segment([body[0], Pos2::new(r.center().x - 6.0, b)], s);
-                    p.line_segment([body[1], Pos2::new(r.center().x + 6.0, b)], s);
-                    p.line_segment([body[0], body[1]], s);
-                    p.line_segment([Pos2::new(r.center().x - 6.0, b), Pos2::new(r.center().x + 6.0, b)], s);
-                    p.line_segment([Pos2::new(r.center().x, b - 2.0), Pos2::new(r.center().x + 5.0, w + 1.0)], s);
-                });
-                note_rect(ui, "metronome", metronome.rect);
-                if metronome.clicked() {
-                    acts.push(Act::ToggleMetronome);
-                }
-                ui.add_space(DISPLAY_GAP);
-                if let Some(doc) = app.doc.clone() {
-                    display_box(ui, app, doc.borrow().project(), &mut acts);
-                    ui.add_space(DISPLAY_GAP);
-                }
-                let tip = if app.follow { "Follow playback: on (the focus moves with the playing scene)" } else { "Follow playback: off" };
-                let follow = icon_button(ui, t, app.follow, white(245), tip, |p, r, c| {
-                    // An arrow on to dots: the view following the play position.
-                    let y = r.center().y;
-                    p.line_segment([Pos2::new(r.center().x - 8.0, y), Pos2::new(r.center().x + 1.0, y)], Stroke::new(1.5, c));
-                    triangle(p, Pos2::new(r.center().x + 1.0, y), 4.0, c);
-                    for i in 0..3 {
-                        p.circle_filled(Pos2::new(r.center().x + 5.0 + i as f32 * 3.0, y), 1.0, c);
-                    }
-                });
-                note_rect(ui, "follow", follow.rect);
-                if follow.clicked() {
-                    acts.push(Act::ToggleFollow);
-                }
-                ui.add_space(2.0);
-                let keys_tip = if app.keys.on {
-                    format!("Computer keyboard: playing notes ({}) (⌘K)", app.keys.summary())
-                } else {
-                    "Computer keyboard: play notes with the letter keys (⌘K)".to_string()
-                };
-                let keys = icon_button(ui, t, app.keys.on, white(245), &keys_tip, |p, r, c| {
-                    // A keyboard: its outline, two rows of keys and the space bar.
-                    let b = Rect::from_center_size(r.center(), Vec2::new(18.0, 12.0));
-                    p.rect_stroke(b, 2.0, Stroke::new(1.2, c), StrokeKind::Inside);
-                    for row in 0..2 {
-                        for k in 0..5 {
-                            let at = Pos2::new(b.left() + 3.5 + k as f32 * 2.75, b.top() + 3.5 + row as f32 * 2.5);
-                            p.rect_filled(Rect::from_center_size(at, Vec2::splat(1.4)), 0.0, c);
-                        }
-                    }
-                    p.hline((b.left() + 5.0)..=(b.right() - 5.0), b.bottom() - 3.0, Stroke::new(1.2, c));
-                });
-                note_rect(ui, "keys", keys.rect);
-                if keys.clicked() {
-                    acts.push(Act::ToggleKeys);
-                }
-                ui.add_space(2.0);
-                let sampler_tip =
-                    if app.scroll_collapsed { "Show scrolling sampler" } else { "Hide scrolling sampler (capture continues)" };
-                let sampler = icon_button(ui, t, !app.scroll_collapsed, white(245), sampler_tip, |p, r, c| {
-                    let center = r.center();
-                    let left = center + Vec2::new(-5.0, 0.0);
-                    let right = center + Vec2::new(5.0, 0.0);
-                    let reel_stroke = Stroke::new(1.2, c);
-                    p.line_segment([left + Vec2::new(3.8, 0.0), right - Vec2::new(3.8, 0.0)], Stroke::new(1.0, c));
-                    p.line_segment([left + Vec2::new(0.0, -4.0), right + Vec2::new(0.0, -4.0)], Stroke::new(1.0, c));
-                    p.circle_stroke(left, 4.2, reel_stroke);
-                    p.circle_stroke(right, 4.2, reel_stroke);
-                    p.circle_stroke(left, 1.4, Stroke::new(1.0, c));
-                    p.circle_stroke(right, 1.4, Stroke::new(1.0, c));
-                    p.line_segment([left + Vec2::new(-2.0, -2.0), left + Vec2::new(2.0, 2.0)], Stroke::new(0.9, c));
-                    p.line_segment([right + Vec2::new(-2.0, 2.0), right + Vec2::new(2.0, -2.0)], Stroke::new(0.9, c));
-                });
-                note_rect(ui, "scrolling-sampler-toggle", sampler.rect);
-                if sampler.clicked() {
-                    app.scroll_collapsed = !app.scroll_collapsed;
-                }
-            }
-            let middle_end = mid_rect.right();
-            // Right, as Maschine's: the controller view, the master fader, the CPU meter.
-            let r = Rect::from_min_max(Pos2::new(middle_end + 8.0, full.top()), full.right_bottom());
-            let mut right = ui.new_child(UiBuilder::new().max_rect(r).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            {
-                let ui = &mut right;
-                ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
-                let cpu = cpu_meter(ui, app.output.as_ref().is_some_and(|o| o.is_ok()).then_some(app.cpu_load));
-                note_rect(ui, "cpu", cpu.rect);
-                if cpu.clicked() {
-                    app.audio_monitor = !app.audio_monitor;
-                }
-                ui.add_space(10.0);
-                if let Some(doc) = &app.doc {
-                    let level = doc.borrow().project().master_level;
-                    let master = master_fader(ui, level, app.master_meter, &mut acts);
-                    note_rect(ui, "master", master.rect);
-                    ui.add_space(10.0);
-                }
-                if app.controller.is_some() {
-                    let on = app.show_controller;
-                    if icon_button(ui, Vec2::new(32.0, 24.0), on, white(245), "Show or hide the controller", |p, r, c| {
-                        for i in 0..4 {
-                            let x = r.center().x - 7.5 + (i % 2) as f32 * 9.0;
-                            let y = r.center().y - 7.5 + (i / 2) as f32 * 9.0;
-                            p.rect_stroke(
-                                Rect::from_min_size(Pos2::new(x, y), Vec2::splat(6.0)),
-                                1.0,
-                                Stroke::new(1.0, c),
-                                StrokeKind::Inside,
-                            );
-                        }
-                    })
-                    .clicked()
-                    {
-                        acts.push(Act::ToggleController);
-                    }
-                    ui.add_space(8.0);
-                }
-                // (Before an error's text, which takes whatever room is left.)
-                let start = ui.cursor().max.x;
-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("header-right-start"), start));
-                if let Some(e) = &app.error {
-                    let path = app.path.as_deref().map(|p| p.display().to_string()).unwrap_or_default();
-                    ui.colored_label(REC_ON, format!("{path}: {e}"));
-                }
-            }
-        });
-    apply(app, acts);
-}
-
-/// The header's LINK button's width.
-const LINK_WIDTH: f32 = 44.0;
-
-/// The header's display (BPM, SWING, SIG, position, scene), and its gap either side;
-/// the gap before the metronome.
-pub(crate) const DISPLAY_SIZE: Vec2 = Vec2::new(430.0, 27.0);
-pub(crate) const DISPLAY_GAP: f32 = 6.0;
-const METRONOME_GAP: f32 = 8.0;
-
-/// The header's master fader's width.
-pub(crate) const MASTER_FADER_W: f32 = 100.0;
-
-/// The master level: the master meter's left and right, with a white line across them
-/// at the level (the stored level along them, 0 dB at three quarters), which is what's
-/// dragged (Shift: fine); double-click: 0 dB.
-fn master_fader(ui: &mut Ui, level: f64, meter: (f32, f32), acts: &mut Vec<Act>) -> Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(MASTER_FADER_W, HEADER), Sense::click_and_drag());
-    let resp = resp.on_hover_text(format!("Master: {} (drag; Shift: fine; double-click: 0 dB)", db(level)));
-    let p = ui.painter();
-    let bars = Rect::from_center_size(r.center(), Vec2::new(r.width(), 10.0));
-    let x = |v: f64| bars.left() + bars.width() * v.clamp(0.0, 1.0) as f32;
-    for (k, a) in [meter.0, meter.1].into_iter().enumerate() {
-        let m = Rect::from_min_size(Pos2::new(bars.left(), bars.top() + k as f32 * 6.0), Vec2::new(bars.width(), 4.0));
-        p.rect_filled(m, 1.0, white(28));
-        if a > 1e-5 {
-            let v = deckard_model::level_from_db(20.0 * f64::from(a).log10());
-            let col = if a >= 1.0 { REC_ON } else { PLAY_ON };
-            p.rect_filled(Rect::from_min_max(m.min, Pos2::new(x(v), m.bottom())), 1.0, col);
-        }
-    }
-    // 0 dB: a tick under the meters.
-    p.vline(x(0.75), (bars.bottom() + 2.0)..=(bars.bottom() + 4.0), Stroke::new(1.0, white(90)));
-    // The level: a white line through both.
-    let lit = resp.hovered() || resp.dragged();
-    let line = Rect::from_center_size(Pos2::new(x(level), bars.center().y), Vec2::new(if lit { 3.0 } else { 2.0 }, bars.height() + 8.0));
-    p.rect_filled(line, 1.0, if lit { ink() } else { white(230) });
-    value_entry::gestures(
-        ui,
-        &resp,
-        value_entry::What::Edit(Edit::Level(Target::Song)),
-        &format!("{:.1}", deckard_model::level_db(level)),
-        acts,
-    );
-    if resp.dragged() {
-        let fine = ui.input(|i| i.modifiers.shift);
-        let dx = resp.drag_delta().x / if fine { 40.0 } else { 4.0 };
-        if dx != 0.0 {
-            acts.push(Act::SetLevel(Target::Song, (level + f64::from(dx / bars.width())).clamp(0.0, 1.0)));
-        }
-    }
-    resp
-}
-
 /// The audio thread's load (0..1): its busy time over the audio's time between two
 /// readings of (busy, audio) µs; `None` if no audio played between them.
 pub(crate) fn cpu_load(prev: (u64, u64), now: (u64, u64)) -> Option<f32> {
@@ -2622,30 +2276,10 @@ pub(crate) fn cpu_load(prev: (u64, u64), now: (u64, u64)) -> Option<f32> {
     (audio > 0).then(|| (now.0.saturating_sub(prev.0) as f32 / audio as f32).min(1.0))
 }
 
-/// The CPU meter: the audio thread's load as a bar over "CPU" (`None`: no audio out).
-fn cpu_meter(ui: &mut Ui, load: Option<f32>) -> Response {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(42.0, HEADER), Sense::hover());
-    let resp = ui.interact(r, egui::Id::new("header-cpu-meter"), Sense::click());
-    let tip = match load {
-        Some(l) => format!("CPU: the audio is {:.0} % of the time it has to play in", l * 100.0),
-        None => "CPU: no audio output".to_string(),
-    };
-    let resp = resp.on_hover_text(format!("{tip}\nClick for Audio & CPU Monitor"));
-    let p = ui.painter();
-    let bar = Rect::from_center_size(r.center() - Vec2::new(0.0, 2.5), Vec2::new(r.width() - 4.0, 5.0));
-    p.rect_filled(bar, 1.0, white(28));
-    if let Some(l) = load.filter(|l| *l > 0.0) {
-        let col = if l > 0.9 {
-            REC_ON
-        } else if l > 0.7 {
-            Color32::from_rgb(0xF0, 0xA0, 0x30)
-        } else {
-            white(200)
-        };
-        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * l.min(1.0), bar.height())), 1.0, col);
-    }
-    p.text(r.center() + Vec2::new(0.0, 6.5), Align2::CENTER_CENTER, "CPU", font(8.0), white(142));
-    resp
+/// The load the controller's info bar shows: whole percents (its screens redraw only for
+/// a change it shows), `None` with no audio out.
+pub(crate) fn cpu_for_controller(load: f32, audio: bool) -> Option<f32> {
+    audio.then(|| (load * 100.0).round() / 100.0)
 }
 
 /// The id under which the header keeps where it drew `name` (tests find it there).
@@ -2658,172 +2292,8 @@ pub(crate) fn header_rect(name: &str) -> egui::Id {
     egui::Id::new(("deckard-header", name))
 }
 
-fn note_rect(ui: &Ui, name: &str, rect: Rect) {
+pub(crate) fn note_rect(ui: &Ui, name: &str, rect: Rect) {
     ui.ctx().data_mut(|d| d.insert_temp(header_rect(name), rect));
-}
-
-/// LINK: lit while in the session (`view`: its peers, and the phase in the bar), with a
-/// bar under the word filling over each bar of the session, as Maschine's does.
-fn link_button(ui: &mut Ui, view: Option<(u64, f64)>) -> Response {
-    let tip = match view {
-        None => "Ableton Link: join a session with other applications on the network".to_string(),
-        Some((0, _)) => "Ableton Link: in the session, alone so far".to_string(),
-        Some((1, _)) => "Ableton Link: in a session with 1 other application".to_string(),
-        Some((n, _)) => format!("Ableton Link: in a session with {n} other applications"),
-    };
-    icon_button(ui, Vec2::new(LINK_WIDTH, 24.0), view.is_some(), PLAY_ON, &tip, |p, r, c| {
-        p.text(r.center() - Vec2::new(0.0, 2.0), Align2::CENTER_CENTER, "LINK", font(10.0), c);
-        if let Some((_, phase)) = view {
-            let bar = Rect::from_min_size(Pos2::new(r.left() + 7.0, r.bottom() - 6.0), Vec2::new(r.width() - 14.0, 2.0));
-            p.rect_filled(bar, 0.0, white(40));
-            p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * phase.clamp(0.0, 1.0) as f32, 2.0)), 0.0, c);
-        }
-    })
-}
-
-/// The gap either side of the header's update button.
-const UPDATE_GAP: f32 = 10.0;
-/// The update button's width with its icon alone.
-const UPDATE_ICON_ONLY: f32 = 10.0 + 14.0 + 10.0;
-
-/// The room the header's update button takes with its gaps: in full, and with its icon
-/// alone.
-fn update_button_rooms(ui: &Ui) -> [f32; 2] {
-    let text = ui.painter().layout_no_wrap("Update available".into(), font(12.0), ink());
-    [UPDATE_ICON_ONLY + 6.0 + text.size().x, UPDATE_ICON_ONLY].map(|w| UPDATE_GAP + w + UPDATE_GAP)
-}
-
-/// A new release's button in the header: green, with an update icon and "Update
-/// available", or the icon alone where only that fits before `before` (the transport);
-/// `None` (not drawn) when neither does.
-fn update_button(ui: &mut Ui, before: f32, version: String) -> Option<Response> {
-    const GREEN: Color32 = Color32::from_rgb(0x2e, 0x9e, 0x4f);
-    const GREEN_HOVER: Color32 = Color32::from_rgb(0x38, 0xb4, 0x5c);
-    let text = ui.painter().layout_no_wrap("Update available".into(), font(12.0), ink());
-    let gap = UPDATE_GAP;
-    let fits = |w: f32| ui.cursor().left() + gap + w + gap <= before + 0.5;
-    let full = UPDATE_ICON_ONLY + 6.0 + text.size().x;
-    let words = fits(full);
-    if !words && !fits(UPDATE_ICON_ONLY) {
-        return None;
-    }
-    let size = Vec2::new(if words { full } else { UPDATE_ICON_ONLY }, 22.0);
-    ui.add_space(gap);
-    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-    let p = ui.painter();
-    p.rect_filled(r, 11.0, if resp.hovered() { GREEN_HOVER } else { GREEN });
-    // The icon: a circular arrow.
-    let c = Pos2::new(r.left() + 10.0 + 7.0, r.center().y);
-    let rad = 5.0;
-    let (a0, a1) = (-0.35 * std::f32::consts::PI, 1.35 * std::f32::consts::PI);
-    let pts: Vec<Pos2> = (0..=20).map(|i| a0 + (a1 - a0) * i as f32 / 20.0).map(|a| c + rad * Vec2::new(a.cos(), a.sin())).collect();
-    p.add(egui::Shape::line(pts, Stroke::new(1.6, ink())));
-    let tip = c + rad * Vec2::new(a0.cos(), a0.sin());
-    p.add(egui::Shape::convex_polygon(
-        vec![tip + Vec2::new(-3.5, -2.0), tip + Vec2::new(2.5, -3.0), tip + Vec2::new(1.0, 3.0)],
-        ink(),
-        Stroke::NONE,
-    ));
-    if words {
-        p.galley(Pos2::new(r.left() + 10.0 + 14.0 + 6.0, r.center().y - text.size().y / 2.0), text, ink());
-    }
-    note_rect(ui, "update", r);
-    Some(resp.on_hover_text(format!("DECKARD {version} is out: click to see it and update (Help ▸ About)")))
-}
-
-fn separator(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(3.0, HEADER), Sense::hover());
-    ui.painter().vline(r.center().x, r.y_range().shrink(6.5), Stroke::new(1.0, s02()));
-}
-
-/// The rounded display: tempo, signature, position and the scene name.
-fn display_box(ui: &mut Ui, app: &App, p: &Project, acts: &mut Vec<Act>) {
-    let head = app.shown_playhead();
-    let pos = head.map_or(0.0, |h| h.position);
-    let (scene, scene_col) = match head.map(|h| h.mode) {
-        Some(Mode::Arrangement) => match section_at(p, pos).and_then(|i| p.sections[i].scene) {
-            Some(s) if s < p.scenes.len() => (scene_name(p, s), scene_color(p, s)),
-            _ => (String::new(), white(142)),
-        },
-        Some(Mode::Scene(s)) if s < p.scenes.len() => (scene_name(p, s), scene_color(p, s)),
-        _ if app.scene < p.scenes.len() => (scene_name(p, app.scene), scene_color(p, app.scene)),
-        _ => (String::new(), white(142)),
-    };
-    let (rect, _) = ui.allocate_exact_size(DISPLAY_SIZE, Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 5.0, grey(10));
-    // The cells, left to right, each with a divider after it.
-    let mut x = rect.left() + 4.0;
-    let mut cell = |w: f32| {
-        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(w, rect.height()));
-        x += w;
-        painter.vline(x, rect.y_range().shrink(5.0), Stroke::new(1.0, s03()));
-        r
-    };
-    let (bpm, swing, sig, position) = (cell(96.0), cell(100.0), cell(64.0), cell(66.0));
-    let scene_cell = Rect::from_min_max(Pos2::new(x + 2.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
-    let y = rect.center().y;
-    // A value, then its caption (as "120.00 BPM").
-    let value = |r: Rect, v: &str, caption: &str| {
-        let t = painter.text(Pos2::new(r.left() + 8.0, y), Align2::LEFT_CENTER, v, font(12.0), white(245));
-        painter.text(Pos2::new(t.right() + 6.0, y), Align2::LEFT_CENTER, caption, font(10.0), white(142));
-    };
-    // A value dragged up and down (Shift: fine).
-    let drag = |ui: &mut Ui, r: Rect, name: &str, tip: &str| {
-        note_rect(ui, name, r);
-        let resp = ui.interact(r, ui.id().with(name), Sense::click_and_drag()).on_hover_text(tip);
-        if resp.hovered() || resp.dragged() {
-            painter.rect_filled(r.shrink(3.0), 3.0, white(16));
-        }
-        let fine = ui.input(|i| i.modifiers.shift);
-        let dy = if resp.dragged() { -resp.drag_delta().y as f64 } else { 0.0 };
-        (dy, fine, resp)
-    };
-    // A scene playing at its own tempo: that's the tempo shown and changed.
-    let tempo = app.playing_scene_tempo(p).map_or(p.tempo, |t| t.1);
-    let (_, _, resp) = drag(ui, bpm, "bpm", "Drag to change the tempo (Shift: its decimals); double-click to type it; ⌘-click for 120");
-    value_entry::gestures(ui, &resp, value_entry::What::Tempo, &format!("{tempo:.2}"), acts);
-    if let Some(to) = crate::tempo_drag::dragged(ui, &resp, tempo, -resp.drag_delta().y) {
-        acts.push(Act::SetTempo(to));
-    }
-    if tempo == p.tempo {
-        value(bpm, &format!("{tempo:.2}"), "BPM");
-    } else {
-        // The scene's tempo, then the song's it replaces, under a red line.
-        let t = painter.text(Pos2::new(bpm.left() + 8.0, y), Align2::LEFT_CENTER, format!("{tempo:.2}"), font(12.0), white(245));
-        let song = painter.text(Pos2::new(t.right() + 6.0, y), Align2::LEFT_CENTER, format!("{:.2}", p.tempo), font(10.0), white(142));
-        painter.line_segment(
-            [Pos2::new(song.left() - 1.0, y), Pos2::new(song.right() + 1.0, y)],
-            egui::Stroke::new(1.5, egui::Color32::from_rgb(235, 60, 60)),
-        );
-        note_rect(ui, "bpm-song-struck", song);
-    }
-    let (dy, fine, resp) =
-        drag(ui, swing, "swing", "The master swing: drag to change it (Shift: fine); double-click to type it; ⌘-click for 0 %");
-    value_entry::gestures(
-        ui,
-        &resp,
-        value_entry::What::Edit(Edit::Swing(Target::Song, p.swing, SwingField::Amount)),
-        &format!("{:.1} %", p.swing.amount),
-        acts,
-    );
-    if dy != 0.0 {
-        let amount = ((p.swing.amount + dy * if fine { 0.05 } else { 0.5 }) * 10.0).round() / 10.0;
-        acts.push(Act::SetSwing(Target::Song, Swing { amount: amount.clamp(0.0, 100.0), ..p.swing }));
-    }
-    value(swing, &format!("{:.1} %", p.swing.amount), "SWING");
-    // The time signature: a menu.
-    note_rect(ui, "sig", sig);
-    let sig_label = format!("{} / {}  SIG", p.numerator, p.denominator);
-    let sig_resp = ui.interact(sig, ui.id().with("sig"), Sense::click()).on_hover_text("Time signature");
-    sig_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &sig_label));
-    if sig_resp.hovered() {
-        painter.rect_filled(sig.shrink(3.0), 3.0, white(16));
-    }
-    value(sig, &format!("{}/{}", p.numerator, p.denominator), "SIG");
-    egui::Popup::menu(&sig_resp).style(crate::layout::menu_style).show(|ui| time_signature_menu(ui, p, acts));
-    painter.text(Pos2::new(position.left() + 8.0, y), Align2::LEFT_CENTER, position_string(p, pos), font(12.0), white(245));
-    label(&painter, scene_cell, 2.0, &scene, 12.0, scene_col);
 }
 
 /// A custom-styled pill menu button placed at `rect.min` (height `rect.height()`, width
@@ -2937,34 +2407,6 @@ fn pad_touch_menu(
     }))
 }
 
-fn time_signature_menu(ui: &mut Ui, p: &Project, acts: &mut Vec<Act>) {
-    for (n, d) in [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (9, 8), (12, 8)] {
-        if ui.selectable_label((p.numerator, p.denominator) == (n, d), format!("{n} / {d}")).clicked() {
-            acts.push(Act::TimeSignature(n, d));
-            ui.close();
-        }
-    }
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label("Beats");
-        if ui.small_button("−").clicked() && p.numerator > 1 {
-            acts.push(Act::TimeSignature(p.numerator - 1, p.denominator));
-        }
-        ui.label(p.numerator.to_string());
-        if ui.small_button("+").clicked() && p.numerator < 32 {
-            acts.push(Act::TimeSignature(p.numerator + 1, p.denominator));
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Note");
-        for d in [2, 4, 8, 16] {
-            if ui.selectable_label(p.denominator == d, format!("1/{d}")).clicked() {
-                acts.push(Act::TimeSignature(p.numerator, d));
-            }
-        }
-    });
-}
-
 // ---------------------------------------------------------------------------------------
 // Body
 
@@ -3000,7 +2442,7 @@ pub fn body(app: &mut App, ui: &mut Ui) {
         let mut acts = Vec::new();
         if app.mixer {
             // The Mixer replaces the work views; the chain area stays, below it.
-            // The Mixer, and under it the focused sound's plug-ins as panels.
+            // The Mixer, and under it the focused chain's plug-ins as panels.
             let strip = Rect::from_min_max(Pos2::new(all.left(), all.bottom() - strip::STRIP_H), all.max);
             let mix = Rect::from_min_max(all.min, Pos2::new(all.right(), strip.top() - GAP));
             mixer::mixer(ui, app, &d, mix, &mut acts);
@@ -3273,18 +2715,6 @@ fn zoom_bar(
     out.filter(|w| *w != win)
 }
 
-/// Horizontal scroll offset, moved by horizontal wheel/trackpad motion.
-fn hscroll(ui: &Ui, id: &str, region: Rect, content: f32) -> f32 {
-    let id = ui.id().with(id);
-    let mut off: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-    if ui.rect_contains_pointer(region) {
-        off -= ui.input(|i| i.smooth_scroll_delta.x);
-    }
-    off = off.clamp(0.0, (content - region.width()).max(0.0));
-    ui.data_mut(|d| d.insert_temp(id, off));
-    off
-}
-
 // ---------------------------------------------------------------------------------------
 // Ideas view (IdeaSpace.txt): scene tabs on top, a column of patterns per group, group
 // tiles at the bottom.
@@ -3428,6 +2858,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         if g == app.group {
             cell_painter.rect_filled(col_rect, 0.0, white(10));
         }
+        ideas_grid::column(&cell_painter, col_rect, gy, g == 0);
         let place =
             |slot: usize| Rect::from_min_size(Pos2::new(x, cells.top() + 4.0 + slot as f32 * ROW - gy), Vec2::new(IDEA_W - 1.0, ROW));
         for pi in 0..group.patterns.len() {
@@ -3548,8 +2979,17 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         } else if resp.hovered() {
             tp.rect_filled(tile, 2.0, white(20));
         }
-        let ink = if focused { lcd_readable(gcol).unwrap_or(black(245)) } else { gcol };
         let letter = Pos2::new(tile.center().x, tile.top() + 12.0);
+        let area = group_badge::on_tile(letter);
+        let badge = group_badge::input(ui, g, area, tiles, acts);
+        let ink = if badge.hovered {
+            tp.rect_filled(area, 4.0, Color32::BLACK);
+            group_color(p, g)
+        } else if focused {
+            lcd_readable(gcol).unwrap_or(black(245))
+        } else {
+            gcol
+        };
         let id = group_tab(g);
         tp.text(letter, Align2::CENTER_CENTER, &id, bold_font(ui.ctx(), 16.0), ink);
         let name_rect = Rect::from_min_size(Pos2::new(tile.left() + 6.0, tile.top() + 20.0), Vec2::new(86.0, 20.0));
@@ -3582,10 +3022,8 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
                 tp.rect_filled(strip, 0.0, if focused { black(61) } else { s01() });
             }
         }
-        // A double-click mutes or unmutes the group (renaming is in its menu).
-        if resp.double_clicked() {
-            acts.push(Act::ToggleMute(Target::Group(g)));
-        } else if resp.clicked() || resp.secondary_clicked() {
+        // (Its badge mutes and solos it; renaming is in its menu.)
+        if !badge.clicked && (resp.clicked() || resp.secondary_clicked()) {
             acts.push(Act::FocusGroup(g));
         }
         resp.menu_on_right_click(|ui| group_menu(ui, app, p, g, acts));
@@ -3723,7 +3161,7 @@ fn group_row(
     if let Some(c) = color {
         painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height() - 1.0)), 0.0, c);
     }
-    let idr = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top()), Vec2::new(28.0, rect.height() - 1.0));
+    let idr = group_badge::in_row(rect);
     // A note playing flashes the number in a lighter tint of the row's colour (light
     // grey where there is none).
     let id_ink = match (lit, focused, muted, color) {
@@ -3828,6 +3266,11 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         acts.push(Act::ToggleMute(target));
         return;
     }
+    if let Target::Group(g) = target
+        && group_badge::input(ui, g, group_badge::in_row(row), clip, acts).clicked
+    {
+        return;
+    }
     if app.renaming == Some(target) {
         rename_editor(ui, name_rect(row).shrink2(Vec2::new(4.0, 3.0)).intersect(clip), target, name, acts);
         return;
@@ -3836,8 +3279,10 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         acts.push(Act::KeyFocus(if matches!(target, Target::Group(_)) { KeyFocus::Groups } else { KeyFocus::Sounds }));
     }
     if resp.double_clicked() {
-        // A group's double-click mutes or unmutes it (renaming is in its menu).
-        acts.push(if matches!(target, Target::Group(_)) { Act::ToggleMute(target) } else { Act::StartRename(target) });
+        // A sound's double-click renames it; a group's is in its menu (its badge mutes it).
+        if !matches!(target, Target::Group(_)) {
+            acts.push(Act::StartRename(target));
+        }
     } else if resp.clicked() {
         match target {
             Target::Sound(g, s) if g == app.group => {
@@ -4209,6 +3654,14 @@ pub enum SwingField {
 }
 
 impl Edit {
+    fn drag_act(self, amount: f32, fine: bool) -> Act {
+        let act = self.to_act(amount);
+        if !fine && let Act::SetParam(t @ Target::Sampler(..), "tune", value) = act {
+            return Act::SetParam(t, "tune", (value * 36.0).round() / 36.0);
+        }
+        act
+    }
+
     /// The action for knob position `amount` (0..1), using the knob's scale.
     pub(crate) fn to_act(self, amount: f32) -> Act {
         let a = amount as f64;
@@ -4362,14 +3815,15 @@ fn set_plugin_param(app: &mut App, chain: deckard_doc::Chain, i: usize, id: u32,
         if let Some(h) = p.params() {
             h.set(id, v);
             new_text = Some(h.text(id, v));
-        } else if let Ok(mut g) = p.lock() {
-            // A Tune that just finished on it is its own undo step first, so this
-            // edit's undo can't take the new table back with it.
+        } else {
+            // One of DECKARD's own, for a moment. A Tune that just finished on it is its
+            // own undo step first, so this edit's undo can't take the new table back with it.
+            let mut g = p.peek_wait();
             if g.changed_by_itself() {
                 drop(g);
                 let key = app.plugin_slot_key(chain, i);
                 app.store_finished_tunes(|s| *s == key, true);
-                g = p.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                g = p.peek_wait();
             }
             g.set_param(id, v);
             new_text = Some(g.param_text(id, v));
@@ -4431,35 +3885,18 @@ fn plugin_macro_knob(app: &App, doc: &deckard_doc::Document, id: u64) -> Option<
 fn plugin_knob(app: &App, doc: &deckard_doc::Document, chain: deckard_doc::Chain, slot: usize, param: u32) -> Option<Knob> {
     let plugin_id = doc.chain_slots(chain)?.get(slot)?.plugin.as_ref()?.id.clone();
     let p = app.samples.plugins.existing(app.plugin_slot_key(chain, slot))?;
-    let info = {
-        let mut cache = app.plugin_params.borrow_mut();
-        if cache.get(&(chain, slot)).is_none_or(|(k, _)| *k != plugin_id) {
-            let list = if let Some(list) = p.params().and_then(|h| h.parameter_list(false)) {
-                list
-            } else {
-                let g = p.try_lock().ok()?;
-                let mut list = g.parameter_list(false);
-                // (Named as its page names them: a plug-in's own pages by the short names.)
-                if !g.pages().is_empty() {
-                    list.iter_mut().filter(|i| !i.short.is_empty()).for_each(|i| i.title = i.short.clone());
-                }
-                list
-            };
-            cache.insert((chain, slot), (plugin_id, list));
-        }
-        cache.get(&(chain, slot))?.1.iter().find(|i| i.id == param)?.clone()
-    };
+    let info = app.cached_plugin_param(chain, slot, &plugin_id, &p, param)?;
     // (A VST3/AU's value from its controller, never locking the audio instance.)
     let (value, text) = if let Some(h) = p.params() {
         let v = h.value(param);
         (v, h.text(param, v))
     } else {
-        match p.try_lock() {
-            Ok(g) => {
+        match p.peek() {
+            Some(g) => {
                 let v = g.param_value(param);
                 (v, g.param_text(param, v))
             }
-            Err(_) => (info.default, String::new()),
+            None => (info.default, String::new()),
         }
     };
     let units = if info.units.is_empty() || text.ends_with(&info.units) { String::new() } else { format!(" {}", info.units) };
@@ -4686,7 +4123,14 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
     let assign_h = if app.remote.assign.is_some() { assign::ASSIGN_H } else { 0.0 };
     let group = p.groups.get(app.group);
     let sound = group.and_then(|g| g.sounds.get(app.sound));
-    let gcol = if group.is_some() { group_color(p, app.group) } else { white(245) };
+    let sound_auto = app.settings.group_sound_auto_color && app.chain_tab == ChainTab::Sound;
+    let gcol = if sound_auto {
+        sound_colors::auto_color(app.sound)
+    } else if group.is_some() {
+        group_color(p, app.group)
+    } else {
+        white(245)
+    };
 
     // Tabs.
     let mut x = col.left() + 6.0;
@@ -5308,7 +4752,7 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
                 } else {
                     amount = to;
                     if dy != 0.0 {
-                        acts.push(edit.to_act(amount));
+                        acts.push(edit.drag_act(amount, fine));
                     }
                 }
             }
@@ -5345,7 +4789,9 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
                 acts.push(a);
             }
         }
-        let bipolar = matches!(edit, Some(Edit::Param(_, _, lo, _, _)) if *lo < 0.0) || matches!(edit, Some(Edit::Pan(_)));
+        let bipolar = matches!(edit, Some(Edit::Param(_, _, lo, _, _)) if *lo < 0.0)
+            || matches!(edit, Some(Edit::Pan(_)))
+            || centred_knob::plugin(app, edit);
         let strip_rename = plugin_page_view.as_ref().and_then(|pv| {
             let assign_pages_open = assign_h > 0.0 && app.remote.assign == Some(AssignTab::Pages);
             let pslot = (pv.chain, pv.slot, pv.page, i);
@@ -5529,7 +4975,11 @@ pub(super) fn macro_target_menu(
         .map(|(path, _)| channel::MacroTarget { path: path.clone(), knob: (Cow::Borrowed(""), String::new(), 0.0, None), t: ch, field: "" })
         .collect();
     let refs: Vec<&channel::MacroTarget> = targets.iter().chain(&extra).collect();
-    let Some(k) = target_picker(ui, &refs, 0) else { return };
+    let mut picked = None;
+    menu_scroll(ui, |ui| {
+        picked = target_picker(ui, &refs, 0);
+    });
+    let Some(k) = picked else { return };
     acts.push(Act::Macro(match k.checked_sub(targets.len()) {
         None => MacroAct::Assign { ch, page, slot, t: targets[k].t, field: targets[k].field },
         Some(j) => {
@@ -5560,9 +5010,11 @@ fn target_picker(ui: &mut Ui, targets: &[&channel::MacroTarget], depth: usize) -
             }
         } else {
             ui.menu_button(h, |ui| {
-                if let Some(k) = target_picker(ui, &under, depth + 1) {
-                    picked = Some(under[k] as *const channel::MacroTarget);
-                }
+                menu_scroll(ui, |ui| {
+                    if let Some(k) = target_picker(ui, &under, depth + 1) {
+                        picked = Some(under[k] as *const channel::MacroTarget);
+                    }
+                });
             });
         }
     }
@@ -5857,20 +5309,24 @@ fn page_tabs(
             Stroke::NONE,
         ));
         egui::Popup::menu(&resp).style(crate::layout::menu_style).id(ui.id().with("page-tabs-overflow-menu")).show(|ui| {
-            egui::ScrollArea::vertical().id_salt("page-tabs-overflow-list").max_height(320.0).show(ui, |ui| {
-                for (i, name) in names.iter().enumerate() {
-                    if name == "+" {
-                        ui.separator();
-                        if ui.button("Add Page").clicked() {
+            egui::ScrollArea::vertical()
+                .id_salt("page-tabs-overflow-list")
+                .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        if name == "+" {
+                            ui.separator();
+                            if ui.button("Add Page").clicked() {
+                                acts.push(act(i));
+                                ui.close();
+                            }
+                        } else if ui.selectable_label(i == page, name).clicked() {
                             acts.push(act(i));
                             ui.close();
                         }
-                    } else if ui.selectable_label(i == page, name).clicked() {
-                        acts.push(act(i));
-                        ui.close();
                     }
-                }
-            });
+                });
         });
         x = r.right() + GAP;
     }
@@ -5878,7 +5334,7 @@ fn page_tabs(
 }
 
 /// The sound's chain: one row per slot (click: its pages; double-click: plug-in window;
-/// right-click: bypass, remove, plug-in window), then "+" to add an internal module or a
+/// right-click or its ▾: bypass, remove, plug-in window), then "+" to add an internal module or a
 /// plug-in.
 fn chain_slots(ui: &mut Ui, app: &App, painter: &Painter, area: Rect, slots: &[deckard_model::SlotInfo], acts: &mut Vec<Act>) {
     const ROW: f32 = 21.0;
@@ -5953,76 +5409,19 @@ fn chain_slots(ui: &mut Ui, app: &App, painter: &Painter, area: Rect, slots: &[d
                 if icon.on_hover_text(if slot.active { "Bypass" } else { "Enable" }).clicked() {
                     acts.push(Act::SlotActive(i, !slot.active));
                 }
-                // On/off dot.
-                p.circle_filled(Pos2::new(r.right() - 10.0, r.center().y), 3.0, if slot.active { white(200) } else { white(50) });
                 if resp.clicked() {
                     acts.push(Act::SelectSlot(Some(i)));
                 }
-                let plugin = slot.plugin.is_some();
-                if plugin && resp.double_clicked() {
+                if slot.plugin.is_some() && resp.double_clicked() {
                     acts.push(Act::OpenSlotEditor(i));
                 }
                 if cfg!(test) {
                     note_rect(ui, &format!("chain slot {i}"), vis);
                 }
-                let active = slot.active;
-                let movable = !slot.is_instrument();
-                let resp = if movable { resp.on_hover_text("Drag to move this effect") } else { resp };
-                resp.menu_on_right_click(|ui| {
-                    plugin_clipboard_menu(ui, app, app.chain(), i, slot.is_instrument(), acts);
-                    if plugin && ui.button("Open Plug-in Window").clicked() {
-                        acts.push(Act::OpenSlotEditor(i));
-                        ui.close();
-                    }
-                    if ui.add_enabled(movable && i > first_free, egui::Button::new("Move Up")).clicked() {
-                        acts.push(Act::MoveSlot(i, i - 1));
-                        ui.close();
-                    }
-                    if ui.add_enabled(movable && i + 1 < slots.len(), egui::Button::new("Move Down")).clicked() {
-                        acts.push(Act::MoveSlot(i, i + 1));
-                        ui.close();
-                    }
-                    if ui.button(if active { "Bypass" } else { "Enable" }).clicked() {
-                        acts.push(Act::SlotActive(i, !active));
-                        ui.close();
-                    }
-                    change_menu(ui, app, app.chain(), i, !movable, acts);
-                    // The Sampler and the Audio plug-in become a New Sampler, and back.
-                    if i == 0 && matches!(app.chain(), deckard_doc::Chain::Sound(..)) {
-                        let new_sampler = slot.name == "Sampler Preview";
-                        if new_sampler {
-                            if ui
-                                .button("Convert to Sampler")
-                                .on_hover_text("A plain Sampler, as Maschine has it: Sync, Keys and the analysis go")
-                                .clicked()
-                            {
-                                acts.push(Act::ConvertInstrument(false));
-                                ui.close();
-                            }
-                        } else if (slot.module == "Sampler" || slot.module == "AudioModule")
-                            && ui
-                                .button("Convert to Sampler Preview")
-                                .on_hover_text("Keep its samples, in DECKARD's Sampler Preview (loops in Sync)")
-                                .clicked()
-                        {
-                            acts.push(Act::ConvertInstrument(true));
-                            ui.close();
-                        }
-                    }
-                    if ui.button("Remove").clicked() {
-                        acts.push(Act::RemoveSlot(i));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Save Preset...").clicked() {
-                        acts.push(Act::SaveItem(deckard_doc::FileItem::Slot(app.group, app.sound, i), crate::SaveMode::SaveAs));
-                        ui.close();
-                    }
-                    if ui.button("Load Preset...").clicked() {
-                        acts.push(Act::OpenItem(deckard_doc::FileItem::Slot(app.group, app.sound, i)));
-                        ui.close();
-                    }
-                });
+                // The ▾ at the row's end opens the menu a right-click does.
+                slot_menu::arrow(ui, app, r, area, slot, i, first_free, slots.len(), acts);
+                let resp = if slot.is_instrument() { resp } else { resp.on_hover_text("Drag to move this effect") };
+                resp.menu_on_right_click(|ui| slot_menu::menu(ui, app, slot, i, first_free, slots.len(), acts));
             }
             None => {
                 p.rect_stroke(r, 2.0, Stroke::new(1.0, if resp.hovered() { white(120) } else { white(40) }), StrokeKind::Inside);
@@ -6175,47 +5574,61 @@ fn module_menu(
     pick: &dyn Fn(AddWhat) -> Act,
     acts: &mut Vec<Act>,
 ) {
+    menu_scroll(ui, |ui| module_menu_contents(ui, app, chain, instruments, perform, pick, acts));
+}
+
+fn module_menu_contents(
+    ui: &mut Ui,
+    app: &App,
+    chain: deckard_doc::Chain,
+    instruments: bool,
+    perform: bool,
+    pick: &dyn Fn(AddWhat) -> Act,
+    acts: &mut Vec<Act>,
+) {
     ui.set_min_width(170.0);
     // A group's and the master's chains take effects only.
     let sound = matches!(chain, deckard_doc::Chain::Sound(..));
     ui.menu_button("Internal", |ui| {
-        if sound {
-            internal_instruments(ui, instruments, pick, acts);
-            ui.separator();
-        }
-        for (class, _) in deckard_model::INTERNAL_EFFECTS {
-            if ui.button(deckard_model::module_label(class)).clicked() {
-                acts.push(pick(AddWhat::Effect(class)));
-                ui.close();
-            }
-            if deckard_model::EFFECT_GROUP_ENDS.contains(class) {
+        menu_scroll(ui, |ui| {
+            if sound {
+                internal_instruments(ui, instruments, pick, acts);
                 ui.separator();
             }
-        }
-        // DECKARD's own effects.
-        for c in native(false) {
-            if ui.button(c.name).clicked() {
-                acts.push(pick(AddWhat::Plugin(native_entry(c))));
-                ui.close();
+            for (class, _) in deckard_model::INTERNAL_EFFECTS {
+                if ui.button(deckard_model::module_label(class)).clicked() {
+                    acts.push(pick(AddWhat::Effect(class)));
+                    ui.close();
+                }
+                if deckard_model::EFFECT_GROUP_ENDS.contains(class) {
+                    ui.separator();
+                }
             }
-        }
-        // A group's Perform FX: one, first in its chain (Maschine's last category).
-        if let (true, deckard_doc::Chain::Group(g)) = (perform, chain) {
-            ui.separator();
-            let has = app.perform_slot(g).is_some();
-            ui.add_enabled_ui(!has, |ui| {
-                ui.menu_button("Perform FX", |ui| {
-                    for (mode, name) in crate::module_ui::PERFORM_MODES.iter().enumerate() {
-                        if ui.button(*name).clicked() {
-                            acts.push(Act::AddPerformFx(g, mode));
-                            ui.close();
+            // DECKARD's own effects.
+            for c in native(false) {
+                if ui.button(c.name).clicked() {
+                    acts.push(pick(AddWhat::Plugin(native_entry(c))));
+                    ui.close();
+                }
+            }
+            // A group's Perform FX: one, first in its chain (Maschine's last category).
+            if let (true, deckard_doc::Chain::Group(g)) = (perform, chain) {
+                ui.separator();
+                let has = app.perform_slot(g).is_some();
+                ui.add_enabled_ui(!has, |ui| {
+                    ui.menu_button("Perform FX", |ui| {
+                        for (mode, name) in crate::module_ui::PERFORM_MODES.iter().enumerate() {
+                            if ui.button(*name).clicked() {
+                                acts.push(Act::AddPerformFx(g, mode));
+                                ui.close();
+                            }
                         }
-                    }
-                })
-                .response
-                .on_disabled_hover_text("A group has one Perform FX");
-            });
-        }
+                    })
+                    .response
+                    .on_disabled_hover_text("A group has one Perform FX");
+                });
+            }
+        });
     });
     // Plug-ins by format, then vendor, as in Maschine.
     use deckard_plugins::scan::Kind;
@@ -6227,32 +5640,36 @@ fn module_menu(
         }
         entries.sort_by_key(|e| (e.vendor.to_lowercase(), e.name.to_lowercase()));
         ui.menu_button(title, |ui| {
-            let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
-            let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
-            vendors.dedup();
-            for v in vendors {
-                ui.menu_button(&v, |ui| {
-                    for e in entries.iter().filter(|e| vendor(e) == v) {
-                        let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
-                        if e.instrument && !sound {
-                            continue;
-                        }
-                        let allowed = instruments || !e.instrument;
-                        let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
-                        let b = if !e.hostable() {
-                            b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
-                        } else if !allowed {
-                            b.on_disabled_hover_text(AFTER_FX)
-                        } else {
-                            b
-                        };
-                        if b.clicked() {
-                            acts.push(pick(AddWhat::Plugin((*e).clone())));
-                            ui.close();
-                        }
-                    }
-                });
-            }
+            menu_scroll(ui, |ui| {
+                let vendor = |e: &deckard_plugins::scan::Entry| if e.vendor.is_empty() { "Other".to_string() } else { e.vendor.clone() };
+                let mut vendors: Vec<String> = entries.iter().map(|e| vendor(e)).collect();
+                vendors.dedup();
+                for v in vendors {
+                    ui.menu_button(&v, |ui| {
+                        menu_scroll(ui, |ui| {
+                            for e in entries.iter().filter(|e| vendor(e) == v) {
+                                let text = if e.instrument { e.name.clone() } else { format!("{}  (effect)", e.name) };
+                                if e.instrument && !sound {
+                                    continue;
+                                }
+                                let allowed = instruments || !e.instrument;
+                                let b = ui.add_enabled(e.hostable() && allowed, egui::Button::new(text));
+                                let b = if !e.hostable() {
+                                    b.on_disabled_hover_text(format!("{} plug-ins can't be hosted yet", e.kind.label()))
+                                } else if !allowed {
+                                    b.on_disabled_hover_text(AFTER_FX)
+                                } else {
+                                    b
+                                };
+                                if b.clicked() {
+                                    acts.push(pick(AddWhat::Plugin((*e).clone())));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
+            });
         });
     }
     if app.catalog.entries.is_empty() {
@@ -6270,29 +5687,48 @@ fn module_menu(
 
 fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Playhead>, acts: &mut Vec<Act>) {
     let strip_rect = Rect::from_min_size(rect.min, Vec2::new(STRIP, rect.height()));
-    match strip(
-        ui,
-        strip_rect,
-        field(),
-        6.0,
-        &[
-            (!app.piano_roll, "Drum grid", grid_icon),
-            (app.piano_roll, "Piano roll (focused sound)", piano_icon),
-            (app.draw_mode(), "Draw mode: click adds or removes notes, drag paints notes and lane values. Off: select mode.", pencil_icon),
-            (
-                app.mouse == MouseMode::Erase,
-                "Erase mode: click a note to delete it; click or drag in a lane to erase its values there. Off: select mode.",
-                eraser_icon,
-            ),
-            (app.sampling_open, "Sampling: record, edit, slice and map the sound's samples", wave_icon),
-        ],
-    ) {
+    // (Fold to Scale is the piano roll's.)
+    let buttons: [StripButton; 6] = [
+        (!app.piano_roll, "Drum grid", grid_icon),
+        (app.piano_roll, "Piano roll (focused sound)", piano_icon),
+        (app.draw_mode(), "Draw mode: click adds or removes notes, drag paints notes and lane values. Off: select mode.", pencil_icon),
+        (
+            app.mouse == MouseMode::Erase,
+            "Erase mode: click a note to delete it; click or drag in a lane to erase its values there. Off: select mode.",
+            eraser_icon,
+        ),
+        (app.sampling_open, "Sampling: record, edit, slice and map the sound's samples", wave_icon),
+        scale_fold::button(app),
+    ];
+    match strip(ui, strip_rect, field(), 6.0, &buttons[..5 + app.piano_roll as usize]) {
         Some(0) => acts.push(Act::PianoRoll(false)),
         Some(1) => acts.push(Act::PianoRoll(true)),
         Some(2) => acts.push(Act::DrawMode(!app.draw_mode())),
         Some(3) => acts.push(Act::SetMouse(app.mouse.toggled(MouseMode::Erase))),
         Some(4) => acts.push(Act::Sampling(sampling::SamplingAct::Open(!app.sampling_open))),
+        Some(5) => acts.push(Act::ScaleFold(!app.settings.scale_fold)),
         _ => {}
+    }
+    // The lane toggle lives at the bottom of the same mode strip as the drum
+    // grid, piano roll, draw, erase and sampling controls. It uses the same
+    // triangle treatment as the Master/Group/Sound assignment toggle.
+    {
+        let b = Rect::from_min_size(Pos2::new(strip_rect.left(), strip_rect.bottom() - 26.0), Vec2::new(STRIP, 22.0));
+        let resp = ui.interact(b, ui.id().with("lane-toggle"), Sense::click()).on_hover_text(if app.lane_collapsed {
+            "Show velocity, probability and ratchet lanes"
+        } else {
+            "Hide velocity, probability and ratchet lanes"
+        });
+        let ink = if resp.hovered() || app.lane_collapsed { white(220) } else { white(120) };
+        let (m, d) = (b.center(), if app.lane_collapsed { 1.0 } else { -1.0 });
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![m + Vec2::new(-5.0, -2.5 * d), m + Vec2::new(5.0, -2.5 * d), m + Vec2::new(0.0, 3.0 * d)],
+            ink,
+            Stroke::NONE,
+        ));
+        if resp.clicked() {
+            acts.push(Act::LaneCollapsed(!app.lane_collapsed));
+        }
     }
     let col = Rect::from_min_size(Pos2::new(rect.left() + STRIP + 1.0, rect.top()), Vec2::new(COLUMN, rect.height()));
     let ed = Rect::from_min_max(Pos2::new(col.right() + 1.0, rect.top()), rect.max);
@@ -6306,10 +5742,13 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // The Sampling view replaces the pattern editor; the sound list stays.
     if app.sampling_open {
         label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
+        pad_view::title_buttons(ui, app, col, acts);
         let list = Rect::from_min_max(Pos2::new(col.left(), col.top() + 57.0), col.max);
         painter.hline(col.x_range(), list.top() - 0.5, Stroke::new(1.0, Color32::BLACK));
         let lp = painter.with_clip_rect(list);
         let n = group.sounds.len().max(16);
+        // (The Pad view in the list's place: no rows.)
+        let n = if app.settings.pad_view { pad_view::panel(ui, app, p, list, acts).len() } else { n };
         let y0 = scroll(ui, "sampling-sound-list", list, n as f32 * ROW);
         for r in 0..n {
             let rr = Rect::from_min_size(Pos2::new(col.left(), list.top() + r as f32 * ROW - y0), Vec2::new(COLUMN, ROW));
@@ -6317,9 +5756,13 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 continue;
             }
             let sound = group.sounds.get(r);
-            let has = sound.is_some_and(|s| !s.name.is_empty() || !s.instrument.is_empty());
+            let has = sound.is_some_and(|s| s.in_use());
             let name = sound.map_or("", |s| s.name.as_str());
-            let color = has.then(|| sound_color(p, app.group, r));
+            let color = if app.settings.group_sound_auto_color {
+                Some(sound_colors::auto_color(r))
+            } else {
+                has.then(|| sound_color(p, app.group, r))
+            };
             group_row(
                 &lp,
                 rr,
@@ -6332,8 +5775,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 sound_base(app, r),
                 app.meter(app.group, Some(r)),
             );
-            if r < group.sounds.len() {
-                row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
+            if let Some(sound) = sound {
+                pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
             }
         }
         sampling::panel(ui, app, p, ed, acts);
@@ -6342,6 +5785,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
 
     // Titles: sound list 57 = editor header 38 + timeline 19.
     label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
+    pad_view::title_buttons(ui, app, col, acts);
     let header = Rect::from_min_size(ed.min, Vec2::new(ed.width(), 38.0));
     let bar = p.bar_length().max(1);
     match pat {
@@ -6488,10 +5932,9 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     painter.rect_filled(clip_header, 0.0, s00());
     // One lane at the bottom, showing what the list at its left picks: velocity,
     // probability or a MIDI controller, as Maschine 3 does.
-    let lane = Rect::from_min_max(
-        Pos2::new(ed.left(), rect.bottom() - ZOOM_BAR - LANE_H),
-        Pos2::new(ed.right() - ZOOM_BAR, rect.bottom() - ZOOM_BAR - 1.0),
-    );
+    let lane_h = if app.lane_collapsed { 0.0 } else { LANE_H };
+    let lane_bottom = rect.bottom() - ZOOM_BAR - 1.0;
+    let lane = Rect::from_min_max(Pos2::new(ed.left(), rect.bottom() - ZOOM_BAR - lane_h), Pos2::new(ed.right() - ZOOM_BAR, lane_bottom));
     // In the piano roll a keyboard sits at the left of the note area; the sound list
     // stays where it is.
     let keys_w = if app.piano_roll { KEYS_W } else { 0.0 };
@@ -6846,24 +6289,26 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // pitch of the focused sound, top to bottom (it opens centred on its notes).
     let notes: Vec<&Note> = pat.map_or(Vec::new(), |pt| pt.notes.iter().collect());
     let n_sounds = group.sounds.len().max(16);
-    let (rows, lo, hi) = if app.piano_roll { (128, 0i64, 127i64) } else { (n_sounds, 0, 0) };
+    let mine = notes.iter().filter(|n| n.sound == app.sound).map(|n| n.pitch);
+    let roll = scale_fold::Rows::new(app.settings.scale_fold, app.scale, mine);
+    let rows = if app.piano_roll { roll.len() } else { n_sounds };
     let vbar = Rect::from_min_max(Pos2::new(grid.right(), grid.top()), Pos2::new(grid.right() + ZOOM_BAR, grid.bottom()));
     let (row_h, y0) = if app.piano_roll {
         // The pitches shown (vertical zoom): from row `first` for `count` rows; opens at
         // 12 px a row, centred on the sound's notes.
-        let vkey = egui::Id::new(("piano-zoom", app.group, app.sound));
+        let (vkey, all) = (scale_fold::zoom_id(app), rows as f32);
         let (mut first, mut count) = ui.data(|d| d.get_temp::<(f32, f32)>(vkey)).unwrap_or_else(|| {
             let mine: Vec<i64> = notes.iter().filter(|n| n.sound == app.sound).map(|n| n.pitch).collect();
             let centre = if mine.is_empty() { 60 } else { (mine.iter().min().unwrap() + mine.iter().max().unwrap()) / 2 };
-            let count = (grid.height() / PIANO_ROW).min(128.0);
-            (((hi - centre) as f32 - count / 2.0).clamp(0.0, 128.0 - count), count)
+            let count = (grid.height() / PIANO_ROW).min(all);
+            ((roll.near(centre) as f32 - count / 2.0).clamp(0.0, all - count), count)
         });
-        count = count.clamp(8.0_f32.min(128.0), 128.0);
+        count = count.clamp(8.0_f32.min(all), all);
         if ui.rect_contains_pointer(grid) || ui.rect_contains_pointer(keys) {
             first -= ui.input(|i| i.smooth_scroll_delta.y) / (grid.height() / count);
         }
-        first = first.clamp(0.0, 128.0 - count);
-        if let Some(w) = zoom_bar(ui, &painter_all, vkey.with("bar"), vbar, false, 128.0, (first, count), 8.0, true) {
+        first = first.clamp(0.0, all - count);
+        if let Some(w) = zoom_bar(ui, &painter_all, vkey.with("bar"), vbar, false, all, (first, count), 8.0, true) {
             (first, count) = w;
         }
         ui.data_mut(|d| d.insert_temp(vkey, (first, count)));
@@ -6899,16 +6344,18 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // piano roll on its own, and clicking a sound shows its notes.
     let list_y0 = if app.piano_roll { scroll(ui, "sound-list", list, n_sounds as f32 * ROW) } else { y0 };
     let painter = painter_all;
-    for r in 0..n_sounds {
+    // (The Pad view in the list's place: no rows.)
+    for r in if app.settings.pad_view { pad_view::panel(ui, app, p, list, acts) } else { 0..n_sounds } {
         let y = list.top() + r as f32 * ROW - list_y0;
         if y + ROW < list.top() || y > list.bottom() {
             continue;
         }
         let rr = Rect::from_min_size(Pos2::new(col.left(), y), Vec2::new(COLUMN, ROW));
         let sound = group.sounds.get(r);
-        let has = sound.is_some_and(|s| !s.name.is_empty() || !s.instrument.is_empty());
+        let has = sound.is_some_and(|s| s.in_use());
         let name = sound.map_or("", |s| s.name.as_str());
-        let color = has.then(|| sound_color(p, app.group, r));
+        let color =
+            if app.settings.group_sound_auto_color { Some(sound_colors::auto_color(r)) } else { has.then(|| sound_color(p, app.group, r)) };
         group_row(
             &lp,
             rr,
@@ -6921,15 +6368,57 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             sound_base(app, r),
             app.meter(app.group, Some(r)),
         );
-        if r < group.sounds.len() {
-            row_input(ui, app, p, rr, list, Target::Sound(app.group, r), name, Act::FocusSound(r), acts);
-            // Pressing the sound's number plays its root note while held.
-            let num = Rect::from_min_size(Pos2::new(rr.left() + 4.0, rr.top()), Vec2::new(28.0, rr.height())).intersect(list);
-            if ui.input(|i| i.pointer.primary_pressed() && i.pointer.press_origin().is_some_and(|o| num.contains(o))) {
-                acts.push(Act::HoldPitch(app.group, r, app.scale.0));
-            }
+        if let Some(sound) = sound {
+            pad_view::sound_row_input(ui, app, p, rr, list, r, &sound.name, acts);
         }
     }
+    // Read the existing note drag state before painting the piano rows so the
+    // key and lane previews follow a note while it is being moved or painted.
+    let drag_id = ui.id().with("note-drag");
+    let mut drag: Option<NoteDrag> = ui.data(|d| d.get_temp(drag_id));
+    // An Expression edit left behind (its lane gone, the button up) isn't shown or kept.
+    if !expr_lane::keep_drag(&drag, app.lane, pat.is_some(), ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())) {
+        drag = None;
+    }
+    let dragged_pitches = |drag: &Option<NoteDrag>| {
+        let mut pitches = Vec::new();
+        match drag {
+            Some(NoteDrag::Move { notes, rows, .. }) => {
+                pitches.extend(notes.iter().map(|n| if app.piano_roll { roll.moved(n.pitch, *rows).unwrap_or(n.pitch) } else { n.pitch }));
+            }
+            Some(NoteDrag::Resize { notes, .. } | NoteDrag::Paint { notes, .. }) => {
+                pitches.extend(notes.iter().map(|n| n.pitch));
+            }
+            _ => {}
+        }
+        pitches
+    };
+    let dragged_pitches = dragged_pitches(&drag);
+    // Once a note drag has started, the press preview belongs to the drag, not
+    // to the note's original pitch. This prevents the pickup key lingering
+    // until the pointer is released.
+    let held_pitch =
+        drag.is_none().then(|| app.held).flatten().filter(|&(g, s, _)| g == app.group && s == app.sound).map(|(_, _, pitch)| pitch);
+    let midi_pitches = if drag.is_some() { &[][..] } else { app.held_pitches.get(&(app.group, app.sound)).map_or(&[][..], Vec::as_slice) };
+    let mikro_pitches = if drag.is_some() {
+        Vec::new()
+    } else {
+        let mut v = app.mikro.as_ref().map_or_else(Vec::new, |mikro| mikro.active_pitches(app.group, app.sound));
+        if let Some(m) = &app.mikro_mk2 {
+            v.extend(m.active_pitches(app.group, app.sound));
+        }
+        v
+    };
+    // Lane tinting starts at timeline zero and ends at the active loop/clip
+    // boundary. This keeps the full lead-in visible while still stopping at
+    // the point where playback can no longer reach.
+    let lane_end = clip_bounds.map_or(end, |(_, clip_end)| clip_end);
+    let lane_clip = Rect::from_min_max(
+        Pos2::new(x_of(0.0).max(grid.left()), grid.top()),
+        Pos2::new(x_of(lane_end as f64).min(grid.right()), grid.bottom()),
+    )
+    .intersect(grid);
+    let active_lane_painter = gp.with_clip_rect(lane_clip);
     let kp = painter.with_clip_rect(keys);
     for r in 0..rows {
         let y = row_y(r);
@@ -6938,24 +6427,76 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
         let band = Rect::from_min_size(Pos2::new(grid.left(), y), Vec2::new(grid.width(), row_h));
         if app.piano_roll {
-            let pitch = hi - r as i64;
+            let Some(pitch) = roll.pitch(r as i64) else { continue };
             let black_key = matches!(pitch.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
+            let sound_colour = if app.settings.group_sound_auto_color {
+                sound_colors::auto_color(app.sound)
+            } else {
+                sound_color(p, app.group, app.sound)
+            };
+            let (root, bank, kind) = app.scale;
+            let in_scale = deckard_lua_host::api::scales::in_scale(bank, kind, root, pitch);
+            // Keyboard-mode octave/semitone buttons move the controller's
+            // per-pad note map, not the scale root or Sound base key. Anchor
+            // the working octave to that live map when it is available.
+            let qwerty = app.keys.last_used.map(|at| (at, app.keys.base));
+            let mikro = app.mikro.as_ref().and_then(|m| m.last_used().zip(m.keyboard_key(app.sound)));
+            let mikro_mk2 = app.mikro_mk2.as_ref().and_then(|m| m.last_used().zip(m.keyboard_key(app.sound)));
+            let mk3 = app.mk3.as_ref().and_then(|m| m.last_used().zip(m.keyboard_key(app.sound)));
+            let controller = app
+                .controller
+                .as_ref()
+                .and_then(|c| c.as_ref().ok())
+                .and_then(|c| c.last_input().zip(c.host.keyboard_pads()))
+                .and_then(|(at, (sound, keys))| (sound == app.sound).then_some((at, keys.into_iter().find(|&key| key < 128)?)));
+            let keyboard_key =
+                [qwerty, mikro, mikro_mk2, mk3, controller].into_iter().flatten().max_by_key(|(at, _)| *at).map(|(_, key)| key);
+            let working_key = keyboard_key.unwrap_or_else(|| group.sounds.get(app.sound).map_or(root, |s| s.channel.base_key));
+            let working_octave = pitch.div_euclid(12) == working_key.div_euclid(12);
+            let root_note = working_octave && pitch.rem_euclid(12) == root.rem_euclid(12);
+            let pitch_active = held_pitch == Some(pitch)
+                || midi_pitches.contains(&pitch)
+                || mikro_pitches.contains(&pitch)
+                || dragged_pitches.contains(&pitch)
+                || app.hits.contains(&(app.group, app.sound, pitch));
+            // Start each lane with the original black/grey timeline surface
+            // so the keyboard pattern remains subtly visible beneath the
+            // scale and octave overlays.
             gp.rect_filled(band, 0.0, if black_key { s00() } else { s05() });
-            if pitch.rem_euclid(12) == 0 {
+            // Rows in the scale are left plain; the rest take the Sound's colour.
+            if !in_scale {
+                gp.rect_filled(band, 0.0, with_alpha(sound_colour, 32));
+            }
+            if !working_octave {
+                gp.rect_filled(band, 0.0, black(48));
+            }
+            if pitch_active {
+                active_lane_painter.rect_filled(band, 0.0, with_alpha(sound_colour, 51));
+            }
+            let octave_base = roll.octave_base(r);
+            if octave_base {
                 gp.hline(grid.x_range(), band.bottom() - 0.5, Stroke::new(1.0, white(24)));
             }
             // The keyboard: white and black keys, C labelled; a click plays the pitch.
             let key = Rect::from_min_size(Pos2::new(keys.left(), y), Vec2::new(keys.width(), row_h));
             kp.rect_filled(key, 0.0, if black_key { s00() } else { grey(0x9B) });
-            // Out of the scale: red over the key and its row.
-            let (root, bank, kind) = app.scale;
-            if !deckard_lua_host::api::scales::in_scale(bank, kind, root, pitch) {
-                kp.rect_filled(key, 0.0, Color32::from_rgba_unmultiplied(220, 40, 40, 110));
-                gp.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(220, 40, 40, 28));
+            // The focused Sound's colour is the quiet key tint. Root notes are
+            // full colour; notes outside the scale are dulled relative to them.
+            kp.rect_filled(key, 0.0, with_alpha(sound_colour, if root_note { 255 } else { 26 }));
+            if !in_scale {
+                kp.rect_filled(key, 0.0, black(if root_note { 22 } else { 82 }));
+            }
+            if !working_octave {
+                kp.rect_filled(key, 0.0, black(110));
+            }
+            if pitch_active {
+                kp.rect_filled(key, 0.0, sound_colour);
             }
             kp.hline(key.x_range(), key.bottom() - 0.5, Stroke::new(1.0, s00()));
-            if pitch.rem_euclid(12) == 0 {
-                label(&kp, key, 4.0, &note_name(pitch), 9.0, Color32::BLACK);
+            // Each octave's lowest key is named (C); folded, every key with room is.
+            if octave_base || (app.settings.scale_fold && row_h >= 10.0) {
+                let ink = if black_key && !pitch_active && !root_note { white(170) } else { Color32::BLACK };
+                label(&kp, key, 4.0, &note_name(pitch), 9.0, ink);
             }
             // Sounds on press, not release, as an instrument should.
             if pressed(ui, &ui.interact(key.intersect(keys), ui.id().with(("key", pitch)), Sense::click())) {
@@ -6991,11 +6532,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // the selected clip's editable notes be drawn below it.
     if app.song_view {
         let scene_note = |n: &Note, at: i64, pat_start: i64| -> Option<Rect> {
-            let row = if app.piano_roll {
-                (n.sound == app.sound && n.pitch >= lo && n.pitch <= hi).then(|| (hi - n.pitch) as usize)?
-            } else {
-                n.sound
-            };
+            let row = if app.piano_roll { roll.row(n.pitch).filter(|_| n.sound == app.sound)? } else { n.sound };
             let y = row_y(row);
             let pos = at + n.position - pat_start;
             let x = x_of(pos as f64);
@@ -7044,12 +6581,6 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     if end < view && clip_bounds.is_none() {
         gp.rect_filled(Rect::from_min_max(Pos2::new(x_of(end as f64), grid.top()), grid.max), 0.0, black(80));
     }
-    let drag_id = ui.id().with("note-drag");
-    let mut drag: Option<NoteDrag> = ui.data(|d| d.get_temp(drag_id));
-    // An Expression edit left behind (its lane gone, the button up) isn't shown or kept.
-    if !expr_lane::keep_drag(&drag, app.lane, pat.is_some(), ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())) {
-        drag = None;
-    }
     // The grid; Shift snaps a quarter as fine.
     let snap = if ui.input(|i| i.modifiers.shift) { (app.grid / 4).max(1) } else { app.grid.max(1) };
     // A dragged loop's new offset: on the grid's step (Shift: any tick), within the loop.
@@ -7087,7 +6618,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             Some(NoteDrag::Audio { sound, from, ticks, loop_ticks }) if *sound == si => audio_to(*from, *ticks, *loop_ticks),
             _ => cue.map_or(0, |c| c.offset),
         } as f64;
-        let colour = sound_color(p, app.group, si);
+        let colour = if app.settings.group_sound_auto_color { sound_colors::auto_color(si) } else { sound_color(p, app.group, si) };
         let alpha = |rep: i64| -> u8 {
             match (cue.is_some(), app.piano_roll, rep) {
                 (false, ..) => 40,
@@ -7115,13 +6646,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // empty space box-selects, double-click adds, Delete removes. Draw mode: click
     // adds or removes; dragging paints notes along the rows. A drag in progress lives
     // in egui memory and shows as a preview until the button is released.
-    let row_of = |n: &Note| -> Option<usize> {
-        if app.piano_roll {
-            (n.sound == app.sound && n.pitch >= lo && n.pitch <= hi).then(|| (hi - n.pitch) as usize)
-        } else {
-            Some(n.sound)
-        }
-    };
+    let row_of =
+        |n: &Note| -> Option<usize> { if app.piano_roll { roll.row(n.pitch).filter(|_| n.sound == app.sound) } else { Some(n.sound) } };
     let (top, bottom) = if app.piano_roll { (1.0, 1.0) } else { (2.0, 3.0) };
     let note_rect = |n: &Note| -> Option<Rect> {
         let y = row_y(row_of(n)?);
@@ -7138,7 +6664,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let note_at = |pos: Pos2| -> Option<Note> {
         let row = row_at(pos.y);
         let (sound, pitch) = if app.piano_roll {
-            (app.sound, hi - row)
+            (app.sound, roll.pitch(row)?)
         } else {
             let s = usize::try_from(row).ok().filter(|r| *r < group.sounds.len())?;
             (s, notes.iter().find(|n| n.sound == s).map_or(60, |n| n.pitch))
@@ -7172,8 +6698,12 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         let loop_ticks = (take.beats * PPQ as f64).round() as i64;
         (loop_ticks > 0).then_some((s, cue.offset, loop_ticks))
     };
+    // (The note, and whether it's at its right end, which resizes: 6 px, or a third of a
+    // narrow note, so a drag can still take hold of the rest.)
     let hit = |pos: Pos2| {
-        notes.iter().rev().find_map(|n| note_rect(n).filter(|r| r.expand(1.0).contains(pos)).map(|r| (**n, pos.x > r.right() - 6.0)))
+        notes.iter().rev().find_map(|n| {
+            note_rect(n).filter(|r| r.expand(1.0).contains(pos)).map(|r| (**n, pos.x > r.right() - (r.width() / 3.0).min(6.0)))
+        })
     };
     // Where dragged notes would go.
     let moved = |d: &NoteDrag| -> Vec<(Note, Note)> {
@@ -7187,7 +6717,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             NoteDrag::Move { notes: ns, ticks, rows } => {
                 let ok_rows = |n: &Note| {
                     if app.piano_roll {
-                        (0..=127).contains(&(n.pitch - rows))
+                        roll.moved(n.pitch, *rows).is_some()
                     } else {
                         (0..group.sounds.len() as i64).contains(&(n.sound as i64 + rows))
                     }
@@ -7198,7 +6728,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                         let mut m = *n;
                         m.position = (n.position + ticks).clamp(editable_start, editable_end - 1);
                         if app.piano_roll {
-                            m.pitch = n.pitch - rows;
+                            m.pitch = roll.moved(n.pitch, rows).unwrap_or(n.pitch);
                         } else {
                             m.sound = (n.sound as i64 + rows) as usize;
                         }
@@ -7218,7 +6748,16 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // Selected notes (and previews) are lit and framed: a white wash, a dark inner
     // line and a white outer one, as Maschine marks a selection.
     let marks = std::cell::RefCell::new(Vec::new());
-    let colour = |n: &Note| if deckard_doc::note_tools::muted(n) { grey(128) } else { sound_color(p, app.group, n.sound) };
+    let auto_sound_colour = app.settings.group_sound_auto_color;
+    let colour = |n: &Note| {
+        if deckard_doc::note_tools::muted(n) {
+            grey(128)
+        } else if auto_sound_colour {
+            sound_colors::auto_color(n.sound)
+        } else {
+            sound_color(p, app.group, n.sound)
+        }
+    };
     let draw_tail = |n: &Note| {
         let length = n.ratchet.loop_tail(n.position, n.length, start..end);
         if length > 0
@@ -7228,9 +6767,11 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             gp.rect_filled(r, 1.0, with_alpha(colour(n), 68));
         }
     };
+    // (Notes being erased are gone already.)
+    let wiped: &[Note] = if let Some(NoteDrag::Wipe { notes, .. }) = &drag { notes } else { &[] };
     // The carried gate has no attack or hit target here. Draw it below real notes.
     for n in &notes {
-        if !moving.iter().any(|(o, _)| o == *n) {
+        if !moving.iter().any(|(o, _)| o == *n) && !wiped.contains(n) {
             draw_tail(n);
         }
     }
@@ -7238,7 +6779,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     // preview is temporary and drawing its loop tail at tick zero makes it
     // look as though a second note has appeared at the start of the pattern.
     // Once committed, ordinary long-note tails are rendered normally above.
-    if let Some(NoteDrag::Paint { notes: ns }) = &drag {
+    if let Some(NoteDrag::Paint { notes: ns, .. }) = &drag {
         ns.iter().for_each(draw_tail);
     }
     let draw = |n: &Note, outline: Option<Color32>| {
@@ -7288,7 +6829,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         gp.rect_filled(n.0, 1.0, with_alpha(n.1, 120));
     }
     for n in &notes {
-        if !moving.iter().any(|(o, _)| o == *n) {
+        if !moving.iter().any(|(o, _)| o == *n) && !wiped.contains(n) {
             draw(n, app.selected.contains(n).then_some(ink()));
         }
         // Swing: where the note actually plays, if the groove moves it.
@@ -7305,7 +6846,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         draw(m, Some(ink()));
     }
     match &drag {
-        Some(NoteDrag::Paint { notes: ns }) => ns.iter().for_each(|n| draw(n, Some(ink()))),
+        Some(NoteDrag::Paint { notes: ns, .. }) => ns.iter().for_each(|n| draw(n, Some(ink()))),
         Some(NoteDrag::Select { origin, to }) => {
             let r = Rect::from_two_pos(*origin, *to);
             gp.rect_filled(r, 0.0, white(16));
@@ -7318,7 +6859,8 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let resp = ui.interact(grid, ui.id().with("grid"), Sense::click_and_drag());
     let pointer = resp.interact_pointer_pos();
     // Preview on press: the note under the pointer, or the one a click will draw.
-    if pressed(ui, &resp)
+    if app.settings.audition
+        && pressed(ui, &resp)
         && let Some(pos) = pointer
         && let Some(n) = hit(pos).map(|(n, _)| n).or_else(|| app.draw_mode().then(|| note_at(pos)).flatten())
     {
@@ -7350,10 +6892,14 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
     }
     if resp.drag_started()
-        && !tool
+        && (!tool || app.mouse == MouseMode::Erase)
         && let Some(at) = press.or(pointer)
     {
         drag = Some(match hit(at) {
+            // The Erase tool sweeps; in Draw mode a note's row is erased along (its right
+            // end still resizes it).
+            n if app.mouse == MouseMode::Erase => NoteDrag::Wipe { notes: n.map(|(n, _)| n).into_iter().collect(), row: false, last: at },
+            Some((n, false)) if app.draw_mode() => NoteDrag::Wipe { notes: vec![n], row: true, last: at },
             // Empty space on an Audio plug-in's row: its loop moves along.
             None if !app.draw_mode() && audio_at(at).is_some() => {
                 let (sound, from, loop_ticks) = audio_at(at).unwrap();
@@ -7371,7 +6917,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 }
                 NoteDrag::Move { notes: if group_move { app.selected.clone() } else { vec![n] }, ticks: 0, rows: 0 }
             }
-            None if app.draw_mode() => NoteDrag::Paint { notes: note_at(at).into_iter().collect() },
+            None if app.draw_mode() => NoteDrag::Paint { notes: note_at(at).into_iter().collect(), last: at },
             None => NoteDrag::Select { origin: at, to: at },
         });
         ui.data_mut(|d| d.insert_temp(ui.id().with("note-drag-origin"), at));
@@ -7394,13 +6940,21 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 let end = (rel + anchor.length + ((pos.x - origin.x) / scale) as i64 + snap - 1).div_euclid(snap) * snap;
                 *length = (end - rel).max(snap);
             }
-            NoteDrag::Paint { notes: ns } => {
-                if let Some(n) = note_at(pos)
-                    && hit(pos).is_none()
-                    && !ns.iter().any(|m| m.sound == n.sound && m.pitch == n.pitch && m.position == n.position)
-                {
-                    ns.push(n);
+            NoteDrag::Paint { notes: ns, last } => {
+                for at in note_brush::path(note_brush::on_row(*last, origin, true), note_brush::on_row(pos, origin, true)) {
+                    if let Some(n) = note_at(at).filter(|_| hit(at).is_none()) {
+                        note_brush::paint(ns, n);
+                    }
                 }
+                *last = pos;
+            }
+            NoteDrag::Wipe { notes: ns, row, last } => {
+                for at in note_brush::path(note_brush::on_row(*last, origin, *row), note_brush::on_row(pos, origin, *row)) {
+                    if let Some((n, _)) = hit(at) {
+                        note_brush::wipe(ns, n);
+                    }
+                }
+                *last = pos;
             }
             NoteDrag::Select { to, .. } => *to = pos,
             NoteDrag::Audio { from, ticks, loop_ticks, .. } => {
@@ -7426,8 +6980,18 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                     acts.push(Act::MoveAudio { g: app.group, p: app.editor_pattern(), s: sound, offset });
                 }
             }
-            Some(NoteDrag::Paint { notes: ns }) if !ns.is_empty() => {
+            Some(NoteDrag::Paint { notes: ns, .. }) if !ns.is_empty() => {
                 acts.push(Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Draw Notes", remove: Vec::new(), add: ns });
+            }
+            Some(NoteDrag::Wipe { notes: ns, .. }) if !ns.is_empty() => {
+                acts.push(Act::SelectNotes(Vec::new()));
+                acts.push(Act::EditNotes {
+                    g: app.group,
+                    p: app.editor_pattern(),
+                    label: note_brush::wipe_label(&ns),
+                    remove: ns,
+                    add: Vec::new(),
+                });
             }
             Some(NoteDrag::Select { origin, to }) => {
                 let r = Rect::from_two_pos(origin, to);
@@ -7570,9 +7134,11 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             }
         }
     }
-    let paste_at = ui.data(|d| d.get_temp::<Pos2>(menu_id)).map_or(crate::clipboard::PasteAt::Keys, |pos| {
-        crate::clipboard::PasteAt::Mouse { tick: local_tick(tick_at(pos.x) as i64), pitch: app.piano_roll.then(|| hi - row_at(pos.y)) }
-    });
+    let paste_at =
+        ui.data(|d| d.get_temp::<Pos2>(menu_id)).map_or(crate::clipboard::PasteAt::Keys, |pos| crate::clipboard::PasteAt::Mouse {
+            tick: local_tick(tick_at(pos.x) as i64),
+            pitch: roll.pitch(row_at(pos.y)).filter(|_| app.piano_roll),
+        });
     // (Stays open for Ratchet's numbers; its other items close it.)
     egui::Popup::context_menu(&resp)
         .style(menu_style)
@@ -7679,11 +7245,37 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     }
 
     // ---- The lane: the focused sound's velocities, probabilities or MIDI events -----
+    if app.lane_collapsed {
+        // Note drags are handled above the lane, but normally persist here after
+        // the lane has been rendered. Keep the drag alive across frames when the
+        // lane is hidden so note moves and resizes can finish normally.
+        ui.data_mut(|d| match drag {
+            Some(nd) => {
+                d.insert_temp(drag_id, nd);
+            }
+            None => {
+                d.remove::<NoteDrag>(drag_id);
+            }
+        });
+        // The lane is hidden, but the playhead still spans the editor.
+        let playhead_tick = if app.song_view {
+            head.filter(|h| h.mode == Mode::Arrangement).map(|h| h.position)
+        } else {
+            pat.and_then(|_| pattern_position(p, head, app.group, app.editor_pattern()))
+                .or_else(|| head.filter(|_| app.playing.is_none()).map(|h| h.position.rem_euclid(plen as f64)))
+                .map(|t| start as f64 + t)
+        };
+        if let Some(t) = playhead_tick {
+            let x = x_of(t);
+            painter.vline(x, Rect::from_min_max(tl.min, rect.max).y_range(), Stroke::new(1.0, ink()));
+        }
+        return;
+    }
     // Note and lane data remain in pattern-local coordinates; only their
     // horizontal presentation is translated into the absolute Song timeline.
     let display_tick = |tick: i64| start + tick - pattern_start;
     let bar_x = |n: &Note| x_of(display_tick(n.position) as f64);
-    let scol = sound_color(p, app.group, app.sound);
+    let scol = if app.settings.group_sound_auto_color { sound_colors::auto_color(app.sound) } else { sound_color(p, app.group, app.sound) };
     let midi: Vec<MidiEvent> = pat.map_or(Vec::new(), |pt| pt.midi.iter().filter(|m| m.sound == app.sound).copied().collect());
     let lanes = lane_list(app, p, &midi);
     // The list at the left picks the lane; "+" adds or removes MIDI controller lanes.
@@ -8034,6 +7626,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             .max_height(dialog_max_height(ui.ctx()))
             .max_width(dialog_max_width(ui.ctx()))
             .vscroll(true)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui.ctx(), |ui| {
                 dialog_style(ui);
                 ui.label(egui::RichText::new(format!("Lanes for {sound}")).weak());
@@ -8087,17 +7680,20 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 }
                 ui.separator();
                 ui.label("Add a lane");
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for l in [Lane::PitchBend, Lane::ChannelPressure]
-                        .into_iter()
-                        .chain((0..=127).map(Lane::Controller))
-                        .filter(|l| !lanes.contains(l))
-                    {
-                        if ui.button(l.name()).clicked() {
-                            acts.push(Act::AddLane(l));
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for l in [Lane::PitchBend, Lane::ChannelPressure]
+                            .into_iter()
+                            .chain((0..=127).map(Lane::Controller))
+                            .filter(|l| !lanes.contains(l))
+                        {
+                            if ui.button(l.name()).clicked() {
+                                acts.push(Act::AddLane(l));
+                            }
                         }
-                    }
-                });
+                    });
             });
         if !open {
             acts.push(Act::LanesDialog(false));
@@ -8143,8 +7739,12 @@ enum NoteDrag {
     /// `notes` (the grabbed note, or the selection it belongs to) resized by as
     /// much as the grabbed note `anchor`, whose new length is `length`.
     Resize { notes: Vec<Note>, anchor: Note, length: i64 },
-    /// Draw mode: notes painted so far.
-    Paint { notes: Vec<Note> },
+    /// Draw mode, from an empty step: notes painted so far, along the row the drag
+    /// started on; `last` where the pointer was ([`note_brush`]).
+    Paint { notes: Vec<Note>, last: Pos2 },
+    /// Notes erased so far: Draw mode from a note, along its row (`row`), or the Erase
+    /// tool, wherever the pointer goes.
+    Wipe { notes: Vec<Note>, row: bool, last: Pos2 },
     /// Box selection.
     Select { origin: Pos2, to: Pos2 },
     /// Sound `sound`'s loop dragged `ticks` along from offset `from` (a take
@@ -8617,82 +8217,6 @@ mod theme_tests {
         assert!(visuals.dark_mode);
         for fill in [visuals.window_fill, visuals.panel_fill, visuals.extreme_bg_color, visuals.widgets.inactive.weak_bg_fill] {
             assert!(bright(fill) < 300, "{fill:?} under white text");
-        }
-    }
-}
-
-#[cfg(test)]
-mod header_icon_tests {
-    use super::*;
-
-    #[test]
-    fn browser_icon_separates_magnifying_glass_from_shelf_lines() {
-        let ctx = super::egui::Context::default();
-        let rect = Rect::from_min_size(Pos2::new(100.0, 8.0), Vec2::new(32.0, 24.0));
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw_browser_icon(ui.painter(), rect, ink());
-        });
-        out.textures_delta.clear();
-        let shapes = out.shapes;
-        let mut vlines = Vec::new();
-        let mut rightmost_line_edge = f32::NEG_INFINITY;
-        let mut circle_left_edge = None;
-        for clipped in shapes {
-            match clipped.shape {
-                egui::Shape::LineSegment { points, stroke } if (points[0].x - points[1].x).abs() < 1e-4 => {
-                    let snapped_x = (points[0].x - 0.5).round() + 0.5;
-                    vlines.push(snapped_x);
-                    rightmost_line_edge = rightmost_line_edge.max(snapped_x + stroke.width * 0.5);
-                }
-                egui::Shape::Circle(c) => {
-                    circle_left_edge = Some(c.center.x - c.radius - c.stroke.width * 0.5);
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(vlines.len(), 3, "three vertical shelf lines");
-        let d01 = vlines[1] - vlines[0];
-        let d12 = vlines[2] - vlines[1];
-        assert!((d01 - d12).abs() < 1e-4, "shelf lines should be equidistant: {d01} vs {d12}");
-        let circle_left = circle_left_edge.expect("magnifying glass circle painted");
-        assert!(
-            circle_left - rightmost_line_edge >= 2.0,
-            "magnifying glass left edge ({circle_left}) should clear shelf lines ({rightmost_line_edge}) by at least 2px"
-        );
-    }
-
-    #[test]
-    fn mixer_icon_centres_fader_knobs_on_vertical_lines() {
-        let ctx = super::egui::Context::default();
-        let rect = Rect::from_min_size(Pos2::new(140.0, 8.0), Vec2::new(32.0, 24.0));
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw_mixer_icon(ui.painter(), rect, ink());
-        });
-        out.textures_delta.clear();
-        let shapes = out.shapes;
-        let mut lines = Vec::new();
-        let mut knobs = Vec::new();
-        for clipped in shapes {
-            match clipped.shape {
-                egui::Shape::LineSegment { points, stroke } if (points[0].x - points[1].x).abs() < 1e-4 => {
-                    // epaint snaps 1px vertical lines to pixel centers (x - 0.5).round() + 0.5
-                    let snapped_x = (points[0].x - 0.5).round() + 0.5;
-                    lines.push((snapped_x - stroke.width * 0.5, snapped_x + stroke.width * 0.5));
-                }
-                egui::Shape::Rect(r) => {
-                    // epaint snaps rect edges to integer pixel boundaries
-                    knobs.push((r.rect.min.x.round(), r.rect.max.x.round()));
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(lines.len(), 3);
-        assert_eq!(knobs.len(), 3);
-        for ((line_l, line_r), (knob_l, knob_r)) in lines.into_iter().zip(knobs) {
-            let left_overhang = line_l - knob_l;
-            let right_overhang = knob_r - line_r;
-            assert!((left_overhang - right_overhang).abs() < 1e-4, "left overhang {left_overhang} != right overhang {right_overhang}");
-            assert!(left_overhang >= 1.5);
         }
     }
 }

@@ -19,7 +19,7 @@ fn main() {
             let t = std::time::Instant::now();
             match host.instance(Slot::Sound { group: g, sound: s }, &p.id, &p.name, &p.chunk, 44_100.0) {
                 Ok(inst) => {
-                    let mut inst = inst.lock().unwrap();
+                    let mut inst = inst.park(deckard_plugins::Why::Inspect);
                     println!(
                         "  takes sustain (CC 64): {}, mod wheel (CC 1): {}, pitch bend: {}",
                         inst.takes_controller(64),

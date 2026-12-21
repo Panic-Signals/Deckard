@@ -163,10 +163,10 @@ function arrange.leds()
   deckard.led("LEFT", scene_bank > 1 and "dim" or "off")
   -- (A full bank: the next has room for a new scene.)
   deckard.led("RIGHT", scene_bank * COLUMNS <= #s.scenes and "dim" or "off")
-  deckard.led("WHEEL_UP", 16, false)
-  deckard.led("WHEEL_DOWN", 16, false)
-  if s.group > 1 then deckard.led("WHEEL_LEFT", 16, false) end
-  if s.group < #s.groups then deckard.led("WHEEL_RIGHT", 16, false) end
+  deckard.led("WHEEL_UP", 16)
+  deckard.led("WHEEL_DOWN", 16)
+  if s.group > 1 then deckard.led("WHEEL_LEFT", 16) end
+  if s.group < #s.groups then deckard.led("WHEEL_RIGHT", 16) end
 end
 
 -- The theme's style `name` in another colour.

@@ -60,7 +60,7 @@ pub fn empty_multi(plugin_id: &str, name: &str) -> Result<Vec<u8>, String> {
     }
     let mut host = crate::Host::default();
     let plugin = host.instance(crate::Slot::Sound { group: 0, sound: 0 }, plugin_id, name, &[], 48_000.0)?;
-    let state = plugin.lock().map_err(|_| "Kontakt is unavailable")?.state().component;
+    let state = plugin.park(crate::Why::Library).state().component;
     drop(plugin);
     drop(host);
     check_multi(&state)?;
@@ -716,10 +716,70 @@ mod opened {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::{Duration, Instant, SystemTime};
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{RDW_INTERNALPAINT, RDW_INVALIDATE, RDW_NOINTERNALPAINT, RDW_VALIDATE, RedrawWindow};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, EnumChildWindows, GetPropW, GetWindowRect, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+        DispatchMessageW, EnumChildWindows, EnumThreadWindows, GetPropW, GetWindowRect, IsWindow, IsWindowVisible, MSG, PM_REMOVE,
+        PeekMessageW, TranslateMessage, WM_NCDESTROY, WM_PAINT,
     };
+
+    const PAUSE_PAINT_SUBCLASS_ID: usize = 0x444B_4B50; // "DKKP"
+
+    /// Temporarily suppress `WM_PAINT` on already-visible top-level windows of this
+    /// thread while Kontakt runs a synchronous load that may open a modal `Progress`
+    /// dialog (`DialogBoxIndirectParamW`). If a `winit` host window is inside its own
+    /// `WM_PAINT` handler, re-entrant `WM_PAINT`s re-arm `RDW_INTERNALPAINT` forever
+    /// and starve Kontakt's `WM_TIMER`, deadlocking the modal loop.
+    pub(super) struct PauseThreadPaints {
+        hwnds: Vec<HWND>,
+    }
+
+    impl PauseThreadPaints {
+        pub(super) fn enter() -> Self {
+            unsafe extern "system" fn collect_visible(hwnd: HWND, lparam: LPARAM) -> BOOL {
+                if unsafe { IsWindowVisible(hwnd) } != 0 {
+                    unsafe { (*(lparam as *mut Vec<HWND>)).push(hwnd) };
+                }
+                1
+            }
+            let mut raw = Vec::new();
+            unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(collect_visible), &mut raw as *mut _ as LPARAM) };
+            let mut hwnds = Vec::with_capacity(raw.len());
+            for hwnd in raw {
+                if unsafe { SetWindowSubclass(hwnd, Some(pause_paint_proc), PAUSE_PAINT_SUBCLASS_ID, 0) } != 0 {
+                    unsafe { RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_VALIDATE | RDW_NOINTERNALPAINT) };
+                    hwnds.push(hwnd);
+                }
+            }
+            Self { hwnds }
+        }
+    }
+
+    impl Drop for PauseThreadPaints {
+        fn drop(&mut self) {
+            for &hwnd in &self.hwnds {
+                if unsafe { IsWindow(hwnd) } != 0 {
+                    unsafe {
+                        RemoveWindowSubclass(hwnd, Some(pause_paint_proc), PAUSE_PAINT_SUBCLASS_ID);
+                        RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_INTERNALPAINT);
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn pause_paint_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, id: usize, _data: usize) -> LRESULT {
+        if msg == WM_PAINT {
+            unsafe { RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_VALIDATE | RDW_NOINTERNALPAINT) };
+            return 0;
+        }
+        if msg == WM_NCDESTROY {
+            unsafe { RemoveWindowSubclass(hwnd, Some(pause_paint_proc), id) };
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
 
     #[repr(C)]
     struct Guid(u32, u16, u16, [u8; 8]);
@@ -769,6 +829,29 @@ mod opened {
     type Key = (PathBuf, u64, Option<SystemTime>);
     static RECENT: Mutex<Vec<(Key, Vec<u8>)>> = Mutex::new(Vec::new());
     const KEEP: usize = 4;
+    static UI_PRIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Initialize Kontakt's process-global Qt/QML subsystem before the first `LOAD_BY_PATH`.
+    /// Calling `LOAD_BY_PATH` on a modern Kontakt 7 snapshot (e.g. Session Bassist - Prime Bass)
+    /// before any Kontakt editor view has ever been created leaves Kontakt's Qt/QML state
+    /// half-initialized, causing subsequent `IEditController::createView("editor")` calls on
+    /// *any* Kontakt instance in the process to dereference null (0xc0000005 / 0xc000041d).
+    fn prime_ui_once(plugin: &crate::Shared, name: &str) {
+        use std::sync::atomic::Ordering;
+        use vst3::ComPtr;
+        use vst3::Steinberg::IPlugView;
+        use vst3::Steinberg::Vst::IEditControllerTrait;
+        if UI_PRIMED.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(c) = plugin.controller()
+            && let Ok(raw) = crate::seh::guard(name, "createView(prime)", || unsafe { c.createView(c"editor".as_ptr()) })
+            && let Some(view) = unsafe { ComPtr::<IPlugView>::from_raw(raw) }
+        {
+            let _ = crate::seh::guard(name, "IPlugView::Release(prime)", || drop(view));
+            UI_PRIMED.store(true, Ordering::Release);
+        }
+    }
 
     pub fn state(path: &Path, file: &[u8], plugin_id: &str, name: &str) -> Result<Vec<u8>, String> {
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -785,14 +868,16 @@ mod opened {
         // command.
         let mut host = crate::Host::default();
         let plugin = host.instance(crate::Slot::Sound { group: 0, sound: 0 }, plugin_id, name, &[], 48_000.0)?;
-        let empty = plugin.lock().map_err(|_| "Kontakt is unavailable")?.save_chunk();
+        prime_ui_once(&plugin, name);
+        let empty = plugin.park(crate::Why::Library).save_chunk();
         let payload = super::nks_load_payload(&text, super::preset_id(file));
         let sent = {
-            let p = plugin.lock().map_err(|_| "Kontakt is unavailable")?;
+            let _pause_paints = PauseThreadPaints::enter();
+            let p = plugin.park(crate::Why::Library);
             let component = p.component().ok_or("not a VST3 Kontakt")?;
             unsafe { command_load(component.as_ptr() as *mut c_void, &payload) }
         };
-        let chunk = if sent { plugin.lock().map_err(|_| "Kontakt is unavailable")?.save_chunk() } else { by_drop(path, &plugin, name)? };
+        let chunk = if sent { plugin.park(crate::Why::Library).save_chunk() } else { by_drop(path, &plugin, name)? };
         drop(plugin);
         drop(host);
         if chunk.len() <= empty.len() {
@@ -871,6 +956,7 @@ mod opened {
         while !taken && start.elapsed() < Duration::from_secs(10) {
             pump(root);
             if let Some((target, rect)) = drop_target(root) {
+                let _pause_paints = PauseThreadPaints::enter();
                 taken = drop_on(&target, &data, rect);
             }
             if !taken {
@@ -878,7 +964,7 @@ mod opened {
             }
         }
         pump(root);
-        let chunk = plugin.lock().map_err(|_| "Kontakt is unavailable")?.save_chunk();
+        let chunk = plugin.park(crate::Why::Library).save_chunk();
         drop(editor);
         if !taken {
             return Err(NOT_OPENED.into());
@@ -1301,5 +1387,312 @@ mod tests {
         assert_eq!(grown.len(), program.len() + 23);
         spans(&grown).unwrap();
         assert_eq!(chunks(&grown).unwrap().1, parts);
+    }
+
+    /// Loading modern Kontakt 7 snapshots (e.g. Session Bassist - Prime Bass) through
+    /// `state_opened_by_kontakt` (`LOAD_BY_PATH`) before any Kontakt editor has been
+    /// opened used to leave Kontakt 7's process-global Qt/QML state half-initialized,
+    /// crashing any subsequent `Editor::open` at `Kontakt 7.vst3 + 0x28fac3f`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "loads live Kontakt 7 VST3 and Session Bassist - Prime Bass"]
+    fn session_bass_snapshots_open_kontakt_editor_after_load_by_path() {
+        use std::time::Duration;
+        let first = Path::new(r"C:\Users\Public\Documents\Session Bassist - Prime Bass Library\Snapshots\Prime Bass\Funk Machine.nksn");
+        let second = Path::new(r"C:\Users\Public\Documents\Session Bassist - Prime Bass Library\Snapshots\Prime Bass\8th Bass.nksn");
+        if !Path::new(r"C:\Program Files\Common Files\VST3\Kontakt 7.vst3").exists() || !first.exists() || !second.exists() {
+            return;
+        }
+        crate::mark_main_thread();
+        let kontakt = crate::scan::Entry {
+            kind: crate::scan::Kind::Vst3,
+            vendor: "Native Instruments".into(),
+            name: "Kontakt 7".into(),
+            instrument: true,
+            location: String::new(),
+            cid: "4E5453564B696B376F6E74616B742037".into(),
+        };
+        let id = kontakt.maschine_id().unwrap();
+        let transport = crate::Transport::default();
+        let mut host = crate::Host::default();
+
+        let load_and_open = |host: &mut crate::Host, slot: crate::Slot, path: &Path| {
+            let chunk = state_opened_by_kontakt(path, &id, "Kontakt 7").expect("state_opened_by_kontakt");
+            let inst = host.instance(slot, &id, "Kontakt 7", &chunk, 48_000.0).expect("load Kontakt 7");
+            inst.park(crate::Why::Test).note_on(60, 100);
+            for _ in 0..380 {
+                crate::editor::serve_timers();
+                let mut p = inst.park(crate::Why::Test);
+                p.process(256, &transport);
+                drop(p);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let ed = crate::editor::Editor::open_hidden(&inst, "Kontakt 7 test").expect("open editor");
+            ed.pump_messages();
+            ed.tick();
+            drop(ed);
+            inst
+        };
+
+        let inst1 = load_and_open(&mut host, crate::Slot::Sound { group: 0, sound: 0 }, first);
+        let _inst2 = load_and_open(&mut host, crate::Slot::Sound { group: 0, sound: 1 }, second);
+        let ed_again = crate::editor::Editor::open_hidden(&inst1, "Kontakt 7 reopen").expect("reopen editor");
+        ed_again.pump_messages();
+        ed_again.tick();
+        drop(ed_again);
+    }
+
+    /// Reproduces the exact `winit` re-entrant `WM_PAINT` + `RDW_INTERNALPAINT` spin loop
+    /// and verifies `opened::PauseThreadPaints` lets a modal `DialogBoxIndirectParamW`
+    /// receive its `WM_TIMER` and finish cleanly instead of hanging forever.
+    #[cfg(windows)]
+    #[test]
+    fn pause_thread_paints_unblocks_modal_dialog_timers_during_winit_wm_paint() {
+        use std::cell::Cell;
+        use std::ptr;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::Graphics::Gdi::{RDW_INTERNALPAINT, RedrawWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+        #[repr(C, align(4))]
+        struct EmptyDlg {
+            dlg: DLGTEMPLATE,
+            menu: u16,
+            class: u16,
+            title: u16,
+        }
+
+        thread_local! {
+            static IN_HANDLER: Cell<bool> = const { Cell::new(false) };
+            static REDRAW_REQ: Cell<bool> = const { Cell::new(false) };
+            static TICKS: Cell<u32> = const { Cell::new(0) };
+            static RESULT: Cell<isize> = const { Cell::new(-1) };
+            static RUN_MODAL: Cell<bool> = const { Cell::new(false) };
+        }
+        static ACTIVE_DLG: AtomicIsize = AtomicIsize::new(0);
+
+        unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, _: WPARAM, _: LPARAM) -> isize {
+            match msg {
+                WM_INITDIALOG => {
+                    ACTIVE_DLG.store(dlg as isize, Ordering::Release);
+                    unsafe { SetTimer(dlg, 1, 15, None) };
+                    1
+                }
+                WM_TIMER => {
+                    let n = TICKS.with(|t| {
+                        let next = t.get() + 1;
+                        t.set(next);
+                        next
+                    });
+                    if n >= 3 {
+                        unsafe {
+                            KillTimer(dlg, 1);
+                            EndDialog(dlg, 42);
+                        }
+                    }
+                    1
+                }
+                WM_CLOSE => {
+                    unsafe {
+                        KillTimer(dlg, 1);
+                        EndDialog(dlg, 99);
+                    }
+                    1
+                }
+                _ => 0,
+            }
+        }
+
+        unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            if msg == WM_PAINT {
+                let buffering = IN_HANDLER.with(Cell::get);
+                REDRAW_REQ.with(|r| r.set(buffering));
+                if !buffering {
+                    IN_HANDLER.with(|h| h.set(true));
+                    if RUN_MODAL.with(|r| r.replace(false)) {
+                        // A pending repaint from the frame / another thread would spin
+                        // forever inside DialogBoxIndirectParamW without PauseThreadPaints.
+                        unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
+                        let _pause = opened::PauseThreadPaints::enter();
+                        let tmpl = EmptyDlg {
+                            dlg: DLGTEMPLATE {
+                                style: WS_POPUP | DS_MODALFRAME as u32,
+                                dwExtendedStyle: 0,
+                                cdit: 0,
+                                x: -20000,
+                                y: -20000,
+                                cx: 40,
+                                cy: 20,
+                            },
+                            menu: 0,
+                            class: 0,
+                            title: 0,
+                        };
+                        ACTIVE_DLG.store(0, Ordering::Release);
+                        let stop = Arc::new(AtomicBool::new(false));
+                        let stop_bg = stop.clone();
+                        let wd = std::thread::spawn(move || {
+                            let deadline = Instant::now() + Duration::from_millis(250);
+                            while !stop_bg.load(Ordering::Acquire) && Instant::now() < deadline {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            if !stop_bg.load(Ordering::Acquire) {
+                                let h = ACTIVE_DLG.load(Ordering::Acquire) as HWND;
+                                if !h.is_null() {
+                                    unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
+                                }
+                            }
+                        });
+                        let res = unsafe { DialogBoxIndirectParamW(ptr::null_mut(), &tmpl.dlg, hwnd, Some(dlg_proc), 0) };
+                        stop.store(true, Ordering::Release);
+                        let _ = wd.join();
+                        RESULT.with(|r| r.set(res));
+                    }
+                    IN_HANDLER.with(|h| h.set(false));
+                }
+                let res = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+                if REDRAW_REQ.with(|r| r.replace(false)) {
+                    unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
+                }
+                return res;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+
+        static SEQ: AtomicU32 = AtomicU32::new(1);
+        let name: Vec<u16> = format!("DeckardKontaktPausePaint{}\0", SEQ.fetch_add(1, Ordering::Relaxed)).encode_utf16().collect();
+        let wc = WNDCLASSW { lpfnWndProc: Some(wnd_proc), lpszClassName: name.as_ptr(), ..unsafe { std::mem::zeroed() } };
+        assert_ne!(unsafe { RegisterClassW(&wc) }, 0);
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                name.as_ptr(),
+                name.as_ptr(),
+                WS_POPUP | WS_VISIBLE,
+                -20000,
+                -20000,
+                32,
+                32,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        while unsafe { PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) } != 0 {
+            unsafe { DispatchMessageW(&msg) };
+        }
+        TICKS.with(|t| t.set(0));
+        RESULT.with(|r| r.set(-1));
+        RUN_MODAL.with(|r| r.set(true));
+        unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
+        assert_ne!(unsafe { PeekMessageW(&mut msg, hwnd, WM_PAINT, WM_PAINT, PM_REMOVE) }, 0);
+        unsafe { DispatchMessageW(&msg) };
+        unsafe {
+            DestroyWindow(hwnd);
+            UnregisterClassW(name.as_ptr(), ptr::null_mut());
+        }
+        assert_eq!(RESULT.with(Cell::get), 42);
+        assert_eq!(TICKS.with(Cell::get), 3);
+    }
+
+    /// Live reproduction: loading `Funk Machine.nksn` from inside a `winit`-style `WM_PAINT`
+    /// handler used to deadlock forever in Kontakt 7's modal `Progress` dialog.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "loads live Kontakt 7 VST3 and Funk Machine.nksn inside a Win32 WM_PAINT"]
+    fn funk_machine_loads_inside_winit_style_wm_paint_without_hanging() {
+        use std::cell::{Cell, RefCell};
+        use std::ptr;
+        use std::time::Instant;
+        use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::Graphics::Gdi::{RDW_INTERNALPAINT, RedrawWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+        let path = Path::new(r"C:\Users\Public\Documents\Session Bassist - Prime Bass Library\Snapshots\Prime Bass\Funk Machine.nksn");
+        if !Path::new(r"C:\Program Files\Common Files\VST3\Kontakt 7.vst3").exists() || !path.exists() {
+            return;
+        }
+        crate::mark_main_thread();
+        let kontakt = crate::scan::Entry {
+            kind: crate::scan::Kind::Vst3,
+            vendor: "Native Instruments".into(),
+            name: "Kontakt 7".into(),
+            instrument: true,
+            location: String::new(),
+            cid: "4E5453564B696B376F6E74616B742037".into(),
+        };
+        let id = kontakt.maschine_id().unwrap();
+
+        thread_local! {
+            static IN_HANDLER: Cell<bool> = const { Cell::new(false) };
+            static REDRAW_REQ: Cell<bool> = const { Cell::new(false) };
+            static OUT: RefCell<Option<Result<Vec<u8>, String>>> = const { RefCell::new(None) };
+            static ARGS: RefCell<Option<(PathBuf, String)>> = const { RefCell::new(None) };
+        }
+
+        unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            if msg == WM_PAINT {
+                let buffering = IN_HANDLER.with(Cell::get);
+                REDRAW_REQ.with(|r| r.set(buffering));
+                if !buffering {
+                    IN_HANDLER.with(|h| h.set(true));
+                    if let Some((path, id)) = ARGS.with(|a| a.borrow_mut().take()) {
+                        let res = state_opened_by_kontakt(&path, &id, "Kontakt 7");
+                        OUT.with(|o| *o.borrow_mut() = Some(res));
+                    }
+                    IN_HANDLER.with(|h| h.set(false));
+                }
+                let res = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+                if REDRAW_REQ.with(|r| r.replace(false)) {
+                    unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
+                }
+                return res;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+
+        let name: Vec<u16> = "DeckardFunkMachineLivePaintTest\0".encode_utf16().collect();
+        let wc = WNDCLASSW { lpfnWndProc: Some(wnd_proc), lpszClassName: name.as_ptr(), ..unsafe { std::mem::zeroed() } };
+        assert_ne!(unsafe { RegisterClassW(&wc) }, 0);
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                name.as_ptr(),
+                name.as_ptr(),
+                WS_POPUP | WS_VISIBLE,
+                -20000,
+                -20000,
+                32,
+                32,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        while unsafe { PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) } != 0 {
+            unsafe { DispatchMessageW(&msg) };
+        }
+        ARGS.with(|a| *a.borrow_mut() = Some((path.to_path_buf(), id)));
+        let started = Instant::now();
+        unsafe { RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), RDW_INTERNALPAINT) };
+        assert_ne!(unsafe { PeekMessageW(&mut msg, hwnd, WM_PAINT, WM_PAINT, PM_REMOVE) }, 0);
+        unsafe { DispatchMessageW(&msg) };
+        let elapsed = started.elapsed();
+        unsafe {
+            DestroyWindow(hwnd);
+            UnregisterClassW(name.as_ptr(), ptr::null_mut());
+        }
+        let chunk = OUT.with(|o| o.borrow_mut().take()).expect("WM_PAINT ran").expect("Funk Machine loaded");
+        assert!(chunk.len() > 10_000, "expected real Kontakt chunk, got {} bytes", chunk.len());
+        eprintln!("Funk Machine.nksn loaded inside WM_PAINT in {:?} ({} bytes)", elapsed, chunk.len());
     }
 }

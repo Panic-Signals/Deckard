@@ -148,6 +148,47 @@ fn zoom_bar_zooms_and_scrolls_the_pattern_editor() {
     assert!((window(&h).1 - 0.5).abs() < 0.01, "{:?}", window(&h));
 }
 
+/// The lane toggle hides the velocity/probability/ratchet pane and gives its
+/// space back to the note grid.
+#[test]
+fn collapsing_the_note_lane_expands_the_editor_grid() {
+    let Some(mut h) = harness(false, false) else { return };
+    h.run_steps(3);
+    let grid = |h: &Harness<'static, App>| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("deckard-grid"))).expect("grid drawn");
+    let open = grid(&h);
+    assert!(!h.state().lane_collapsed);
+
+    // The toggle is the bottom control in the left-hand Pattern Editor strip.
+    click(&mut h, Pos2::new(16.0, 915.0));
+    h.run_steps(3);
+    let collapsed = grid(&h);
+    assert!(h.state().lane_collapsed);
+    assert!(collapsed.bottom() > open.bottom(), "collapsed lane space is reused by the grid");
+    assert!((collapsed.bottom() - open.bottom() - 145.0).abs() < 0.1);
+
+    click(&mut h, Pos2::new(16.0, 915.0));
+    h.run_steps(3);
+    assert!(!h.state().lane_collapsed);
+    assert!((grid(&h).bottom() - open.bottom()).abs() < 0.1);
+}
+
+/// Notes can still be resized from their right edge while the note-settings
+/// lane is collapsed.
+#[test]
+fn collapsed_note_lane_keeps_note_resize_working() {
+    let Some(mut h) = harness(false, false) else { return };
+    let Some((sound, note)) = lone_note(&mut h) else { return };
+    layout::apply_acts(h.state_mut(), vec![layout::Act::LaneCollapsed(true)]);
+    h.run_steps(3);
+
+    let from = grid_pos(&h, sound, note.length) - egui::vec2(2.0, 0.0);
+    let to = grid_pos(&h, sound, note.length + 960) - egui::vec2(2.0, 0.0);
+    drag(&mut h, from, to);
+
+    let resized = notes_of(&h).into_iter().find(|n| n.sound == sound).expect("note remains");
+    assert_eq!(resized.length, note.length + 960);
+}
+
 /// Dragging on the pattern editor's timeline: the right end sets the length, the
 /// left end the start (the end stays), the span between them moves both.
 #[test]
@@ -314,13 +355,17 @@ fn draw_mode_edits_notes_and_lanes() {
     assert!(notes_of(&h).contains(&added), "click adds a note");
     assert_eq!(h.state().sound, sound, "and focuses its sound");
 
-    // Drag it one beat right.
+    // A drag from it along its row erases it, as on a step sequencer (Select mode moves
+    // notes). Then a note a beat later, for the lanes.
     // (Grabbed just inside its start: its right end resizes.)
-    let grab = egui::vec2(3.0, 0.0);
-    let (from, to) = (grid_pos(&h, sound, 480) + grab, grid_pos(&h, sound, 480 + 960) + grab);
+    let grab = egui::vec2(1.0, 0.0);
+    let (from, to) = (grid_pos(&h, sound, 480) + grab, grid_pos(&h, sound, 480 + 960));
     drag(&mut h, from, to);
+    assert!(notes_of(&h).iter().all(|n| n.sound != sound), "a drag from a note erases: {:?}", notes_of(&h));
+    let pos = grid_pos(&h, sound, 1440 + 120);
+    click(&mut h, pos);
     let moved = Note { position: start + 1440, ..added };
-    assert!(notes_of(&h).contains(&moved), "drag moves it: {:?}", notes_of(&h));
+    assert!(notes_of(&h).contains(&moved), "click adds a note: {:?}", notes_of(&h));
 
     // Draw its velocity and probability down to about half.
     let (bottom, lane_h) = lane(&h);
@@ -1177,11 +1222,12 @@ fn render_midi_lanes() {
     // Preferences ▸ Audio.
     h.state_mut().prefs = Some(2);
     h.state_mut().inputs = Some(vec![("Apollo Twin X".into(), 10), ("MacBook Pro Microphone".into(), 1)]);
-    h.state_mut().settings.input_device = Some("Apollo Twin X".into());
+    h.state_mut().outputs = Some(vec![("Apollo Twin X".into(), 8), ("MacBook Pro Speakers".into(), 2)]);
+    h.state_mut().settings.output_device = Some("Apollo Twin X".into());
     h.run_steps(4);
     h.render().unwrap().save(dir.join("prefs-audio.png")).unwrap();
     h.state_mut().prefs = None;
-    h.state_mut().settings.input_device = None;
+    h.state_mut().settings.output_device = None;
     // Zoomed in to a few hundred frames: the signal as a curve through the frames.
     h.state_mut().sampling.tab = 1;
     h.state_mut().sampling.selection = None;
@@ -1201,4 +1247,44 @@ fn render_midi_lanes() {
     h.state_mut().sampling.view = None;
     h.run_steps(1);
     h.render().unwrap().save(dir.join("sampling-long.png")).unwrap();
+}
+
+/// Draw mode brushes a row as a step sequencer does: a drag from an empty step paints
+/// every step it passes on the row it started on (the pointer straying into the next
+/// row, and too quick to land on each step), and a drag from a note erases along its
+/// row. The Erase tool sweeps away every note the pointer passes, on any row.
+#[test]
+fn drags_paint_and_erase_along_a_row() {
+    let mut h = blank_harness(false);
+    h.state_mut().piano_roll = false;
+    h.state().doc.as_ref().unwrap().borrow_mut().add_pattern(0, 0, "Pattern 1").unwrap();
+    h.state_mut().mouse = layout::MouseMode::Draw;
+    h.run_steps(3);
+    let start = project_of(&h).groups[0].patterns[0].start;
+    let on = |h: &Harness<'static, App>, s: usize| -> Vec<i64> {
+        let mut at: Vec<i64> = notes_of(h).iter().filter(|n| n.sound == s).map(|n| n.position - start).collect();
+        at.sort();
+        at
+    };
+    let label = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().borrow().undo_label().map(str::to_string);
+    let (a, b) = (grid_pos(&h, 1, 120), grid_pos(&h, 1, 7 * 240 + 120) + egui::vec2(0.0, 20.0));
+    drag(&mut h, a, b);
+    assert_eq!(on(&h, 1), [0, 240, 480, 720, 960, 1200, 1440, 1680], "every step on the row it started on");
+    assert!(on(&h, 2).is_empty(), "none on the next row");
+    assert_eq!(label(&h).as_deref(), Some("Draw Notes"));
+
+    let (a, b) = (grid_pos(&h, 1, 2 * 240 + 120), grid_pos(&h, 1, 5 * 240 + 120) + egui::vec2(0.0, 20.0));
+    drag(&mut h, a, b);
+    assert_eq!(on(&h, 1), [0, 240, 1440, 1680], "a drag from a note erases along its row");
+    assert_eq!(label(&h).as_deref(), Some("Delete Notes"), "in one step");
+
+    let pos = grid_pos(&h, 2, 3 * 240 + 120);
+    click(&mut h, pos);
+    assert_eq!(on(&h, 2), [720]);
+    h.state_mut().mouse = layout::MouseMode::Erase;
+    let (a, b) = (grid_pos(&h, 1, 120), grid_pos(&h, 2, 3 * 240 + 120));
+    drag(&mut h, a, b);
+    assert_eq!(on(&h, 1), [1440, 1680], "Erase sweeps the notes it passes");
+    assert!(on(&h, 2).is_empty(), "on any row");
+    h.state_mut().mouse = layout::MouseMode::Select;
 }

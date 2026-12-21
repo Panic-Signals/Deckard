@@ -11,10 +11,10 @@ use crate::layout::{self, channel, mod_routes};
 use deckard_doc::Chain;
 use deckard_model::Project;
 use deckard_model::lfo::Lfo;
-use deckard_model::mod_matrix::{CC_MAX, CcRoute, CvRoute, ModParam, ModRoute, ModSource, RouteMode, choices};
+use deckard_model::mod_matrix::{CC_MAX, CcRoute, CvRoute, ModParam, ModRoute, ModSource, choices};
 use deckard_surface::ModSlotView;
 
-/// How far a Depth step moves High.
+/// How far a Depth step moves it.
 const DEPTH_STEP: f32 = 0.05;
 /// What an unset row shows.
 const NONE: &str = "—";
@@ -31,12 +31,11 @@ const CV: &str = "CV";
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModDraft {
     pub source: ModSource,
-    pub mode: RouteMode,
     pub group: Option<usize>,
     pub sound: Option<usize>,
     pub slot: Option<usize>,
     pub from: Option<(usize, usize, ModRoute)>,
-    /// Original index, to distinguish otherwise identical Add contributions.
+    /// Original index, to distinguish otherwise identical routes.
     pub from_index: Option<usize>,
     pub midi: Option<CcDraft>,
     pub from_cc: Option<CcRoute>,
@@ -48,7 +47,6 @@ impl ModDraft {
     fn new(source: ModSource) -> ModDraft {
         ModDraft {
             source,
-            mode: RouteMode::Range,
             group: None,
             sound: None,
             slot: None,
@@ -213,14 +211,13 @@ fn from_at(p: &Project, g: usize, s: usize, r: &ModRoute, preferred: Option<usiz
     preferred.filter(|&i| list.get(i) == Some(r)).or_else(|| list.iter().position(|x| x == r))
 }
 
-/// A parameter a route can drive: the module (class, or plug-in id) and parameter, its
-/// name as the knob's, and its knob's travel now (0..1).
+/// A parameter a route can drive: the module (class, or plug-in id) and parameter, and
+/// its name as the knob's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Destination {
     pub module: String,
     pub param: ModParam,
     pub name: String,
-    pub travel: f32,
 }
 
 /// The parameters of slot `i` of sound (`g`, `s`) a route can drive, in the Control
@@ -233,7 +230,7 @@ pub fn destinations(app: &App, g: usize, s: usize, i: usize) -> Vec<Destination>
         let Some(e) = &k.3 else { continue };
         let Some((_, _, slot, module, param)) = mod_routes::knob_route_target(d.project(), Chain::Sound(g, s), e) else { continue };
         if slot == i && !out.iter().any(|x| x.param == param) {
-            out.push(Destination { module, param, name: channel::title(&k.0), travel: k.2.clamp(0.0, 1.0) });
+            out.push(Destination { module, param, name: channel::title(&k.0) });
         }
     }
     // A layered New Sampler: its layers' morph (no knob of the Control page).
@@ -242,8 +239,7 @@ pub fn destinations(app: &App, g: usize, s: usize, i: usize) -> Vec<Destination>
         && let Some(snd) = p.groups.get(g).and_then(|x| x.sounds.get(s))
         && snd.slots.get(i).is_some_and(|x| x.module == "Sampler")
     {
-        let travel = snd.new_sampler.map_or(0.0, |n| n.morph.position.clamp(0.0, 1.0) as f32);
-        out.push(Destination { module: "Sampler".into(), param: ModParam::Field("morph".into()), name: "MORPH".into(), travel });
+        out.push(Destination { module: "Sampler".into(), param: ModParam::Field("morph".into()), name: "MORPH".into() });
     }
     out
 }
@@ -300,7 +296,6 @@ fn route_step(app: &mut App, p: &Project, (g, s, i): (usize, usize, usize), row:
         slot,
         from: Some((g, s, r.clone())),
         from_index: Some(i),
-        mode: r.mode,
         ..ModDraft::new(r.source)
     };
     let keep_slot = |gg: usize, ss: usize| holds(p, gg, ss, r.slot, &r.module).then_some(r.slot);
@@ -341,7 +336,7 @@ fn route_step(app: &mut App, p: &Project, (g, s, i): (usize, usize, usize), row:
             }
         }
         4 => {
-            let dests = free(destinations(app, g, s, r.slot), &list, r.slot, Some(i), r.mode);
+            let dests = destinations(app, g, s, r.slot);
             let cur = dests.iter().position(|d| d.param == r.param && d.module == r.module);
             let Some(to) = index_step(cur, steps, dests.len()) else { return };
             if Some(to) == cur {
@@ -355,25 +350,9 @@ fn route_step(app: &mut App, p: &Project, (g, s, i): (usize, usize, usize), row:
                 app.mod_rekey(Some((key(g, s, &r), i)), new, at);
             }
         }
-        6 => {
-            let mode = if r.mode == RouteMode::Range { RouteMode::Add } else { RouteMode::Range };
-            // A Range route cannot take a destination another Range owns.
-            if mode == RouteMode::Range
-                && list.iter().enumerate().any(|(k, x)| k != i && x.mode == RouteMode::Range && x.slot == r.slot && x.param == r.param)
-            {
-                return;
-            }
-            list[i].mode = mode;
-            set(app, g, s, list);
-        }
         5 => {
-            if r.mode == RouteMode::Add {
-                let depth = round2((r.high - r.low + DEPTH_STEP * steps as f32).clamp(-1.0, 1.0));
-                list[i].low = (-depth).max(0.0);
-                list[i].high = depth.max(0.0);
-            } else {
-                list[i].high = round2((r.high + DEPTH_STEP * steps as f32).clamp(0.0, 1.0));
-            }
+            // Depth, around the knob: negative turns it the other way.
+            list[i].set_depth(round2(r.depth() + DEPTH_STEP * steps as f32));
             set(app, g, s, list);
         }
         _ => {}
@@ -476,7 +455,6 @@ fn draft_step(app: &mut App, p: &Project, row: usize, steps: i64) {
         2 if d.group.is_some() => d.sound = index_step(d.sound, steps, sounds(d.group)),
         3 if d.sound.is_some() => d.slot = index_step(d.slot, steps, chain(d.group, d.sound)),
         4 => return destine(app, p, d, steps),
-        6 => d.mode = if d.mode == RouteMode::Range { RouteMode::Add } else { RouteMode::Range },
         _ => return,
     }
     // (What was chosen below a changed row stays while it's there.)
@@ -493,16 +471,16 @@ fn destine(app: &mut App, p: &Project, d: ModDraft, steps: i64) {
     let routes = |g: usize, s: usize| p.groups[g].sounds[s].mod_routes.clone();
     let mut list = routes(g, s);
     let old_at = from.filter(|(fg, fs, _)| (*fg, *fs) == (g, s)).map(|(.., i)| i);
-    let dests = free(destinations(app, g, s, slot), &list, slot, old_at, d.mode);
+    let dests = destinations(app, g, s, slot);
     let Some(to) = index_step(None, steps, dests.len()) else { return };
     let dest = &dests[to];
-    let made = ModRoute { mode: d.mode, ..ModRoute::new(d.source, slot, &dest.module, dest.param.clone()) };
-    // A new route starts at the knob, Depth 0; a moved one keeps its range.
+    let made = ModRoute::new(d.source, slot, &dest.module, dest.param.clone());
+    // A new route starts at Depth 0 (the knob alone); a moved one keeps its Depth.
     let made = match (&d.from, &d.from_cc, &d.from_cv) {
         (Some((_, _, r)), ..) => ModRoute { low: r.low, high: r.high, curve: r.curve, range: r.range, ..made },
         (_, Some(r), _) => ModRoute { low: r.low, high: r.high, curve: r.curve, ..made },
         (.., Some(r)) => ModRoute { low: r.low.clamp(0.0, 1.0), high: r.high.clamp(0.0, 1.0), ..made },
-        _ => ModRoute { low: dest.travel, high: dest.travel, ..made },
+        _ => ModRoute { low: 0.0, high: 0.0, ..made },
     };
     let new = key(g, s, &made);
     let at = place(&mut list, made, old_at);
@@ -822,17 +800,6 @@ fn cc_source_step(lfos: &[Lfo], cur: ModSource, steps: i64) -> Option<ModSource>
     step_in(&list, Some(cur), steps)
 }
 
-/// `dests` (of chain slot `slot`) less those another route in `list` (all but route
-/// `own`) drives in Range mode. Add routes can share any destination.
-fn free(dests: Vec<Destination>, list: &[ModRoute], slot: usize, own: Option<usize>, mode: RouteMode) -> Vec<Destination> {
-    let taken = |d: &Destination| {
-        list.iter()
-            .enumerate()
-            .any(|(k, x)| mode == RouteMode::Range && x.mode == RouteMode::Range && Some(k) != own && x.slot == slot && x.param == d.param)
-    };
-    dests.into_iter().filter(|d| !taken(d)).collect()
-}
-
 /// The draft erased, and the route it came from with it.
 fn erase_draft(app: &mut App, p: &Project, d: ModDraft) {
     app.mod_draft = None;
@@ -859,34 +826,18 @@ fn erase_draft(app: &mut App, p: &Project, d: ModDraft) {
     }
 }
 
-/// Put route `r` in `list`, retaining all Add contributions: at `at` (the route it was, which
-/// keeps its place; another on the same parameter goes), else in place of the one on
-/// its parameter, else last.
+/// Put route `r` in `list`: at `at` (the route it was, which keeps its place), else last.
+/// Any number of routes can share a parameter: they add around its knob.
 fn place(list: &mut Vec<ModRoute>, r: ModRoute, at: Option<usize>) -> usize {
-    let same = |x: &ModRoute| r.mode == RouteMode::Range && x.mode == RouteMode::Range && x.slot == r.slot && x.param == r.param;
     match at {
         Some(i) => {
-            // (Those before it that go move it down.)
-            let gone = list[..i].iter().filter(|x| same(x)).count();
-            let mut k = 0;
-            list.retain(|x| {
-                let keep = k == i || !same(x);
-                k += 1;
-                keep
-            });
-            list[i - gone] = r;
-            i - gone
+            list[i] = r;
+            i
         }
-        None => match list.iter().position(same) {
-            Some(k) => {
-                list[k] = r;
-                k
-            }
-            None => {
-                list.push(r);
-                list.len() - 1
-            }
-        },
+        None => {
+            list.push(r);
+            list.len() - 1
+        }
     }
 }
 
@@ -1046,7 +997,7 @@ impl App {
                             sound_text(p, g, s).unwrap_or_else(none),
                             module,
                             dest,
-                            if r.mode == RouteMode::Add { format!("Add {}", depth_text(r.low, r.high)) } else { depth_text(r.low, r.high) },
+                            r.depth_text(),
                         ]
                     }
                     ModSlot::Cc(i) => {
@@ -1114,7 +1065,7 @@ impl App {
                             d.group.zip(d.sound).and_then(|(g, s)| sound_text(p, g, s)).unwrap_or_else(none),
                             module.unwrap_or_else(none),
                             none(),
-                            if d.mode == RouteMode::Add { "Add".into() } else { none() },
+                            none(),
                         ]
                     }
                     ModSlot::Empty => std::array::from_fn(|_| none()),
@@ -1225,26 +1176,28 @@ mod tests {
         assert_eq!(made.len(), 1);
         assert_eq!(made[0].source, ModSource::Lfo(1));
         assert_eq!(made[0].param, first.param);
-        assert_eq!(made[0].low, first.travel, "starts at the knob");
-        assert_eq!(made[0].high, made[0].low, "Depth 0");
+        assert_eq!(made[0].depth(), 0.0, "starts at the knob: Depth 0");
         assert_eq!(made[0].curve, 50);
         let r = rows(&app, 0);
         assert_eq!(r[4], first.name);
-        assert_eq!(r[5], "0%");
+        assert_eq!(r[5], "±0%");
         assert_eq!(app.mod_slot_views().len(), 2);
     }
 
+    /// Depth turns in 5% steps around the knob, through 0 to negative, and stops at
+    /// −100%.
     #[test]
-    fn depth_moves_high_from_low() {
+    fn depth_turns_through_zero() {
         let mut app = app();
-        set_routes(&app, vec![ModRoute { low: 0.4, high: 0.4, ..cutoff(ModSource::Pressure) }]);
+        set_routes(&app, vec![ModRoute { low: 0.0, high: 0.1, ..cutoff(ModSource::Pressure) }]);
         app.surface_act(A::ModSlot(0, 5, 3));
-        assert!((routes(&app)[0].high - 0.55).abs() < 1e-6, "{}", routes(&app)[0].high);
-        assert_eq!(routes(&app)[0].low, 0.4);
-        assert_eq!(rows(&app, 0)[5], "+15%");
+        assert!((routes(&app)[0].depth() - 0.25).abs() < 1e-6, "{}", routes(&app)[0].depth());
+        assert_eq!(rows(&app, 0)[5], "+25%");
+        app.surface_act(A::ModSlot(0, 5, -9));
+        assert!((routes(&app)[0].depth() + 0.2).abs() < 1e-6, "{}", routes(&app)[0].depth());
+        assert_eq!(rows(&app, 0)[5], "−20%");
         app.surface_act(A::ModSlot(0, 5, -100));
-        assert_eq!(routes(&app)[0].high, 0.0);
-        assert_eq!(rows(&app, 0)[5], "−40%");
+        assert_eq!(routes(&app)[0].depth(), -1.0);
     }
 
     #[test]
@@ -1257,20 +1210,19 @@ mod tests {
         let at = d.iter().position(|x| x.param == ModParam::Field("cutoff".into())).expect("cutoff is a destination");
         let next = d[at + 1].param.clone();
         let drive = ModParam::Field("drive".into());
-        let free = d[at + 2..].iter().find(|x| x.param != drive).expect("a free one after").param.clone();
         let moved = ModRoute { low: 0.1, high: 0.9, ..cutoff(ModSource::Slide) };
         let there = ModRoute { param: next.clone(), ..cutoff(ModSource::Pressure) };
         let other = ModRoute { param: drive, ..cutoff(ModSource::Pitch) };
         set_routes(&app, vec![moved.clone(), other.clone(), there.clone()]);
         app.surface_act(A::ModSlot(0, 4, 1));
-        assert_eq!(routes(&app), vec![ModRoute { param: free, ..moved }, other, there], "moved in its place, past the taken one");
+        assert_eq!(routes(&app), vec![ModRoute { param: next, ..moved }, other, there], "moved in its place, onto the next one too");
     }
 
-    /// The user's report: a new slot (Source, Group, Sound, Module set) turned slowly
-    /// through its Destinations, over a parameter another route has. The slot keeps all
-    /// it has, skips the taken one, and the other route stays as it was.
+    /// A new slot (Source, Group, Sound, Module set) turned slowly through its
+    /// Destinations, over a parameter another route has: routes add around the knob, so
+    /// none is skipped; the slot keeps all it has and the other route stays as it was.
     #[test]
-    fn a_new_slot_skips_a_taken_destination() {
+    fn a_new_slot_steps_over_every_destination() {
         let mut app = app();
         layout::apply_acts(&mut app, vec![layout::Act::SetParam(deckard_doc::Target::Sampler(0, 0), "filter", 1.0)]);
         app.surface_act(A::Lfo("create", 1, 0.0));
@@ -1293,30 +1245,21 @@ mod tests {
         };
         app.surface_act(A::ModSlot(1, 4, 1));
         assert_eq!(kept(&app), d[0].name);
-        // A slow turn: one step a call.
-        app.surface_act(A::ModSlot(1, 4, 1));
-        assert_eq!(kept(&app), d[2].name, "the taken one skipped");
-        for k in 3..d.len() {
+        for k in 1..d.len() {
             app.surface_act(A::ModSlot(1, 4, 1));
-            assert_eq!(kept(&app), d[k].name);
+            assert_eq!(kept(&app), d[k].name, "one step a call, the other route's too");
         }
         app.surface_act(A::ModSlot(1, 4, 1));
         assert_eq!(kept(&app), d[d.len() - 1].name, "stops at the end");
-        for k in (2..d.len() - 1).rev() {
-            app.surface_act(A::ModSlot(1, 4, -1));
-            assert_eq!(kept(&app), d[k].name);
-        }
-        app.surface_act(A::ModSlot(1, 4, -1));
-        assert_eq!(kept(&app), d[0].name, "back over it too");
-        app.surface_act(A::ModSlot(1, 4, 3));
-        assert_eq!(kept(&app), d[4].name, "three free ones on: d[2], d[3], d[4]");
+        app.surface_act(A::ModSlot(1, 4, -(d.len() as i64)));
+        assert_eq!(kept(&app), d[0].name, "back to the start");
         assert_eq!(routes(&app).len(), 2);
         assert_eq!(app.mod_slot_views().len(), 3);
     }
 
-    /// A draft's first Destination, when the first parameter is taken: the next free one.
+    /// A draft takes the first Destination even when another route moves it.
     #[test]
-    fn a_draft_skips_a_taken_first_destination() {
+    fn a_draft_shares_a_destination() {
         let mut app = app();
         app.surface_act(A::Lfo("create", 1, 0.0));
         let d = destinations(&app, 0, 0, 0);
@@ -1330,28 +1273,9 @@ mod tests {
         let made = routes(&app);
         assert_eq!(made.len(), 2, "{made:?}");
         assert_eq!(made[0], taken, "the other route untouched");
-        assert_eq!((made[1].source, &made[1].param), (ModSource::Lfo(1), &d[1].param));
-        assert_eq!(rows(&app, 1)[4], d[1].name);
-    }
-
-    /// Every parameter taken: a Destination step does nothing, and the draft stays.
-    #[test]
-    fn a_draft_with_every_destination_taken_stays() {
-        let mut app = app();
-        app.surface_act(A::Lfo("create", 1, 0.0));
-        let d = destinations(&app, 0, 0, 0);
-        let all: Vec<ModRoute> =
-            d.iter().map(|x| ModRoute { module: x.module.clone(), param: x.param.clone(), ..cutoff(ModSource::Pressure) }).collect();
-        set_routes(&app, all.clone());
-        let n = all.len();
-        app.surface_act(A::ModSlot(n, 0, 5));
-        app.surface_act(A::ModSlot(n, 1, 1));
-        app.surface_act(A::ModSlot(n, 2, 1));
-        app.surface_act(A::ModSlot(n, 3, 1));
-        app.surface_act(A::ModSlot(n, 4, 1));
-        assert_eq!(routes(&app), all);
-        assert!(app.mod_draft.is_some());
-        assert_eq!(rows(&app, n)[3], "Sampler");
+        assert_eq!((made[1].source, &made[1].param), (ModSource::Lfo(1), &d[0].param));
+        assert_eq!(rows(&app, 1)[4], d[0].name);
+        assert!(app.mod_draft.is_none());
     }
 
     /// A draft left alone while the app carries on (views built, the surface ticked)

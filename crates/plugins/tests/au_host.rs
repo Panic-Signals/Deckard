@@ -40,7 +40,7 @@ mod imp {
         let mut host = Host::default();
         let shared = delay(&mut host, SLOT, &[]);
         let chunk = {
-            let mut p = shared.lock().unwrap();
+            let mut p = shared.park(deckard_plugins::Why::Test);
             let wet = param(&p, "dry/wet");
             let time = param(&p, "delay time");
             p.set_param(wet, 1.0);
@@ -74,7 +74,7 @@ mod imp {
 
         // A new instance from the chunk has those settings.
         let other = delay(&mut host, Slot::Master { slot: 1 }, &chunk);
-        let p = other.lock().unwrap();
+        let p = other.peek().expect("the plug-in is parked elsewhere");
         let wet = param(&p, "dry/wet");
         assert!((p.param_value(wet) - 1.0).abs() < 1e-3, "restored: {}", p.param_value(wet));
 
@@ -88,7 +88,7 @@ mod imp {
     pub fn modulation_isnt_saved() {
         let mut host = Host::default();
         let shared = delay(&mut host, SLOT, &[]);
-        let mut p = shared.lock().unwrap();
+        let mut p = shared.park(deckard_plugins::Why::Test);
         let wet = param(&p, "dry/wet");
         p.set_param(wet, 0.5);
         p.modulate(wet, 0.9);
@@ -115,7 +115,7 @@ mod imp {
         let mut host = Host::default();
         let id = au_id("Apple", code(b"aumu"), code(b"samp")).unwrap();
         let shared = host.instance(SLOT, &id, "AUSampler", &[], RATE).expect("AUSampler loads");
-        let mut p = shared.lock().unwrap();
+        let mut p = shared.park(deckard_plugins::Why::Test);
         assert!(p.takes_controller(1));
         let t = Transport { tempo: 120.0, playing: true, numerator: 4, denominator: 4, ..Transport::default() };
         p.note_on(60, 127);

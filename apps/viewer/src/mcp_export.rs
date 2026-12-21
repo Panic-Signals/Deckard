@@ -148,7 +148,8 @@ pub(crate) fn begin(app: &mut App, args: &Value) -> Result<Begun, String> {
             if jobs.is_empty() {
                 return Err("nothing to export".into());
             }
-            Ok(Begun::Rendering(panel::start(p, app.path.clone(), jobs, format, folder), warnings))
+            let cache = app.samples.empty_with_libraries();
+            Ok(Begun::Rendering(panel::start(p, app.path.clone(), jobs, format, folder, cache), warnings))
         }
         _ => unreachable!("checked above"),
     }

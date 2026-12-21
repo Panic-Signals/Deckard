@@ -736,3 +736,134 @@ fn meters_move_while_the_window_is_covered() {
     app.stop();
     assert_ne!(app.master_meter, (0.0, 0.0), "the click metered");
 }
+
+/// Ctrl+Space restarts from bar 1 instead of resuming from where STOP left
+/// the song, including while computer-keyboard note mode is on.
+#[test]
+fn keyboard_ctrl_space_restarts_from_the_beginning() {
+    let mut app = App::default();
+    app.new_project();
+    app.preload_plugins = false;
+    app.transport_play();
+    if !matches!(app.output, Some(Ok(_))) {
+        eprintln!("no audio output; skipping");
+        return;
+    }
+    let ctx = egui::Context::default();
+    let press_space = |app: &mut App, modifiers: egui::Modifiers| {
+        let key = egui::Key::Space;
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::ModifiersChanged(modifiers));
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
+        ctx.run_ui(raw, |ui| app.frame(ui)).textures_delta.clear();
+    };
+    let advance_past = |app: &mut App, min_pos: f64| -> f64 {
+        let wait = std::time::Instant::now();
+        let mut pos = 0.0;
+        while pos <= min_pos && wait.elapsed() < AUDIO_PATIENCE {
+            app.background(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            pos = app.playhead().map_or(0.0, |h| h.position);
+        }
+        pos
+    };
+    let quarter = deckard_model::PPQ as f64;
+    assert!(advance_past(&mut app, quarter) > quarter, "playing");
+    app.stop();
+    let parked = app.shown_playhead().expect("shown where it stopped").position;
+    assert!(parked > quarter, "{parked}");
+
+    // Ctrl+Space restarts from bar 1 instead of resuming at `parked`, even with keys mode on.
+    app.keys.on = true;
+    press_space(&mut app, egui::Modifiers::CTRL);
+    published(&app);
+    let first = app.playhead().map_or(0.0, |h| h.position);
+    assert!(first < parked, "Ctrl+Space restarted from start, not {parked}: {first}");
+
+    press_space(&mut app, egui::Modifiers::SHIFT);
+    assert!(app.recording && app.playing.is_some());
+    press_space(&mut app, egui::Modifiers::SHIFT);
+    assert!(!app.recording && app.playing.is_some());
+    app.stop();
+
+    press_space(&mut app, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+    assert!(app.recording && app.playing.is_some());
+    assert!(app.parked.is_none());
+    app.stop();
+}
+
+/// Check the shortcuts even without an audio device.
+#[test]
+fn keyboard_restart_clears_parked_playhead_headless() {
+    let mut app = App::default();
+    app.new_project();
+    app.output = Some(Err("no audio in this test".into()));
+    app.preload_plugins = false;
+    let ctx = egui::Context::default();
+    let press = |app: &mut App, key, modifiers: egui::Modifiers| {
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::ModifiersChanged(modifiers));
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        raw.events.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
+        ctx.run_ui(raw, |ui| app.frame(ui)).textures_delta.clear();
+    };
+    let park = || Some(Playhead { mode: Mode::Scene(0), position: 2.0 * deckard_model::PPQ as f64, played: 0.0, queued: None });
+
+    app.parked = park();
+    app.keys.on = true;
+    press(&mut app, egui::Key::Space, egui::Modifiers::CTRL);
+    assert!(app.parked.is_none(), "Ctrl+Space clears parked playhead");
+
+    app.parked = park();
+    press(&mut app, egui::Key::Space, egui::Modifiers::ALT);
+    assert!(app.parked.is_some() && !app.recording && app.playing.is_none());
+
+    press(&mut app, egui::Key::Space, egui::Modifiers::NONE);
+    assert!(app.parked.is_none());
+    let tmp = tempfile::tempdir().unwrap();
+    let wav = tmp.path().join("tone.wav");
+    deckard_engine::edit::write_wav(&wav, &deckard_engine::sample::Sample { rate: 44_100, frames: vec![[0.25; 2]; 256] }).unwrap();
+    {
+        let doc = app.doc.clone().unwrap();
+        let mut d = doc.borrow_mut();
+        d.sampler_only(0, 0).unwrap();
+        d.set_zones(0, 0, &[crate::new_zone(&wav, 256, deckard_doc::ZoneFrom::Template)], "Load").unwrap();
+    }
+    app.stop();
+    app.sampling_open = true;
+    press(&mut app, egui::Key::Enter, egui::Modifiers::SHIFT);
+    assert!(!app.recording);
+    press(&mut app, egui::Key::Space, egui::Modifiers::SHIFT);
+    assert!(app.recording);
+    assert_eq!(app.count_in_next, 0);
+
+    // Already armed, the count-in shortcut still starts the transport.
+    app.settings.count_in_bars = 2;
+    app.parked = park();
+    press(&mut app, egui::Key::Space, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+    assert!(app.recording && app.parked.is_none());
+    assert_eq!(app.count_in_next, 2);
+}
+
+/// File > New must replace the instruments available for audition before the first edit.
+#[test]
+fn new_project_replaces_audition_instruments() {
+    let mut app = App { settings: settings::Settings::default(), ..App::default() };
+    app.new_project();
+    let kick = deckard_doc::NewModule::Instrument { class: "Kick".into(), params: Vec::new() };
+    app.doc.as_ref().unwrap().borrow_mut().add_slot(0, 0, 0, &kick).unwrap();
+    app.ensure_engine();
+    let Some(Ok(out)) = &app.output else {
+        eprintln!("no audio output; skipping");
+        return;
+    };
+    let audition = |e: &mut Engine| {
+        e.note_hold(0, 0, 60, 100);
+        e.active_voices()
+    };
+    assert!(out.call(audition).unwrap() > 0, "the original kick plays");
+    app.new_project();
+    let out = app.output.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(out.call(audition), Some(0), "the empty sound still plays the old kick");
+}

@@ -740,7 +740,7 @@ fn read_params(unit: Unit) -> Vec<Meta> {
         let steps = if stepped { (raw.max - raw.min).round().max(0.0) as i32 } else { 0 };
         let default = if raw.max > raw.min { ((raw.default - raw.min) as f64 / (raw.max - raw.min) as f64).clamp(0.0, 1.0) } else { 0.0 };
         out.push(Meta {
-            info: ParamInfo { id, short: title.clone(), title, units, steps, default },
+            info: ParamInfo { id, short: title.clone(), title, units, steps, default, centred: false },
             min: raw.min,
             max: raw.max,
             flags: raw.flags | if raw.unit == UNIT_METERS { FLAG_METER } else { 0 },
@@ -1225,7 +1225,7 @@ impl AudioUnit {
                 }
             }
             ctx.tempo = if transport.tempo > 0.0 { transport.tempo } else { 120.0 };
-            ctx.quarters = transport.quarters;
+            ctx.quarters = transport.song();
             ctx.changed = transport.playing != self.was_playing;
             ctx.playing = transport.playing;
             ctx.numerator = transport.numerator.max(1);

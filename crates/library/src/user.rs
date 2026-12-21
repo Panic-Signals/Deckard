@@ -36,10 +36,11 @@ pub fn documents() -> Option<PathBuf> {
 }
 
 /// Reads a file the index can't read itself (an NKS preset) as the item it lists.
-pub type Reader = fn(&Path) -> Option<Item>;
+/// A readable but unsupported preset returns `Ok(None)`; a failed read returns an error.
+pub type Reader = fn(&Path) -> std::io::Result<Option<Item>>;
 
 pub struct UserIndex {
-    db: Connection,
+    pub(crate) db: Connection,
     reader: Option<Reader>,
 }
 
@@ -47,18 +48,55 @@ pub struct UserIndex {
 const LEVEL: char = '\u{1f}';
 const TYPE: char = '\u{1e}';
 
+/// Commits that don't wait for the drive (in WAL, a power cut can lose the last few, never the
+/// index): it's rebuilt from the files, and on a slow USB stick (the Maschine+) each commit
+/// waiting held up everything else written to it.
+fn unhurried(db: &Connection) -> rusqlite::Result<()> {
+    db.pragma_update(None, "synchronous", "NORMAL")
+}
+
 impl UserIndex {
+    pub(super) fn reopen(db: &Path) -> Result<Self, String> {
+        let db = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
+        unhurried(&db).map_err(|e| e.to_string())?;
+        Ok(Self { db, reader: None })
+    }
+
     pub fn open(db: &Path) -> Result<UserIndex, String> {
+        Self::open_with_busy_timeout(db, None)
+    }
+
+    pub(super) fn open_with_busy_timeout(db: &Path, busy_timeout: Option<std::time::Duration>) -> Result<Self, String> {
         let err = |e: rusqlite::Error| format!("{}: {e}", db.display());
         let db = Connection::open(db).map_err(err)?;
+        if let Some(timeout) = busy_timeout {
+            db.busy_timeout(timeout).map_err(err)?;
+        }
+        unhurried(&db).map_err(err)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS items (path TEXT PRIMARY KEY, kind INTEGER NOT NULL, user INTEGER NOT NULL,
                 name TEXT NOT NULL, product TEXT, bank TEXT NOT NULL, types TEXT NOT NULL, characters TEXT NOT NULL,
                 tempo REAL, author TEXT NOT NULL, mtime INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS favorites (path TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS not_favorites (path TEXT PRIMARY KEY);",
+             CREATE TABLE IF NOT EXISTS not_favorites (path TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS item_vendors (path TEXT PRIMARY KEY, vendor TEXT NOT NULL);
+             CREATE TRIGGER IF NOT EXISTS reset_item_vendor AFTER INSERT ON items
+                 BEGIN DELETE FROM item_vendors WHERE path=NEW.path; END;
+             CREATE TRIGGER IF NOT EXISTS delete_item_vendor AFTER DELETE ON items
+                 BEGIN DELETE FROM item_vendors WHERE path=OLD.path; END;",
         )
         .map_err(|e| e.to_string())?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(err)?;
+        if version == 0 {
+            // Older NKS rows compacted the bank chain. Re-read them on the next scan.
+            db.execute_batch(
+                "BEGIN;
+                 UPDATE items SET mtime = -1 WHERE path LIKE '%.nksf' OR path LIKE '%.nksfx';
+                 PRAGMA user_version = 1;
+                 COMMIT;",
+            )
+            .map_err(err)?;
+        }
         Ok(UserIndex { db, reader: None })
     }
 
@@ -66,6 +104,10 @@ impl UserIndex {
     /// library folder they're left to NI's index, which lists them with its tags.
     pub fn set_reader(&mut self, reader: Reader) {
         self.reader = Some(reader);
+    }
+
+    pub(crate) fn has_reader(&self) -> bool {
+        self.reader.is_some()
     }
 
     /// Bring the index up to date with `roots`: new and changed files read, files no
@@ -116,8 +158,15 @@ impl UserIndex {
     }
 
     /// Every indexed file's modification time, read once per scan.
-    fn known_mtimes(&self) -> Result<HashMap<String, i64>, String> {
-        let mut st = self.db.prepare("SELECT path, mtime FROM items").map_err(|e| e.to_string())?;
+    pub(crate) fn known_mtimes(&self) -> Result<HashMap<String, i64>, String> {
+        let mut st = self
+            .db
+            .prepare(
+                "SELECT path, mtime FROM items i WHERE NOT (
+                i.user=1 AND (i.path LIKE '%.nksf' OR i.path LIKE '%.nksfx')
+                AND NOT EXISTS (SELECT 1 FROM item_vendors v WHERE v.path=i.path))",
+            )
+            .map_err(|e| e.to_string())?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(|e| e.to_string())?;
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
@@ -140,12 +189,16 @@ impl UserIndex {
 
     /// Read one file into the index (one DECKARD just saved, or a scan's).
     pub fn add_file(&mut self, path: &Path, root: &Root) -> Result<(), String> {
+        if let Some(item) = self.read_item(path, root).map_err(|e| format!("{}: {e}", path.display()))? {
+            self.add_entry(&item, mtime(path))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_item(&self, path: &Path, root: &Root) -> std::io::Result<Option<Item>> {
         let Some(kind) = Kind::of_file(path) else {
-            let read = self.reader.filter(|_| !root.factory && is_preset(path)).and_then(|r| r(path));
-            return match read {
-                Some(item) => self.add_entry(&Item { user: true, path: path.to_path_buf(), ..item }, mtime(path)),
-                None => Ok(()),
-            };
+            let Some(read) = self.reader.filter(|_| !root.factory && is_preset(path)) else { return Ok(None) };
+            return Ok(read(path)?.map(|item| Item { user: true, path: path.to_path_buf(), ..item }));
         };
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut item =
@@ -165,52 +218,76 @@ impl UserIndex {
             item.tempo = crate::names::tempo_in_name(&item.name);
             item.types = sample_types(path, &root.path);
         }
-        self.add_entry(&item, mtime(path))
+        Ok(Some(item))
+    }
+
+    /// Whether `path` is listed as the file is now.
+    pub(crate) fn is_current(&self, path: &Path) -> bool {
+        self.db
+            .query_row("SELECT mtime FROM items WHERE path = ?1", [path_text(path)], |r| r.get::<_, i64>(0))
+            .is_ok_and(|at| at == mtime(path))
     }
 
     /// Put `item` in the index as it is.
     pub fn add_entry(&mut self, item: &Item, mtime: i64) -> Result<(), String> {
+        if item.vendor.is_empty() && (!item.user || !is_preset(&item.path)) {
+            return Self::write_entry(&self.db, item, mtime);
+        }
+        // Keep the original table layout readable and writable by older builds.
+        // A savepoint also works when called inside a library scan transaction.
+        let err = |e: rusqlite::Error| e.to_string();
+        let update = self.db.savepoint().map_err(err)?;
+        Self::write_entry(&update, item, mtime)?;
+        update.execute("INSERT INTO item_vendors VALUES (?1, ?2)", params![path_text(&item.path), item.vendor]).map_err(err)?;
+        update.commit().map_err(err)
+    }
+
+    fn write_entry(db: &Connection, item: &Item, mtime: i64) -> Result<(), String> {
         let types: Vec<String> = item.types.iter().map(|t| t.join(&LEVEL.to_string())).collect();
-        self.db
-            .execute(
-                "INSERT OR REPLACE INTO items VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    path_text(&item.path),
-                    kind_index(item.kind),
-                    item.user,
-                    item.name,
-                    item.product,
-                    item.bank.join(&LEVEL.to_string()),
-                    types.join(&TYPE.to_string()),
-                    item.characters.join(&LEVEL.to_string()),
-                    item.tempo,
-                    item.author,
-                    mtime
-                ],
-            )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        db.execute(
+            "INSERT OR REPLACE INTO items VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                path_text(&item.path),
+                kind_index(item.kind),
+                item.user,
+                item.name,
+                item.product,
+                item.bank.join(&LEVEL.to_string()),
+                types.join(&TYPE.to_string()),
+                item.characters.join(&LEVEL.to_string()),
+                item.tempo,
+                item.author,
+                mtime,
+            ],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
     pub fn query(&self, q: &Query) -> Result<Results, String> {
         let favorites = self.favorites();
         let mut st = self
             .db
-            .prepare("SELECT path, name, product, bank, types, characters, tempo, author FROM items WHERE kind = ?1 AND user = ?2")
+            .prepare(
+                "SELECT path, name, product, bank, types, characters, tempo, author, coalesce(v.vendor, '')
+                 FROM items LEFT JOIN item_vendors v USING(path) WHERE kind = ?1 AND user = ?2",
+            )
             .map_err(|e| e.to_string())?;
         let rows = st
             .query_map(params![kind_index(q.kind), q.user], |r| {
                 let split = |s: String| s.split(LEVEL).filter(|x| !x.is_empty()).map(str::to_string).collect::<Vec<_>>();
                 let path = PathBuf::from(r.get::<_, String>(0)?);
                 Ok(Item {
-                    vendor: String::new(),
+                    native_key: None,
+                    reaktor_snapshot: None,
+                    vendor: r.get(8)?,
                     kind: q.kind,
                     user: q.user,
                     favorite: favorites.contains(&path),
                     path,
                     name: r.get(1)?,
                     product: r.get(2)?,
-                    bank: split(r.get(3)?),
+                    bank: deckard_ni_content::metadata::trim_bank_chain(r.get::<_, String>(3)?.split(LEVEL).map(str::to_owned).collect()),
                     types: r.get::<_, String>(4)?.split(TYPE).map(|t| split(t.to_string())).filter(|t| !t.is_empty()).collect(),
                     characters: split(r.get(5)?),
                     tempo: r.get(6)?,
@@ -222,11 +299,16 @@ impl UserIndex {
             .map_err(|e| e.to_string())?;
         let mut products = std::collections::BTreeSet::new();
         let mut items = Vec::new();
-        for item in rows.flatten() {
+        for row in rows {
+            let item = match row {
+                Ok(item) => item,
+                Err(error @ rusqlite::Error::SqliteFailure(..)) => return Err(error.to_string()),
+                Err(_) => continue,
+            };
             let matches_facet = (q.products.is_empty()
                 || item.product.as_ref().is_some_and(|p| q.products.iter().any(|want| want.eq_ignore_ascii_case(p)))
                 || item.bank.first().is_some_and(|p| q.products.iter().any(|want| want.eq_ignore_ascii_case(p))))
-                && q.vendor.as_ref().is_none_or(|v| v.eq_ignore_ascii_case(&item.vendor));
+                && q.admits_vendor(&item.vendor);
             if matches_facet && let Some(p) = &item.product {
                 products.insert(p.clone());
             }
@@ -237,14 +319,27 @@ impl UserIndex {
         Ok(Results::of(items, q, products.into_iter().collect()))
     }
 
+    /// Keep a known collision distinct when one vendor is absent from a section.
+    pub(crate) fn browser_vendors(&self) -> Vec<(String, String)> {
+        let Ok(mut statement) = self
+            .db
+            .prepare("SELECT DISTINCT product,vendor FROM items JOIN item_vendors USING(path) WHERE product IS NOT NULL AND vendor<>''")
+        else {
+            return Vec::new();
+        };
+        statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
     pub fn set_favorite(&mut self, path: &Path, on: bool) -> Result<(), String> {
         self.set_favorite_key(&path_text(path), on)
     }
 
     pub fn set_favorite_key(&mut self, key: &str, on: bool) -> Result<(), String> {
         let (add, remove) = if on { ("favorites", "not_favorites") } else { ("not_favorites", "favorites") };
-        self.db.execute(&format!("INSERT OR IGNORE INTO {add} VALUES (?1)"), [key]).map_err(|e| e.to_string())?;
-        self.db.execute(&format!("DELETE FROM {remove} WHERE path = ?1"), [key]).map(|_| ()).map_err(|e| e.to_string())
+        let tx = self.db.savepoint().map_err(|e| e.to_string())?;
+        tx.execute(&format!("INSERT OR IGNORE INTO {add} VALUES (?1)"), [key]).map_err(|e| e.to_string())?;
+        tx.execute(&format!("DELETE FROM {remove} WHERE path = ?1"), [key]).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn favorites(&self) -> HashSet<PathBuf> {
@@ -284,7 +379,7 @@ fn path_text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn mtime(p: &Path) -> i64 {
+pub(crate) fn mtime(p: &Path) -> i64 {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
         .ok()
@@ -325,7 +420,7 @@ fn sample_types(path: &Path, root: &Path) -> Vec<Vec<String>> {
 }
 
 /// The files under `dir` the index lists; NKS presets too when `presets`.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, presets: bool) {
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, presets: bool) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();

@@ -60,7 +60,7 @@ fn main() {
         .plugins
         .instances()
         .find(|(_, p)| std::sync::Arc::as_ptr(p) as usize == who)
-        .map_or("?".into(), |(_, p)| p.lock().unwrap().name.clone());
+        .map_or("?".into(), |(_, p)| p.park(deckard_plugins::Why::Inspect).name.clone());
     println!("warm-up (first 0.5 s): {}, slowest plug-in call {slow_us} µs ({name})", out.stats.summary());
 
     let snapshot = |out: &Output| {
@@ -73,10 +73,12 @@ fn main() {
     // Opening a plug-in's page lists its parameters (once).
     let t = Instant::now();
     let page_ids: Vec<u32> =
-        instances.first().map_or(Vec::new(), |p| p.lock().unwrap().parameters().iter().take(8).map(|i| i.id).collect());
+        instances.first().map_or(Vec::new(), |p| p.park(deckard_plugins::Why::Inspect).parameters().iter().take(8).map(|i| i.id).collect());
     println!("opening a page lists the parameters in {:.0} µs", t.elapsed().as_secs_f64() * 1e6);
     for phase in ["playback alone", "with UI polling", "with a plug-in page open", "turning a plug-in knob", "with UI polling and edits"] {
         let s0 = skips();
+        let n0 = deckard_plugins::note_counts();
+        drop(deckard_plugins::take_long_holds());
         let mut last_page = Instant::now();
         let mut page_us = 0f64;
         let (c0, m0, l0) = snapshot(&out);
@@ -97,7 +99,7 @@ fn main() {
             if phase == "with a plug-in page open"
                 && last_page.elapsed() >= Duration::from_millis(100)
                 && let Some(p) = instances.first()
-                && let Ok(p) = p.try_lock()
+                && let Some(p) = p.peek()
             {
                 last_page = Instant::now();
                 let t = Instant::now();
@@ -112,7 +114,7 @@ fn main() {
             }
             if phase == "turning a plug-in knob"
                 && let (Some(p), Some(&id)) = (instances.first(), page_ids.first())
-                && let Some(h) = p.lock().unwrap().params()
+                && let Some(h) = p.park(deckard_plugins::Why::Inspect).params()
             {
                 h.set(id, 0.5 + 0.3 * (start.elapsed().as_secs_f64() * 3.0).sin());
             }
@@ -151,7 +153,7 @@ fn main() {
             .plugins
             .instances()
             .find(|(_, p)| std::sync::Arc::as_ptr(p) as usize == who)
-            .map_or("?".to_string(), |(slot, p)| format!("{} ({slot:?})", p.lock().map(|p| p.name.clone()).unwrap_or_default()));
+            .map_or("?".to_string(), |(slot, p)| format!("{} ({slot:?})", p.name()));
         let peak = out.stats.peak_load.load(std::sync::atomic::Ordering::Relaxed) as f64 / 10.0;
         println!(
             "{phase:>28}: {} blocks ({} frames each), {} missed, {} late, {} plug-in blocks skipped, peak load {peak:.0} %",
@@ -166,6 +168,13 @@ fn main() {
         }
         if page_us > 0.0 {
             println!("{:>28}  a page refresh holds the plug-in for up to {page_us:.0} µs", "");
+        }
+        let n1 = deckard_plugins::note_counts();
+        if n1 != n0 {
+            println!("{:>28}  note-ons for a busy instrument: {} dropped (too late to play), {} played late", "", n1.0 - n0.0, n1.1 - n0.1);
+        }
+        for hold in deckard_plugins::take_long_holds() {
+            println!("{:>28}  held: {hold}", "");
         }
         if !rebuild_ms.is_empty() {
             let max = |v: &[f64]| v.iter().cloned().fold(0.0, f64::max);

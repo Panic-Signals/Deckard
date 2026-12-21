@@ -76,6 +76,11 @@ impl Repeater {
         !self.held.is_empty()
     }
 
+    /// Recompute the next trigger time from the current rate.
+    pub(crate) fn reschedule(&mut self) {
+        self.next_at = None;
+    }
+
     /// The live drum repeat owns this lane while overdubbing. Its previous pass
     /// must not retrigger underneath it before the UI records the replacement.
     pub(crate) fn replaces(&self, group: usize, sound: usize, pitch: i64) -> bool {
@@ -311,6 +316,16 @@ mod tests {
         // Another pad isn't touched.
         r.pressure(0, 4, 60, 10);
         assert!(r.due(720.0, 240.0, Some(720.0)).iter().all(|f| f.velocity == 38));
+    }
+
+    #[test]
+    fn changing_the_rate_reschedules_the_next_repeat() {
+        let mut r = Repeater::new(arp(ArpType::Up), RepeatMode::NoteRepeat);
+        r.press(0, 0, 60, 100);
+        assert!(!r.due(0.0, 1.0, Some(0.0)).is_empty());
+        r.next_at = Some(999.0);
+        r.reschedule();
+        assert!(r.next_at.is_none());
     }
 
     #[test]

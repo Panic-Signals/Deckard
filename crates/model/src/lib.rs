@@ -20,6 +20,8 @@ pub mod ratchet;
 pub mod sampling_view;
 pub mod scale_tables;
 pub mod scales;
+mod sound_name;
+mod sound_use;
 
 pub use expression::{Curve, Dim, ExprId, ExprKind, Expression, Point};
 use mxprj::decode::{Obj, Path, Value};

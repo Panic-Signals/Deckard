@@ -8,6 +8,7 @@
 //! uses `fmadd`), so the output can match bit for bit.
 
 use super::{Effect, param};
+use crate::madd::Madd;
 
 /// Control block length (`+0x178`, set by `beginInit`).
 const BLOCK: i32 = 128;
@@ -207,15 +208,15 @@ impl Core {
         let i = round_away(x + -0.5);
         let f = x - i as f32;
         let (a0, a1) = (entry(&SR_HZ, ENV_TIMES[1], i), SR_HZ[(i + 1) as usize]);
-        self.sr_hz = f.mul_add(a1 - a0, a0);
+        self.sr_hz = f.madd(a1 - a0, a0);
         let (g0, g1) = (entry(&SR_GAIN, SR_HZ[127], i), SR_GAIN[(i + 1) as usize]);
-        self.sr_gain = f.mul_add(g1 - g0, g0);
+        self.sr_gain = f.madd(g1 - g0, g0);
     }
 
     /// `processEventInBits`: `levels = 2^(bits − 1)` with `bits = 12 − 11·Bits` (§3.2).
     fn event_bits(&mut self) {
         let b = self.in_bits;
-        let bits = b.mul_add(-11.0, 12.0);
+        let bits = b.madd(-11.0, 12.0);
         self.tgt[LEVELS] = exp2f(bits + -1.0);
         self.tgt[CRUSH_GAIN] = CRUSH_GAINS[round_away(b * 127.0) as usize];
         self.mark();
@@ -288,10 +289,10 @@ impl Core {
             let pk = if al < ar { ar } else { al };
             let d = (pk - self.env) + TINY;
             let c = if pk > self.env { self.c_att } else { self.c_rel };
-            self.env = c.mul_add(d, self.env);
+            self.env = c.madd(d, self.env);
             let s = self.lfsr;
             self.lfsr = (s << 1) | (((s >> 15) ^ (s >> 6)) & 1);
-            let n = ((self.lfsr & 0x3fff) as f32).mul_add(NOISE_SCALE, -0.5);
+            let n = ((self.lfsr & 0x3fff) as f32).madd(NOISE_SCALE, -0.5);
             let n = n + n;
             let dith = (inv * 0.25) * (self.env * n);
             for (k, yk) in y.iter_mut().enumerate() {
@@ -309,7 +310,7 @@ impl Core {
         // Sample and hold, smoothed (§3.5); off when SR is exactly 0.
         if self.in_sr != 0.0 {
             let half_st = self.cur[STEREO] * 0.5;
-            let p = self.sr_hz.mul_add(self.inv_sr, self.phase_l);
+            let p = self.sr_hz.madd(self.inv_sr, self.phase_l);
             let p2 = half_st + p;
             let wrap_l = p >= 0.5;
             self.phase_l = p - if wrap_l { p.round() } else { 0.0 };

@@ -14,6 +14,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
+pub(crate) struct ExitOnPanic;
+
+impl Drop for ExitOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            deckard_plugins::exit(101);
+        }
+    }
+}
+
 pub(crate) fn record(info: &PanicHookInfo<'_>) {
     let bt = Backtrace::force_capture();
     let entry = format_entry(info, &bt.to_string());
@@ -152,5 +162,10 @@ mod tests {
         append_capped(&log, b"second panic\n");
         let content = fs::read_to_string(&log).unwrap();
         assert_eq!(content, "first panic\nsecond panic\n");
+
+        let _guard = ExitOnPanic;
+        let caught = std::panic::catch_unwind(|| panic!("inner caught panic"));
+        assert!(caught.is_err());
+        drop(_guard);
     }
 }

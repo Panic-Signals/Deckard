@@ -87,8 +87,23 @@ pub(crate) fn com_order(cid: &[u8; 16]) -> [u8; 16] {
 static SEARCH_PATHS: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
 
 /// The standard VST3 folders: the user's, then the system's (Steinberg's list for each
-/// system).
+/// system), then any in `DECKARD_VST3_PATH` (`:`-separated; the Maschine+ image's own
+/// and its SD card's plug-in folders).
 pub fn default_search_paths() -> Vec<PathBuf> {
+    with_env_paths(standard_search_paths(), std::env::var_os("DECKARD_VST3_PATH").as_deref())
+}
+
+/// `base`, then each folder of the `:`-separated `env` not already in it.
+pub fn with_env_paths(mut base: Vec<PathBuf>, env: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    for dir in env.map(std::env::split_paths).into_iter().flatten() {
+        if !dir.as_os_str().is_empty() && !base.contains(&dir) {
+            base.push(dir);
+        }
+    }
+    base
+}
+
+fn standard_search_paths() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let mut dirs = vec![PathBuf::from("/Library/Audio/Plug-Ins/VST3")];
@@ -119,6 +134,10 @@ pub fn default_search_paths() -> Vec<PathBuf> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     Vec::new()
 }
+
+#[cfg(test)]
+#[path = "module_paths_tests.rs"]
+mod paths_tests;
 
 /// Where VST3 plug-ins are looked for ([`set_search_paths`], else the standard folders).
 pub fn search_paths() -> Vec<PathBuf> {
@@ -213,16 +232,36 @@ mod platform {
             let entry = symbol(bundle, c"bundleEntry");
             if !entry.is_null() {
                 let entry: unsafe extern "C" fn(CFTypeRef) -> bool = std::mem::transmute(entry);
-                if !entry(bundle) {
-                    return Err("the plug-in's bundleEntry failed".into());
-                }
+                call_entry(entry, bundle)?;
             }
             let get = symbol(bundle, c"GetPluginFactory");
             if get.is_null() {
                 return Err("the plug-in has no GetPluginFactory".into());
             }
             let get: unsafe extern "C" fn() -> *mut IPluginFactory = std::mem::transmute(get);
-            Ok(get())
+            let factory = deckard_call_factory(get);
+            if factory.is_null() {
+                return Err("the plug-in's GetPluginFactory failed".into());
+            }
+            Ok(factory)
+        }
+    }
+
+    unsafe extern "C" {
+        // src/entry_guard.cpp: the calls, with a C++ exception caught.
+        fn deckard_call_entry(entry: unsafe extern "C" fn(CFTypeRef) -> bool, arg: CFTypeRef) -> i32;
+        fn deckard_call_factory(get: unsafe extern "C" fn() -> *mut IPluginFactory) -> *mut IPluginFactory;
+        #[cfg(test)]
+        pub(crate) fn deckard_entry_that_throws(arg: CFTypeRef) -> bool;
+    }
+
+    /// Run `bundleEntry`. A C++ exception it throws is caught (a plug-in whose own
+    /// files aren't all installed may throw one) and the load fails, not the process.
+    pub(crate) unsafe fn call_entry(entry: unsafe extern "C" fn(CFTypeRef) -> bool, arg: CFTypeRef) -> Result<(), String> {
+        match unsafe { deckard_call_entry(entry, arg) } {
+            1 => Ok(()),
+            -1 => Err("the plug-in's bundleEntry threw an exception (is it fully installed?)".into()),
+            _ => Err("the plug-in's bundleEntry failed".into()),
         }
     }
 }
@@ -270,15 +309,35 @@ mod platform {
             let get = *lib
                 .get::<unsafe extern "C" fn() -> *mut IPluginFactory>(b"GetPluginFactory\0")
                 .map_err(|_| "the plug-in has no GetPluginFactory".to_string())?;
-            let entry = lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"ModuleEntry\0").ok().map(|f| *f);
+            let entry = lib.get::<unsafe extern "C" fn(*const c_void) -> bool>(b"ModuleEntry\0").ok().map(|f| *f);
             // Never unloaded (`into_raw` is also the handle `ModuleEntry` is owed).
             let handle = lib.into_raw();
-            if let Some(entry) = entry
-                && !entry(handle)
-            {
-                return Err("the plug-in's ModuleEntry failed".into());
+            if let Some(entry) = entry {
+                call_entry(entry, handle as *const c_void)?;
             }
-            Ok(get())
+            let factory = deckard_call_factory(get);
+            if factory.is_null() {
+                return Err("the plug-in's GetPluginFactory failed".into());
+            }
+            Ok(factory)
+        }
+    }
+
+    unsafe extern "C" {
+        // src/entry_guard.cpp: the calls, with a C++ exception caught.
+        fn deckard_call_entry(entry: unsafe extern "C" fn(*const c_void) -> bool, arg: *const c_void) -> i32;
+        fn deckard_call_factory(get: unsafe extern "C" fn() -> *mut IPluginFactory) -> *mut IPluginFactory;
+        #[cfg(test)]
+        pub(crate) fn deckard_entry_that_throws(arg: *const c_void) -> bool;
+    }
+
+    /// Run `ModuleEntry`. A C++ exception it throws is caught (NI's plug-ins throw one
+    /// when they can't write their registry lock) and the load fails, not the process.
+    pub(crate) unsafe fn call_entry(entry: unsafe extern "C" fn(*const c_void) -> bool, arg: *const c_void) -> Result<(), String> {
+        match unsafe { deckard_call_entry(entry, arg) } {
+            1 => Ok(()),
+            -1 => Err("the plug-in's ModuleEntry threw an exception (can it write its files?)".into()),
+            _ => Err("the plug-in's ModuleEntry failed".into()),
         }
     }
 }
@@ -349,6 +408,10 @@ mod platform {
 pub fn plugin_file(bundle: &Path) -> Option<PathBuf> {
     platform::plugin_file(bundle)
 }
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[path = "entry_guard_tests.rs"]
+mod entry_guard_tests;
 
 #[cfg(test)]
 mod tests {

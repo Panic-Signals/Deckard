@@ -70,6 +70,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>DECKARD records audio from your inputs when you sample.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>DECKARD records audio other applications play when you sample from an app.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -113,8 +114,11 @@ ditto -c -k --keepParent "$APP" "$OUT"
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ] && [ -n "${APPLE_ID:-}" ]; then
     echo "notarizing"
     xcrun notarytool submit "$OUT" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
-        --password "$APPLE_APP_PASSWORD" --wait
+        --password "$APPLE_APP_PASSWORD" --wait --timeout 1h
     xcrun stapler staple "$APP"
+    # What a Mac that downloads it checks.
+    codesign --verify --deep --strict "$APP"
+    spctl --assess --type execute --verbose "$APP"
     rm -f "$OUT"
     ditto -c -k --keepParent "$APP" "$OUT"
 fi

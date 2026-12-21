@@ -444,7 +444,7 @@ fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of:
                     acts.push(Act::CreateClipIn(g, tick));
                 }
                 let pos = resp.interact_pointer_pos().unwrap_or_else(|| resp.rect.center());
-                song_menus::lane_gap(ui, p, g, resp, (pos.x - x_of(0.0)) / ppb * bar as f32, acts);
+                song_menus::lane_gap(ui, app, p, g, resp, (pos.x - x_of(0.0)) / ppb * bar as f32, acts);
                 gap += 1;
             }
             cursor = cursor.max(to);
@@ -459,7 +459,7 @@ fn clip_lanes(ui: &mut Ui, app: &App, p: &Project, tracks: Rect, top: f32, x_of:
             acts.push(Act::CreateClipIn(g, tick));
         }
         let pos = resp.interact_pointer_pos().unwrap_or_else(|| resp.rect.center());
-        song_menus::lane_gap(ui, p, g, resp, (pos.x - x_of(0.0)) / ppb * bar as f32, acts);
+        song_menus::lane_gap(ui, app, p, g, resp, (pos.x - x_of(0.0)) / ppb * bar as f32, acts);
         for (c, clip) in grp.clips.iter().enumerate() {
             let r = Rect::from_min_max(
                 Pos2::new(x_of(clip.position as f64) + 0.5, y + 1.0),

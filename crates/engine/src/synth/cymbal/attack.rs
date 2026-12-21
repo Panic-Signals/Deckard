@@ -33,6 +33,7 @@
 use super::attached::Slot;
 use super::memo::{K, MemoEnvelope};
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 const fn c(bits: u32) -> f32 {
     f32::from_bits(bits)
@@ -53,7 +54,7 @@ fn tan3(x: f32) -> f32 {
     let x2 = x * x;
     let x3 = x * x2;
     let x5 = x2 * x3;
-    x + x5.mul_add(c(0x3e08_8886), x3 * c(0x3eaa_aaaa))
+    x + x5.madd(c(0x3e08_8886), x3 * c(0x3eaa_aaaa))
 }
 
 /// The modal drums' velocity curve: `v` mapped from `[x0, x1]` to 0..1 and bent twice
@@ -66,8 +67,8 @@ fn curve(v: f32, x0: f32, x1: f32, s1: f32, s2: f32) -> f32 {
     let d = x1 - x0;
     let d = if d < c(0x33d6_bf95) { c(0x33d6_bf95) } else { d };
     let mut t = (v - x0) / d;
-    t *= (-t.abs()).mul_add(s1, s1 + 1.0);
-    t *= (-t.abs()).mul_add(s2, s2 + 1.0);
+    t *= (-t.abs()).madd(s1, s1 + 1.0);
+    t *= (-t.abs()).madd(s2, s2 + 1.0);
     let t = if t < 0.0 { 0.0 } else { t };
     if t > 1.0 { 1.0 } else { t }
 }
@@ -339,10 +340,10 @@ impl PhaseOsc {
         self.env.sustain = 1.0;
         self.attack = attack;
         self.env.attack = attack;
-        self.env.attack_step = f64::from(exp_e((60.0 - attack).mul_add(K, 1200.0))) * self.env.inv_sr;
+        self.env.attack_step = f64::from(exp_e((60.0 - attack).madd(K, 1200.0))) * self.env.inv_sr;
         self.reset = reset;
         self.env.release = self.release;
-        let r = self.env.inv_sr * f64::from(exp_e((60.0 - self.release).mul_add(K, 1200.0)));
+        let r = self.env.inv_sr * f64::from(exp_e((60.0 - self.release).madd(K, 1200.0)));
         self.env.release_mul = if r < 1.0 { 1.0 - r } else { 0.0 };
     }
 
@@ -363,12 +364,12 @@ impl PhaseOsc {
         let r = (f64::from(if x < 0.0 { -0.5f32 } else { 0.5 }) + f64::from(x)) as i32 as f32;
         let out = if triangle {
             let s = if inc + inc > 1.0 { 1.0 } else { inc + inc };
-            let t = (x - r).abs().mul_add(-4.0, 1.0);
-            t * (-s).mul_add(t.abs(), s + 1.0)
+            let t = (x - r).abs().madd(-4.0, 1.0);
+            t * (-s).madd(t.abs(), s + 1.0)
         } else {
             let h = 0.5 - ((x - r) + (x - r)).abs();
             let h2 = h * h;
-            h * h2.mul_add(c(0x4010_fda0), c(0xc0a4_3f68)).mul_add(h2, c(0x4049_0fd0))
+            h * h2.madd(c(0x4010_fda0), c(0xc0a4_3f68)).madd(h2, c(0x4049_0fd0))
         };
         self.phase = ph;
         self.inc = inc;
@@ -571,7 +572,7 @@ impl MainOscAttack {
         self.sym = clamp1(self.sym);
         let sync = if self.sync { 1.0f32 } else { 0.0 } == 1.0;
         self.sync = sync;
-        let e = f64::from(exp_e((60.0 - self.attack).mul_add(K, 1200.0)));
+        let e = f64::from(exp_e((60.0 - self.attack).madd(K, 1200.0)));
         for o in &mut self.osc {
             o.reset = sync;
             o.attack = self.attack;
@@ -597,12 +598,12 @@ impl MainOscAttack {
         let d = x1 - x0;
         let d = if d < c(0x33d6_bf95) { c(0x33d6_bf95) } else { d };
         let mut q = (u - x0) / d;
-        q *= (-q.abs()).mul_add(self.sat_bend, self.sat_bend + 1.0);
+        q *= (-q.abs()).madd(self.sat_bend, self.sat_bend + 1.0);
         let a = 1.0 - q;
         let m = if w + w > 1.0 { 1.0 } else { w + w };
-        let a = (1.0 - a).mul_add(m, a);
-        let g = w.mul_add(2.0, -m);
-        let r = (q - a).mul_add(g, a);
+        let a = (1.0 - a).madd(m, a);
+        let g = w.madd(2.0, -m);
+        let r = (q - a).madd(g, a);
         let r = if r < 0.0 { 0.0 } else { r };
         self.env_sat.set_note_on(if r > 1.0 { 1.0 } else { r });
         let depth = self.rnd_depth * self.rnd_depth;
@@ -639,18 +640,18 @@ impl MainOscAttack {
         let x = x - r;
         let x = x + x;
         let b = (self.sym + 1.0) * 0.5;
-        let b = (0.5 - b).mul_add(shape, b);
+        let b = (0.5 - b).madd(shape, b);
         let a = x.abs();
         let (num, den) = if a > b { (1.0 - a, 1.0 - b) } else { (a, b) };
         let den = if den < c(0x3586_37bd) { c(0x3586_37bd) } else { den };
         let q = num / den;
         let m = if shape + shape > 1.0 { 1.0 } else { shape + shape };
-        let g = (-q.abs()).mul_add(m, m + 1.0);
+        let g = (-q.abs()).madd(m, m + 1.0);
         let wave = if x > 0.0 { q * g } else { -(q * g) };
         self.wave = wave;
         let (sat_a, sat_inv) = if crash {
             let e = self.env_sat.process();
-            let sat_a = (e * c(0xbf4c_cccc)).mul_add(e * self.sat_drive, c(0x3f66_6666));
+            let sat_a = (e * c(0xbf4c_cccc)).madd(e * self.sat_drive, c(0x3f66_6666));
             self.sat_a = sat_a;
             let b = if sat_a < c(0x2c0c_bccc) { c(0x2c0c_bccc) } else { sat_a };
             self.sat_b = b;
@@ -662,9 +663,9 @@ impl MainOscAttack {
         };
         let env = self.env_amp.process();
         let t = curve(self.vel, self.cut_x0, self.cut_x1, self.cut_s1, self.cut_s2);
-        let pitch = (self.cut_hi - self.cut_lo).mul_add(t, self.cut_lo);
+        let pitch = (self.cut_hi - self.cut_lo).madd(t, self.cut_lo);
         if pitch != self.lp_pitch {
-            let f = exp_e(pitch.mul_add(5.0, c(0x44ac_bc36)));
+            let f = exp_e(pitch.madd(5.0, c(0x44ac_bc36)));
             if self.lp_freq != f {
                 self.lp_freq = f;
                 let k = f * (self.lp_inv_sr * TWO_PI);
@@ -676,12 +677,12 @@ impl MainOscAttack {
             let lim = self.sat_b2;
             let w = if wave < -lim { -lim } else { wave };
             let w = if w > lim { lim } else { w };
-            let s = (w.abs() * -0.25).mul_add(sat_inv, 1.0);
+            let s = (w.abs() * -0.25).madd(sat_inv, 1.0);
             ((1.0 / sat_a) * (w * s)) * env
         } else {
             wave * env
         };
-        let y = self.lp_coef.mul_add(self.lp_diff, self.lp_state);
+        let y = self.lp_coef.madd(self.lp_diff, self.lp_state);
         self.lp_y = y;
         let e = x - y;
         self.lp_e = e;
@@ -1045,7 +1046,7 @@ impl ParallelNoise {
         let g = (inv * (f * TWO_PI)).min(c(0x3ff3_3333));
         self.b_g = g;
         let n = (g + 2.0) * (2.0 - g) * self.b_k;
-        let d = g.mul_add(self.b_k, 2.0) - g;
+        let d = g.madd(self.b_k, 2.0) - g;
         self.b_c = n / (d + d);
     }
 
@@ -1089,7 +1090,7 @@ impl ParallelNoise {
             self.b_k = 2.0;
             let g = self.b_g;
             let n = (g + 2.0) * (2.0 - g);
-            let d = g.mul_add(2.0, 2.0) - g;
+            let d = g.madd(2.0, 2.0) - g;
             self.b_c = (n + n) / (d + d);
         }
         self.lcg.set_sample_rate(sr);
@@ -1116,12 +1117,12 @@ impl ParallelNoise {
         g.seed = g.seed.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
         let n = self.amp * (g.gain * g.seed as f32);
         let (z1, z2, z3, ga) = (self.a_z1, self.a_z2, self.a_z3, self.a_g);
-        let t = z1.mul_add(self.a_h, z2 * ga.mul_add(2.0, self.a_k));
+        let t = z1.madd(self.a_h, z2 * ga.madd(2.0, self.a_k));
         let hp = self.a_inv * (n - (z3 + t));
         self.a_hp = hp;
-        let bp = (z1 + hp).mul_add(ga, z2);
+        let bp = (z1 + hp).madd(ga, z2);
         self.a_bp = bp;
-        let lp = (z2 + bp).mul_add(ga, z3);
+        let lp = (z2 + bp).madd(ga, z3);
         self.a_lp = lp;
         self.a_z1 = hp;
         self.a_z2 = bp;
@@ -1129,14 +1130,14 @@ impl ParallelNoise {
         let x = (hp + self.b_prev) * 0.25;
         self.b_prev = hp;
         let (gb, cb, s1, s2) = (self.b_g, self.b_c, self.b_s1, self.b_s2);
-        let x = x - cb.mul_add(s1, s2);
-        let s1 = gb.mul_add(x, s1);
-        let s2n = gb.mul_add(s1, s2);
+        let x = x - cb.madd(s1, s2);
+        let s1 = gb.madd(x, s1);
+        let s2n = gb.madd(s1, s2);
         let o = s2 + s2n;
         self.b_out = o;
         let s1x2 = s1 + s1;
         self.b_s1x2 = s1x2;
-        self.b_r = hp - s1x2.mul_add(cb, o);
+        self.b_r = hp - s1x2.madd(cb, o);
         self.b_s1 = s1;
         self.b_s2 = s2n;
         o * self.env.process()
@@ -1268,7 +1269,7 @@ impl AttackCore {
         if !(-64.0..=64.0).contains(&r) {
             return;
         }
-        let e = exp_e(r.mul_add(5.0, 1200.0)).max(0.0);
+        let e = exp_e(r.madd(5.0, 1200.0)).max(0.0);
         let m = &mut self.main;
         m.ratio = e;
         m.inc = clamp1(m.inv_sr * (m.freq * (e * m.mult)));
@@ -1286,7 +1287,7 @@ impl AttackCore {
         }
         let n = &mut self.noise;
         n.bp_mod = p;
-        let f = exp_e((n.bp_base + p).mul_add(5.0, c(0x44ac_bc36)));
+        let f = exp_e((n.bp_base + p).madd(5.0, c(0x44ac_bc36)));
         let f = if f < 20.0 { 20.0 } else { f };
         let f = if f > 20000.0 { 20000.0 } else { f };
         n.bp_freq = f;
@@ -1295,7 +1296,7 @@ impl AttackCore {
             let g = (f * TWO_PI * n.b_inv_sr).min(c(0x3ff3_3333));
             n.b_g = g;
             let num = n.b_k * ((g + 2.0) * (2.0 - g));
-            let d = g.mul_add(n.b_k, 2.0) - g;
+            let d = g.madd(n.b_k, 2.0) - g;
             n.b_c = num / (d + d);
         }
     }
@@ -1310,7 +1311,7 @@ impl AttackCore {
         n.rel_mod = p;
         let r = n.rel_base + p;
         n.env.release = r;
-        let d = f64::from(exp_e((60.0 - r).mul_add(K, 1200.0))) * n.env.inv_sr;
+        let d = f64::from(exp_e((60.0 - r).madd(K, 1200.0))) * n.env.inv_sr;
         n.env.release_mul = if d < 1.0 { 1.0 - d } else { 0.0 };
     }
 
@@ -1321,8 +1322,8 @@ impl AttackCore {
         let n = self.delay * z;
         let d = f64::from(n);
         self.delay_n = (if n < 0.0 { d } else { d + 1.0 }) as i32;
-        let a = exp_e(self.dl_p.mul_add(K, HOLD0));
-        let b = exp_e((self.dl_q + self.dl_r).mul_add(K, HOLD0));
+        let a = exp_e(self.dl_p.madd(K, HOLD0));
+        let b = exp_e((self.dl_q + self.dl_r).madd(K, HOLD0));
         self.delay_ms = (z + (a + b)) * 1000.0;
     }
 
