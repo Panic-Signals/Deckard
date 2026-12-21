@@ -10,6 +10,7 @@
 
 use super::kit::tan5d;
 use super::{Ctx, Mode, Params};
+use crate::madd::Madd;
 
 /// The longest loop, s.
 const MAX_LOOP: f64 = 4.0;
@@ -103,18 +104,18 @@ struct Hp {
 impl Hp {
     fn new(inv_sr: f64) -> Hp {
         let g = tan5d(inv_sr * (DC_HZ * std::f64::consts::PI));
-        let a1 = 1.0 / g.mul_add(DC_K + g, 1.0);
+        let a1 = 1.0 / g.madd(DC_K + g, 1.0);
         let a2 = g * a1;
         Hp { a1, a2, a3: g * a2, ..Hp::default() }
     }
 
     fn tick(&mut self, x: f64) -> f32 {
         let v3 = x - self.s2;
-        let v1 = self.a1.mul_add(self.s1, v3 * self.a2);
-        let v2 = self.s2 + self.a2.mul_add(self.s1, v3 * self.a3);
-        self.s1 = v1.mul_add(2.0, -self.s1);
-        self.s2 = v2.mul_add(2.0, -self.s2);
-        ((-DC_K).mul_add(v1, x) - v2) as f32
+        let v1 = self.a1.madd(self.s1, v3 * self.a2);
+        let v2 = self.s2 + self.a2.madd(self.s1, v3 * self.a3);
+        self.s1 = v1.madd(2.0, -self.s1);
+        self.s2 = v2.madd(2.0, -self.s2);
+        ((-DC_K).madd(v1, x) - v2) as f32
     }
 
     fn clear(&mut self) {
@@ -214,7 +215,7 @@ pub struct Stutter {
 impl Stutter {
     pub fn new(sr: f32) -> Stutter {
         let inv_sr = 1.0 / f64::from(sr);
-        let n = MAX_LOOP.mul_add(2.0 * f64::from(sr), 3.0) as usize;
+        let n = MAX_LOOP.madd(2.0 * f64::from(sr), 3.0) as usize;
         let mut s = Stutter {
             sr,
             inv_sr,
@@ -277,7 +278,7 @@ impl Stutter {
         let bps = if self.bps < 0.001 { 0.001 } else { self.bps };
         let len = 1.0 / (bps * f64::from(self.factor));
         let half = 1.0 / (bps * f64::from(BASE));
-        let most = self.inv_sr.mul_add(-10.0, MAX_LOOP);
+        let most = self.inv_sr.madd(-10.0, MAX_LOOP);
         let mut k = 1.0;
         if half > most {
             loop {
@@ -303,10 +304,10 @@ impl Stutter {
         let mut c = if s > 1.0 { 1.0 } else { s };
         c = if s < 0.0 { 0.0 } else { c };
         c = if c < 0.0 { 0.0 } else { c };
-        let b = (f64::from(c)).mul_add(f64::from(-0.4f32), 0.5) as f32;
+        let b = (f64::from(c)).madd(f64::from(-0.4f32), 0.5) as f32;
         let mut gc = if gate > 1.0 { 1.0 } else { gate };
         gc = if gate < 0.0 { 0.0 } else { gc };
-        let g = f64::from(gc).mul_add(f64::from(1.06f32 - b), f64::from(b)) as f32;
+        let g = f64::from(gc).madd(f64::from(1.06f32 - b), f64::from(b)) as f32;
         self.gate_g.set(g);
         self.gate.set(gate);
     }
@@ -346,10 +347,10 @@ impl Stutter {
         }
         self.last = x;
         let f = if self.quantize != 0 {
-            let k = ((-x.abs()).mul_add(0.3, 1.3) * x * 5.0 + 0.5) as i32;
+            let k = ((-x.abs()).madd(0.3, 1.3) * x * 5.0 + 0.5) as i32;
             (1i32 << (k & 31)) as f32
         } else {
-            exp2f((-x.abs()).mul_add(-0.3, 0.7) * x * 5.0 + 0.5)
+            exp2f((-x.abs()).madd(-0.3, 0.7) * x * 5.0 + 0.5)
         };
         self.factor = f * BASE;
         self.loop_length();
@@ -569,13 +570,13 @@ impl Stutter {
         let p0 = f64::from(self.p0);
         if PITCH_FLOOR > p0 {
             let t = PITCH_TOP - (PITCH_TOP - 1.0) / f64::from(1.0 - self.p0);
-            return (pd.mul_add(PITCH_TOP - t, t), 1.0);
+            return (pd.madd(PITCH_TOP - t, t), 1.0);
         }
         let rate = if 1.0 / PITCH_TOP > p0 && p >= self.p0 {
             let u = (pd - p0) / (1.0 - p0);
             let c = if u > 1.0 { 1.0 } else { u };
             let c = if u < 0.0 { 0.0 } else { c };
-            c.mul_add(PITCH_TOP - 1.0, 1.0)
+            c.madd(PITCH_TOP - 1.0, 1.0)
         } else {
             pd / p0
         };
@@ -589,13 +590,13 @@ impl Stutter {
         let n = self.buf[ch].len() as i64;
         let at = |k: i64| self.buf[ch][(base + k).rem_euclid(n) as usize];
         let (a, b, c, d) = (at(-1), at(0), at(1), at(2));
-        let c3 = d.mul_add(0.5, c.mul_add(-1.5, a.mul_add(-0.5, b * 1.5)));
-        let c2 = d.mul_add(-0.5, c.mul_add(2.0, b.mul_add(-2.5, a)));
-        let c1 = a.mul_add(-0.5, c * 0.5);
+        let c3 = d.madd(0.5, c.madd(-1.5, a.madd(-0.5, b * 1.5)));
+        let c2 = d.madd(-0.5, c.madd(2.0, b.madd(-2.5, a)));
+        let c1 = a.madd(-0.5, c * 0.5);
         let t2 = t * t;
         let t3 = t * t2;
-        let y = f64::from(c3).mul_add(t3, t2 * f64::from(c2));
-        (f64::from(c1).mul_add(t, y) + f64::from(b)) as f32
+        let y = f64::from(c3).madd(t3, t2 * f64::from(c2));
+        (f64::from(c1).madd(t, y) + f64::from(b)) as f32
     }
 }
 
@@ -714,19 +715,19 @@ impl Mode for Stutter {
             }
         }
         if fade <= 0.0 {
-            return (fade.mul_add(0.0 - dl, dl), fade.mul_add(0.0 - dr, dr));
+            return (fade.madd(0.0 - dl, dl), fade.madd(0.0 - dr, dr));
         }
         let (prate, level) = self.pitch_rate();
         let sr = f64::from(self.sr);
         let mut len = self.len;
         let phase = self.clock % (len * sr);
         let mut wrap = phase < self.rate;
-        let rem = self.inv_sr.mul_add(-phase, len);
+        let rem = self.inv_sr.madd(-phase, len);
         let mut rem_next = rem;
         if self.next_len < len {
             // A shorter loop asked for: this pass may end at its length.
             let phase_next = self.clock % (self.next_len * sr);
-            rem_next = (-self.inv_sr).mul_add(phase_next, self.next_len);
+            rem_next = (-self.inv_sr).madd(phase_next, self.next_len);
             if rem_next > f64::from(DECLICK) && phase_next > f64::from(self.sr * DECLICK) {
                 self.cut = true;
             }
@@ -770,7 +771,7 @@ impl Mode for Stutter {
         if !self.fwd {
             at = -at;
             if len * sr < taken {
-                at = sr.mul_add(len, at);
+                at = sr.madd(len, at);
             }
         }
         let at = if self.played < at { self.played } else { at };
@@ -795,19 +796,19 @@ impl Mode for Stutter {
         } else {
             let gr = self.gate.cur;
             let tt = (self.inv_sr * (self.offset * self.inv_len)) as f32;
-            let s = gr * gr.abs().mul_add(-0.5, 1.5);
-            let st = f64::from(s).mul_add(f64::from(3.95f32), -3.0) as f32;
-            let x = f64::from(tt).mul_add(f64::from(1.0 - st), f64::from(st)) as f32;
+            let s = gr * gr.abs().madd(-0.5, 1.5);
+            let st = f64::from(s).madd(f64::from(3.95f32), -3.0) as f32;
+            let x = f64::from(tt).madd(f64::from(1.0 - st), f64::from(st)) as f32;
             let x1 = if x > 1.0 { 1.0 } else { x };
             let x = if x < 0.0 { 0.0 } else { x1 };
             // 3.1415 and −1.57075 as `f32`.
-            let ph = f64::from(x).mul_add(f64::from(f32::from_bits(0x4049_0e56)), f64::from(f32::from_bits(0xbfc9_0e56))) as f32;
+            let ph = f64::from(x).madd(f64::from(f32::from_bits(0x4049_0e56)), f64::from(f32::from_bits(0xbfc9_0e56))) as f32;
             let q = ph * ph;
-            let mut p = q.mul_add(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
-            p = p.mul_add(q, f32::from_bits(0xb950_0c03));
-            p = p.mul_add(q, f32::from_bits(0x3c08_8885));
-            p = p.mul_add(q, f32::from_bits(0xbe2a_aac1));
-            let s = p.mul_add(q, 1.0);
+            let mut p = q.madd(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
+            p = p.madd(q, f32::from_bits(0xb950_0c03));
+            p = p.madd(q, f32::from_bits(0x3c08_8885));
+            p = p.madd(q, f32::from_bits(0xbe2a_aac1));
+            let s = p.madd(q, 1.0);
             let v = (s * ph + 1.0) * 0.5 / f32::from_bits(0x3f7f_35f9);
             let v1 = if v > 1.0 { 1.0 } else { v };
             if v < 0.0 { 0.0 } else { v1 }
@@ -816,9 +817,9 @@ impl Mode for Stutter {
         let step = (self.bps / self.bps0) * if self.retrigger { 1.0 } else { prate };
         self.rate = step;
         self.clock += step;
-        self.offset = step.mul_add(prate, self.offset);
-        let ol = fade.mul_add(env * wl - dl, dl);
-        let or = fade.mul_add(env * wr - dr, dr);
+        self.offset = step.madd(prate, self.offset);
+        let ol = fade.madd(env * wl - dl, dl);
+        let or = fade.madd(env * wr - dr, dr);
         (ol, or)
     }
 }

@@ -921,7 +921,7 @@ mod tests {
         while r > 60_000.0 {
             (per, r) = (per * 2, r / 2.0);
         }
-        let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+        let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
         inst.park(deckard_plugins::Why::Test).process(1024, &t);
         // Detections the instance made before this Tune.
         let before = inst.park(deckard_plugins::Why::Test).readout().unwrap().analysed;

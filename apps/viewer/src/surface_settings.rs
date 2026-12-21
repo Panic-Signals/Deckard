@@ -31,6 +31,15 @@ fn stepped<T: PartialEq + Copy>(list: &[T], at: T, step: i64) -> T {
 }
 
 impl App {
+    pub(crate) fn set_preferences_tab(&mut self, tab: Option<usize>) {
+        self.prefs = tab;
+        self.midi_prefs_shown = tab == Some(3);
+        if tab.is_none() {
+            // Looked at again when the window next opens.
+            self.wine_status = None;
+        }
+    }
+
     /// The Settings page's view, current. One fact decides it: whether the settings the
     /// view was built from are still the settings the app holds. The page showing adds
     /// only the live part — the interface's status and the port lists, which move
@@ -78,8 +87,26 @@ impl App {
         set("quantize", on_off(s.input_quantize));
         set("driver", audio.driver.clone());
         set("device", audio.device.clone());
+        // (DEVICE's list: each interface's channels each way, as the system counts them.)
+        let count = |list: &Option<Vec<(String, usize)>>, d: &str| {
+            list.as_ref().and_then(|l| l.iter().find(|(n, _)| n == d)).map_or(0, |(_, c)| *c)
+        };
+        v.audio_devices = audio
+            .devices
+            .iter()
+            .map(|d| deckard_surface::AudioDevice { name: d.clone(), ins: count(&self.inputs, d), outs: count(&self.outputs, d) })
+            .collect();
         set("sample_rate", audio.rate.to_string());
         set("buffer_size", audio.buffer.to_string());
+        // (Each channel's name, as Routing's Alias gives it.)
+        for (key, aliases) in [("in_alias", &s.input_aliases), ("out_alias", &s.output_aliases)] {
+            for (ch, a) in aliases.iter().enumerate().filter(|(_, a)| !a.trim().is_empty()) {
+                set(&format!("{key}_{}", ch + 1), a.clone());
+            }
+        }
+        for ch in s.cv_channels() {
+            set(&format!("out_cv_{}", ch + 1), "On".into());
+        }
         for (key, map, names) in [("in_route", &audio.input_map, &audio.inputs), ("out_route", &audio.output_map, &audio.outputs)] {
             for ch in 0..crate::settings::CHANNELS {
                 let to = map.get(ch).copied().flatten().and_then(|c| names.get(c).cloned());
@@ -110,6 +137,10 @@ impl App {
         set("metronome_volume", format!("{}%", s.metronome_volume));
         set("metronome_auto", on_off(s.metronome_auto));
         set("metronome_ticks", format!("1/{}", s.metronome_ticks));
+        set("metronome_sound", s.metronome_sound.clone());
+        set("metronome_eighths", on_off(s.metronome_eighths));
+        set("metronome_swing", format!("{}%", s.metronome_swing));
+        set("metronome_advanced", on_off(s.metronome_advanced));
         set("reload_last", on_off(s.reload_last));
         set("auto_backup", on_off(s.auto_backup));
         set("duplicate", if s.duplicate_patterns { "Scn & Ptn" } else { "Scene" }.into());
@@ -123,6 +154,7 @@ impl App {
         set("touch_auto_write", on_off(s.touch_auto_write));
         set("pad_pictures", on_off(s.pad_pictures));
         set("display_brightness", s.display_brightness.to_string());
+        set("theme", crate::theme_name(&s.controller_theme));
         // The Jam's pad layout, in the manual's own order (Keyboard mode, p. 98).
         // Indices are the plist's (`JamKeyboardLayout`, `JamIsoLayout`, ...); the
         // strings are what `deckard.state().settings.values` carries to the scripts.
@@ -183,9 +215,14 @@ impl App {
                     self.status = format!("Time Signature: {e}");
                 }
             }
-            "device" | "buffer_size" | "in_route" | "out_route" => {
+            "device" | "device_at" | "buffer_size" | "in_route" | "out_route" => {
                 let audio = self.audio_view();
                 let edit = match name {
+                    // (The one chosen from DEVICE's list.)
+                    "device_at" => {
+                        let Some(d) = audio.devices.get(index) else { return };
+                        AudioEdit::Device(d.clone())
+                    }
                     "device" => {
                         let at = audio.devices.iter().position(|d| *d == audio.device).unwrap_or(0) as i64;
                         let Some(d) = audio.devices.get((at + step).clamp(0, audio.devices.len() as i64 - 1).max(0) as usize) else {
@@ -247,6 +284,16 @@ impl App {
             "metronome_volume" => self.settings.metronome_volume = (i64::from(self.settings.metronome_volume) + step).clamp(0, 100) as u8,
             "metronome_auto" => self.settings.metronome_auto = up,
             "metronome_ticks" => self.settings.metronome_ticks = stepped(&METRONOME_TICKS, self.settings.metronome_ticks, step),
+            "metronome_sound" => {
+                let names = ["click", "beep", "clave", "rimshot", "cowbell", "soft_tick", "hihat"];
+                let i = names.iter().position(|n| *n == self.settings.metronome_sound).unwrap_or(0);
+                let next = (i as i64 + step).rem_euclid(names.len() as i64) as usize;
+                self.settings.metronome_sound = names[next].to_string();
+            }
+            "metronome_eighths" => self.settings.metronome_eighths = up,
+            "metronome_swing" => {
+                self.settings.metronome_swing = (i64::from(self.settings.metronome_swing) + step).clamp(-100, 100) as i8;
+            }
             "reload_last" => self.settings.reload_last = up,
             "auto_backup" => self.settings.auto_backup = up,
             "duplicate" => self.settings.duplicate_patterns = up,
@@ -271,6 +318,17 @@ impl App {
             "jam_iso_layout" => self.settings.jam_iso_layout = (self.settings.jam_iso_layout + step).clamp(0, 2),
             "jam_iso_type" => self.settings.jam_iso_type = (self.settings.jam_iso_type + step).clamp(0, 1),
             "jam_iso_dir" => self.settings.jam_iso_dir = (self.settings.jam_iso_dir + step).clamp(0, 1),
+            // (A theme a step, in the order Preferences lists them; it reloads the scripts.)
+            "theme" => {
+                let themes = self.surface.themes();
+                let at = themes.iter().position(|t| *t == self.settings.controller_theme).unwrap_or(0) as i64;
+                if let Some(t) = themes.get((at + step).clamp(0, themes.len() as i64 - 1) as usize) {
+                    self.surface.set_lcd(&self.settings.lcd_mode);
+                    self.surface.set_theme(t);
+                    self.settings.controller_theme = self.surface.theme().to_string();
+                }
+            }
+            "out_cv" => self.cv_toggle(index),
             "display_brightness" => {
                 self.settings.display_brightness = (i64::from(self.settings.display_brightness) + step).clamp(0, 100) as u8;
                 if let Some(m) = &self.mk3 {
@@ -285,15 +343,67 @@ impl App {
             // from the settings themselves (`refresh_surface_settings`), so there is
             // nothing to push: a value the setting carries cannot go stale.
             self.surface_settings_at = None;
-            if let Some(Ok(out)) = &self.output {
-                out.set_metronome_settings(
-                    f32::from(self.settings.metronome_volume) / 100.0,
-                    self.settings.metronome_auto,
-                    self.settings.metronome_ticks,
-                );
-            }
+            self.apply_metronome_settings_to_output();
         }
         // (Shown at once.)
+        self.refresh_surface_settings();
+    }
+}
+
+impl App {
+    pub(crate) fn apply_metronome_settings_to_output(&self) {
+        if let Some(Ok(out)) = &self.output {
+            out.set_metronome_settings(
+                f32::from(self.settings.metronome_volume) / 100.0,
+                self.settings.metronome_auto,
+                self.settings.metronome_ticks,
+                deckard_engine::MetronomeSound::parse(&self.settings.metronome_sound),
+                self.settings.metronome_eighths,
+                self.settings.metronome_swing,
+            );
+        }
+    }
+
+    pub(crate) fn set_metronome_volume(&mut self, volume: u8) {
+        self.settings.metronome_volume = volume.min(100);
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
+        self.refresh_surface_settings();
+    }
+
+    pub(crate) fn set_metronome_sound(&mut self, sound: String) {
+        if !matches!(sound.as_str(), "click" | "beep" | "clave" | "rimshot" | "cowbell" | "soft_tick" | "hihat") {
+            return;
+        }
+        self.settings.metronome_sound = sound;
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
+        self.refresh_surface_settings();
+    }
+
+    pub(crate) fn set_metronome_eighths(&mut self, on: bool) {
+        self.settings.metronome_eighths = on;
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
+        self.refresh_surface_settings();
+    }
+
+    pub(crate) fn set_metronome_swing(&mut self, swing: i8) {
+        self.settings.metronome_swing = swing.clamp(-100, 100);
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
+        self.refresh_surface_settings();
+    }
+
+    pub(crate) fn set_metronome_advanced(&mut self, on: bool) {
+        self.settings.metronome_advanced = on;
+        if !on {
+            self.settings.metronome_sound = "click".to_string();
+            self.settings.metronome_eighths = false;
+            self.settings.metronome_swing = 0;
+        }
+        self.settings.save();
+        self.apply_metronome_settings_to_output();
         self.refresh_surface_settings();
     }
 }

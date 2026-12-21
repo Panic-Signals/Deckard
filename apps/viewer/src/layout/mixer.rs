@@ -64,6 +64,7 @@ struct Strip {
     focused: bool,
     selected: bool,
     meter: (f32, f32),
+    rms: (f32, f32),
     /// Held peaks (left, right).
     peak: (f32, f32),
     slots: Vec<deckard_model::SlotInfo>,
@@ -263,7 +264,7 @@ fn strip_out_field(c: &channel::Ctx, i: usize) -> IoField {
 }
 
 /// A routing selector: a click lists the choices.
-fn io_button(ui: &Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, acts: &mut Vec<Act>) {
+fn io_button(ui: &mut Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, acts: &mut Vec<Act>) {
     let resp = ui.interact(b, id, Sense::click()).on_hover_text(f.names.get(f.cur).cloned().unwrap_or_default());
     painter.rect_filled(b, 2.0, if resp.hovered() { s03() } else { s02() });
     let text = painter.layout_no_wrap(f.text.clone(), font(10.0), white(200));
@@ -284,9 +285,20 @@ fn io_button(ui: &Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, act
         font(10.0),
         white(if f.cur == 0 { 142 } else { 220 }),
     );
-    if let Some(k) = choice_list(&resp, f.names.iter().map(String::as_str), f.cur)
-        && k != f.cur
-    {
+    let mut picked = None;
+    egui::Popup::menu(&resp).style(crate::layout::menu_style).show(|ui| {
+        ui.set_min_width(resp.rect.width().max(110.0));
+        crate::layout::menu_scroll(ui, |ui| {
+            for (k, o) in f.names.iter().map(String::as_str).enumerate() {
+                let text = egui::RichText::new(o).size(12.0);
+                let text = if k == f.cur { text.color(ink()) } else { text };
+                if ui.selectable_label(k == f.cur, text).clicked() {
+                    picked = Some(k);
+                }
+            }
+        });
+    });
+    if let Some(k) = picked.filter(|&k| k != f.cur) {
         acts.push(pick_act(f.picks[k].clone()));
     }
 }
@@ -294,6 +306,9 @@ fn io_button(ui: &Ui, painter: &Painter, b: Rect, id: egui::Id, f: &IoField, act
 /// The meters' width and their spacing (the fader's arrow is beside them).
 const METER_W: f32 = 13.0;
 const METER_STEP: f32 = 14.0;
+/// Space below the meter bars before the level module's bottom divider in the
+/// original compact mixer layout.
+const METER_BOTTOM_PAD: f32 = 20.0;
 /// Where modulation has a fader now (the colour of a knob's mark).
 const MODULATED: Color32 = Color32::from_rgb(0x9a, 0xd0, 0xff);
 
@@ -310,7 +325,7 @@ fn remove_modulation(resp: &egui::Response, edit: super::Edit, acts: &mut Vec<Ac
     });
 }
 
-/// dB to the y offset in the 99-high scale/meter area: +10, 0, −10, −20, −30 dB and −∞
+/// dB to the y offset in the scale/meter area: +10, 0, −10, −20, −30 dB and −∞
 /// at 3, 25, 47, 63, 79 and 95 (`MIX_MTR_LevelScale`).
 fn db_y(db: f32) -> f32 {
     const PTS: [(f32, f32); 5] = [(10.0, 3.0), (0.0, 25.0), (-10.0, 47.0), (-20.0, 63.0), (-30.0, 79.0)];
@@ -325,6 +340,15 @@ fn db_y(db: f32) -> f32 {
     }
     // Below −30 dB: the last 16 px fall to −∞ (at −60 dB).
     (79.0 + (-30.0 - db) / 30.0 * 16.0).min(95.0)
+}
+
+/// The same scale as [`db_y`], stretched to a meter of `height` pixels.
+fn scaled_db_y(db: f32, height: f32) -> f32 {
+    db_y(db) / 95.0 * height
+}
+
+fn scaled_y_db(y: f32, height: f32) -> f32 {
+    y_db(y / height * 95.0)
 }
 
 fn y_db(y: f32) -> f32 {
@@ -373,15 +397,16 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
     };
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, s00());
-    // Sidebar: extend/collapse, IO, plug-ins, aux.
+    // Sidebar: extend/collapse, IO, plug-ins, aux, and the enlarged meter mode.
     let side = Rect::from_min_size(rect.min, Vec2::new(STRIP, rect.height()));
     painter.rect_filled(side, 0.0, s05());
     painter.vline(side.right() - 0.5, side.y_range(), Stroke::new(1.0, Color32::BLACK));
-    let toggles: [(bool, &str, &str, MixerSection); 4] = [
+    let toggles: [(bool, &str, &str, MixerSection); 5] = [
         (app.mixer_sections.extended, "⇕", "Extend or collapse the strips", MixerSection::Extended),
         (app.mixer_sections.io, "IO", "Inputs and outputs", MixerSection::Io),
         (app.mixer_sections.plugins, "FX", "Plug-in slots", MixerSection::Plugins),
         (app.mixer_sections.aux, "AUX", "Aux sends", MixerSection::Aux),
+        (app.mixer_sections.large_meters, "▥", "Large mixer meters", MixerSection::LargeMeters),
     ];
     for (i, (on, text, tip, sec)) in toggles.into_iter().enumerate() {
         let y = rect.top() + TABS_H + 25.0 + i as f32 * 24.0 + if i > 0 { 8.0 } else { 0.0 };
@@ -402,6 +427,13 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
                 vec![c + Vec2::new(-5.0, -3.0), c + Vec2::new(5.0, -3.0), c + Vec2::new(0.0, 3.0)]
             };
             painter.add(egui::Shape::convex_polygon(pts, ink, Stroke::NONE));
+        } else if i == 4 {
+            // Three vertical strips: the enlarged-meter mode keeps the mixer's
+            // existing horizontal strip layout and gives its meters more height.
+            let c = r.center();
+            for x in [-5.0, 0.0, 5.0] {
+                painter.line_segment([Pos2::new(c.x + x, c.y - 6.0), Pos2::new(c.x + x, c.y + 6.0)], Stroke::new(2.0, ink));
+            }
         } else {
             painter.text(r.center(), Align2::CENTER_CENTER, text, font(10.0), ink);
         }
@@ -423,7 +455,46 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
     // Under the tabs: the strips and the fixed column.
     let rect = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + TABS_H), rect.max);
     let held = |ch: Channel| app.peaks.get(&ch).map_or((0.0, 0.0), |p| (p[0].0, p[1].0));
-    let gmeter = |g: usize| app.meters.get(g).map_or((0.0, 0.0), |row| row.iter().fold((0f32, 0f32), |m, v| (m.0.max(v.0), m.1.max(v.1))));
+    let mut group_meters: Vec<(f32, f32)> =
+        app.meters.iter().map(|row| row.iter().fold((0.0f32, 0.0f32), |m, v| (m.0.max(v.0), m.1.max(v.1)))).collect();
+    let mut group_rms: Vec<(f32, f32)> =
+        app.rms_meters.iter().map(|row| row.iter().fold((0.0f32, 0.0f32), |m, v| (m.0.max(v.0), m.1.max(v.1)))).collect();
+    for (source, group) in p.groups.iter().enumerate() {
+        let target = match group.channel.dest {
+            deckard_model::AudioDest::Group(target) => Some(target),
+            _ => None,
+        };
+        if let Some(target) = target {
+            if let (Some(from), Some(to)) = (group_meters.get(source).copied(), group_meters.get_mut(target)) {
+                to.0 = to.0.max(from.0);
+                to.1 = to.1.max(from.1);
+            }
+            if let (Some(from), Some(to)) = (group_rms.get(source).copied(), group_rms.get_mut(target)) {
+                to.0 = to.0.max(from.0);
+                to.1 = to.1.max(from.1);
+            }
+        }
+        for (sound, snd) in group.sounds.iter().enumerate() {
+            if let deckard_model::AudioDest::Group(target) = snd.channel.dest {
+                if let (Some(from), Some(to)) = (app.meters.get(source).and_then(|r| r.get(sound)).copied(), group_meters.get_mut(target)) {
+                    to.0 = to.0.max(from.0);
+                    to.1 = to.1.max(from.1);
+                }
+                if let (Some(from), Some(to)) = (app.rms_meters.get(source).and_then(|r| r.get(sound)).copied(), group_rms.get_mut(target))
+                {
+                    to.0 = to.0.max(from.0);
+                    to.1 = to.1.max(from.1);
+                }
+            }
+        }
+    }
+    let rms = |ch: Channel| match ch {
+        Channel::Sound(g, s) => app.rms_meters.get(g).and_then(|r| r.get(s)).copied().unwrap_or((0.0, 0.0)),
+        Channel::Group(g) => group_rms.get(g).copied().unwrap_or((0.0, 0.0)),
+        Channel::Master => app.master_rms,
+        Channel::Extra(i) => app.extra_rms.get(i).copied().unwrap_or((0.0, 0.0)),
+    };
+    let gmeter = |g: usize| group_meters.get(g).copied().unwrap_or((0.0, 0.0));
     // A plug-in's extra outputs: each strip after its channel's (the master's before the
     // master), shown where that channel is.
     use deckard_model::extra_out::Owner;
@@ -459,6 +530,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
             focused: false,
             selected: false,
             meter: app.extra_meters.get(i).copied().unwrap_or((0.0, 0.0)),
+            rms: rms(Channel::Extra(i)),
             peak: held(Channel::Extra(i)),
             slots: Vec::new(),
             io: [None, None, Some(strip_out_field(&ctx, i)), None, None, None],
@@ -486,6 +558,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
                     focused: app.sound == s,
                     selected: app.is_sound_selected(app.group, s),
                     meter: app.meters.get(app.group).and_then(|r| r.get(s)).copied().unwrap_or((0.0, 0.0)),
+                    rms: rms(Channel::Sound(app.group, s)),
                     peak: held(Channel::Sound(app.group, s)),
                     slots: snd.slots.clone(),
                     io: io_fields(&ctx, Level::Sound(app.group, s)),
@@ -512,6 +585,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
                 focused: app.group == g,
                 selected: app.group == g,
                 meter: gmeter(g),
+                rms: rms(Channel::Group(g)),
                 peak: held(Channel::Group(g)),
                 slots: gr.slots.clone(),
                 io: io_fields(&ctx, Level::Group(g)),
@@ -551,6 +625,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
             focused: true,
             selected: true,
             meter: gmeter(app.group),
+            rms: rms(Channel::Group(app.group)),
             peak: held(Channel::Group(app.group)),
             slots: gr.slots.clone(),
             io: io_fields(&ctx, Level::Group(app.group)),
@@ -574,6 +649,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
             focused: false,
             selected: false,
             meter: app.master_meter,
+            rms: app.master_rms,
             peak: held(Channel::Master),
             slots: p.master_slots.clone(),
             io: io_fields(&ctx, Level::Master),
@@ -584,7 +660,7 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
         }
     };
 
-    let area = Rect::from_min_max(Pos2::new(side.right() + 2.0, rect.top()), Pos2::new(right.left() - 8.0, rect.bottom() - 19.0));
+    let area = Rect::from_min_max(Pos2::new(side.right() + 2.0, rect.top()), Pos2::new(right.left() - 8.0, rect.bottom() - 1.0));
     let off = hscroll(ui, "mixer-strips", area, strips.len() as f32 * PITCH);
     let clip = painter.with_clip_rect(area);
     let mut rects = Vec::new();
@@ -597,20 +673,11 @@ pub fn mixer(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, ac
         strip(ui, app, &clip, r, area, st, sounds, acts);
         rects.push((st.ch, r));
     }
-    // Scrollbar track under the strips.
-    let bar = Rect::from_min_max(Pos2::new(area.left() + 5.0, area.bottom() + 1.0), Pos2::new(area.right() - 5.0, rect.bottom() - 1.0));
-    painter.rect_filled(bar, 2.0, Color32::BLACK);
-    let content = strips.len() as f32 * PITCH;
-    if content > area.width() {
-        let w = bar.width() * area.width() / content;
-        let x = bar.left() + (bar.width() - w) * off / (content - area.width());
-        painter.rect_filled(Rect::from_min_size(Pos2::new(x, bar.top() + 3.0), Vec2::new(w, bar.height() - 6.0)), 3.0, s03());
-    }
     // The master column, with its shadow over the strips.
     for k in 0..8 {
         painter.vline(right.left() - 8.0 + k as f32 + 0.5, area.y_range(), Stroke::new(1.0, Color32::from_black_alpha((k * 12) as u8)));
     }
-    let inner = Rect::from_min_max(Pos2::new(right.left() + 5.0, right.top()), Pos2::new(right.right() - 5.0, rect.bottom() - 19.0));
+    let inner = Rect::from_min_max(Pos2::new(right.left() + 5.0, right.top()), Pos2::new(right.right() - 5.0, rect.bottom() - 1.0));
     strip(ui, app, &painter, inner, inner, &fixed, sounds, acts);
     rects.push((fixed.ch, inner));
     ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-mixer-strips"), rects));
@@ -776,14 +843,22 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     }
     // Header clicks: focus; double-click the ID: mute; the name: rename; elsewhere:
     // switch between groups and sounds.
-    if !master && extra.is_none() {
+    if master {
+        if ui.interact(vis(head), id.with("head"), Sense::click()).on_hover_text("Show Master plug-ins").clicked() {
+            acts.push(Act::ChainTab(ChainTab::Master));
+        }
+    } else if extra.is_none() {
         let resp = ui
             .interact(vis(head), id.with("head"), Sense::click())
             .on_hover_text("Click: focus. Double-click the ID: mute, the name: rename, elsewhere: show the group's sounds (or the groups)");
         if resp.clicked() {
             match st.ch {
-                Channel::Group(g) => acts.push(Act::FocusGroup(g)),
+                Channel::Group(g) => {
+                    acts.push(Act::FocusGroup(g));
+                    acts.push(Act::ChainTab(ChainTab::Group));
+                }
                 Channel::Sound(g, s) => {
+                    acts.push(Act::ChainTab(ChainTab::Sound));
                     if g == app.group {
                         let (shift, toggle) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
                         acts.push(Act::ClickSound { sound: s, shift, toggle });
@@ -837,13 +912,15 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     let mut y = bar.bottom() + 4.0;
     // An extra output's mode menu, under its label: in the row its neighbours' MIDI in
     // takes (it has none), so the rows below stay level with theirs.
-    if let Some(f) = &st.mode {
+    if !app.mixer_sections.large_meters
+        && let Some(f) = &st.mode
+    {
         let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, y + 2.0), Vec2::new(r.width() - 6.0, MODE_H));
         io_button(ui, painter, b.intersect(clip), id.with("mode"), f, acts);
     }
     // Inputs (IO): audio in (sounds) and MIDI in. Routing isn't editable yet: the
     // projects store the defaults.
-    if app.mixer_sections.extended && app.mixer_sections.io && !master {
+    if !app.mixer_sections.large_meters && app.mixer_sections.extended && app.mixer_sections.io && !master {
         let rows: &[usize] = if matches!(st.ch, Channel::Sound(..)) { &[0, 1] } else { &[1] };
         for &k in rows {
             let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, y + 2.0), Vec2::new(r.width() - 6.0, 17.0));
@@ -860,14 +937,15 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
         Channel::Master => Some(deckard_doc::Chain::Master),
         Channel::Extra(_) => None,
     };
-    if app.mixer_sections.extended
+    if !app.mixer_sections.large_meters
+        && app.mixer_sections.extended
         && app.mixer_sections.plugins
         && let Some(chain) = chain
     {
         slot_rows(ui, app, painter, id, r, &vis, st, chain, &mut y, acts);
     }
     let _ = y;
-    if !app.mixer_sections.extended {
+    if !app.mixer_sections.extended && !app.mixer_sections.large_meters {
         if extra.is_some() {
             dashed_edge(painter, r.shrink(0.5), EXTRA_EDGE);
         }
@@ -877,7 +955,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     // The level module, at the bottom.
     // From the bottom: MIDI out (IO, sounds), the aux sends (AUX), then the level module.
     let mut bottom = r.bottom();
-    if app.mixer_sections.io && matches!(st.ch, Channel::Sound(..)) {
+    if !app.mixer_sections.large_meters && app.mixer_sections.io && matches!(st.ch, Channel::Sound(..)) {
         let b = Rect::from_min_size(Pos2::new(r.left() + 3.0, bottom - 20.0), Vec2::new(r.width() - 6.0, 17.0));
         if let Some(f) = &st.io[5] {
             io_button(ui, painter, b.intersect(clip), ui.id().with(("mixer-io", st.ch, 5)), f, acts);
@@ -886,10 +964,10 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     }
     // (An extra output's strip has no sends: the space stays, its level module level
     // with its neighbours'.)
-    if app.mixer_sections.aux && extra.is_some() {
+    if !app.mixer_sections.large_meters && app.mixer_sections.aux && extra.is_some() {
         bottom -= 62.0;
     }
-    if app.mixer_sections.aux && !master && extra.is_none() {
+    if !app.mixer_sections.large_meters && app.mixer_sections.aux && !master && extra.is_none() {
         let aux_top = bottom - 62.0;
         let t = match st.ch {
             Channel::Group(g) => Target::GroupStrip(g),
@@ -967,8 +1045,153 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
         }
         bottom = aux_top;
     }
-    let lm = Rect::from_min_size(Pos2::new(r.left(), bottom - LEVEL_H), Vec2::new(r.width(), LEVEL_H));
+    // In large-meter mode the level module uses the free space after the optional
+    // rows.  Its width and the controls below the meter remain unchanged.
+    let level_top = if app.mixer_sections.large_meters { y.min(bottom) } else { bottom - LEVEL_H };
+    let lm = Rect::from_min_size(Pos2::new(r.left(), level_top), Vec2::new(r.width(), bottom - level_top));
     painter.hline(lm.x_range(), lm.top() + 0.5, Stroke::new(1.0, Color32::BLACK));
+
+    if app.mixer_sections.large_meters {
+        // Large meters deliberately omit the level-module controls below the
+        // meter. The pan control remains at the top of the module; the sidebar
+        // toggles remain available, and the rest is reserved for readings.
+        let target = st.ch.target();
+        let pan_r = Rect::from_min_size(Pos2::new(lm.left() + 5.0, lm.top() + 6.0), Vec2::new(61.0, 5.0));
+        painter.rect_filled(pan_r, 0.0, s01());
+        let cx = pan_r.center().x;
+        let px = cx + st.pan as f32 * pan_r.width() / 2.0;
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(cx.min(px), pan_r.top()), Pos2::new(cx.max(px).max(cx.min(px) + 1.0), pan_r.bottom())),
+            0.0,
+            st.color,
+        );
+        painter.vline(cx, pan_r.y_range(), Stroke::new(1.0, s00()));
+        let pan_resp = ui
+            .interact(vis(pan_r.expand2(Vec2::new(0.0, 4.0))), id.with("pan"), Sense::click_and_drag())
+            .on_hover_text(format!("Pan {} (drag; double-click: centre)", pan(st.pan)));
+        if pan_resp.hovered() || pan_resp.dragged() {
+            painter.rect_filled(pan_r, 0.0, white(20));
+        }
+        if pan_resp.dragged() {
+            let fine = ui.input(|i| i.modifiers.shift);
+            let d = pan_resp.drag_delta().x / if fine { 300.0 } else { 30.5 };
+            if d != 0.0 {
+                acts.push(match extra {
+                    Some(i) => Act::SetExtraOut(i, ExtraOutEdit::Pan((st.pan + d as f64).clamp(-1.0, 1.0))),
+                    None => Act::SetPan(target, (st.pan + d as f64).clamp(-1.0, 1.0)),
+                });
+            }
+        }
+        if pan_resp.double_clicked() || (pan_resp.clicked() && ui.input(|i| i.modifiers.command)) {
+            acts.push(match extra {
+                Some(i) => Act::SetExtraOut(i, ExtraOutEdit::Pan(0.0)),
+                None => Act::SetPan(target, 0.0),
+            });
+        }
+        // Peak since the last click: keep the same readout and reset behavior
+        // as the compact level module.
+        let hr = Rect::from_min_size(Pos2::new(lm.left(), lm.top() + 13.0), Vec2::new(r.width(), 11.0));
+        let peak = app.headroom.get(&key).copied().unwrap_or(0.0);
+        let clipped = peak > 1.0;
+        let text = if peak <= 1e-6 { "-inf".to_string() } else { format!("{:.1}", to_db(peak)) };
+        painter.text(hr.center(), Align2::CENTER_CENTER, text, font(9.0), if clipped { crate::layout::ink() } else { white(61) });
+        if ui
+            .interact(vis(hr), id.with("headroom"), Sense::click())
+            .on_hover_text("Peak level since the last click; click to reset")
+            .clicked()
+        {
+            acts.push(Act::ResetHeadroom(key));
+        }
+        // Keep the small breathing space before the level module's bottom
+        // divider, as in the compact meter layout.
+        let sm = Rect::from_min_max(Pos2::new(lm.left(), lm.top() + 26.0), Pos2::new(lm.right(), lm.bottom() - METER_BOTTOM_PAD));
+        let meter_height = sm.height().max(1.0);
+        let labels = [
+            (10.0, "10"),
+            (5.0, "5"),
+            (0.0, "0"),
+            (-5.0, "-5"),
+            (-10.0, "-10"),
+            (-15.0, "-15"),
+            (-20.0, "-20"),
+            (-25.0, "-25"),
+            (-30.0, "-30"),
+            (f32::NEG_INFINITY, "∞"),
+        ];
+        for &(db, label) in &labels {
+            let yy = sm.top() + if db.is_finite() { scaled_db_y(db, meter_height) } else { meter_height };
+            painter.text(Pos2::new(sm.left() + 15.0, yy), Align2::RIGHT_CENTER, label, font(8.0), white(70));
+        }
+        painter.hline(
+            (sm.left() + 18.0)..=(sm.left() + 22.0 + METER_STEP + METER_W + 2.0),
+            sm.top() + scaled_db_y(0.0, meter_height),
+            Stroke::new(1.0, white(41)),
+        );
+        let meter_col = if master { crate::layout::ink() } else { st.color };
+        for (k, v) in [st.meter.0, st.meter.1].into_iter().enumerate() {
+            let m = Rect::from_min_size(Pos2::new(sm.left() + 22.0 + k as f32 * METER_STEP, sm.top()), Vec2::new(METER_W, meter_height));
+            painter.rect_filled(m, 0.0, s00());
+            let top = sm.top() + scaled_db_y(to_db(v), meter_height).min(meter_height);
+            if v > 1e-5 {
+                painter.rect_filled(Rect::from_min_max(Pos2::new(m.left(), top), m.max), 0.0, meter_col);
+            }
+            let rms = if k == 0 { st.rms.0 } else { st.rms.1 };
+            if app.settings.show_rms_meters && rms > 1e-5 {
+                let rms_top = sm.top() + scaled_db_y(to_db(rms), meter_height).min(meter_height);
+                let inset = m.shrink2(Vec2::new(1.0, 0.0));
+                painter.rect_filled(Rect::from_min_max(Pos2::new(inset.left(), rms_top), inset.max), 0.0, Color32::from_black_alpha(102));
+            }
+            let peak = if k == 0 { st.peak.0 } else { st.peak.1 };
+            if peak > 1e-5 {
+                let y = sm.top() + scaled_db_y(to_db(peak), meter_height).min(meter_height);
+                painter.hline(m.x_range(), y, Stroke::new(1.5, meter_col));
+            }
+            if st.muted {
+                painter.rect_filled(m, 0.0, Color32::from_black_alpha(102));
+            }
+        }
+        // The level adjuster remains visible beside the meters, even though
+        // the other level-module controls are hidden in this mode.
+        let level_db = deckard_model::level_db(st.level) as f32;
+        let hy = sm.top() + if level_db.is_finite() { scaled_db_y(level_db, meter_height) } else { meter_height };
+        let hx = sm.left() + 22.0 + METER_STEP + METER_W + 2.0;
+        painter.add(egui::Shape::convex_polygon(
+            vec![Pos2::new(hx, hy), Pos2::new(hx + 6.0, hy - 4.0), Pos2::new(hx + 6.0, hy + 4.0)],
+            crate::layout::grey(0xF2),
+            Stroke::NONE,
+        ));
+        let fader = Rect::from_min_max(Pos2::new(sm.left() + 20.0, sm.top() - 2.0), Pos2::new(sm.right(), sm.bottom() + 2.0));
+        let fr = ui
+            .interact(vis(fader), id.with("fader"), Sense::click_and_drag())
+            .on_hover_text(format!("{} (drag; Shift: fine; double-click: 0 dB)", db(st.level)));
+        if fr.dragged() {
+            let fine = ui.input(|i| i.modifiers.shift);
+            let dy = fr.drag_delta().y / if fine { 10.0 } else { 1.0 };
+            if dy != 0.0 {
+                let level_y = |level: f64| {
+                    let d = deckard_model::level_db(level) as f32;
+                    if d.is_finite() { scaled_db_y(d, meter_height) } else { meter_height }
+                };
+                let d = scaled_y_db((level_y(st.level) + dy).clamp(3.0, meter_height), meter_height);
+                acts.push(match extra {
+                    Some(i) => Act::SetExtraOut(i, ExtraOutEdit::Level(if d.is_finite() { 10f64.powf(d as f64 / 20.0) } else { 0.0 })),
+                    None => Act::SetLevel(target, deckard_model::level_from_db(d as f64)),
+                });
+            }
+        }
+        if fr.double_clicked() || (fr.clicked() && ui.input(|i| i.modifiers.command)) {
+            acts.push(match extra {
+                Some(i) => Act::SetExtraOut(i, ExtraOutEdit::Level(1.0)),
+                None => Act::SetLevel(target, deckard_model::level_from_db(0.0)),
+            });
+        }
+        painter.hline(lm.x_range(), lm.bottom() - 0.5, Stroke::new(1.0, Color32::BLACK));
+        if extra.is_some() {
+            dashed_edge(painter, r.shrink(0.5), EXTRA_EDGE);
+        }
+        return;
+    }
+
     let target = st.ch.target();
     // Pan: a bipolar bar.
     let pan_r = Rect::from_min_size(Pos2::new(lm.left() + 5.0, lm.top() + 6.0), Vec2::new(61.0, 5.0));
@@ -1035,24 +1258,55 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
         acts.push(Act::ResetHeadroom(key));
     }
     // Scale, meters, fader.
-    let sm = Rect::from_min_size(Pos2::new(lm.left(), lm.top() + 26.0), Vec2::new(r.width(), 99.0));
-    for (db, label) in [(10.0, "10"), (0.0, "0"), (-10.0, "10"), (-20.0, "20"), (-30.0, "30"), (f32::NEG_INFINITY, "∞")] {
-        let yy = sm.top() + if db.is_finite() { db_y(db) } else { 95.0 };
+    let meter_height = if app.mixer_sections.large_meters { (lm.height() - 69.0).max(1.0) } else { 99.0 };
+    let sm = Rect::from_min_size(Pos2::new(lm.left(), lm.top() + 26.0), Vec2::new(r.width(), meter_height));
+    let labels: &[(f32, &str)] = if app.mixer_sections.large_meters {
+        &[
+            (10.0, "10"),
+            (5.0, "5"),
+            (0.0, "0"),
+            (-5.0, "-5"),
+            (-10.0, "-10"),
+            (-15.0, "-15"),
+            (-20.0, "-20"),
+            (-25.0, "-25"),
+            (-30.0, "-30"),
+            (f32::NEG_INFINITY, "∞"),
+        ]
+    } else {
+        &[(10.0, "10"), (0.0, "0"), (-10.0, "10"), (-20.0, "20"), (-30.0, "30"), (f32::NEG_INFINITY, "∞")]
+    };
+    for &(db, label) in labels {
+        let yy = sm.top() + if db.is_finite() { scaled_db_y(db, meter_height) } else { meter_height };
         painter.text(Pos2::new(sm.left() + 15.0, yy), Align2::RIGHT_CENTER, label, font(8.0), white(70));
     }
-    painter.hline((sm.left() + 18.0)..=(sm.left() + 22.0 + METER_STEP + METER_W + 2.0), sm.top() + 25.0, Stroke::new(1.0, white(41)));
+    painter.hline(
+        (sm.left() + 18.0)..=(sm.left() + 22.0 + METER_STEP + METER_W + 2.0),
+        sm.top() + scaled_db_y(0.0, meter_height),
+        Stroke::new(1.0, white(41)),
+    );
     let meter_col = if master { crate::layout::ink() } else { st.color };
     for (k, v) in [st.meter.0, st.meter.1].into_iter().enumerate() {
-        let m = Rect::from_min_size(Pos2::new(sm.left() + 22.0 + k as f32 * METER_STEP, sm.top() + 1.0), Vec2::new(METER_W, 96.0));
+        let m = Rect::from_min_size(
+            Pos2::new(sm.left() + 22.0 + k as f32 * METER_STEP, sm.top() + 1.0),
+            Vec2::new(METER_W, (meter_height - 1.0).max(1.0)),
+        );
         painter.rect_filled(m, 0.0, s00());
-        let top = sm.top() + db_y(to_db(v)).min(95.0);
+        let top = sm.top() + scaled_db_y(to_db(v), meter_height).min(meter_height - 1.0);
         if v > 1e-5 {
             painter.rect_filled(Rect::from_min_max(Pos2::new(m.left(), top), m.max), 0.0, meter_col);
+        }
+        let rms = if k == 0 { st.rms.0 } else { st.rms.1 };
+        if app.settings.show_rms_meters && rms > 1e-5 {
+            let rms_top = sm.top() + scaled_db_y(to_db(rms), meter_height).min(meter_height - 1.0);
+            // Keep the overlay centered while leaving a 1 px peak strip on each side.
+            let inset = m.shrink2(Vec2::new(1.0, 0.0));
+            painter.rect_filled(Rect::from_min_max(Pos2::new(inset.left(), rms_top), inset.max), 0.0, Color32::from_black_alpha(102));
         }
         // The held peak: a line where the level last reached.
         let peak = if k == 0 { st.peak.0 } else { st.peak.1 };
         if peak > 1e-5 {
-            let y = sm.top() + db_y(to_db(peak)).min(95.0);
+            let y = sm.top() + scaled_db_y(to_db(peak), meter_height).min(meter_height - 1.0);
             painter.hline(m.x_range(), y, Stroke::new(1.5, meter_col));
         }
         if st.muted {
@@ -1061,7 +1315,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     }
     // The fader handle: a small left-pointing arrow at the level, beside the meters.
     let level_db = deckard_model::level_db(st.level) as f32;
-    let hy = sm.top() + if level_db.is_finite() { db_y(level_db) } else { 95.0 };
+    let hy = sm.top() + if level_db.is_finite() { scaled_db_y(level_db, meter_height) } else { meter_height - 1.0 };
     let hx = sm.left() + 22.0 + METER_STEP + METER_W + 2.0;
     painter.add(egui::Shape::convex_polygon(
         vec![Pos2::new(hx, hy), Pos2::new(hx + 6.0, hy - 4.0), Pos2::new(hx + 6.0, hy + 4.0)],
@@ -1071,7 +1325,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     // Modulated: where it has the level now, a mark beside the handle.
     let level_y = |level: f64| {
         let d = deckard_model::level_db(level) as f32;
-        if d.is_finite() { db_y(d) } else { 95.0 }
+        if d.is_finite() { scaled_db_y(d, meter_height) } else { meter_height - 1.0 }
     };
     let level_edit = super::Edit::Level(target);
     if let Some(m) = app.mod_amount(level_edit) {
@@ -1089,7 +1343,7 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
         let fine = ui.input(|i| i.modifiers.shift);
         let dy = fr.drag_delta().y / if fine { 10.0 } else { 1.0 };
         if dy != 0.0 {
-            let d = y_db((level_y(level_now) + dy).clamp(3.0, 95.0));
+            let d = scaled_y_db((level_y(level_now) + dy).clamp(3.0, meter_height - 1.0), meter_height);
             acts.push(match extra {
                 // A strip's level is linear.
                 Some(i) => Act::SetExtraOut(i, ExtraOutEdit::Level(if d.is_finite() { 10f64.powf(d as f64 / 20.0) } else { 0.0 })),
@@ -1158,7 +1412,9 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
     }
     // Output.
     let out = Rect::from_min_size(Pos2::new(lm.left() + 3.0, lm.top() + 166.0), Vec2::new(65.0, 17.0));
-    if let Some(f) = &st.io[2] {
+    if !app.mixer_sections.large_meters
+        && let Some(f) = &st.io[2]
+    {
         io_button(ui, painter, out.intersect(clip), ui.id().with(("mixer-io", st.ch, 2)), f, acts);
     }
     if extra.is_some() {
@@ -1336,6 +1592,7 @@ pub enum MixerSection {
     Io,
     Plugins,
     Aux,
+    LargeMeters,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1344,11 +1601,12 @@ pub struct MixerSections {
     pub io: bool,
     pub plugins: bool,
     pub aux: bool,
+    pub large_meters: bool,
 }
 
 impl Default for MixerSections {
     fn default() -> Self {
-        MixerSections { extended: true, io: false, plugins: true, aux: false }
+        MixerSections { extended: true, io: false, plugins: true, aux: false, large_meters: false }
     }
 }
 
@@ -1400,12 +1658,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mixer_draws_rms_and_routed_group_meters() {
+        let mut app = crate::App::default();
+        app.new_project();
+        app.mixer = true;
+        app.mixer_sounds = false;
+        app.settings.show_rms_meters = true;
+        app.meters = vec![vec![(0.8, 0.7)], vec![(0.0, 0.0)], vec![(0.0, 0.0)]];
+        app.rms_meters = vec![vec![(0.4, 0.3)], vec![(0.0, 0.0)], vec![(0.0, 0.0)]];
+        app.master_rms = (0.2, 0.2);
+        {
+            let doc = app.doc.as_ref().unwrap();
+            let mut d = doc.borrow_mut();
+            d.add_group().unwrap();
+            d.add_group().unwrap();
+            d.set_group_route(0, None, deckard_model::AudioDest::Group(1)).unwrap();
+            d.set_sound_route(0, 0, deckard_doc::SoundRoute::Output(deckard_model::AudioDest::Group(2))).unwrap();
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1500.0, 930.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, app: &mut crate::App| app.frame(ui), app);
+        h.run_steps(3);
+        assert!(h.ctx.data(|d| d.get_temp::<Vec<(Channel, Rect)>>(egui::Id::new("deckard-mixer-strips")).is_some()));
+    }
+
     /// Pick "+" ▸ Internal ▸ Compressor in the open menu.
     fn pick_compressor(h: &mut egui_kittest::Harness<'static, crate::App>) {
         use egui_kittest::kittest::Queryable;
         h.get_by_label("Internal ⏵").click();
         h.run_steps(3);
-        h.get_by_label("Compressor").click();
+        crate::tests::click_in_menu(h, "Compressor");
         h.run_steps(3);
     }
 
@@ -1623,8 +1907,8 @@ mod tests {
 
     /// The Mixer alone, drawn in a wide window: what it asked for, the strips it drew
     /// (in order) and the text it painted.
-    struct St {
-        app: crate::App,
+    pub(super) struct St {
+        pub(super) app: crate::App,
         acts: Vec<Act>,
         strips: Vec<(Channel, Rect)>,
         /// The group tabs: group, where, whether selected.
@@ -1632,12 +1916,12 @@ mod tests {
         text: String,
         /// Apply what it asks for after each frame (as the app does), noting whether all
         /// of it only set strip 0's level.
-        apply: bool,
+        pub(super) apply: bool,
         applied: usize,
         only_level: bool,
     }
 
-    fn harness(app: crate::App) -> egui_kittest::Harness<'static, St> {
+    pub(super) fn harness(app: crate::App) -> egui_kittest::Harness<'static, St> {
         let st = St {
             app,
             acts: Vec::new(),
@@ -2282,3 +2566,7 @@ mod tests {
         assert_eq!(sg, vec!["Filter".to_string()]);
     }
 }
+
+#[cfg(test)]
+#[path = "mixer_large_tests.rs"]
+mod large_meter_tests;

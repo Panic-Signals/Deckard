@@ -2,6 +2,7 @@
 --
 --   pads              focus a scene (while a scene plays, it plays next); the "+"
 --                     after the last makes a new one
+--   ERASE + pad       delete that scene (not the last one left; the "+" does nothing)
 --   display 3-6       APPEND (to the arrangement), DUPLICATE, CREATE, DELETE
 --   display 7 / 8     the previous / next sixteen scenes
 --   knob 1            the scene's colour
@@ -52,7 +53,9 @@ end
 function scene.pad(n)
   local s = deckard.state()
   local at = (bank - 1) * PADS + n
-  if s.scenes[at] then
+  if deckard.held("ERASE") then
+    if s.scenes[at] then deckard.delete_scene(at) end
+  elseif s.scenes[at] then
     deckard.focus_scene(at)
   elseif at == #s.scenes + 1 then
     deckard.scene_edit("create")

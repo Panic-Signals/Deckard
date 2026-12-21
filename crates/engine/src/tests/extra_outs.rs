@@ -54,6 +54,7 @@ static SPLIT_INSTRUMENT: deckard_plugins::native::Class = deckard_plugins::nativ
     pages: &[],
     make: |_| Box::new(Split { instrument: true, ..Default::default() }),
     scope: false,
+    live_only: false,
 };
 
 /// [`Split`] as an effect in `owner`'s slot of `p`, listening as the engine sets it.
@@ -110,6 +111,7 @@ static HELD_TEST_INSTRUMENT: deckard_plugins::native::Class = deckard_plugins::n
     pages: &[],
     make: |_| Box::<HeldTestInstrument>::default(),
     scope: false,
+    live_only: false,
 };
 
 // Hold the instance as the UI would. The timeout lets a blocking regression
@@ -301,14 +303,14 @@ fn a_new_strip_remakes_what_is_heard() {
         channels: Default::default(),
     };
     b.extra_outs = vec![strip.clone()];
-    let r = reuse_of(&a, &b, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&a, &b, 0, 0, 1000.0, &SampleCache::default());
     assert!(!r.chain && r.instrument);
     b.extra_outs[0].owner = Owner::Sound(0, 0);
-    let r = reuse_of(&a, &b, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&a, &b, 0, 0, 1000.0, &SampleCache::default());
     assert!(r.chain && !r.instrument);
     let mut c = b.clone();
     c.extra_outs[0].level = 0.5;
-    let r = reuse_of(&b, &c, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&b, &c, 0, 0, 1000.0, &SampleCache::default());
     assert!(r.chain && r.instrument, "a level is no new strip");
 }
 
@@ -318,7 +320,7 @@ fn a_new_strip_remakes_what_is_heard() {
 fn a_new_motion_remakes_the_sampler() {
     use deckard_model::new_sampler::Motion;
     let (_tmp, a, _) = new_sampler_project(deckard_model::new_sampler::PlayMode::Repitch);
-    let host = deckard_plugins::Host::default();
+    let host = SampleCache::default();
     assert!(reuse_of(&a, &a.clone(), 0, 0, 48_000.0, &host).sampler, "nothing changed: kept");
     let mut b = a.clone();
     b.groups[0].sounds[0].new_sampler.as_mut().unwrap().motion = Motion::Next;
@@ -635,6 +637,7 @@ static PRESSED: deckard_plugins::native::Class = deckard_plugins::native::Class 
     pages: &[],
     make: |_| Box::new(Pressed::default()),
     scope: false,
+    live_only: false,
 };
 
 /// Channel pressure reaches a plug-in instrument (the woosh's Z on Pigments), as

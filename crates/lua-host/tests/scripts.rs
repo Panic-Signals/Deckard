@@ -1696,6 +1696,27 @@ fn the_mk3_lane_draws_the_loop_from_its_offset() {
     assert!(host.errors.is_empty(), "{:?}", host.errors);
 }
 
+#[test]
+fn browse_model_preserves_attribute_focus_and_counts_effective_selection() {
+    use deckard_lua_host::state::{BrowseCall, BrowserView};
+    let mut host = Host::new(Scripts::default(), State::new("M3", None)).expect("host");
+    host.set_browser(BrowserView {
+        attributes: [(vec!["Bass".into(), "Drums".into(), "Synth".into()], Some(2)), (vec!["Acoustic".into()], Some(0)), (vec![], None)],
+        attribute_selected: [vec![0, 2], vec![], vec![]],
+        ..BrowserView::default()
+    });
+    host.eval_lua(
+        "local m = App:getDatabaseFrontend():getBrowserModel():getAttributesModel()
+         counts = { m:getAttributeSelectionCount(0), m:getAttributeSelectionCount(1), m:getAttributeSelectionCount(2) }
+         focus = { m:getActiveIndexOfFocusAttribute(0), m:getActiveIndexOfFocusAttribute(1), m:getActiveIndexOfFocusAttribute(2) }
+         App:getBrowserControllerDeferredSearch():setAttributeSingleSelection(0, 1)",
+    );
+    assert!(host.errors.is_empty(), "{:?}", host.errors);
+    assert_eq!(host.lua_global::<Vec<i64>>("counts"), [2, 1, 0]);
+    assert_eq!(host.lua_global::<Vec<i64>>("focus"), [2, 0, -1]);
+    assert_eq!(host.state.borrow().browse_calls, [BrowseCall::Attribute(0, Some(1))]);
+}
+
 /// BROWSE on the MK3: NI's browse page runs on DECKARD's library as the app gives it
 /// (`BrowserView`), with no browser calls left stubbed and no errors; turning the 4-D
 /// encoder moves the result focus and pressing it loads.
@@ -2872,4 +2893,23 @@ fn mk3_shift_erase_and_a_group_button_delete_it() {
     host.tick();
     assert_eq!(p.borrow().project().groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), [""], "the last: reset");
     assert!(host.errors.is_empty(), "{:?}", host.errors);
+}
+
+#[test]
+fn browse_product_groups_expose_vendors_and_emit_the_selected_filter() {
+    use deckard_lua_host::state::{BrowseCall, BrowserView};
+    let mut host = Host::new(Scripts::default(), State::new("M3", None)).expect("host");
+    host.set_browser(BrowserView { kind: 3, vendors: vec!["Acme".into(), "Baker".into()], vendor: Some(0), ..BrowserView::default() });
+    host.eval_lua(
+        "local m = App:getDatabaseFrontend():getBrowserModel()
+         local products = m:getProductModel()
+         groups = { products:getNumProductGroups(), products:getProductGroupIndexFromName('Baker') }
+         vendors = { m:getProductGroupSelection(), products:getProductGroupNameFromIndex(2) }
+         App:getBrowserControllerDeferredSearch():setProductGroupSelection('Baker')
+         App:getBrowserControllerDeferredSearch():setProductGroupSelection('All...')",
+    );
+    assert!(host.errors.is_empty(), "{:?}", host.errors);
+    assert_eq!(host.lua_global::<Vec<i64>>("groups"), [3, 2]);
+    assert_eq!(host.lua_global::<Vec<String>>("vendors"), ["Acme", "Baker"]);
+    assert_eq!(host.state.borrow().browse_calls, [BrowseCall::Vendor(Some(1)), BrowseCall::Vendor(None)]);
 }

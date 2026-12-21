@@ -1,5 +1,6 @@
 //! Maschine's internal effects (docs/fx-*.md), as units of a sound's effect chain.
 
+use crate::madd::Madd;
 pub mod beat_delay;
 pub mod cabinet;
 pub mod chorus;
@@ -104,7 +105,7 @@ pub(crate) fn exp_e(x: f32) -> f32 {
         0.0
     } else {
         let (v, s) = t[n as usize];
-        (x - n as f32).mul_add(s, v)
+        (x - n as f32).madd(s, v)
     }
 }
 

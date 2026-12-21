@@ -115,16 +115,22 @@ pub enum Command {
     Record(bool),
     /// Note Repeat / the Arp on (with its settings) or off.
     Repeat(Option<(deckard_model::Arp, crate::repeat::RepeatMode)>),
-    /// The metronome's volume (0..1), whether it clicks while recording, and the note
-    /// value it clicks on (0: the song's beats).
+    /// The metronome's volume (0..1), whether it clicks while recording, the note
+    /// value it clicks on (0: the song's beats), its sound, optional eighth-note
+    /// off-beats, and off-beat swing (50..=75).
     MetronomeSettings {
         volume: f32,
         auto: bool,
         ticks: u32,
+        sound: crate::metronome::Sound,
+        eighths: bool,
+        swing: i8,
     },
     /// Prehear a sample (`None` stops), at a gain.
     Prehear(Option<Arc<crate::sample::Sample>>, f32),
     Stop,
+    /// Let the engine go (a project left): none plays until the next.
+    Release,
     /// Something played live, and when it happened.
     Live(Instant, Live),
     SetTap(Option<Tap>),
@@ -166,6 +172,7 @@ struct Played {
     held: std::collections::HashMap<(usize, usize), Vec<i64>>,
     last: std::collections::HashMap<(usize, usize), Instant>,
     started: std::collections::HashMap<(usize, usize, i64), Instant>,
+    started_vel: std::collections::HashMap<(usize, usize, i64), u8>,
 }
 
 impl Sender {
@@ -201,9 +208,10 @@ impl Sender {
     pub fn note_played(&self, event: &Live) {
         let Ok(mut p) = self.played.lock() else { return };
         match *event {
-            Live::NoteOn { group, sound, pitch, length, .. } => {
+            Live::NoteOn { group, sound, pitch, velocity, length, .. } => {
                 p.last.insert((group, sound), Instant::now());
                 p.started.insert((group, sound, pitch), Instant::now());
+                p.started_vel.insert((group, sound, pitch), velocity.clamp(0, 127) as u8);
                 if length == i64::MAX {
                     p.held.entry((group, sound)).or_default().push(pitch);
                 }
@@ -212,6 +220,7 @@ impl Sender {
                 p.last.insert((group, sound), Instant::now());
                 if velocity > 0 {
                     p.started.insert((group, sound, pitch), Instant::now());
+                    p.started_vel.insert((group, sound, pitch), velocity.clamp(0, 127) as u8);
                     p.held.entry((group, sound)).or_default().push(pitch);
                 }
             }
@@ -247,7 +256,19 @@ impl Sender {
         let Ok(mut p) = self.played.lock() else { return Default::default() };
         let now = Instant::now();
         p.started.retain(|_, t| now.duration_since(*t) < FLASH);
+        let alive: std::collections::HashSet<_> = p.started.keys().copied().collect();
+        p.started_vel.retain(|k, _| alive.contains(k));
         p.started.keys().copied().collect()
+    }
+
+    /// The (group, sound, pitch, velocity)s of recent live note starts.
+    pub fn played_note_velocities(&self) -> std::collections::HashMap<(usize, usize, i64), u8> {
+        let Ok(mut p) = self.played.lock() else { return Default::default() };
+        let now = Instant::now();
+        p.started.retain(|_, t| now.duration_since(*t) < FLASH);
+        let alive: std::collections::HashSet<_> = p.started.keys().copied().collect();
+        p.started_vel.retain(|k, _| alive.contains(k));
+        p.started_vel.clone()
     }
 
     /// Live note pitches currently held per `(group, sound)`.
@@ -448,11 +469,14 @@ pub(crate) fn apply(
             }
             None
         }
-        Command::MetronomeSettings { volume, auto, ticks } => {
+        Command::MetronomeSettings { volume, auto, ticks, sound, eighths, swing } => {
             if let Some(e) = engine.as_mut() {
                 e.set_metronome_volume(volume);
                 e.metronome_auto = auto;
                 e.metronome_ticks = ticks;
+                e.click.sound = sound;
+                e.click.eighths = eighths;
+                e.click.swing = swing.clamp(-100, 100);
             }
             None
         }
@@ -484,6 +508,15 @@ pub(crate) fn apply(
             }
             None
         }
+        Command::Release => engine.take().map(|mut old| {
+            // As a new engine's Play ends it: its players, plug-in notes, MIDI out and
+            // routes; freed off the audio thread.
+            old.halt_ahead();
+            old.release_plugins();
+            old.end_midi();
+            old.release_routes();
+            Command::Play(old)
+        }),
         Command::Live(at, event) => {
             if let Some(e) = engine.as_mut() {
                 // One block after it happened, at its sample (within this block).
@@ -665,13 +698,13 @@ impl Output {
             let mut applied = 0u64;
             // The master's level the monitor was last heard at.
             let mut monitor_gain = 1.0f32;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let mut promoted = false;
             move |out: &mut [f32], ahead: Duration| {
                 let started = Instant::now();
                 let frames = out.len() / channels;
                 // The audio thread is cpal's, so this is the first chance to raise it.
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 if !promoted {
                     promoted = true;
                     crate::pool::promote_current(frames as u32, rate);
@@ -1020,6 +1053,14 @@ impl Output {
         self.sender.has_engine()
     }
 
+    /// Let the engine go (a project left): none plays, and the audio thread does no
+    /// work for it, until the next [`Output::play`].
+    pub fn release(&self) {
+        if self.sender.send(Command::Release) {
+            self.sender.has_engine.store(false, Ordering::Release);
+        }
+    }
+
     /// Hand the playing engine an edit: `fresh`, built from `project` at the mode
     /// it plays. The timelines it may need are made here, for the mode playing and the
     /// one queued as last published (if playback moved on meanwhile, the engine says
@@ -1161,9 +1202,10 @@ impl Output {
     }
 
     /// The metronome's volume (0..1), whether it clicks while recording (AUTOENABLE),
-    /// and the note value it clicks on (TIMESIGNATURE; 0: the song's beats).
-    pub fn set_metronome_settings(&self, volume: f32, auto: bool, ticks: u32) {
-        self.sender.send(Command::MetronomeSettings { volume, auto, ticks });
+    /// the note value it clicks on (TIMESIGNATURE; 0: the song's beats), its sound,
+    /// optional eighth-note off-beats, and off-beat swing (-100..=100).
+    pub fn set_metronome_settings(&self, volume: f32, auto: bool, ticks: u32, sound: crate::metronome::Sound, eighths: bool, swing: i8) {
+        self.sender.send(Command::MetronomeSettings { volume, auto, ticks, sound, eighths, swing });
     }
 
     /// Click on the beats of what plays (or not).
@@ -1194,6 +1236,11 @@ impl Output {
     /// See [`Sender::played_notes`].
     pub fn played_notes(&self) -> std::collections::HashSet<(usize, usize, i64)> {
         self.sender.played_notes()
+    }
+
+    /// See [`Sender::played_note_velocities`].
+    pub fn played_note_velocities(&self) -> std::collections::HashMap<(usize, usize, i64), u8> {
+        self.sender.played_note_velocities()
     }
 
     /// See [`Sender::held_pitches`].
@@ -1299,6 +1346,16 @@ impl Output {
         })
     }
 
+    pub fn take_extra_meters_with_rms(&self) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+        self.telemetry(|t| {
+            let meters = t.extra_meters.clone();
+            let rms = t.extra_rms.clone();
+            t.extra_meters.fill((0.0, 0.0));
+            t.extra_rms.fill((0.0, 0.0));
+            (meters, rms)
+        })
+    }
+
     /// The peaks of each sound (`[group][sound]`) and of the master since the last
     /// call (reset).
     pub fn take_meters(&self) -> (Meters, (f32, f32)) {
@@ -1308,6 +1365,20 @@ impl Output {
                 row.fill((0.0, 0.0));
             }
             (meters, std::mem::take(&mut t.master_peak))
+        })
+    }
+
+    pub fn take_meters_with_rms(&self) -> (Meters, Vec<Vec<(f32, f32)>>, (f32, f32), (f32, f32)) {
+        self.telemetry(|t| {
+            let meters = t.meters.clone();
+            let rms = t.rms.clone();
+            for row in &mut t.meters {
+                row.fill((0.0, 0.0));
+            }
+            for row in &mut t.rms {
+                row.fill((0.0, 0.0));
+            }
+            (meters, rms, std::mem::take(&mut t.master_peak), std::mem::take(&mut t.master_rms))
         })
     }
 
@@ -1402,6 +1473,10 @@ impl Output {
 }
 
 #[cfg(test)]
+#[path = "output_release_tests.rs"]
+mod release_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sync::{Clock, ClockOut, Follow};
@@ -1425,6 +1500,33 @@ mod tests {
         apply(&mut engine, Command::Play(new), Instant::now(), Duration::from_millis(10), 1000.0, 1, false);
         let got: Vec<Vec<u8>> = rx.try_iter().map(|m| m.bytes().to_vec()).collect();
         assert_eq!(got, vec![vec![0x81, 60, 0], vec![0xe1, 0, 64], vec![0xb1, 74, 64], vec![0xd1, 0]]);
+    }
+
+    #[test]
+    fn live_note_tracking_keeps_velocities_and_releases_notes() {
+        let sender = Sender {
+            commands: Arc::new(Queue::new(QUEUE_ROOM)),
+            garbage: Arc::new(Queue::new(QUEUE_ROOM)),
+            sent: Arc::default(),
+            has_engine: Arc::default(),
+            stats: Arc::new(Stats::default()),
+            played: Arc::default(),
+        };
+        sender.note_played(&Live::NoteOn { group: 0, sound: 1, pitch: 60, velocity: 90, length: i64::MAX });
+        sender.note_played(&Live::NoteIn { group: 0, sound: 1, pitch: 62, velocity: 80, thru: false });
+        sender.note_played(&Live::NoteIn { group: 0, sound: 1, pitch: 64, velocity: 0, thru: false });
+        assert_eq!(sender.played_note_velocities().len(), 2);
+        assert_eq!(sender.held_pitches().get(&(0, 1)).cloned(), Some(vec![60, 62]));
+        sender.note_played(&Live::NoteRelease { group: 0, sound: 1, pitch: 60 });
+        assert_eq!(sender.held_pitches().get(&(0, 1)).cloned(), Some(vec![62]));
+        sender.note_played(&Live::ControlIn {
+            group: 0,
+            sound: 1,
+            kind: deckard_model::MidiKind::Controller { number: 0, value: 0 },
+            thru: false,
+            record: false,
+        });
+        assert!(sender.played_sounds().contains(&(0, 1)));
     }
 
     /// Audio mapped to the interface channel a CV only output is on is dropped; the CV's stays.

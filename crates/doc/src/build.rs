@@ -243,7 +243,7 @@ fn apply_defaults(o: &mut Obj) {
 }
 
 /// A sized blob (a length field, then the bytes).
-fn set_blob(o: &mut Obj, bytes: &[u8]) {
+pub(crate) fn set_blob(o: &mut Obj, bytes: &[u8]) {
     if let Some((_, v)) = o.fields.iter_mut().find(|(_, v)| matches!(v, Value::Int(_))) {
         *v = Value::Int(bytes.len() as i64);
     }

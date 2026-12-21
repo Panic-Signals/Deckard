@@ -502,7 +502,7 @@ fn render(args: &[String]) {
     let play = opts.iter().any(|a| a == "--play");
     let realtime = opts.iter().any(|a| a == "--realtime");
     let tempo: f64 = opt("--tempo").map_or(120.0, |v| v.parse().unwrap_or_else(|_| die("--tempo")));
-    let mut t = Transport { tempo, numerator: 4, denominator: 4, playing: false, quarters: 0.0 };
+    let mut t = Transport { tempo, numerator: 4, denominator: 4, playing: false, quarters: 0.0, looped: 0.0 };
     // Preroll: let it load (samples load in the background), in real time.
     let start = std::time::Instant::now();
     let pre = (preroll * sr) as usize;

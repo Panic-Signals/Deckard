@@ -269,3 +269,14 @@ fn the_knobs_set_the_selected_notes_ratchets() {
     let seen: Vec<Ratchet> = app.surface_view().notes.iter().filter(|n| n.sound == 0).map(|n| n.ratchet).collect();
     assert_eq!(seen, start.map(|n| n.ratchet));
 }
+
+/// Folded to the scale (Fold to Scale), the controller is told the piano roll is folded,
+/// so its own piano rolls fold too.
+#[test]
+fn the_controller_folds_with_the_piano_roll() {
+    let mut app = app(&[]);
+    app.settings.scale_fold = true;
+    assert!(app.surface_view().scale_fold);
+    app.settings.scale_fold = false;
+    assert!(!app.surface_view().scale_fold);
+}

@@ -9,6 +9,7 @@
 //! in what precision: they are kept so here.
 
 use super::{Ctx, Mode, Params};
+use crate::madd::Madd;
 
 const TWO_PI: f32 = 6.283_185_5;
 /// `−ln 100`-ish: the followers' time constant (−4.5 over the time, in samples).
@@ -37,11 +38,11 @@ fn exp10(x: f64) -> f64 {
 fn sine(x: f32) -> f32 {
     let x2 = x * x;
     let c = f32::from_bits;
-    let mut p = x2.mul_add(c(0xb2cd_4ca8), c(0x3638_b94f));
-    p = p.mul_add(x2, c(0xb950_0c03));
-    p = p.mul_add(x2, c(0x3c08_8885));
-    p = p.mul_add(x2, c(0xbe2a_aac1));
-    x * p.mul_add(x2, 1.0)
+    let mut p = x2.madd(c(0xb2cd_4ca8), c(0x3638_b94f));
+    p = p.madd(x2, c(0xb950_0c03));
+    p = p.madd(x2, c(0x3c08_8885));
+    p = p.madd(x2, c(0xbe2a_aac1));
+    x * p.madd(x2, 1.0)
 }
 
 /// `q` (cycles) into 0..1 as the core wraps it, through `f64`.
@@ -227,13 +228,13 @@ impl Tremolo {
             1 => self.engage.to(if x > 0.5 { 1.0 } else { 0.0 }),
             2 => {
                 let time = |a: f32, scale: u32| {
-                    let db = (a as f64).mul_add(35.0, 40.0) as f32;
+                    let db = (a as f64).madd(35.0, 40.0) as f32;
                     exp10(db as f64 * 0.05) as f32 * f32::from_bits(scale)
                 };
-                let a = clamp01((-x.abs()).mul_add(0.5, 1.5) * x);
+                let a = clamp01((-x.abs()).madd(0.5, 1.5) * x);
                 self.attack.to(time(a, 0x3a83_126f));
-                let y = x.abs().mul_add(f32::from_bits(0x3e4c_cccd), f32::from_bits(0x3f4c_cccd)) * x;
-                let r = clamp01(y * (-y.abs()).mul_add(0.5, 1.5));
+                let y = x.abs().madd(f32::from_bits(0x3e4c_cccd), f32::from_bits(0x3f4c_cccd)) * x;
+                let r = clamp01(y * (-y.abs()).madd(0.5, 1.5));
                 self.release.to(time(r, 0x39d1_b718));
             }
             4 => {
@@ -261,13 +262,13 @@ impl Tremolo {
     fn ranges(&mut self) {
         let s = clamp01(self.p[0]) as f64;
         let (d0, d1) = (self.p[6], self.p[7]);
-        let lerp = |a: f32, b: f32| (s.mul_add((b - a) as f64, a as f64)) as f32;
-        let r = |x: f32| (clamp01(x) as f64).mul_add(f64::from_bits(0x4041_70fb_e000_0000), f64::from_bits(0xc038_6056_4000_0000)) as f32;
+        let lerp = |a: f32, b: f32| (s.madd((b - a) as f64, a as f64)) as f32;
+        let r = |x: f32| (clamp01(x) as f64).madd(f64::from_bits(0x4041_70fb_e000_0000), f64::from_bits(0xc038_6056_4000_0000)) as f32;
         let oct = lerp(r(self.p[8]), r(self.p[9])) as f64;
-        self.rate.to(oct.mul_add(f64::from_bits(0x3fb5_5555_5555_5555), f64::from_bits(0x4008_4039_7fa8_81bf)).exp2() as f32);
-        let g = |d: f32| d * (-d.abs()).mul_add(f32::from_bits(0xbf19_999a), f32::from_bits(0x3ecc_cccc));
+        self.rate.to(oct.madd(f64::from_bits(0x3fb5_5555_5555_5555), f64::from_bits(0x4008_4039_7fa8_81bf)).exp2() as f32);
+        let g = |d: f32| d * (-d.abs()).madd(f32::from_bits(0xbf19_999a), f32::from_bits(0x3ecc_cccc));
         self.vib.to(self.vib_w * lerp(g(d0), g(d1)));
-        let h = |d: f32| d * (-d.abs()).mul_add(f32::from_bits(0xbf33_3333), f32::from_bits(0x3e99_999a));
+        let h = |d: f32| d * (-d.abs()).madd(f32::from_bits(0xbf33_3333), f32::from_bits(0x3e99_999a));
         self.trem.to(self.trem_w * lerp(h(d0), h(d1)));
         self.pan.to(self.p[3] * (1.0 - self.trem_w) * lerp(d0, d1));
         self.stereo.to(self.p[3]);
@@ -306,8 +307,8 @@ impl Tremolo {
             return x;
         }
         let sr = self.sr;
-        let most = sr.mul_add(f32::from_bits(0x3e19_999a), -3.0);
-        let sway = ((sin_l as f64).mul_add(0.5, 0.5)) as f32;
+        let most = sr.madd(f32::from_bits(0x3e19_999a), -3.0);
+        let sway = ((sin_l as f64).madd(0.5, 0.5)) as f32;
         let mut d = ((vib * f32::from_bits(0x3e4c_cccd)) * self.e2 / rate) * sway * sr;
         if d < 3.0 {
             d = 3.0;
@@ -321,10 +322,10 @@ impl Tremolo {
         let mut out = [0.0; 2];
         for (o, l) in out.iter_mut().zip(&self.lines) {
             let (p0, p1, p2, p3) = (l[at(-1)], l[at(0)], l[at(1)], l[at(2)]);
-            let c3 = p3.mul_add(0.5, p2.mul_add(-1.5, p0.mul_add(-0.5, p1 * 1.5)));
-            let c2 = p3.mul_add(-0.5, p2.mul_add(2.0, p1.mul_add(-2.5, p0)));
-            let c1 = p0.mul_add(-0.5, p2 * 0.5);
-            let y = (c1 as f64).mul_add(t, (c3 as f64).mul_add(t3, t2 * c2 as f64));
+            let c3 = p3.madd(0.5, p2.madd(-1.5, p0.madd(-0.5, p1 * 1.5)));
+            let c2 = p3.madd(-0.5, p2.madd(2.0, p1.madd(-2.5, p0)));
+            let c1 = p0.madd(-0.5, p2 * 0.5);
+            let y = (c1 as f64).madd(t, (c3 as f64).madd(t3, t2 * c2 as f64));
             *o = (y + p1 as f64) as f32;
         }
         out
@@ -342,8 +343,8 @@ impl Tremolo {
             }
             v = st.tick(v);
         }
-        let re = c.mul_add(self.re, -(s * self.im)) + 0.0;
-        let im = s.mul_add(self.re, c * self.im);
+        let re = c.madd(self.re, -(s * self.im)) + 0.0;
+        let im = s.madd(self.re, c * self.im);
         (self.re, self.im) = (re, im);
         let (re, im) = (re as f32, im as f32);
         [im * a[0] + re * v[1], im * a[2] + re * v[3]]
@@ -393,26 +394,26 @@ impl Mode for Tremolo {
             }
         }
         let (stereo, rate) = (self.stereo.cur, self.rate.cur);
-        let u = (rate as f64).mul_add(self.inv_sr, self.phase);
+        let u = (rate as f64).madd(self.inv_sr, self.phase);
         self.phase = u - ((((u + 10.0) as i32) as f64) + -10.0);
         let (trem, vib, touch) = (self.trem.cur, self.vib.cur, self.engage.cur.abs());
         let (ca, cr) = (self.coef(self.attack.cur), self.coef(self.release.cur));
-        self.e1 = (touch - self.e1).mul_add(if touch > self.e1 { ca } else { cr }, self.e1);
+        self.e1 = (touch - self.e1).madd(if touch > self.e1 { ca } else { cr }, self.e1);
         let e1 = self.e1.abs();
-        self.e2 = (e1 - self.e2).mul_add(if e1 > self.e2 { ca } else { cr }, self.e2);
+        self.e2 = (e1 - self.e2).madd(if e1 > self.e2 { ca } else { cr }, self.e2);
         let sin_l = sine((self.phase - 0.5) as f32 * TWO_PI);
         let [vl, vr] = if self.fs { self.freq_shift([l, r], vib, sin_l) } else { self.varispeed([l, r], vib, rate, sin_l) };
         let u = u as f32;
         let sin_r = sine((wrap(stereo * 0.5 + u) + -0.5) * TWO_PI);
         let sin_p = sine((wrap(u + 0.5) + -0.5) * TWO_PI);
         let td = trem * self.e2;
-        let (mut ol, mut or) = (td.mul_add(sin_l, 1.0) * vl, td.mul_add(sin_r, 1.0) * vr);
+        let (mut ol, mut or) = (td.madd(sin_l, 1.0) * vl, td.madd(sin_r, 1.0) * vr);
         let p = sin_p * (self.e2 * self.pan.cur);
         let gain = |g: f32| (g * f32::from_bits(0x3eaa_aaab)) * (4.0 - g);
         ol *= gain(1.0 - p);
         or *= gain(p + 1.0);
         let dry = 1.0 - fade;
-        (l.mul_add(dry, fade * ol), r.mul_add(dry, fade * or))
+        (l.madd(dry, fade * ol), r.madd(dry, fade * or))
     }
 }
 

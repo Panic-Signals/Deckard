@@ -1,6 +1,6 @@
 use super::*;
 
-fn loop_engine(p: &Project, cache: &mut SampleCache) -> Engine {
+pub(super) fn loop_engine(p: &Project, cache: &mut SampleCache) -> Engine {
     let (mut e, _) = Engine::new(p, None, 1000, Mode::Scene(0), cache);
     e.jump(p, Mode::Scene(0));
     e.looping = true;

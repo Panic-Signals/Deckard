@@ -413,11 +413,29 @@ fn tune_is_a_samplers() {
     }
     app.surface_act(A::SetTune { group: 0, sound: Some(1), semitones: 2.0 });
     let v = app.surface_view();
-    assert_eq!((v.groups[0].sounds[0].mix.tune, v.groups[0].sounds[1].mix.tune), (Some(0.0), Some(2.0)));
+    assert!((v.groups[0].sounds[0].mix.tune.unwrap() - 0.0).abs() < 1e-9);
+    assert!((v.groups[0].sounds[1].mix.tune.unwrap() - 2.0).abs() < 1e-9);
+    {
+        let d = app.doc.as_ref().unwrap().borrow();
+        let smp = d.project().groups[0].sounds[1].sampler.as_ref().unwrap();
+        assert!((smp.tune - 2.0 / crate::jam_io::SAMPLER_TUNE_SEMITONES).abs() < 1e-9, "stored normalized: {}", smp.tune);
+        assert_eq!(crate::sampler_ui::page(smp, 0, 1, 1).slots[0].as_ref().unwrap().1, "+2.00");
+    }
     app.surface_act(A::SetTune { group: 0, sound: None, semitones: 3.0 });
     let v = app.surface_view();
-    assert_eq!(v.groups[0].mix.tune, Some(3.0), "the group's reads as its first");
-    assert_eq!(v.groups[0].sounds[1].mix.tune, Some(5.0), "the offset stays");
+    assert!((v.groups[0].mix.tune.unwrap() - 3.0).abs() < 1e-9, "the group's reads as its first");
+    assert!((v.groups[0].sounds[1].mix.tune.unwrap() - 5.0).abs() < 1e-9, "the offset stays");
+    {
+        let d = app.doc.as_ref().unwrap().borrow();
+        let s0 = d.project().groups[0].sounds[0].sampler.as_ref().unwrap();
+        let s1 = d.project().groups[0].sounds[1].sampler.as_ref().unwrap();
+        assert!((s0.tune - 3.0 / crate::jam_io::SAMPLER_TUNE_SEMITONES).abs() < 1e-9);
+        assert!((s1.tune - 5.0 / crate::jam_io::SAMPLER_TUNE_SEMITONES).abs() < 1e-9);
+    }
+    // Clamping a group move stays within ±1.0 normalized (±36 st).
+    app.surface_act(A::SetTune { group: 0, sound: None, semitones: 36.0 });
+    let v = app.surface_view();
+    assert!((v.groups[0].sounds[1].mix.tune.unwrap() - 36.0).abs() < 1e-9);
 }
 
 #[test]

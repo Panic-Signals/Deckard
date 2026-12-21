@@ -1222,11 +1222,12 @@ fn render_midi_lanes() {
     // Preferences ▸ Audio.
     h.state_mut().prefs = Some(2);
     h.state_mut().inputs = Some(vec![("Apollo Twin X".into(), 10), ("MacBook Pro Microphone".into(), 1)]);
-    h.state_mut().settings.input_device = Some("Apollo Twin X".into());
+    h.state_mut().outputs = Some(vec![("Apollo Twin X".into(), 8), ("MacBook Pro Speakers".into(), 2)]);
+    h.state_mut().settings.output_device = Some("Apollo Twin X".into());
     h.run_steps(4);
     h.render().unwrap().save(dir.join("prefs-audio.png")).unwrap();
     h.state_mut().prefs = None;
-    h.state_mut().settings.input_device = None;
+    h.state_mut().settings.output_device = None;
     // Zoomed in to a few hundred frames: the signal as a curve through the frames.
     h.state_mut().sampling.tab = 1;
     h.state_mut().sampling.selection = None;

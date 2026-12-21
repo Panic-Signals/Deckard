@@ -29,6 +29,8 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("pages/file.lua", include_str!("../lua/pages/file.lua")),
     ("pages/ask.lua", include_str!("../lua/pages/ask.lua")),
     ("pages/save.lua", include_str!("../lua/pages/save.lua")),
+    ("pages/folders.lua", include_str!("../lua/pages/folders.lua")),
+    ("pages/name.lua", include_str!("../lua/pages/name.lua")),
     ("pages/sampling.lua", include_str!("../lua/pages/sampling.lua")),
     ("pages/settings.lua", include_str!("../lua/pages/settings.lua")),
     ("pages/macro_set.lua", include_str!("../lua/pages/macro_set.lua")),
@@ -41,6 +43,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("pages/browse.lua", include_str!("../lua/pages/browse.lua")),
     ("pages/module.lua", include_str!("../lua/pages/module.lua")),
     ("lib/pattern_editor.lua", include_str!("../lua/lib/pattern_editor.lua")),
+    ("lib/pitch_rows.lua", include_str!("../lua/lib/pitch_rows.lua")),
     ("lib/util.lua", include_str!("../lua/lib/util.lua")),
     ("lib/chain.lua", include_str!("../lua/lib/chain.lua")),
     ("lib/zhora.lua", include_str!("../lua/lib/zhora.lua")),
@@ -71,6 +74,16 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("devices/maschine_mikro_mk3/plugin.lua", include_str!("../lua/devices/maschine_mikro_mk3/plugin.lua")),
     ("devices/maschine_mikro_mk3/sampling.lua", include_str!("../lua/devices/maschine_mikro_mk3/sampling.lua")),
     ("devices/maschine_mikro_mk3/screen.lua", include_str!("../lua/devices/maschine_mikro_mk3/screen.lua")),
+    ("devices/maschine_mikro_mk2/device.lua", include_str!("../lua/devices/maschine_mikro_mk2/device.lua")),
+    ("devices/maschine_mikro_mk2/main.lua", include_str!("../lua/devices/maschine_mikro_mk2/main.lua")),
+    ("devices/maschine_mikro_mk2/browse.lua", include_str!("../lua/devices/maschine_mikro_mk2/browse.lua")),
+    ("devices/maschine_mikro_mk2/lock_overlay.lua", include_str!("../lua/devices/maschine_mikro_mk2/lock_overlay.lua")),
+    ("devices/maschine_mikro_mk2/note_repeat.lua", include_str!("../lua/devices/maschine_mikro_mk2/note_repeat.lua")),
+    ("devices/maschine_mikro_mk2/notes_strip.lua", include_str!("../lua/devices/maschine_mikro_mk2/notes_strip.lua")),
+    ("devices/maschine_mikro_mk2/overlays.lua", include_str!("../lua/devices/maschine_mikro_mk2/overlays.lua")),
+    ("devices/maschine_mikro_mk2/plugin.lua", include_str!("../lua/devices/maschine_mikro_mk2/plugin.lua")),
+    ("devices/maschine_mikro_mk2/sampling.lua", include_str!("../lua/devices/maschine_mikro_mk2/sampling.lua")),
+    ("devices/maschine_mikro_mk2/screen.lua", include_str!("../lua/devices/maschine_mikro_mk2/screen.lua")),
     ("themes/deep.lua", include_str!("../lua/themes/deep.lua")),
     ("themes/lcd.lua", include_str!("../lua/themes/lcd.lua")),
     ("themes/maschine.lua", include_str!("../lua/themes/maschine.lua")),
@@ -87,7 +100,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
 ];
 
 /// A user file as last seen: its path, when it was last written and its size.
-type Stamp = (PathBuf, Option<SystemTime>, u64);
+pub(crate) type Stamp = (PathBuf, Option<SystemTime>, u64);
 
 #[derive(Clone, Default)]
 pub struct Sources {
@@ -99,18 +112,21 @@ pub struct Sources {
     midi: bool,
     /// The user's files as last loaded (path, modified time, size), to see edits.
     seen: Vec<Stamp>,
+    /// The script watcher's listing `seen` was last compared with: until it lists the
+    /// folder again, nothing changed.
+    listing: Option<std::sync::Arc<Vec<Stamp>>>,
 }
 
 impl Sources {
     pub fn new(user: Option<PathBuf>) -> Sources {
-        let mut s = Sources { user, device: DEVICE.to_string(), midi: false, seen: Vec::new() };
+        let mut s = Sources { user, device: DEVICE.to_string(), midi: false, seen: Vec::new(), listing: None };
         s.seen = s.user_files();
         s
     }
 
     /// MIDI device `id`'s scripts: `devices/<id>/<path>`, then `lib/<path>`.
     pub fn for_device(user: Option<PathBuf>, id: &str) -> Sources {
-        let mut s = Sources { user, device: id.to_string(), midi: true, seen: Vec::new() };
+        let mut s = Sources { user, device: id.to_string(), midi: true, seen: Vec::new(), listing: None };
         s.seen = s.user_files();
         s
     }
@@ -128,11 +144,16 @@ impl Sources {
                 }
             }
         }
-        paths.iter().find_map(|p| SHIPPED.iter().find(|(s, _)| s == p).map(|(p, text)| (format!("@{p}"), text.to_string()))).or_else(|| {
-            // A stock palette has no file of its own; the editor's form is generated.
-            let id = paths.iter().find_map(|p| p.strip_prefix("themes/")?.strip_suffix(".lua"))?;
-            crate::theme_file::source(id).map(|text| (format!("@themes/{id}.lua"), text))
-        })
+        shipped_in(paths)
+    }
+
+    /// DECKARD's own shipped script at `path`, ignoring any file in the user's folder.
+    /// Used by `require("builtin.<module>")` so a user override can wrap the shipped copy.
+    pub fn get_shipped(&self, path: &str) -> Option<(String, String)> {
+        let shared = !self.midi || path.starts_with("lib/");
+        let paths = [format!("devices/{}/{path}", self.device), path.to_string()];
+        let paths = &paths[..if shared { 2 } else { 1 }];
+        shipped_in(paths)
     }
 
     /// The names of the scripts in folder `dir` (`themes`): DECKARD's and the user's,
@@ -191,35 +212,76 @@ impl Sources {
         changed
     }
 
+    /// As [`changed`](Self::changed), from the folder listing the script watcher took off
+    /// the UI thread when the folder last changed: this lists no folder itself. (In this
+    /// crate's tests, as `changed`, so an edit is seen at once.)
+    pub fn changed_lately(&mut self) -> bool {
+        if cfg!(test) {
+            return self.changed();
+        }
+        let Some(dir) = &self.user else { return false };
+        let Some(listing) = crate::sources_watch::latest(dir) else { return false };
+        if self.listing.as_ref().is_some_and(|l| std::sync::Arc::ptr_eq(l, &listing)) {
+            return false;
+        }
+        let now = self.mine(dir, listing.to_vec());
+        self.listing = Some(listing);
+        let changed = now != self.seen;
+        self.seen = now;
+        changed
+    }
+
     /// Every `.lua` file in the user's folder (four folders deep), sorted, as when it was
     /// last written and its size. That's what an edit changes, and it comes with the
     /// folder listing: polled twice a second per controller on the UI thread, reading
     /// every script's text took tens of milliseconds a time.
     fn user_files(&self) -> Vec<Stamp> {
-        fn walk(dir: &Path, depth: usize, out: &mut Vec<Stamp>) {
-            let Ok(entries) = std::fs::read_dir(dir) else { return };
-            for e in entries.flatten() {
-                let p = e.path();
-                let Ok(meta) = e.metadata() else { continue };
-                if meta.is_dir() && depth > 0 {
-                    walk(&p, depth - 1, out);
-                } else if meta.is_file() && p.extension().is_some_and(|x| x == "lua") {
-                    out.push((p, meta.modified().ok(), meta.len()));
-                }
-            }
+        match &self.user {
+            Some(dir) => self.mine(dir, list_lua(dir)),
+            None => Vec::new(),
         }
-        let mut out = Vec::new();
-        if let Some(dir) = &self.user {
-            walk(dir, 4, &mut out);
-            // (A MIDI device reloads for its own files and the shared ones only.)
-            if self.midi {
-                let (own, lib) = (dir.join("devices").join(&self.device), dir.join("lib"));
-                out.retain(|(p, ..)| p.starts_with(&own) || p.starts_with(&lib));
-            }
-        }
-        out.sort();
-        out
     }
+
+    /// The files of `all` (the user's folder `dir`) these scripts load: a MIDI device
+    /// reloads for its own files and the shared ones only.
+    fn mine(&self, dir: &Path, mut all: Vec<Stamp>) -> Vec<Stamp> {
+        if self.midi {
+            let (own, lib) = (dir.join("devices").join(&self.device), dir.join("lib"));
+            all.retain(|(p, ..)| p.starts_with(&own) || p.starts_with(&lib));
+        }
+        all
+    }
+}
+
+/// Every `.lua` file in `dir` (four folders deep), sorted, with when it was last written
+/// and its size.
+pub(crate) fn list_lua(dir: &Path) -> Vec<Stamp> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<Stamp>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() && depth > 0 {
+                walk(&p, depth - 1, out);
+            } else if meta.is_file() && p.extension().is_some_and(|x| x == "lua") {
+                out.push((p, meta.modified().ok(), meta.len()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, 4, &mut out);
+    out.sort();
+    out
+}
+
+/// First shipped script matching any candidate path in `paths`, falling back to generated
+/// stock themes.
+fn shipped_in(paths: &[String]) -> Option<(String, String)> {
+    paths.iter().find_map(|p| SHIPPED.iter().find(|(s, _)| s == p).map(|(p, text)| (format!("@{p}"), text.to_string()))).or_else(|| {
+        // A stock palette has no file of its own; the editor's form is generated.
+        let id = paths.iter().find_map(|p| p.strip_prefix("themes/")?.strip_suffix(".lua"))?;
+        crate::theme_file::source(id).map(|text| (format!("@themes/{id}.lua"), text))
+    })
 }
 
 /// Run the script at `path`, returning what it returns.
@@ -228,7 +290,15 @@ pub fn run<T: mlua::FromLuaMulti>(lua: &Lua, sources: &Sources, path: &str) -> m
     lua.load(text).set_name(name).call(())
 }
 
+/// Run DECKARD's own shipped script at `path`, bypassing the user's folder.
+pub fn run_shipped<T: mlua::FromLuaMulti>(lua: &Lua, sources: &Sources, path: &str) -> mlua::Result<T> {
+    let (name, text) = sources.get_shipped(path).ok_or_else(|| mlua::Error::runtime(format!("no built-in script {path}")))?;
+    lua.load(text).set_name(name).call(())
+}
+
 /// `require("lib.util")` loads `lib/util.lua` once, from the user's folder or DECKARD's.
+/// `require("builtin.pages.control")` loads DECKARD's shipped `pages/control.lua` even
+/// when the user's folder replaces it, so a user script can wrap the built-in one.
 pub fn install_require(lua: &Lua, sources: Sources) -> mlua::Result<()> {
     lua.set_app_data(sources);
     lua.set_named_registry_value("deckard.loaded", lua.create_table()?)?;
@@ -238,7 +308,11 @@ pub fn install_require(lua: &Lua, sources: Sources) -> mlua::Result<()> {
             return Ok(v);
         }
         let sources = lua.app_data_ref::<Sources>().map(|s| s.clone()).unwrap_or_default();
-        let v: mlua::Value = run(lua, &sources, &format!("{}.lua", name.replace('.', "/")))?;
+        let v: mlua::Value = if let Some(rest) = name.strip_prefix("builtin.") {
+            run_shipped(lua, &sources, &format!("{}.lua", rest.replace('.', "/")))?
+        } else {
+            run(lua, &sources, &format!("{}.lua", name.replace('.', "/")))?
+        };
         let v = if v.is_nil() { mlua::Value::Boolean(true) } else { v };
         loaded.set(name.as_str(), v.clone())?;
         Ok(v)

@@ -37,6 +37,14 @@ fn mikro() -> Device {
     d
 }
 
+fn mikro_mk2() -> Device {
+    let mut d = Device::new("maschine_mikro_mk2", None);
+    assert_eq!(d.error(), None, "Maschine Mikro MK2 scripts must load cleanly");
+    let v = mikro_view();
+    d.open(&v, Instant::now());
+    d
+}
+
 #[test]
 fn mikro_manifest_is_valid() {
     let m = manifest(None, "maschine_mikro_mk3").expect("valid manifest");
@@ -222,6 +230,73 @@ fn mikro_sixteen_velocities_mode() {
     assert!(up.is_empty(), "exiting 16 Velocities via FIXED VEL must not emit FixedVelocity toggle");
     let map = d.pad_map(&v, now);
     assert!(map.pad_velocities.iter().all(|pv| pv.is_none()), "back to normal pad mode");
+}
+
+#[test]
+fn mikro_mk2_keyboard_and_chords_keep_sound_colour() {
+    let mut d = mikro_mk2();
+    let mut v = mikro_view();
+    let now = Instant::now();
+    let pad_led = |pad: usize| {
+        let (col, row) = pad_rc(pad);
+        deckard_mikro_mk2::leds::LED_PADS_RGB + (usize::from(row) * 4 + usize::from(col)) * 3
+    };
+
+    // Sound 1 is palette 0 while its group is palette 1. Non-root keyboard
+    // notes must retain the Sound colour rather than becoming white/group 1.
+    d.button("BUTTON_KEYBOARD", true, &v, now);
+    d.button("BUTTON_KEYBOARD", false, &v, now);
+    let leds = d.mikro_mk2_leds(&v, now).bytes;
+    let key_root = pad_led(1);
+    assert_eq!(leds[key_root], leds[key_root + 1]);
+    assert_eq!(leds[key_root + 1], leds[key_root + 2], "idle keyboard root marker should be white");
+    v.groups[0].sounds[0].held = vec![60];
+    let held_leds = d.mikro_mk2_leds(&v, now).bytes;
+    assert!(
+        held_leds[key_root] > held_leds[key_root + 1] && held_leds[key_root] > held_leds[key_root + 2],
+        "a live root note should retain the palette colour"
+    );
+    let has_sound_colour = |bytes: &[u8; 78]| {
+        (1..=16).any(|pad| {
+            let base = pad_led(pad);
+            bytes[base] > bytes[base + 1] && bytes[base] > bytes[base + 2] && bytes[base] > 0
+        })
+    };
+    assert!(has_sound_colour(&leds), "keyboard pads should retain the focused Sound colour");
+    let (key_col, key_row) = pad_rc(1);
+    d.pad(key_col, key_row, true, &v, now);
+    let leds = d.mikro_mk2_leds(&v, now).bytes;
+    let key_base = pad_led(1);
+    assert!(leds[key_base] > leds[key_base + 1] && leds[key_base] > leds[key_base + 2], "pressed keyboard pad should retain its colour");
+    d.pad(key_col, key_row, false, &v, now);
+    v.groups[0].sounds[0].held.clear();
+
+    d.button("BUTTON_CHORDS", true, &v, now);
+    d.button("BUTTON_CHORDS", false, &v, now);
+    let leds = d.mikro_mk2_leds(&v, now).bytes;
+    let chord_root = pad_led(1);
+    assert_eq!(leds[chord_root], leds[chord_root + 1]);
+    assert_eq!(leds[chord_root + 1], leds[chord_root + 2], "idle chord root marker should be white");
+    assert!(has_sound_colour(&leds), "chord pads should retain the focused Sound colour");
+    let (chord_col, chord_row) = pad_rc(1);
+    d.pad(chord_col, chord_row, true, &v, now);
+    let leds = d.mikro_mk2_leds(&v, now).bytes;
+    let chord_base = pad_led(1);
+    assert!(
+        leds[chord_base] > leds[chord_base + 1] && leds[chord_base] > leds[chord_base + 2],
+        "pressed chord pad should retain its colour"
+    );
+
+    // 16 Velocities intentionally uses white for a pressed pad.
+    d.button("BUTTON_SHIFT", true, &v, now);
+    d.button("BUTTON_FIX_VELOCITY", true, &v, now);
+    d.button("BUTTON_FIX_VELOCITY", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
+    let (col, row) = pad_rc(2);
+    d.pad(col, row, true, &v, now);
+    let leds = d.mikro_mk2_leds(&v, now).bytes;
+    let base = pad_led(2);
+    assert!(leds[base] > 0 && leds[base] == leds[base + 1] && leds[base + 1] == leds[base + 2]);
 }
 
 #[test]
@@ -496,7 +571,7 @@ fn mikro_duplicate_orthogonal_and_double() {
 
 #[test]
 fn mikro_events_select_edit_and_erase() {
-    let mut d = mikro();
+    let mut d = mikro_mk2();
     let mut v = mikro_view();
     v.notes = vec![
         NoteView { sound: 0, position: 0, length: 240, pitch: 60, velocity: 100, probability: 100, selected: false, ..Default::default() },
@@ -504,17 +579,20 @@ fn mikro_events_select_edit_and_erase() {
     ];
     let now = Instant::now();
 
-    // Tap-to-pin EVENTS
-    d.button("BUTTON_EVENTS", true, &v, now);
-    d.button("BUTTON_EVENTS", false, &v, now);
+    // The MK2 has no physical EVENTS button: SHIFT + SELECT enters the
+    // Deckard event-selection/editor page.
+    d.button("BUTTON_SHIFT", true, &v, now);
+    d.button("BUTTON_SELECT", true, &v, now);
+    d.button("BUTTON_SELECT", false, &v, now);
+    d.button("BUTTON_SHIFT", false, &v, now);
     assert!(d.pad_map(&v, now).pads.iter().all(|p| p.is_empty()), "EVENTS must silence pads");
-    assert_eq!(d.mikro_leds(&v, now).get("LED_EVENTS"), Some(deckard_mikro::leds::ON));
+    assert_eq!(d.mikro_mk2_leds(&v, now).bytes[deckard_mikro_mk2::leds::LED_SELECT], deckard_mikro_mk2::leds::ON);
 
     // Pad LEDs: pad 1 (unselected note) dim, pad 3 (all selected) bright, pad 2 (no notes) off.
-    let leds = d.mikro_leds(&v, now);
-    assert_eq!(leds.get("LED_PAD_2"), Some(0), "sound without notes should be dark");
-    assert_ne!(leds.get("LED_PAD_1"), Some(0));
-    assert_ne!(leds.get("LED_PAD_3"), Some(0));
+    let leds = d.mikro_mk2_leds(&v, now);
+    assert_eq!(leds.bytes[deckard_mikro_mk2::leds::LED_PADS_RGB + 3 * 13], 0, "sound without notes should be dark");
+    assert_ne!(leds.bytes[deckard_mikro_mk2::leds::LED_PADS_RGB + 3 * 12], 0);
+    assert_ne!(leds.bytes[deckard_mikro_mk2::leds::LED_PADS_RGB + 3 * 14], 0);
 
     // Pad 1 selects sound 1 (0-based 0); ERASE + pad 1 erases sound 1.
     let (c1, r1) = pad_rc(1);
@@ -674,6 +752,22 @@ fn mikro_navigate_toggle_and_pads() {
 }
 
 #[test]
+fn mikro_mk2_nav_is_control_page_modifier_not_view_overlay() {
+    let mut d = mikro_mk2();
+    let mut v = mikro_view();
+    v.control.pages = vec!["PAGE 1".into(), "PAGE 2".into()];
+    v.control.page = 0;
+    let now = Instant::now();
+
+    d.button("BUTTON_NAV", true, &v, now);
+    assert_eq!(actions(d.button("BUTTON_RIGHT", true, &v, now)), vec![Action::Page(true)]);
+    assert_eq!(actions(d.button("BUTTON_LEFT", true, &v, now)), vec![Action::Page(false)]);
+    d.button("BUTTON_NAV", false, &v, now);
+
+    assert_eq!(d.mikro_mk2_leds(&v, now).bytes[deckard_mikro_mk2::leds::LED_NAV], deckard_mikro_mk2::leds::DIM);
+}
+
+#[test]
 fn mikro_encoder_priority_returns_to_browse() {
     let mut d = mikro();
     let mut v = mikro_view();
@@ -723,6 +817,25 @@ fn mikro_shift_mute_chokes_all_without_entering_mute_hold() {
     d.pad(c2, r2, false, &v, now);
     d.button("BUTTON_MUTE", false, &v, now);
     assert_eq!(d.mikro_leds(&v, now).get("LED_MUTE"), Some(deckard_mikro::leds::DIM));
+}
+
+#[test]
+fn mikro_mk2_solo_and_mute_latches_are_exclusive() {
+    let mut d = mikro_mk2();
+    let v = mikro_view();
+    let now = Instant::now();
+
+    d.button("BUTTON_SOLO", true, &v, now);
+    d.button("BUTTON_SOLO", false, &v, now);
+    let leds = d.mikro_mk2_leds(&v, now).bytes;
+    assert_eq!(leds[deckard_mikro_mk2::leds::LED_SOLO], deckard_mikro_mk2::leds::ON);
+    assert_eq!(leds[deckard_mikro_mk2::leds::LED_MUTE], deckard_mikro_mk2::leds::DIM);
+
+    d.button("BUTTON_MUTE", true, &v, now);
+    d.button("BUTTON_MUTE", false, &v, now);
+    let leds = d.mikro_mk2_leds(&v, now).bytes;
+    assert_eq!(leds[deckard_mikro_mk2::leds::LED_SOLO], deckard_mikro_mk2::leds::DIM);
+    assert_eq!(leds[deckard_mikro_mk2::leds::LED_MUTE], deckard_mikro_mk2::leds::ON);
 }
 
 #[test]

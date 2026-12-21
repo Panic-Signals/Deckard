@@ -5,6 +5,7 @@
 
 use super::compressor::e;
 use super::param;
+use crate::madd::Madd;
 
 /// An `f32` constant as Maschine stores it.
 const fn c(bits: u32) -> f32 {
@@ -39,7 +40,7 @@ fn sincosf(x: f32) -> (f32, f32) {
 
 /// The normalized Center Freq/Width edge → Hz (`convertFilterCutoffNorm2Hz`, 20·1000ⁿ).
 fn cutoff(n: f32) -> f32 {
-    e(n.mul_add(c(0x42ef_2dc8), c(0x4177_ca04)).mul_add(5.0, c(0x44ac_bc36)))
+    e(n.madd(c(0x42ef_2dc8), c(0x4177_ca04)).madd(5.0, c(0x44ac_bc36)))
 }
 
 /// Field names and defaults (normalized) of `DATA::SideChainFilter`: Gain, Center Freq,
@@ -141,7 +142,7 @@ impl SidechainFilter {
         let b0lp = (1.0 - ch) * 0.5 * nh;
         let b0hp = (cl + 1.0) * 0.5 * nl;
         let g = if self.on {
-            let k = e((self.width * -20.0 * SQRT_HALF).mul_add(K_LN, 1200.0)) + 1.0;
+            let k = e((self.width * -20.0 * SQRT_HALF).madd(K_LN, 1200.0)) + 1.0;
             k * (b0hp * (self.gain * b0lp))
         } else {
             self.gain
@@ -157,15 +158,15 @@ impl SidechainFilter {
             let x = if x < 0.0 { 0.0 } else { x };
             if x > 1.0 { 1.0 } else { x }
         };
-        self.hi = clamp(self.width.mul_add(0.5, self.center));
-        self.lo = clamp(self.width.mul_add(-0.5, self.center));
+        self.hi = clamp(self.width.madd(0.5, self.center));
+        self.lo = clamp(self.width.madd(-0.5, self.center));
     }
 
     fn apply(&mut self, k: usize, v: f32) {
         match k {
             0 => {
                 // `setParamGain`: −20..+20 dB.
-                self.gain = e(v.mul_add(40.0, -20.0).mul_add(K_DB, 1200.0));
+                self.gain = e(v.madd(40.0, -20.0).madd(K_DB, 1200.0));
             }
             1 => {
                 self.center = v;

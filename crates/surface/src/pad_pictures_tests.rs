@@ -1,6 +1,6 @@
 //! The pads' pictures on Pad mode's page (`pad_pictures.rs`, `lua/lib/pad_picture.lua`).
 
-use crate::pad_pictures::{PadKind, PadPicture};
+use crate::pad_pictures::{PadKind, PadPicture, PadWave};
 use crate::tests_support::view;
 use crate::*;
 use std::sync::Arc;
@@ -58,4 +58,95 @@ fn other_pages_leave_the_pictures_alone() {
     let plain = s.picture(&v);
     v.pad_pictures = (0..16).map(|_| PadPicture { kind: PadKind::Sample, wave: wave(), head: None }).collect();
     assert!(plain == s.picture(&v));
+}
+
+/// `lib/pad_picture.lua`'s wave as it was drawn in Lua, a `screen:rect` a column, before
+/// `screen:wave` drew it in DECKARD.
+const LUA_WAVE: &str = r#"
+local screen, x, y, w, h, wave, sample, head, ink = ...
+local function faint(ink, alpha) return { ink[1], ink[2], ink[3], alpha } end
+local n = #wave // 2
+if n == 0 or w < 4 then return end
+local mid, half = y + h / 2, h / 2
+local dim = faint(ink, 105)
+head = sample and head and math.max(0, math.min(w - 1, math.floor(head * w)))
+if not sample then screen:rect(x, math.floor(mid), w, 1, faint(ink, 60)) end
+for c = 0, w - 1 do
+  local i = math.min(n - 1, c * n // w)
+  local lo, hi = wave[2 * i + 1], wave[2 * i + 2]
+  if hi - lo > 0.01 then
+    local top = math.floor(mid - math.min(1, hi) * half)
+    local bottom = math.ceil(mid - math.max(-1, lo) * half)
+    local lit = not sample or (head and c <= head)
+    screen:rect(x + c, top, 1, math.max(1, bottom - top), lit and ink or dim)
+  end
+end
+if head then screen:rect(x + head, y, 1, h, ink) end
+"#;
+
+/// A wave with quiet columns, ones past full scale, and odd values between.
+fn rough(n: usize) -> Arc<Vec<(f32, f32)>> {
+    Arc::new(
+        (0..n)
+            .map(|c| {
+                let t = c as f32 * 0.37;
+                let (a, b) = (t.sin() * 1.3, (t * 1.7).cos() * 0.9);
+                if c % 7 == 3 { (0.2, 0.205) } else { (a.min(b), a.max(b)) }
+            })
+            .collect(),
+    )
+}
+
+fn drawn(f: impl FnOnce(&mlua::Lua, mlua::AnyUserData)) -> Vec<[u8; 4]> {
+    let lua = mlua::Lua::new();
+    let ud = lua.create_userdata(screen::Picture::new([10, 20, 30])).unwrap();
+    f(&lua, ud.clone());
+    let mut p = ud.take::<screen::Picture>().unwrap();
+    p.rasterize();
+    p.px
+}
+
+#[test]
+fn screen_wave_draws_what_the_lua_loop_drew() {
+    let ink = [200u8, 180, 40];
+    for (w, n, sample, head) in [
+        (97, 96, true, Some(0.5f32)),
+        (97, 96, true, Some(1.0)),
+        (97, 96, true, None),
+        (97, 96, false, None),
+        (50, 96, false, None),
+        (200, 96, true, Some(0.0)),
+        (101, 13, false, None),
+        (3, 96, false, None),
+    ] {
+        let wave = rough(n);
+        let by_lua = drawn(|lua, ud| {
+            let flat = lua.create_sequence_from(wave.iter().flat_map(|&(lo, hi)| [lo, hi])).unwrap();
+            let f = lua.load(LUA_WAVE).into_function().unwrap();
+            f.call::<()>((ud, 490, 40, w, 30, flat, sample, head, ink.to_vec())).unwrap();
+        });
+        let by_op = drawn(|lua, ud| {
+            let f = lua
+                .load("local s, w, wave, sample, head, ink = ... s:wave(490, 40, w, 30, wave, ink, sample, head)")
+                .into_function()
+                .unwrap();
+            f.call::<()>((ud, w, PadWave(wave.clone()), sample, head, ink.to_vec())).unwrap();
+        });
+        assert!(by_lua == by_op, "w {w}, {n} columns, sample {sample}, head {head:?}");
+        if w > 3 {
+            assert!(by_op.iter().any(|p| p[..3] != [10, 20, 30]), "something drawn: w {w}");
+        }
+    }
+}
+
+#[test]
+fn a_pads_wave_still_reads_as_its_numbers() {
+    let lua = mlua::Lua::new();
+    let f = lua
+        .load("local w = ... local n = 0 for _ in ipairs(w) do n = n + 1 end return #w, w[1], w[2], w[4], w[5], w[0], w.x, n")
+        .into_function()
+        .unwrap();
+    let wave = PadWave(Arc::new(vec![(-0.5, 0.25), (-1.0, 1.0)]));
+    let got: (usize, f32, f32, f32, Option<f32>, Option<f32>, Option<f32>, usize) = f.call(wave).unwrap();
+    assert_eq!(got, (4, -0.5, 0.25, 1.0, None, None, None, 4));
 }

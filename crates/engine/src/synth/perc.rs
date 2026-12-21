@@ -7,6 +7,7 @@
 //! rate every 128 samples (counters kept across calls); notes land at the start of a
 //! block. Note-off reaches only the Shaker; controllers and pitch bend don't reach it.
 
+use crate::madd::Madd;
 mod dsp;
 mod fractal;
 mod kettle;
@@ -207,10 +208,10 @@ impl Perc {
         }
         let s = &mut self.shaker;
         match idx {
-            1 => s.set_param(1, dsp_clamp(am1.mul_add(-vel, v))),
-            2 => s.set_param(2, dsp_clamp(am1.mul_add(vel * f32::from_bits(0x3e71_de6a), v))),
+            1 => s.set_param(1, dsp_clamp(am1.madd(-vel, v))),
+            2 => s.set_param(2, dsp_clamp(am1.madd(vel * f32::from_bits(0x3e71_de6a), v))),
             6 => {
-                let r = dsp_clamp(am1.mul_add(vel * f32::from_bits(0x3ed5_a858), v));
+                let r = dsp_clamp(am1.madd(vel * f32::from_bits(0x3ed5_a858), v));
                 s.set_param(8, r);
                 s.set_param(6, r);
             }
@@ -250,9 +251,9 @@ impl Perc {
         }
         let vel = self.shared[4];
         let am1 = self.amp + -1.0;
-        s.set_param(1, dsp_clamp((-am1).mul_add(vel, g)));
-        s.set_param(2, dsp_clamp(am1.mul_add(vel * f32::from_bits(0x3e71_de6a), f)));
-        s.set_param(6, dsp_clamp(am1.mul_add(vel * f32::from_bits(0x3ed5_a858), rel)));
+        s.set_param(1, dsp_clamp((-am1).madd(vel, g)));
+        s.set_param(2, dsp_clamp(am1.madd(vel * f32::from_bits(0x3e71_de6a), f)));
+        s.set_param(6, dsp_clamp(am1.madd(vel * f32::from_bits(0x3ed5_a858), rel)));
     }
 
     fn choke(&mut self) {
@@ -272,7 +273,7 @@ impl Perc {
         // Velocity scaling: (1 − x·|s|)³ with x = v (s < 0) or 1 − v.
         let s = self.shared[4];
         let x = if s < 0.0 { v } else { 1.0 - v };
-        let a = (-x).mul_add(s.abs(), 1.0);
+        let a = (-x).madd(s.abs(), 1.0);
         let amp = a * (a * a);
         self.amp = amp;
         if self.mode == 2 {

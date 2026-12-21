@@ -114,7 +114,7 @@ fn set(app: &mut App, chain: Chain, slot: usize, id: u32, v: f64) {
 fn feed(app: &mut App, chain: Chain, slot: usize, hz: Option<f64>, hops: u32, effect: bool) {
     let inst = app.samples.plugins.existing(app.plugin_slot_key(chain, slot)).unwrap();
     let rate = app.output_rate();
-    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
     let mut phase = 0.0f64;
     let deadline = Instant::now() + Duration::from_secs(30);
     let start = inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed;
@@ -159,7 +159,7 @@ fn tune(app: &mut App) {
     while r > 60_000.0 {
         (per, r) = (per * 2, r / 2.0);
     }
-    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
     inst.park(deckard_plugins::Why::Inspect).process(1024, &t);
     let before = inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed;
     app.zhora_press("tune");
@@ -646,4 +646,61 @@ fn lfo_matrix_shots() {
         }
         mk3(&mut h, "mk3-lfo.png");
     }
+}
+
+/// Sampling ▸ RECORD with Source App (manual: "Sampling from another app"): a stand-in
+/// list of applications, so nothing from this machine shows, and no real capture.
+#[test]
+#[ignore]
+fn record_app_shots() {
+    use crate::layout::sampling::RecParam;
+    use deckard_app_capture::{AppId, AppInfo, Format, Target};
+
+    fn apps() -> Result<Vec<AppInfo>, String> {
+        let app = |id: &str, name: &str| AppInfo { id: AppId(id.into()), name: name.into(), live: false };
+        Ok(vec![app("com.apple.Music", "Music"), app("org.mozilla.firefox", "Firefox"), app("com.spotify.client", "Spotify")])
+    }
+    fn open(_: &Target, _: crate::recorder::AppErrorFn) -> Result<Format, String> {
+        Ok(Format { rate: 48_000, channels: 2 })
+    }
+
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    quiet(&mut app);
+    app.new_project();
+    app.sampling_open = true;
+    app.sampling.tab = 0;
+    app.recorder.with_app_lister(apps);
+    app.recorder.with_app_opener(open);
+    app.recorder.view.set(RecParam::Source, crate::recorder::SOURCE_APP as i64);
+    let mut h = harness(app);
+    h.run_steps(10);
+    window(&mut h, "sampling-record-app.png", Some((208, 535, 900, 385)));
+}
+
+/// The synths chapter's Tribe pictures: its Voice page in the Control area and on the
+/// MK3, and its Side-Chain Input page with another sound chosen as the partner.
+#[test]
+#[ignore]
+fn tribe_shots() {
+    let tribe = deckard_plugins::native::CLASSES.iter().copied().find(|c| c.name == "Tribe").unwrap();
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    quiet(&mut app);
+    app.new_project();
+    // A Tribe on sound 2 as the partner, then the one shown on sound 1, hearing it.
+    for sound in [1, 0] {
+        (app.group, app.sound, app.chain_tab, app.channel) = (0, sound, ChainTab::Sound, false);
+        app.add_slot(AddWhat::Plugin(native_entry(tribe)));
+    }
+    app.slot = Some(0);
+    app.slot_plugin_in(Chain::Sound(0, 0), 0).unwrap();
+    app.doc.as_ref().unwrap().borrow_mut().set_chain_sidechain(Chain::Sound(0, 0), 0, Some(deckard_model::ScSource::Sound(0, 1))).unwrap();
+    // Ring Mod (parameter 20) up, as the partner page would be used.
+    set(&mut app, Chain::Sound(0, 0), 0, 20, 0.6);
+    let mut h = harness(app);
+    mk3(&mut h, "mk3-tribe.png");
+    window(&mut h, "tribe.png", Some(CONTROL));
+    apply_acts(h.state_mut(), vec![Act::PluginPage(3)]);
+    window(&mut h, "tribe-partner.png", Some(CONTROL));
+    apply_acts(h.state_mut(), vec![Act::PluginPage(4)]);
+    window(&mut h, "tribe-side-chain.png", Some(CONTROL));
 }

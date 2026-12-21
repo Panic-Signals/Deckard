@@ -755,23 +755,24 @@ pub struct Job {
 
 /// Write each of `jobs` into `dir` as `fmt` says, in order; `progress` hears (job,
 /// fraction of it). Returns the files written; stops (removing nothing written whole)
-/// when `cancel` is set.
+/// when `cancel` is set. Samples are found as `cache` finds them
+/// ([`SampleCache::empty_with_libraries`]: where playback does).
 pub fn export(
     p: &Project,
     project_path: Option<&Path>,
     jobs: &[Job],
     fmt: &Format,
     dir: &Path,
+    cache: &mut SampleCache,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(usize, f64),
 ) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut cache = SampleCache::default();
     let mut written: Vec<PathBuf> = Vec::new();
     for (k, job) in jobs.iter().enumerate() {
         let (q, mode, offset) = playing(&stem_project(p, job.stem), job.range);
         let out = stem_output(job.stem);
-        let Some(mut r) = render_output(&q, project_path, mode, offset, fmt, &mut cache, cancel, &mut |f| progress(k, f), out) else {
+        let Some(mut r) = render_output(&q, project_path, mode, offset, fmt, cache, cancel, &mut |f| progress(k, f), out) else {
             return Ok(written);
         };
         if fmt.normalize {
@@ -1250,7 +1251,8 @@ mod tests {
             [Stem::Group(0), Stem::Group(1)].map(|stem| Job { range: Range::Scene(1), stem, name: "Song".into(), file: None }).to_vec();
         let f = Format { normalize: true, ..fmt(true) };
         let mut seen = Vec::new();
-        let files = export(&p, None, &jobs, &f, &dir, &AtomicBool::new(false), &mut |k, _| seen.push(k)).unwrap();
+        let files =
+            export(&p, None, &jobs, &f, &dir, &mut SampleCache::default(), &AtomicBool::new(false), &mut |k, _| seen.push(k)).unwrap();
         let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into()).collect();
         assert_eq!(names, ["Song - 01 A1 Drums - 120 BPM.wav", "Song - 02 B1 Keys - 120 BPM.wav"]);
         assert!(seen.contains(&0) && seen.contains(&1));
@@ -1258,10 +1260,10 @@ mod tests {
         let peak = s.frames.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
         assert!((peak - 1.0).abs() < 1e-3, "normalized: {peak}");
         // Again: new names beside the old.
-        let again = export(&p, None, &jobs[..1], &f, &dir, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        let again = export(&p, None, &jobs[..1], &f, &dir, &mut SampleCache::default(), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert_eq!(again[0].file_name().unwrap(), "Song - 01 A1 Drums - 120 BPM - 1.wav");
         // Cancelled: nothing more.
-        let none = export(&p, None, &jobs, &f, &dir, &AtomicBool::new(true), &mut |_, _| {}).unwrap();
+        let none = export(&p, None, &jobs, &f, &dir, &mut SampleCache::default(), &AtomicBool::new(true), &mut |_, _| {}).unwrap();
         assert!(none.is_empty());
     }
 

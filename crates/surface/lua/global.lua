@@ -60,6 +60,7 @@ local function toggle_page(page)
   end
   -- MIX opens the software's Mixer, and closes it when the button leaves that page.
   if page == "mixer" then deckard.mixer_view(deckard.page() == "mixer") end
+  if page == "browse" then deckard.library(deckard.page() == "browse") end
 end
 
 -- The page each pad mode shows.
@@ -80,6 +81,13 @@ local function toggle_wheel(mode)
 end
 
 local pad_mode = pads.switch
+
+function global.shift_button(name)
+  if name == "MUTE" then
+    deckard.choke_all()
+    return true
+  end
+end
 
 function global.button(name, down)
   local s = deckard.state()
@@ -197,7 +205,7 @@ function global.button(name, down)
   elseif name == "FILE" then
     -- (The File page, or back from it and its Save page.)
     local page = deckard.page()
-    if page == "file" or page == "save" then back.go() else back.over("file") end
+    if page == "file" or page == "save" or page == "folders" then back.go() else back.over("file") end
   elseif name == "VARIATION" and not shift then
     -- (The focused sound's Groove page it was left on, Variation the first time, on
     -- the Control page.)
@@ -226,6 +234,7 @@ function global.button(name, down)
   elseif name == "SETTINGS" then
     -- (The Settings page, or back from it.)
     if deckard.page() == "settings" then back.go() else back.over("settings") end
+    deckard.preferences(deckard.page() == "settings")
   elseif name == "MACRO" and deckard.page() == "macro_set" then
     -- (MACRO, or SHIFT + MACRO, leaves Set Macro: back where it was.)
     back.go()
@@ -317,7 +326,8 @@ end
 -- SHIFT + a pad: the shortcut printed under it, before any page (as Maschine's
 -- `onPadEventShift`): undo and redo, quantize, nudge, clear, copy and paste,
 -- transpose. With ERASE held in Pad mode, the pad's sound removed (on the LFO page,
--- the page's ERASE + pad removes the LFO instead). Not while the
+-- the page's ERASE + pad removes the LFO instead, and on the Pattern and Scene pages
+-- the pad's pattern or scene). Not while the
 -- Events page selects (the pads select), nor on a page SHIFT + its button shows while
 -- that button is still held (Grid, Set Macro).
 local SHIFT_PADS = {
@@ -337,7 +347,7 @@ function global.shift_pad(n)
     return false
   end
   if deckard.held("ERASE") then
-    if pads.mode ~= "pad" or page == "lfo" then return false end
+    if pads.mode ~= "pad" or page == "lfo" or page == "pattern" or page == "scene" then return false end
     local s = deckard.state()
     local group = s.groups[s.group]
     if group and n <= #group.sounds then deckard.reset_sound(n) end
@@ -498,7 +508,7 @@ function global.leds()
   else
     deckard.led("NOTE_REPEAT", s.note_repeat.active and "dim" or "off")
   end
-  deckard.led("FILE", lit(page == "file" or page == "save"))
+  deckard.led("FILE", lit(page == "file" or page == "save" or page == "folders"))
   deckard.led("SETTINGS", lit(page == "settings"))
   deckard.led("VARIATION", lit(deckard.held("VARIATION")))
   -- (Bright on Extended Lock; dim while a snapshot waits to be recalled.)
@@ -630,6 +640,10 @@ function global.leds()
       deckard.led(name, sound.palette, deckard.pad_held(i) or chosen or loop_on or false, flash)
     end
   end
+end
+
+function global.after_draw(screen, theme)
+  if quick_edit.draw_overlay then quick_edit.draw_overlay(screen, theme) end
 end
 
 return global

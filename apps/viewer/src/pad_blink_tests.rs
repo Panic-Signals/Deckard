@@ -74,3 +74,21 @@ fn a_jump_doesnt_blink_what_was_skipped() {
     b.update(&t, M, 0, t0);
     assert_eq!(sounds(&b.update(&t, M, 8 * PPQ, t0 + Duration::from_millis(16))), [1], "only what starts where it lands");
 }
+
+#[test]
+fn active_notes_include_wrapped_and_regular_timeline_notes() {
+    let t = timeline(vec![note(2 * PPQ, 0, PPQ), note(15 * PPQ, 1, 2 * PPQ)]);
+    assert_eq!(Blinks::active(&t, 2 * PPQ), [(0, 0, 60)].into_iter().collect());
+    assert_eq!(Blinks::active(&t, 0), [(0, 1, 60)].into_iter().collect());
+    assert!(Blinks::active(&t, 8 * PPQ).is_empty());
+}
+
+#[test]
+fn blinking_velocities_follow_the_latest_note_start() {
+    let t = timeline(vec![note(0, 0, PPQ)]);
+    let t0 = Instant::now();
+    let mut b = Blinks::default();
+    b.update(&t, M, 0, t0);
+    assert_eq!(b.velocities(t0), [((0, 0, 60), 100)].into_iter().collect());
+    assert!(b.velocities(t0 + FLASH).is_empty());
+}

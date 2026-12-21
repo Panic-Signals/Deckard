@@ -85,6 +85,8 @@ pub(crate) enum Ev {
     /// Where the song is from this frame on (for tempo-synced effects and plug-ins).
     Position {
         frame: u64,
+        /// [`deckard_plugins::Transport::looped`] there.
+        looped: f64,
         playing: bool,
         tempo: f64,
         numerator: i32,
@@ -223,7 +225,7 @@ pub(crate) struct Player {
     /// Rendered up to this output frame.
     pos: u64,
     /// The song position from frame `.0`: (frame, song frame, playing, tempo, num, den).
-    position: (u64, u64, bool, f64, i32, i32),
+    position: (u64, u64, bool, f64, i32, i32, f64),
     pub voices: Arc<AtomicUsize>,
     sr: f64,
     tmp: Vec<f32>,
@@ -248,7 +250,7 @@ impl Player {
             retired: Vec::with_capacity(8),
             ring: Arc::new(Ring::new(ring_frames)),
             pos: 0,
-            position: (0, 0, false, 120.0, 4, 4),
+            position: (0, 0, false, 120.0, 4, 4, 0.0),
             voices: Arc::default(),
             sr,
             tmp: vec![0.0; JOB_FRAMES * 2],
@@ -475,7 +477,7 @@ impl Player {
         while i < self.pending.len() {
             if self.pending[i].0 <= pos {
                 let (at, ev, live) = self.pending.remove(i);
-                if let Ev::Position { frame, playing, tempo, numerator, denominator } = ev {
+                if let Ev::Position { frame, looped, playing, tempo, numerator, denominator } = ev {
                     if at >= self.position.0 {
                         // Another tempo: the notes sounding end where they're written.
                         let was = self.position.3;
@@ -484,7 +486,7 @@ impl Player {
                                 o.0 = pos + (o.0.saturating_sub(pos) as f64 * was / tempo).round() as u64;
                             }
                         }
-                        self.position = (at, frame, playing, tempo, numerator, denominator);
+                        self.position = (at, frame, playing, tempo, numerator, denominator, looped);
                     }
                 } else {
                     self.apply(ev, live);
@@ -531,10 +533,11 @@ impl Player {
                 }
             }
             let n = (end - pos) as usize;
-            let (start, song, playing, tempo, num, den) = self.position;
+            let (start, song, playing, tempo, num, den, looped) = self.position;
             let song_frame = if playing { song + (pos - start.min(pos)) } else { song };
             let spt = self.sr * 60.0 / (tempo * PPQ as f64);
-            let base = Transport { tempo, playing, quarters: song_frame as f64 / spt / PPQ as f64, numerator: num, denominator: den };
+            let quarters = song_frame as f64 / spt / PPQ as f64;
+            let base = Transport { tempo, playing, quarters, numerator: num, denominator: den, looped };
             let p = self.parts.as_mut().unwrap();
             render_sound(p.smp.as_mut(), p.inst.as_mut(), p.chain.as_mut(), &mut p.scratch, (n, 0), song_frame, &base, spt, &[]);
             let b = &mut p.scratch;

@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 /// The script's id: `devices/<id>/`.
 pub const DEVICE: &str = "maschine_jam";
 
+/// Full-scale range of a Sampler's normalized `"tune"` parameter (`-1.0..=1.0`), in semitones.
+pub(crate) const SAMPLER_TUNE_SEMITONES: f64 = 36.0;
+
 /// How often the lights want redrawing, for what pulses and chases, when nothing else asks.
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -645,9 +648,10 @@ impl App {
         let stamp = self.surface_view_stamp();
         let mut view = match self.frame_surface_view.take() {
             Some((s, v)) if s == stamp => v,
-            _ => self.surface_view(),
+            _ => std::rc::Rc::new(self.surface_view()),
         };
         let Some(mut d) = self.jam_device.take() else { return (Leds::default(), PadMap::default()) };
+        d.share_view(&view);
         let mut asked = d.poll(now);
         for e in coalesced(events) {
             asked.extend(match e {
@@ -683,7 +687,8 @@ impl App {
         // still leave the page stale — a press the script handled without asking
         // anything of the app moves its own cursor — hence the stamp check.)
         if applied > 0 || self.surface_view_stamp() != stamp {
-            view = self.surface_view();
+            view = std::rc::Rc::new(self.surface_view());
+            d.share_view(&view);
         }
         if applied > 0 {
             self.jam_republish(d.tick(&view, now));
@@ -758,14 +763,22 @@ impl App {
         let tunes: Vec<(usize, f64)> = {
             let d = doc.borrow();
             let Some(group) = d.project().groups.get(g) else { return };
-            group.sounds.iter().enumerate().filter_map(|(s, snd)| snd.sampler.as_ref().map(|x| (s, x.tune))).collect()
+            group
+                .sounds
+                .iter()
+                .enumerate()
+                .filter_map(|(s, snd)| snd.sampler.as_ref().map(|x| (s, x.tune * SAMPLER_TUNE_SEMITONES)))
+                .collect()
         };
+        let to_param = |st: f64| (st / SAMPLER_TUNE_SEMITONES).clamp(-1.0, 1.0);
         let acts = match sound {
-            Some(s) => tunes.iter().filter(|(x, _)| *x == s).map(|_| Act::SetParam(Target::Sampler(g, s), "tune", semitones)).collect(),
+            Some(s) => {
+                tunes.iter().filter(|(x, _)| *x == s).map(|_| Act::SetParam(Target::Sampler(g, s), "tune", to_param(semitones))).collect()
+            }
             None => {
                 let Some(&(_, first)) = tunes.first() else { return };
                 let by = semitones - first;
-                tunes.iter().map(|&(s, t)| Act::SetParam(Target::Sampler(g, s), "tune", (t + by).clamp(-36.0, 36.0))).collect()
+                tunes.iter().map(|&(s, t)| Act::SetParam(Target::Sampler(g, s), "tune", to_param(t + by))).collect()
             }
         };
         crate::layout::apply_acts(self, acts);

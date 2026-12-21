@@ -6,6 +6,7 @@ description = "Read-only viewer for Maschine projects"
 
 [dependencies]
 tungstenite = { version = "0.30.0", features = ["handshake"] }
+deckard-ni-content = { path = "../../crates/ni-content" }
 serde_json = "1"
 fs4 = "1.1"
 eframe = "0.36"
@@ -17,11 +18,13 @@ deckard-lua-host = { path = "../../crates/lua-host" }
 deckard-jam = { path = "../../crates/jam" }
 deckard-mk3 = { path = "../../crates/mk3" }
 deckard-mikro = { path = "../../crates/mikro" }
+deckard-mikro-mk2 = { path = "../../crates/mikro-mk2" }
 deckard-surface = { path = "../../crates/surface" }
 deckard-stems = { path = "../../crates/stems" }
 deckard-model = { path = "../../crates/model" }
 deckard-library = { path = "../../crates/library" }
 deckard-analysis = { path = "../../crates/analysis" }
+deckard-app-capture = { path = "../../crates/app-capture" }
 # Ableton Link (GPL-2.0-or-later).
 deckard-link = { path = "../../crates/link" }
 mxprj = { path = "../../crates/mxprj" }
@@ -35,9 +38,12 @@ deckard-nwl = { version = "0.1.0", path = "../../crates/nwl" }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 sha2 = "0.11.1"
 hound = "3.5"
-image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "webp"] }
 qrcode = { version = "0.15.0", default-features = false }
 mdns-sd = { version = "0.22.0", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -45,7 +51,7 @@ objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_System_Services", "Win32_System_Diagnostics_ToolHelp", "Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Power"] }
+windows-sys = { version = "0.59", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_System_Services", "Win32_System_Diagnostics_ToolHelp", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Power"] }
 
 [features]
 # Windows: ASIO as well as WASAPI (Preferences ▸ Audio). See DEVELOPMENT.md for what it needs.
@@ -56,6 +62,7 @@ asio-native = ["deckard-engine/asio-native"]
 default = ["asio-native"]
 
 [dev-dependencies]
+rusqlite = "0.40.2"
 tempfile = "3.27.0"
 hound = "3.5"
 vst3 = "0.3"

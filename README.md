@@ -20,7 +20,7 @@ DECKARD also does a few things Maschine doesn't:
   as curves on each note.
 - **Modulation:** a mod matrix with up to 16 LFOs and envelopes per project.
 - **Launchpad Pro MK3:** a session grid you can use alongside the MK3.
-- **Two synths of its own:** Replicant and Plaits.
+- **Three synths of its own:** Replicant, Plaits and Tribe.
 - **CV out to a modular:** LFOs and envelopes as CV, and **Zhora**, which plays a
   modular voice and keeps it in tune.
 - **Custom themes** for the MK3's screens, which anyone can write.
@@ -39,6 +39,8 @@ this in depth. In the app, **Help ▸ DECKARD Manual** opens it.
 - **Optional: a Maschine MK3, or a Maschine+ in controller mode.** DECKARD drives its
   pads, buttons, knobs, lights and both screens directly. Maschine+ support hasn't been
   tested on the hardware yet.
+- **Or a Maschine+ on its own:** a USB drive with DECKARD starts it on the Maschine+
+  itself, without a computer ([DECKARD on the Maschine+](docs/maschine-plus.md)).
 - **Optional: a Novation Launchpad Pro MK3**, connected over USB.
 - **Optional: Maschine and its libraries.** Maschine projects use samples, kits and
   expansions from NI's libraries. DECKARD finds the ones you have installed and plays
@@ -194,8 +196,8 @@ find:
 - **Sampler and Audio:** the Sampler plays multi-sample zones. Audio plays loops that
   follow the tempo.
 - **Drum synths:** Kick, Snare, Hi-hat, Tom, Percussion and Cymbal.
-- **Synths:** Bass Synth and Poly Synth, plus DECKARD's own **Replicant** and
-  **Plaits** (see below), and **Zhora**, which plays a modular synth over CV.
+- **Synths:** Bass Synth and Poly Synth, plus DECKARD's own **Replicant**,
+  **Plaits** and **Tribe** (see below), and **Zhora**, which plays a modular synth over CV.
 - **Effects:** Compressor, Gate, Transient Master, Limiter, Maximizer, EQ, Filter,
   Chorus, Flanger, FM, Freq Shifter, Phaser, Ice, Metaverb, Reflex, Reverb, Beat Delay,
   Grain Delay, Grain Stretch, Resochord, Distortion, Lo-Fi, Saturator and more, plus
@@ -465,6 +467,27 @@ previews the patch on the right screen, beside its picture: a waveform of the
 current sound and the note's amplitude envelope, redrawn as knobs turn (it needs
 nothing playing).
 
+### Tribe
+
+Tribe is a drum-synth voice that comes a lot closer to a whole kit than it looks: one
+sine, triangle, square or saw oscillator, a pitch modulator that runs from slow sweeps up to audio
+rate, and a decay. Kicks, toms, snares, zaps and bells all come from the same few
+knobs.
+
+- **Modulator:** Saw, Square, Triangle, S&H, Noise or Envelope, with its speed and a
+  depth that goes up or down.
+- **Partner:** Ring Mod and Cross Mod, on the Side-Chain Effects page, use any other sound
+  as the partner, chosen on the Side-Chain Input page beside it. A partner with its fader down still feeds Tribe; a muted
+  one plays nothing, so it feeds nothing. A partner that listens to a side-chain
+  itself (another Tribe with a partner, a sound with a side-chained compressor) must be
+  on an earlier pad than Tribe, or Tribe hears silence from it; two Tribes can't be
+  each other's partner.
+- **Effects:** Low Boost, a Decimator, a tempo-synced Grain effect that repeats a
+  slice of the drum as a stutter, and a cross-feedback delay that can follow the tempo.
+
+Its pages are Voice, Tone, Delay, Side-Chain Effects and Side-Chain Input. Add it from **+ ▸ Internal ▸
+Tribe**. See [native-plugins.md](docs/native-plugins.md) for the details.
+
 ### Plaits
 
 ![Plaits](docs/screenshots/plaits.png)
@@ -568,6 +591,8 @@ tests it kept their settings when it re-saved the project.
     offers to build yabridge from its source instead (**Build yabridge**, after
     **Install build tools…**). When a plug-in doesn't show up or its window doesn't
     answer, see [Windows plug-ins on Linux: troubleshooting](docs/windows-plugins-troubleshooting.md).
+    The Linux plug-ins that come with a Maschine+ aren't supported on a computer:
+    DECKARD can only activate them on the Maschine+ itself.
   - **Windows:** `Common Files\VST3` (system-wide and per user), `VstPlugins`,
     `Steinberg\VstPlugins`, `Native Instruments\VSTPlugins 64 bit` and
     `Common Files\VST2`.
@@ -596,3 +621,5 @@ LIBRARY tab and its "find it on Splice" line open splice.com through a referral 
 Splice pays DECKARD's author a commission on subscriptions started through it; it
 costs you nothing extra and changes nothing on Splice's side. The Splice name and logo
 are Splice's trademarks, used under its affiliate programme.
+
+See [Native Access library discovery and indexing](docs/native-access-libraries.md) for installation sources, supported metadata, refresh behavior and verification.

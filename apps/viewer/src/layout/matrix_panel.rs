@@ -111,26 +111,30 @@ fn matrix(ui: &mut Ui, app: &App, p: &Project, r: Rect, acts: &mut Vec<Act>) {
         }
     });
     ui.add_space(4.0);
-    egui::ScrollArea::both().id_salt("mod-matrix").auto_shrink([false, false]).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            for (name, w) in COLUMNS {
-                ui.add_sized(
-                    Vec2::new(w, 16.0),
-                    egui::Label::new(egui::RichText::new(name).size(10.0).color(white(110))).selectable(false),
-                );
+    egui::ScrollArea::both()
+        .id_salt("mod-matrix")
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (name, w) in COLUMNS {
+                    ui.add_sized(
+                        Vec2::new(w, 16.0),
+                        egui::Label::new(egui::RichText::new(name).size(10.0).color(white(110))).selectable(false),
+                    );
+                }
+            });
+            if count == 0 {
+                ui.label(egui::RichText::new("No routes yet: + Add route makes one on the focused sound.").weak());
             }
-        });
-        if count == 0 {
-            ui.label(egui::RichText::new("No routes yet: + Add route makes one on the focused sound.").weak());
-        }
-        for (g, grp) in p.groups.iter().enumerate() {
-            for (s, snd) in grp.sounds.iter().enumerate() {
-                for i in 0..snd.mod_routes.len() {
-                    ui.push_id((g, s, i), |ui| row(ui, app, p, (g, s, i), acts));
+            for (g, grp) in p.groups.iter().enumerate() {
+                for (s, snd) in grp.sounds.iter().enumerate() {
+                    for i in 0..snd.mod_routes.len() {
+                        ui.push_id((g, s, i), |ui| row(ui, app, p, (g, s, i), acts));
+                    }
                 }
             }
-        }
-    });
+        });
 }
 
 /// A drop-down `w` wide showing `text`; `list` fills it when it is open.

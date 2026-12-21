@@ -1,0 +1,12 @@
+DECKARD for Maschine+
+
+This drive runs DECKARD (https://github.com/Panic-Signals/Deckard) on Native
+Instruments' Maschine+ developer image 2.4.0 (Maschine Plus Lab), which is
+redistributed here with DECKARD added. The base system's packages and their licences
+are listed in /usr/share/common-licenses/license.manifest, with the licence texts in
+/usr/share/common-licenses/<package>/. The display driver ni_mh1071_display is under
+the GNU GPL, version 2. Source for the base system's GPL components is Native
+Instruments' to provide.
+
+Native Instruments and Maschine are trademarks of inMusic NI GmbH. DECKARD is not
+affiliated with or endorsed by Native Instruments or inMusic.

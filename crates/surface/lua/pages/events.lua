@@ -24,6 +24,7 @@ local pads = require("lib.pads")
 local pin = require("lib.pin")
 local util = require("lib.util")
 local editor = require("lib.pattern_editor")
+local pitch_rows = require("lib.pitch_rows")
 local notes = require("lib.notes")
 
 local events = {}
@@ -229,7 +230,7 @@ local function zoom_scroll(s, n, amount)
     if n == 7 and not keyboard() then
       zoomed = steps > 0
     elseif n == 8 and keyboard() then
-      top_pitch = util.clamp(pitch_top(s) + steps, KEY_ROWS - 1, 127)
+      top_pitch = editor.pitch_scroll(s, pitch_top(s), steps, KEY_ROWS)
     end
   end
   if view_from == a and view_to == b then view_from, view_to = nil, nil end
@@ -370,13 +371,17 @@ end
 local LIST_W = 20
 
 local function draw_list(screen, theme, s, y, row, first, rows, high)
+  local list = {}
+  if keyboard() then
+    for r = 1, rows do list[r] = pitch_rows.pitch(s, high, rows, r) end
+  end
   local group = s.groups[s.group]
   -- (Smaller numbers in short rows.)
   local st = { font = theme.styles.default.font, size = row >= 10 and 11 or 8 }
   for r = 1, rows do
     local top = y + (r - 1) * row
     if keyboard() then
-      editor.keys(screen, theme, 480, top, LIST_W, row, 1, high - (r - 1), pads.note_name)
+      if list[r] then editor.keys(screen, theme, s, 480, top, LIST_W, row, 1, list[r], pads.note_name) end
     else
       local i = first + r - 1
       local snd = group and group.sounds[i]
@@ -412,7 +417,7 @@ function events.draw_lanes(screen, theme, s, bottom)
   local high = pitch_top(s, rows)
   if keyboard() then
     o.high = high
-    o.row_of = function(n) return n.sound == s.sound and high - n.pitch + 1 or nil end
+    o.row_of = editor.pitch_row(s, high, rows)
   else
     o.row_of = function(n) return n.sound - first + 1 end
     o.sound_row = function(n) return n - first + 1 end

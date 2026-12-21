@@ -343,7 +343,7 @@ fn tap_tempo_and_the_metronome() {
     hw(&mut h, "BUTTON_TAP", false);
     hw(&mut h, "BUTTON_SHIFT", false);
     assert!(h.state().metronome, "SHIFT + TAP: the metronome on");
-    layout::apply_acts(h.state_mut(), vec![layout::Act::ToggleMetronome]);
+    layout::apply_acts(h.state_mut(), vec![layout::Act::Metronome(crate::metronome_menu::Config::Toggle)]);
     assert!(!h.state().metronome);
     let scripts = match &h.state().controller {
         Some(Ok(c)) => c.host.state.borrow().transport.metronome,
@@ -620,6 +620,7 @@ fn stems_make_a_new_group_of_audio_loops() {
     let dir = tmp.path().to_path_buf();
     let groups = project_of(&h).groups.len();
     let app = h.state_mut();
+    app.settings.stems_as_samplers = false;
     app.path = Some(dir.join("x.mxprj"));
     let stems = deckard_stems::Kind::ALL
         .iter()
@@ -1084,4 +1085,76 @@ fn controller_scene_button_and_pads_pick_sections_in_the_song_view() {
     assert_eq!(h.state().queued_section(), Some(3));
     press(&mut h, "SCENE");
     h.state_mut().stop();
+}
+
+/// Settings ▸ HARDWARE ▸ THEME: the controller's theme, as Preferences' Hardware theme,
+/// a theme a step, kept in the settings.
+#[test]
+fn the_theme_knob_changes_the_controllers_theme() {
+    use deckard_surface::Action as A;
+    let Some(mut h) = harness(false, true) else { return };
+    let app = h.state_mut();
+    let themes = app.surface.themes();
+    let at = themes.iter().position(|t| *t == app.settings.controller_theme).unwrap();
+    app.surface_act(A::Setting("theme", 0, 1));
+    let next = &themes[(at + 1).min(themes.len() - 1)];
+    assert_eq!((&app.settings.controller_theme, app.surface.theme()), (next, next.as_str()));
+    assert_eq!(app.settings_view().values.get("theme"), Some(&crate::theme_name(next)));
+    for _ in 0..themes.len() + 1 {
+        app.surface_act(A::Setting("theme", 0, -1));
+    }
+    assert_eq!(app.settings.controller_theme, themes[0], "the first: no further");
+}
+
+/// Settings ▸ AUDIO's DEVICE list: each interface with its inputs and outputs, and the
+/// one let go on chosen.
+#[test]
+fn the_device_list_has_each_interfaces_channels_and_chooses_one() {
+    use deckard_surface::Action as A;
+    let Some(mut h) = harness(false, true) else { return };
+    let app = h.state_mut();
+    app.outputs = Some(vec![("Built-in".into(), 2), ("UltraLite-mk5".into(), 22)]);
+    app.inputs = Some(vec![("UltraLite-mk5".into(), 18)]);
+    let list = app.settings_view().audio_devices;
+    let got: Vec<_> = list.iter().map(|d| (d.name.as_str(), d.ins, d.outs)).collect();
+    assert_eq!(got, [("Built-in", 0, 2), ("UltraLite-mk5", 18, 22)]);
+    app.surface_act(A::Setting("device_at", 1, 0));
+    assert_eq!(app.settings.output_device.as_deref(), Some("UltraLite-mk5"));
+    assert_eq!(app.settings.input_device_in_use().as_deref(), Some("UltraLite-mk5"), "its inputs come with it");
+}
+
+/// Settings ▸ AUDIO's routing pages name an input as Preferences ▸ Audio ▸ Routing does:
+/// the name is the setting's, shown wherever the input is offered.
+#[test]
+fn an_input_named_on_the_controller_is_the_settings_alias() {
+    use deckard_surface::Action as A;
+    let Some(mut h) = harness(false, true) else { return };
+    let app = h.state_mut();
+    app.settings.input_aliases[2] = "Old".into();
+    assert_eq!(app.settings_view().values.get("in_alias_3").map(String::as_str), Some("Old"));
+    // (What the page typed; the app takes it with the action.)
+    app.channel_name_typed(true, 2, "  Moog  ".into());
+    assert_eq!(app.settings.input_aliases[2], "Moog", "trimmed");
+    app.channel_name_typed(false, 0, "Monitors".into());
+    assert_eq!(app.settings.output_aliases[0], "Monitors");
+    app.surface_act(A::ChannelName { input: true, channel: 40 });
+    assert_eq!(app.settings.input_aliases.len(), crate::settings::CHANNELS, "a channel past the last is passed over");
+}
+
+/// Settings ▸ AUDIO's CV button marks an output CV only, as Preferences ▸ Audio ▸ Routing's
+/// checkbox does: not while the project's master plays on it.
+#[test]
+fn an_output_is_marked_cv_on_the_controller() {
+    use deckard_surface::Action as A;
+    let Some(mut h) = harness(false, true) else { return };
+    let app = h.state_mut();
+    app.surface_act(A::Setting("out_cv", 4, 1));
+    assert!(app.settings.output_cv_only[4], "Out 3 L marked");
+    assert_eq!(app.settings_view().values.get("out_cv_5").map(String::as_str), Some("On"));
+    app.surface_act(A::Setting("out_cv", 4, 1));
+    assert!(!app.settings.output_cv_only[4], "and back");
+    // (The master plays on Ext. 1: channels 1-2.)
+    app.doc.as_ref().unwrap().borrow_mut().set_master_output(false, deckard_model::AudioDest::Ext(0)).unwrap();
+    app.surface_act(A::Setting("out_cv", 0, 1));
+    assert!(!app.settings.output_cv_only[0], "the master's output isn't CV");
 }

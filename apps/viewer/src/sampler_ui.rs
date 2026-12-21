@@ -519,3 +519,21 @@ pub fn paint_signal(painter: &egui::Painter, cols: &[WaveCol], width: f32) {
         }
     }
 }
+
+/// Continuous encoders report fractions of the full 72-semitone travel.
+pub(crate) fn turn_tune(t: Target, value: f32, travel: &mut f64) -> Option<Act> {
+    let steps = (*travel * 72.0).trunc() as i64;
+    if steps == 0 {
+        return None;
+    }
+    *travel -= steps as f64 / 72.0;
+    Some(step_tune(t, value, steps, false))
+}
+
+/// A detent moves one semitone, or one cent with Shift.
+pub(crate) fn step_tune(t: Target, value: f32, steps: i64, fine: bool) -> Act {
+    let pitch = (f64::from(value) - 0.5) * 72.0;
+    let scale = if fine { 100.0 } else { 1.0 };
+    let to = ((pitch * scale).round() + steps as f64) / scale;
+    Act::SetParam(t, "tune", to.clamp(-36.0, 36.0) / 36.0)
+}

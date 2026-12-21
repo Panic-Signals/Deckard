@@ -173,7 +173,7 @@ function notes.wheel_button(name, down)
     local up = name == "WHEEL_UP"
     if pads.keyboard() then
       local by = shift and 12 or 1
-      deckard.events("transpose", up and by or -by)
+      deckard.events("transpose_scale", up and by or -by)
     else
       local group = s.groups[s.group]
       local to = s.sound + (up and -1 or 1)

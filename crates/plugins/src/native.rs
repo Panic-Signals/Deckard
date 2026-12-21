@@ -44,6 +44,22 @@ pub struct Param {
     pub default: f64,
     /// 0 = continuous, else the number of steps (a choice of `steps + 1` values).
     pub steps: i32,
+    /// It rests at the middle and goes both ways (a pan, a signed depth): a knob shows its
+    /// value from the centre.
+    pub centred: bool,
+}
+
+impl Param {
+    /// A parameter with optional display flags at their defaults (`centred: false`).
+    pub const fn new(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Self {
+        Self { id, name, short, default, steps, centred: false }
+    }
+
+    /// Mark the parameter as centred (rests at the middle and goes both ways, like a pan).
+    pub const fn centred(mut self) -> Self {
+        self.centred = true;
+        self
+    }
 }
 
 /// A page of eight knobs: its name, and (parameter id, the section heading starting
@@ -240,6 +256,9 @@ pub struct Class {
     pub make: fn(sample_rate: f64) -> Box<dyn Engine>,
     /// Whether this class renders a preview for its scope (built-in synths only).
     pub scope: bool,
+    /// Must render live on the audio thread rather than being rendered ahead (e.g. CV
+    /// outputs or live state).
+    pub live_only: bool,
 }
 
 impl Class {
@@ -251,11 +270,23 @@ impl Class {
 }
 
 /// Every native plug-in.
-pub static CLASSES: &[&Class] = &[&crate::replicant::CLASS, &crate::plaits::CLASS, &crate::zhora::CLASS, &crate::tuner::CLASS];
+pub static CLASSES: &[&Class] = &[
+    &crate::replicant::CLASS,
+    &crate::plaits::CLASS,
+    &crate::zhora::CLASS,
+    &crate::tuner::CLASS,
+    &crate::tribe::CLASS,
+    &crate::vinyl_emulation::CLASS,
+];
 
 /// The native plug-in with class id `cid`.
 pub fn find(cid: &[u8; 16]) -> Option<&'static Class> {
     CLASSES.iter().copied().find(|c| &c.cid == cid)
+}
+
+/// Whether `plugin_id` names a native plug-in that must render live (never rendered ahead).
+pub fn is_live_only(plugin_id: &str) -> bool {
+    CLASSES.iter().any(|c| c.live_only && c.plugin_id() == plugin_id)
 }
 
 const MAGIC: &[u8; 4] = b"DKRD";
@@ -375,6 +406,7 @@ impl Instance {
                 units: String::new(),
                 steps: p.steps,
                 default: p.default,
+                centred: p.centred,
             })
             .collect()
     }
@@ -819,10 +851,19 @@ mod tests {
         pages: &[],
         make: |_| Box::new(Multi { aux: (vec![0.25; crate::MAX_BLOCK], vec![0.5; crate::MAX_BLOCK]) }),
         scope: false,
+        live_only: false,
     };
 
-    static PLAIN: Class =
-        Class { cid: [8; 16], name: "Plain", instrument: true, params: &[], pages: &[], make: |_| Box::new(Plain), scope: false };
+    static PLAIN: Class = Class {
+        cid: [8; 16],
+        name: "Plain",
+        instrument: true,
+        params: &[],
+        pages: &[],
+        make: |_| Box::new(Plain),
+        scope: false,
+        live_only: false,
+    };
 
     /// A native plug-in says how many output buses it has and what they're called.
     #[test]
@@ -858,8 +899,16 @@ mod tests {
             fn reset(&mut self) {}
             fn process(&mut self, _: &mut [f32], _: &mut [f32], _: &Transport) {}
         }
-        static PRESSED: Class =
-            Class { cid: [9; 16], name: "Pressed", instrument: true, params: &[], pages: &[], make: |_| Box::new(Pressed), scope: false };
+        static PRESSED: Class = Class {
+            cid: [9; 16],
+            name: "Pressed",
+            instrument: true,
+            params: &[],
+            pages: &[],
+            make: |_| Box::new(Pressed),
+            scope: false,
+            live_only: false,
+        };
         let id = crate::PluginId::parse(&PRESSED.plugin_id(), PRESSED.name).unwrap();
         let mut p = crate::Plugin::native(&PRESSED, id, "Pressed", 48_000.0);
         p.channel_pressure(127);
@@ -998,6 +1047,7 @@ mod tests {
             Box::new(Plain)
         },
         scope: true,
+        live_only: false,
     };
 
     /// The preview is never rendered with the plug-in locked, which the audio thread
@@ -1039,5 +1089,33 @@ mod tests {
         inst.set_param(id, 1.0);
         assert!(!inst.set_preview(job.render()));
         assert!(inst.scope(8).is_none() && inst.preview_job().is_some());
+    }
+
+    #[test]
+    fn live_only_identifies_live_native_plugins() {
+        assert!(is_live_only(&crate::zhora::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::replicant::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::plaits::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::tribe::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::tuner::CLASS.plugin_id()));
+        assert!(!is_live_only("Other:VST3:INSTR:00"));
+    }
+
+    #[test]
+    fn param_builder_and_param_info_defaults() {
+        const PLAIN: Param = Param::new(1, "Cutoff", "CUTOFF", 0.5, 0);
+        const CENTRED: Param = Param::new(2, "Pan", "PAN", 0.5, 0).centred();
+        assert!(!PLAIN.centred);
+        assert_eq!((PLAIN.id, PLAIN.name, PLAIN.short, PLAIN.default, PLAIN.steps), (1, "Cutoff", "CUTOFF", 0.5, 0));
+        assert!(CENTRED.centred);
+        assert_eq!((CENTRED.id, CENTRED.name, CENTRED.short), (2, "Pan", "PAN"));
+
+        let info = ParamInfo { id: 3, title: "Level".into(), default: 0.75, ..Default::default() };
+        assert_eq!(info.id, 3);
+        assert_eq!(info.title, "Level");
+        assert!(info.short.is_empty() && info.units.is_empty());
+        assert_eq!(info.steps, 0);
+        assert_eq!(info.default, 0.75);
+        assert!(!info.centred);
     }
 }

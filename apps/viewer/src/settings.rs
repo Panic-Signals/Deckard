@@ -26,9 +26,6 @@ pub struct Settings {
     pub dirs: Vec<PathBuf>,
     /// Plug-ins switched off in the Manager ([`key`]).
     pub disabled: BTreeSet<String>,
-    /// The audio interface recorded from with Source Ext. Stereo / Ext. Mono
-    /// (Preferences > Audio); `None`: the system's default input.
-    pub input_device: Option<String>,
     /// Preferences > Audio > Routing > Input: the interface channel each of Maschine's
     /// 32 input channels (In 1 L … In 16 R) reads, or not connected (then it isn't
     /// offered anywhere).
@@ -38,6 +35,9 @@ pub struct Settings {
     pub input_levels: [f64; 2],
     /// The output device (Preferences > Audio); `None`: the system's default output.
     pub output_device: Option<String>,
+    /// The device chosen, while DECKARD plays through another for now (the Maschine+, by what's
+    /// plugged in): this one is saved.
+    pub chosen_output: Option<Option<String>>,
     /// Routing > Output: the interface channel each of the 32 output channels (Out 1 L
     /// … Out 16 R) plays on, or not connected (then it isn't offered anywhere).
     pub output_routing: Vec<Option<usize>>,
@@ -53,7 +53,8 @@ pub struct Settings {
     pub routings: BTreeMap<(String, String), Routing>,
     /// The audio system asked for (Preferences > Audio; what's in use is
     /// [`deckard_engine::devices::driver`]), and the ASIO driver, which serves input and
-    /// output together. `input_device` and `output_device` are the system driver's.
+    /// output together. `output_device` is the system driver's: the interface, whose inputs
+    /// are DECKARD's too (one interface, as Maschine has it).
     pub audio_driver: AudioDriver,
     pub asio_device: Option<String>,
     /// The Sampler pages show the focused zone's waveform (Maschine doesn't).
@@ -70,6 +71,8 @@ pub struct Settings {
     pub scrolling_remove_silence: bool,
     /// Whether fades are applied at selection edges.
     pub scrolling_fade_enabled: bool,
+    /// Preferences > Audio: show the RMS overlay in Mixer meters.
+    pub show_rms_meters: bool,
     /// Fade duration applied at selection edges, in milliseconds.
     pub scrolling_fade_ms: u32,
     /// The instrument used when a scrolling-sampler selection is dropped.
@@ -89,9 +92,19 @@ pub struct Settings {
     /// Preferences ▸ General: colour each sound's row from the 16-colour palette,
     /// by its position in the group (default off).
     pub group_sound_auto_color: bool,
-    /// The release that ran last: one newer at launch was just updated to, and offers
-    /// its release notes.
+    /// Preferences ▸ General: load separated stems into pad-playable Sampler sounds
+    /// (synced to project tempo) instead of Audio plug-ins in Loop mode (default on).
+    pub stems_as_samplers: bool,
+    /// Preferences ▸ General: use the GPU for stem separation when a supported adapter is
+    /// available (default on). Disable to force CPU inference and skip GPU pre-warming.
+    pub stems_gpu: bool,
+    /// Use hidden scrolling and other layout workarounds for small screens (default off).
+    pub small_screen_workarounds: bool,
+    /// The release that ran last: after an update, What's New shows what came since it.
     pub last_version: String,
+    /// The release What's New was dismissed for ("don't show this again"): a newer
+    /// release shows it again.
+    pub whats_new_dismissed: String,
     /// Preferences ▸ General: the icon the window, the taskbar and the Dock show.
     pub app_icon: crate::icon::Style,
     /// The tablet view's port: fixed, so a tablet's home-screen icon still points at a live server
@@ -104,8 +117,11 @@ pub struct Settings {
     /// What the tablet shows: the Tablet View window's one choice, kept between sessions so the
     /// daily path is Start, not Start-and-choose-again.
     pub tablet_panel: crate::tablet_view::Panel,
+    /// The tablet view's address is this computer's IP address, not `deckard.local`.
+    pub tablet_by_ip: bool,
     /// Preferences ▸ Library: folders of sound packs listed under Factory.
     pub library_folders: Vec<PathBuf>,
+    pub ni_wine_prefixes: Vec<PathBuf>,
     /// MIDI ports switched off (Preferences > MIDI): `in:<name>` and `out:<name>`.
     pub midi_off: BTreeSet<String>,
     /// MIDI inputs that are MPE controllers: port name → member pitch-bend range (±
@@ -164,6 +180,12 @@ pub struct Settings {
     /// The MK3's Pad mode page shows each pad's sample or signal in its tile
     /// (Preferences > Hardware).
     pub pad_pictures: bool,
+    /// The Maschine+'s file server (Settings ▸ WI-FI ▸ FILES) on: on again at the start.
+    pub file_server: bool,
+    /// The desktops paired with this Maschine+ for sync (src/sync_server.rs).
+    pub paired_desktops: Vec<crate::sync_server::Paired>,
+    /// DECKARD drives a Maschine Mikro MK2 plugged in (Preferences > MIDI).
+    pub mikro_mk2_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
     pub focus_follows: bool,
     /// The pattern editor's Audition (the speaker over the sound list): clicking a
@@ -224,6 +246,14 @@ pub struct Settings {
     /// The metronome's tick, a note value (4: quarter notes, as Maschine's TIMESIGNATURE
     /// "1/4").
     pub metronome_ticks: u32,
+    /// The metronome's synthesized sound.
+    pub metronome_sound: String,
+    /// Play quieter eighth-note off-beats between main beats.
+    pub metronome_eighths: bool,
+    /// Off-beat eighth offset from straight, -100..=100 (0 = straight).
+    pub metronome_swing: i8,
+    /// Enable advanced metronome controls (sound, 8ths, swing).
+    pub metronome_advanced: bool,
     /// GENERAL's Project defaults: open the last project at start (else a new one,
     /// unless it had unsaved changes), and keep it as it's edited (the session, for a
     /// crash), not only on quitting.
@@ -461,23 +491,29 @@ impl Default for Settings {
             load_group_routing: true,
             load_group_patterns: true,
             library_folders: Vec::new(),
+            ni_wine_prefixes: Vec::new(),
             count_in_bars: 1,
             input_quantize: false,
             check_updates: true,
             group_sound_auto_color: false,
+            stems_as_samplers: true,
+            stems_gpu: true,
+            small_screen_workarounds: false,
             last_version: String::new(),
+            whats_new_dismissed: String::new(),
             app_icon: crate::icon::Style::default(),
             tablet_port: DEFAULT_TABLET_PORT,
             tablet_port_mk3: DEFAULT_TABLET_MK3_PORT,
             tablet_panel: crate::tablet_view::Panel::default(),
+            tablet_by_ip: false,
             scan_on_start: false,
             bridge_windows: true,
             dirs: Vec::new(),
             disabled: BTreeSet::new(),
-            input_device: None,
             input_routing: default_routing(),
             input_levels: [0.75; 2],
             output_device: None,
+            chosen_output: None,
             output_routing: default_routing(),
             input_aliases: vec![String::new(); CHANNELS],
             output_aliases: vec![String::new(); CHANNELS],
@@ -492,6 +528,7 @@ impl Default for Settings {
             scrolling_color: 0xb9bfc3,
             scrolling_remove_silence: false,
             scrolling_fade_enabled: true,
+            show_rms_meters: true,
             scrolling_fade_ms: 5,
             scrolling_drop_audio: true,
             midi_off: BTreeSet::new(),
@@ -516,6 +553,9 @@ impl Default for Settings {
             show_overlay: true,
             mikro_enabled: true,
             pad_pictures: true,
+            file_server: false,
+            paired_desktops: Vec::new(),
+            mikro_mk2_enabled: true,
             pad_sensitivity: 50,
             metronome_volume: 100,
             focus_follows: true,
@@ -539,6 +579,10 @@ impl Default for Settings {
             pinned_open: None,
             metronome_auto: false,
             metronome_ticks: 4,
+            metronome_sound: "click".to_string(),
+            metronome_eighths: false,
+            metronome_swing: 0,
+            metronome_advanced: false,
             reload_last: true,
             default_project: None,
             session_dir: None,
@@ -575,6 +619,26 @@ pub fn key(e: &Entry) -> String {
 
 fn file(name: &str) -> Option<PathBuf> {
     Some(crate::menu::settings_dir()?.join(name))
+}
+
+/// Write `text` to `f` so a power cut can't leave it empty or half written (the
+/// Maschine+ can be switched off at any time): a new file beside it, flushed to the
+/// disk, then put in its place.
+pub(crate) fn write_safely(f: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut new = f.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut out = std::fs::File::create(&new)?;
+    out.write_all(text.as_bytes())?;
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&new, f)?;
+    // (The rename itself, on the disk.)
+    if let Some(dir) = f.parent().and_then(|d| std::fs::File::open(d).ok()) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 impl Settings {
@@ -631,18 +695,24 @@ impl Settings {
                 }
                 "scrolling_remove_silence" => s.scrolling_remove_silence = v == "true",
                 "scrolling_fade_enabled" => s.scrolling_fade_enabled = v != "false",
+                "show_rms_meters" => s.show_rms_meters = v != "false",
                 "scrolling_fade_ms" => s.scrolling_fade_ms = v.parse().unwrap_or(5).clamp(1, 10),
                 "scrolling_drop_audio" => s.scrolling_drop_audio = v != "false",
                 "dir" => dirs.push(PathBuf::from(v)),
                 "favorite_folder" => s.favorite_folders.push(PathBuf::from(v)),
                 "load_group_routing" => s.load_group_routing = v != "false",
                 "load_group_patterns" => s.load_group_patterns = v != "false",
+                "ni_wine_prefix" => s.ni_wine_prefixes.push(PathBuf::from(v)),
                 "library_folder" => s.library_folders.push(PathBuf::from(v)),
                 "count_in_bars" => s.count_in_bars = v.parse().unwrap_or(1),
                 "input_quantize" => s.input_quantize = v == "true",
                 "check_updates" => s.check_updates = v != "false",
                 "group_sound_auto_color" => s.group_sound_auto_color = v == "true",
+                "stems_as_samplers" => s.stems_as_samplers = v != "false",
+                "stems_gpu" => s.stems_gpu = v != "false",
+                "small_screen_workarounds" => s.small_screen_workarounds = v != "false",
                 "last_version" => s.last_version = v.to_string(),
+                "whats_new_dismissed" => s.whats_new_dismissed = v.to_string(),
                 "app_icon" => s.app_icon = crate::icon::Style::from_key(v).unwrap_or_default(),
                 "tablet_ports" => saw_tablet_ports = true,
                 "tablet_port" => s.tablet_port = v.parse().unwrap_or(DEFAULT_TABLET_PORT),
@@ -652,8 +722,10 @@ impl Settings {
                         saw_tablet_port_mk3 = true;
                     }
                 }
+                "tablet_by_ip" => s.tablet_by_ip = v == "true",
                 "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
-                "input_device" => s.input_device = Some(v.to_string()),
+                // (Settings from before named the inputs' device apart: the interface's are used.)
+                "input_device" => {}
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
                 "input_level_2" => s.input_levels[1] = v.parse().unwrap_or(0.75),
                 "output_device" => s.output_device = Some(v.to_string()),
@@ -795,6 +867,17 @@ impl Settings {
                         s.metronome_ticks = n;
                     }
                 }
+                "metronome_sound" if matches!(v, "click" | "beep" | "clave" | "rimshot" | "cowbell" | "soft_tick" | "hihat") => {
+                    s.metronome_sound = v.to_string();
+                }
+                "metronome_eighths" => s.metronome_eighths = v == "true",
+                "metronome_swing" => {
+                    let n = v.parse::<i16>().unwrap_or(0);
+                    // Migrate old 50..=75 format (center 50) to -100..=100 (center 0).
+                    let n = if (50..=75).contains(&n) { (n - 50) * 4 } else { n };
+                    s.metronome_swing = n.clamp(-100, 100) as i8;
+                }
+                "metronome_advanced" => s.metronome_advanced = v == "true",
                 "reload_last" => s.reload_last = v == "true",
                 "stems_offered" => s.stems_offered = v == "true",
                 "default_project" if !v.is_empty() => s.default_project = Some(PathBuf::from(v)),
@@ -868,6 +951,13 @@ impl Settings {
                 }
                 "mikro_enabled" => s.mikro_enabled = v != "false",
                 "pad_pictures" => s.pad_pictures = v != "false",
+                "file_server" => s.file_server = v == "true",
+                "paired_desktop" => {
+                    if let Some((token, name)) = v.split_once(' ') {
+                        s.paired_desktops.push(crate::sync_server::Paired { name: name.to_string(), token: token.to_string() });
+                    }
+                }
+                "mikro_mk2_enabled" => s.mikro_mk2_enabled = v != "false",
                 "render_ahead_ms" => {
                     if let Ok(n) = v.parse::<u32>() {
                         s.render_ahead_ms = n.min(200);
@@ -908,18 +998,27 @@ impl Settings {
         s
     }
 
-    /// Pick the input device: its own routing comes back (the one left is kept).
-    pub fn set_input_device(&mut self, device: Option<String>) {
-        self.keep_routing("in");
-        self.input_device = device;
-        self.load_routing("in");
-    }
-
-    /// Pick the output device, as [`Settings::set_input_device`].
+    /// Pick the interface (its inputs and outputs): its own routing comes back (the
+    /// one left is kept).
     pub fn set_output_device(&mut self, device: Option<String>) {
+        self.keep_routing("in");
         self.keep_routing("out");
         self.output_device = device;
+        self.chosen_output = None;
+        self.load_routing("in");
         self.load_routing("out");
+    }
+
+    /// Play through `device` for now, as [`Settings::set_output_device`], the one chosen kept.
+    pub fn use_output_device(&mut self, device: Option<String>) {
+        let chosen = self.output_chosen().map(str::to_string);
+        self.set_output_device(device);
+        self.chosen_output = Some(chosen);
+    }
+
+    /// The output device chosen (it may play through another for now).
+    pub fn output_chosen(&self) -> Option<&str> {
+        self.chosen_output.as_ref().unwrap_or(&self.output_device).as_deref()
     }
 
     /// Ask for another audio system: its devices' routings come back.
@@ -931,7 +1030,7 @@ impl Settings {
         self.load_routing("out");
     }
 
-    /// Pick the ASIO driver, as [`Settings::set_input_device`].
+    /// Pick the ASIO driver, as [`Settings::set_output_device`].
     pub fn set_asio_device(&mut self, device: Option<String>) {
         self.keep_routing("in");
         self.keep_routing("out");
@@ -940,12 +1039,10 @@ impl Settings {
         self.load_routing("out");
     }
 
-    /// The input device of the driver in use (it can differ from the one asked for).
+    /// The input device of the driver in use (it can differ from the one asked for):
+    /// the interface.
     pub fn input_device_in_use(&self) -> Option<String> {
-        match deckard_engine::devices::driver() {
-            AudioDriver::Asio => self.asio_device.clone(),
-            AudioDriver::System => self.input_device.clone(),
-        }
+        self.output_device_in_use()
     }
 
     /// The output device of the driver in use.
@@ -959,7 +1056,6 @@ impl Settings {
     fn device_key(&self, side: &str) -> (String, String) {
         let d = match self.audio_driver {
             AudioDriver::Asio => &self.asio_device,
-            AudioDriver::System if side == "in" => &self.input_device,
             AudioDriver::System => &self.output_device,
         };
         (side.to_string(), d.clone().unwrap_or_default())
@@ -991,13 +1087,15 @@ impl Settings {
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(f, out);
+        if let Err(e) = write_safely(&f, &out) {
+            eprintln!("settings: {}: {e}", f.display());
+        }
     }
 
     /// The settings as saved: lines of `key = value`.
     pub fn to_text(&self) -> String {
         let mut out = format!(
-            "use_vst3 = {}\nuse_vst2 = {}\nuse_au = {}\nscan_on_start = {}\nshow_waveform = {}\nscrolling_sampler = {}\nscrolling_seconds = {}\nscrolling_palette = {}\nscrolling_color = {:06x}\nscrolling_remove_silence = {}\nscrolling_fade_enabled = {}\nscrolling_fade_ms = {}\nscrolling_drop_audio = {}\n",
+            "use_vst3 = {}\nuse_vst2 = {}\nuse_au = {}\nscan_on_start = {}\nshow_waveform = {}\nscrolling_sampler = {}\nscrolling_seconds = {}\nscrolling_palette = {}\nscrolling_color = {:06x}\nscrolling_remove_silence = {}\nscrolling_fade_enabled = {}\nshow_rms_meters = {}\nscrolling_fade_ms = {}\nscrolling_drop_audio = {}\n",
             self.use_vst3,
             self.use_vst2,
             self.use_au,
@@ -1009,6 +1107,7 @@ impl Settings {
             self.scrolling_color,
             self.scrolling_remove_silence,
             self.scrolling_fade_enabled,
+            self.show_rms_meters,
             self.scrolling_fade_ms,
             self.scrolling_drop_audio
         );
@@ -1055,6 +1154,9 @@ impl Settings {
         if !self.last_version.is_empty() {
             out += &format!("last_version = {}\n", self.last_version);
         }
+        if !self.whats_new_dismissed.is_empty() {
+            out += &format!("whats_new_dismissed = {}\n", self.whats_new_dismissed);
+        }
         if self.app_icon != crate::icon::Style::default() {
             out += &format!("app_icon = {}\n", self.app_icon.key());
         }
@@ -1069,8 +1171,14 @@ impl Settings {
             out += &format!("tablet_port = {}\n", self.tablet_port);
             out += &format!("tablet_port_mk3 = {}\n", self.tablet_port_mk3);
         }
+        if self.tablet_by_ip {
+            out += "tablet_by_ip = true\n";
+        }
         if self.tablet_panel != crate::tablet_view::Panel::default() {
             out += &format!("tablet_panel = {}\n", self.tablet_panel.key());
+        }
+        for d in &self.ni_wine_prefixes {
+            out += &format!("ni_wine_prefix = {}\n", d.display());
         }
         for d in &self.library_folders {
             out += &format!("library_folder = {}\n", d.display());
@@ -1092,6 +1200,13 @@ impl Settings {
         }
         out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
         out += &format!("pad_pictures = {}\n", self.pad_pictures);
+        if self.file_server {
+            out += "file_server = true\n";
+        }
+        for p in &self.paired_desktops {
+            out += &format!("paired_desktop = {} {}\n", p.token, p.name.replace('\n', " "));
+        }
+        out += &format!("mikro_mk2_enabled = {}\n", self.mikro_mk2_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("audition = {}\n", self.audition);
         out += &format!("pad_view = {}\n", self.pad_view);
@@ -1130,18 +1245,27 @@ impl Settings {
             out += &format!("pinned_open = {p}\n");
         }
         out += &format!(
-            "metronome_volume = {}\nmetronome_auto = {}\nmetronome_ticks = {}\n",
-            self.metronome_volume, self.metronome_auto, self.metronome_ticks
+            "metronome_volume = {}\nmetronome_auto = {}\nmetronome_ticks = {}\nmetronome_sound = {}\nmetronome_eighths = {}\nmetronome_swing = {}\nmetronome_advanced = {}\n",
+            self.metronome_volume,
+            self.metronome_auto,
+            self.metronome_ticks,
+            self.metronome_sound,
+            self.metronome_eighths,
+            self.metronome_swing,
+            self.metronome_advanced
         );
         let (bars, beats, sixteenths) = self.pattern_length;
         out += &format!(
-            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\ngroup_sound_auto_color = {}\n",
+            "reload_last = {}\nauto_backup = {}\nduplicate_patterns = {}\nlink_duplicates = {}\npattern_length = {bars}:{beats}:{sixteenths}\npattern_grow = {}\ngroup_sound_auto_color = {}\nstems_as_samplers = {}\nstems_gpu = {}\nsmall_screen_workarounds = {}\n",
             self.reload_last,
             self.auto_backup,
             self.duplicate_patterns,
             self.link_duplicates,
             self.pattern_grow,
-            self.group_sound_auto_color
+            self.group_sound_auto_color,
+            self.stems_as_samplers,
+            self.stems_gpu,
+            self.small_screen_workarounds
         );
         if let Some(p) = &self.default_project {
             out += &format!("default_project = {}\n", p.display());
@@ -1190,10 +1314,7 @@ impl Settings {
             "link = {}\nlink_start_stop = {}\nmidi_sync = {sync}\nclock_send_offset_ms = {}\nclock_receive_offset_ms = {}\n",
             self.link, self.link_start_stop, self.clock_send_offset_ms, self.clock_receive_offset_ms
         );
-        if let Some(d) = &self.input_device {
-            out += &format!("input_device = {d}\n");
-        }
-        if let Some(d) = &self.output_device {
+        if let Some(d) = self.output_chosen() {
             out += &format!("output_device = {d}\n");
         }
         if self.audio_driver == AudioDriver::Asio {
@@ -1253,7 +1374,7 @@ impl Catalog {
     pub fn load(settings: &Settings) -> Catalog {
         let mut c = Catalog::default();
         if let Some(text) = file("plugins.txt").and_then(|f| std::fs::read_to_string(f).ok()) {
-            c.entries = text.lines().filter(|l| !l.starts_with('#')).filter_map(Entry::from_line).collect();
+            c.entries = without_repeats(text.lines().filter(|l| !l.starts_with('#')).filter_map(Entry::from_line).collect());
         }
         if c.entries.is_empty() || settings.scan_on_start {
             c.rescan(settings);
@@ -1263,6 +1384,14 @@ impl Catalog {
 
     pub fn scanning(&self) -> bool {
         self.scanning.is_some()
+    }
+
+    /// A scan that just found `entries`, not taken up yet (tests).
+    #[cfg(test)]
+    pub(crate) fn scanned(entries: Vec<Entry>) -> Catalog {
+        let (tx, rx) = channel();
+        tx.send(ScanMsg::Done(entries, Vec::new(), 0)).unwrap();
+        Catalog { scanning: Some(rx), ..Catalog::default() }
     }
 
     /// Scan again, in the background. A VST3 already scanned is kept when its binary
@@ -1284,16 +1413,7 @@ impl Catalog {
                 let _ = tx.send(ScanMsg::Progress("Syncing Windows plug-ins (yabridge)…".into()));
                 let _ = crate::wine::sync();
             }
-            // Bundles scanned before, with the stamp of their binary, and their entries.
-            let mut known: Vec<(String, String, Vec<Entry>)> = Vec::new();
-            for line in old.lines() {
-                if let Some(rest) = line.strip_prefix("#bundle\t") {
-                    let (p, t) = rest.rsplit_once('\t').unwrap_or((rest, "0"));
-                    known.push((p.to_string(), t.to_string(), Vec::new()));
-                } else if let (Some(e), Some(last)) = (Entry::from_line(line), known.last_mut()) {
-                    last.2.push(e);
-                }
-            }
+            let known = known_bundles(&old);
             let _ = tx.send(ScanMsg::Progress("Checking plug-ins…".into()));
             let dirs = s.scan_dirs();
             let (entries, bundles, scanned) = collect_vst3(&dirs, &known, |b| {
@@ -1353,6 +1473,36 @@ impl Catalog {
         }
         changed
     }
+}
+
+/// The VST3 bundles of the last scan (`plugins.txt`), with the stamp of their binary
+/// and their entries. Only a bundle's own VST3 classes are its entries: the VST2s and
+/// Audio Units after `#other` are listed afresh on every scan, and taking them as the
+/// last bundle's would add another copy of each every time.
+fn known_bundles(old: &str) -> Vec<(String, String, Vec<Entry>)> {
+    let mut known: Vec<(String, String, Vec<Entry>)> = Vec::new();
+    let mut in_bundle = false;
+    for line in old.lines() {
+        if let Some(rest) = line.strip_prefix("#bundle\t") {
+            let (p, t) = rest.rsplit_once('\t').unwrap_or((rest, "0"));
+            known.push((p.to_string(), t.to_string(), Vec::new()));
+            in_bundle = true;
+        } else if line.starts_with('#') {
+            in_bundle = false;
+        } else if let (true, Some(e), Some(last)) = (in_bundle, Entry::from_line(line), known.last_mut()) {
+            if e.kind == Kind::Vst3 && e.location == last.0 {
+                last.2.push(e);
+            }
+        }
+    }
+    known
+}
+
+/// `entries` with each plug-in once, in the order first seen (a cache written before
+/// [`known_bundles`] kept only a bundle's own classes repeats every VST2 and AU).
+fn without_repeats(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut seen = std::collections::HashSet::new();
+    entries.into_iter().filter(|e| seen.insert(e.to_line())).collect()
 }
 
 /// VST3 bundles in `dirs`: entries kept from `known` when the binary is unchanged,
@@ -1483,7 +1633,6 @@ mod routing_tests {
         s.output_routing[0] = None;
         s.set_output_device(Some("A".into()));
         assert_eq!((s.output_routing[2], s.output_aliases[2].as_str()), (Some(4), "Monitors"), "A's own");
-        s.set_input_device(Some("Mic box".into()));
         s.input_aliases[1] = "Vocal".into();
         let back = Settings::parse(&s.to_text());
         assert_eq!(back.output_device.as_deref(), Some("A"), "the last device picked");
@@ -1597,6 +1746,14 @@ mod routing_tests {
     }
 
     #[test]
+    fn small_screen_workarounds_round_trip() {
+        let mut s = Settings::default();
+        assert!(!Settings::parse(&s.to_text()).small_screen_workarounds);
+        s.small_screen_workarounds = true;
+        assert!(Settings::parse(&s.to_text()).small_screen_workarounds);
+    }
+
+    #[test]
     fn controller_setting_round_trips() {
         // A new install: DECKARD's own layer, in Palenight.
         assert_eq!(Settings::default().controller, ControllerChoice::Deckard);
@@ -1627,7 +1784,6 @@ mod routing_tests {
     #[test]
     fn old_input_routes_are_kept() {
         let s = Settings::parse("input_device = Box\ninput_route = 3:none\n");
-        assert_eq!(s.input_device.as_deref(), Some("Box"));
         assert_eq!(s.input_routing[..5], [Some(0), Some(1), Some(2), None, Some(4)]);
         assert_eq!(s.output_routing, default_routing());
     }
@@ -1712,6 +1868,10 @@ mod catalog_tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+#[path = "plugin_cache_tests.rs"]
+mod plugin_cache_tests;
 
 #[cfg(test)]
 mod recording_tests {
@@ -1945,6 +2105,24 @@ mod wine_tests {
         assert!(!Settings::parse("").group_sound_auto_color, "a settings file from before");
         s.group_sound_auto_color = true;
         assert!(Settings::parse(&s.to_text()).group_sound_auto_color);
+    }
+
+    #[test]
+    fn stems_as_samplers_is_on_unless_switched_off() {
+        let mut s = Settings::default();
+        assert!(s.stems_as_samplers);
+        assert!(Settings::parse("").stems_as_samplers, "a settings file from before");
+        s.stems_as_samplers = false;
+        assert!(!Settings::parse(&s.to_text()).stems_as_samplers);
+    }
+
+    #[test]
+    fn stems_gpu_is_on_unless_switched_off() {
+        let mut s = Settings::default();
+        assert!(s.stems_gpu);
+        assert!(Settings::parse("").stems_gpu, "a settings file from before");
+        s.stems_gpu = false;
+        assert!(!Settings::parse(&s.to_text()).stems_gpu);
     }
 
     /// only "off" is written, so other systems' settings files don't change.

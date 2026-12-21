@@ -403,8 +403,54 @@ impl App {
         let Some(list) = p.params().and_then(|h| h.parameter_list(false)).or_else(|| p.peek().map(|g| g.parameter_list(false))) else {
             return Vec::new();
         };
-        self.plugin_params.borrow_mut().insert((chain, slot), (plugin_id, list.clone()));
+        if !list.is_empty() {
+            self.plugin_params.borrow_mut().insert((chain, slot), (plugin_id, list.clone()));
+        }
         list
+    }
+
+    /// Parameter `param` of `p` in `(chain, slot)`, cached while that plug-in stays in
+    /// place (never caching an empty list).
+    pub(crate) fn cached_plugin_param(
+        &self,
+        chain: Chain,
+        slot: usize,
+        plugin_id: &str,
+        p: &deckard_plugins::Shared,
+        param: u32,
+    ) -> Option<deckard_plugins::ParamInfo> {
+        let mut cache = self.plugin_params.borrow_mut();
+        if cache.get(&(chain, slot)).is_none_or(|(k, _)| k != plugin_id) {
+            let list = if let Some(list) = p.params().and_then(|h| h.parameter_list(false)) {
+                list
+            } else {
+                let g = p.peek()?;
+                let mut list = g.parameter_list(false);
+                // (Named as its page names them: a plug-in's own pages by the short names.)
+                if !g.pages().is_empty() {
+                    list.iter_mut().filter(|i| !i.short.is_empty()).for_each(|i| i.title = i.short.clone());
+                }
+                list
+            };
+            if list.is_empty() {
+                return None;
+            }
+            cache.insert((chain, slot), (plugin_id.to_string(), list));
+        }
+        cache.get(&(chain, slot))?.1.iter().find(|i| i.id == param).cloned()
+    }
+
+    /// Drop cached plug-in views and parameter lists (after a project, group, slot or
+    /// preset change, where another preset of the same plug-in id may carry different
+    /// parameter names).
+    pub(crate) fn clear_plugin_views(&mut self) {
+        self.plugin_views.clear();
+        self.plugin_params.borrow_mut().clear();
+    }
+
+    /// Drop cached parameter lists for every chain in `group`.
+    pub(crate) fn clear_group_plugin_params(&mut self, group: usize) {
+        self.plugin_params.borrow_mut().retain(|(c, _), _| !matches!(c, Chain::Group(g) | Chain::Sound(g, _) if *g == group));
     }
 
     /// Copy parameter slot `slot` (its parameter id and custom name) to the parameter clipboard.

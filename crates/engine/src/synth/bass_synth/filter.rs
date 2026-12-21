@@ -25,6 +25,7 @@
 //! | 0x40 | the previous input |
 
 use super::rx::{Mem, pow2i};
+use crate::madd::Madd;
 
 /// The kernel's state, laid out as in Maschine.
 pub(crate) struct Filter {
@@ -48,9 +49,9 @@ fn sat(arg: f32, scale: f32, sign: f32) -> f32 {
     let r = t.round_ties_even(); // frinti
     let n = if r < 2_147_483_648.0 && r > -2_147_483_648.0 { r as i32 } else { i32::MIN };
     let f = t - n as f32;
-    let p = f.mul_add(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9)); // 0.056, 0.242
-    let p = p.mul_add(f, f32::from_bits(0x3f31_6873)); // 0.693
-    let p = p.mul_add(f, 1.0) * pow2i(n);
+    let p = f.madd(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9)); // 0.056, 0.242
+    let p = p.madd(f, f32::from_bits(0x3f31_6873)); // 0.693
+    let p = p.madd(f, 1.0) * pow2i(n);
     (p + -1.0) / (p + 1.0) * scale
 }
 
@@ -95,7 +96,7 @@ impl Filter {
         let g = atan(x);
         m.set_f(0x4, g);
         let g1 = g + 1.0;
-        let den = g.mul_add((2.0 - k) + g, 1.0);
+        let den = g.madd((2.0 - k) + g, 1.0);
         m.set_f(0x24, g * g1 / den);
         m.set_f(0x28, g / g1);
         m.set_f(0x2c, 1.0 / g);
@@ -112,26 +113,26 @@ impl Filter {
         let d12 = s1 - s2;
         let dt = t1 - t2;
         // First estimate of the feedback, from last sample's state.
-        let e0 = ad.mul_add((dt - d12) as f64, d12 as f64) as f32;
-        let u = c28 * c2c.mul_add(s2, dt);
+        let e0 = ad.madd((dt - d12) as f64, d12 as f64) as f32;
+        let u = c28 * c2c.madd(s2, dt);
         let fb = sat(ia * u, oa, u);
-        let v = k.mul_add(-fb, x);
+        let v = k.madd(-fb, x);
         let a1 = sat(ib * v, ob, v);
-        let w = k.mul_add(e0, xp);
+        let w = k.madd(e0, xp);
         let wa = ib * w;
         let a2 = sat(wa, ob, w);
-        let h1 = c24 * c2c.mul_add(s1, (a1 + a2) - t1);
+        let h1 = c24 * c2c.madd(s1, (a1 + a2) - t1);
         let b1 = sat(ia * h1, oa, h1);
-        let h2 = c28 * c2c.mul_add(s2, (t1 + b1) - t2);
+        let h2 = c28 * c2c.madd(s2, (t1 + b1) - t2);
         let b2 = sat(ia * h2, oa, h2);
         // Refined feedback, then the trapezoidal integrators.
-        let e1 = ad.mul_add(((b1 - b2) - (h1 - h2)) as f64, (h1 - h2) as f64) as f32;
-        let y = k.mul_add(e1, x);
+        let e1 = ad.madd(((b1 - b2) - (h1 - h2)) as f64, (h1 - h2) as f64) as f32;
+        let y = k.madd(e1, x);
         let a3 = sat(ib * y, ob, y);
         let a2 = sat(wa, ob, w);
-        let n1 = g.mul_add(((a3 + a2) - t1) - b1, s1);
+        let n1 = g.madd(((a3 + a2) - t1) - b1, s1);
         let nt1 = sat(ia * n1, oa, n1);
-        let n2 = g.mul_add(((t1 + nt1) - t2) - b2, s2);
+        let n2 = g.madd(((t1 + nt1) - t2) - b2, s2);
         let nt2 = sat(ia * n2, oa, n2);
         m.set_f(0x30, n1);
         m.set_f(0x34, n2);

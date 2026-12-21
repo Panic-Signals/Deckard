@@ -14,6 +14,7 @@
 //! ramp recompute the filter/envelope coefficients that depend on smoothed parameters;
 //! the steady variant skips those, keeping the cached coefficients (`full` below).
 
+use crate::madd::Madd;
 mod dsp;
 
 use super::Core;
@@ -27,13 +28,13 @@ const fn f(bits: u32) -> f32 {
 /// `E(x·5 + 1381.8816)`: MIDI note → Hz.
 #[inline]
 fn mtof(st: f32) -> f32 {
-    exp_e(st.mul_add(5.0, f(0x44ac_bc36)))
+    exp_e(st.madd(5.0, f(0x44ac_bc36)))
 }
 
 /// `E(x·9.965784 + 602.0529)` = `2^(x/6.02 − 9.966)`: the cores' log time scale (s).
 #[inline]
 fn etime(x: f32) -> f32 {
-    exp_e(x.mul_add(f(0x411f_73da), f(0x4416_8363)))
+    exp_e(x.madd(f(0x411f_73da), f(0x4416_8363)))
 }
 
 #[inline]
@@ -283,7 +284,7 @@ impl Clap {
     fn calc_tune(&mut self) {
         let t = clamp01(self.tune);
         let (hi, lo, range): (f32, f32, f32) = if self.clap { (18.0, -18.0, 36.0) } else { (24.0, -36.0, 60.0) };
-        let st = (self.note as f32 + -60.0) + range.mul_add(t, lo);
+        let st = (self.note as f32 + -60.0) + range.madd(t, lo);
         let st = if st < lo { lo } else { st };
         let st = if st > hi { hi } else { st };
         self.tgt[P_TUNE] = mtof(st) * f(0x3dfa_7222);
@@ -297,38 +298,38 @@ impl Clap {
         let d = if self.clap { self.decay } else { 0.5 };
         let (rate, r) = if self.clap && d > 0.5 {
             let u = (d + -0.5) + (d + -0.5);
-            let s = clamp01(u).mul_add(7.0, 23.0);
+            let s = clamp01(u).madd(7.0, 23.0);
             (etime(s), etime((s + -23.0) * f(0x3fe6_6666)))
         } else {
-            let s = clamp01(d + d).mul_add(11.0, 12.0);
+            let s = clamp01(d + d).madd(11.0, 12.0);
             (etime(s), etime((s + -23.0) * 0.5))
         };
         self.tgt[P_RATE] = rate;
         let m = if self.clap {
             let u = (self.focus + -0.5) + (self.focus + -0.5);
-            clamp01(u).mul_add(f(0xbf33_3333), 1.0) * 4.0
+            clamp01(u).madd(f(0xbf33_3333), 1.0) * 4.0
         } else {
             12.0
         };
         self.tgt[P_HIT] = r * m;
-        self.tgt[P_LAST] = clamp01(d + d).mul_add(f(0x3f33_3333), 0.25);
+        self.tgt[P_LAST] = clamp01(d + d).madd(f(0x3f33_3333), 0.25);
         self.dirty = true;
     }
 
     /// `calculateRoomDecay()`: lane 3.
     fn calc_room_decay(&mut self) {
         if !self.clap {
-            self.tgt[P_DECAY] = etime(clamp01(self.decay_pow).mul_add(28.0, 42.0));
+            self.tgt[P_DECAY] = etime(clamp01(self.decay_pow).madd(28.0, 42.0));
         } else {
             let d = self.decay;
             let t = if d > 0.5 {
                 let u = (d + -0.5) + (d + -0.5);
-                etime(clamp01(u).mul_add(3.5, f(0x425e_0000)))
+                etime(clamp01(u).madd(3.5, f(0x425e_0000)))
             } else {
-                clamp01(d + d).mul_add(f(0x3ecc_ccce), f(0x3e4c_cccd))
+                clamp01(d + d).madd(f(0x3ecc_ccce), f(0x3e4c_cccd))
             };
             let r = clamp01((self.room + f(0xbe99_999a)) / f(0x3f33_3333));
-            self.tgt[P_DECAY] = t * r.mul_add(f(0x3f4c_cccc), 0.5);
+            self.tgt[P_DECAY] = t * r.madd(f(0x3f4c_cccc), 0.5);
         }
         self.dirty = true;
     }
@@ -339,18 +340,17 @@ impl Clap {
         let (st, lp) = if !self.clap {
             let c = clamp01(fo);
             self.tgt[P_CLIP] = 0.5;
-            self.att_a = c.mul_add(f(0xbdb8_51ec), f(0x3dcc_cccd));
-            let lp = mtof(c.mul_add(20.0, 100.0));
-            (c.mul_add(-60.0, 40.0), if lp > 6000.0 { 6000.0 } else { lp })
+            self.att_a = c.madd(f(0xbdb8_51ec), f(0x3dcc_cccd));
+            let lp = mtof(c.madd(20.0, 100.0));
+            (c.madd(-60.0, 40.0), if lp > 6000.0 { 6000.0 } else { lp })
         } else {
-            let st =
-                if fo > 0.5 { clamp01((fo + -0.5) / f(0x3e99_999a)).mul_add(-13.0, 8.0) } else { clamp01(fo + fo).mul_add(-32.0, 40.0) };
-            self.tgt[P_CLIP] = clamp01(fo + fo).mul_add(f(0x3ecc_ccce), f(0x3e4c_cccd));
+            let st = if fo > 0.5 { clamp01((fo + -0.5) / f(0x3e99_999a)).madd(-13.0, 8.0) } else { clamp01(fo + fo).madd(-32.0, 40.0) };
+            self.tgt[P_CLIP] = clamp01(fo + fo).madd(f(0x3ecc_ccce), f(0x3e4c_cccd));
             self.att_a = f(0x3c23_d70a);
-            (st, mtof(clamp01(fo).mul_add(20.0, 100.0)))
+            (st, mtof(clamp01(fo).madd(20.0, 100.0)))
         };
         self.tgt[P_LPMUL] = lp;
-        self.tgt[P_SHARP] = exp_e(st.mul_add(f(0xc11f_73da), f(0x44e0_be4e)));
+        self.tgt[P_SHARP] = exp_e(st.madd(f(0xc11f_73da), f(0x44e0_be4e)));
         self.dirty = true;
     }
 
@@ -360,7 +360,7 @@ impl Clap {
         let b = clamp01((self.room + f(0xbf33_3333)) / f(0x3e99_999a));
         let a = clamp01(a / f(0x3ee6_6666));
         let s = clamp01((self.focus + f(0xbdcc_cccd)) / f(0x3e99_999a));
-        self.tgt[P_BLEVEL] = (a * b) * s.mul_add(0.5, 0.5);
+        self.tgt[P_BLEVEL] = (a * b) * s.madd(0.5, 0.5);
     }
 
     /// Lane 5 (setParameter 3 and the mode change).
@@ -380,7 +380,7 @@ impl Clap {
             0.0
         } else {
             let x = (self.bend + -0.5) + (self.bend + -0.5);
-            x * x.abs().mul_add(f(0x3f33_3333), f(0x3e99_999a)) * f(0xc302_0000)
+            x * x.abs().madd(f(0x3f33_3333), f(0x3e99_999a)) * f(0xc302_0000)
         };
         self.dirty = true;
     }
@@ -442,7 +442,7 @@ impl Clap {
         self.slew[0].set_time(p[P_DECAY] * if b > 0.0 { f(0x3d4c_cccd) } else { f(0x3cf5_c28f) });
         let (o, fd) = self.slew[0].tick(ea * ab);
         let m = if b > 0.0 { o * fd } else { -(o * fd) };
-        let hz = mtof(p[P_PITCH] + b.mul_add(f(0xbf66_6666), m));
+        let hz = mtof(p[P_PITCH] + b.madd(f(0xbf66_6666), m));
         self.seed1 = self.seed1.wrapping_mul(1_103_515_245).wrapping_add(12345);
         self.svf[0].follow(hz);
         let x = (self.scale1 * self.seed1 as i32 as f32) * 0.5;
@@ -677,7 +677,7 @@ impl Core for Clap {
             let r = self.cur[P_RATE];
             let a = r * f(0x3f73_3333);
             let b = r + a;
-            let c = r.mul_add(f(0x3f0c_cccd), b);
+            let c = r.madd(f(0x3f0c_cccd), b);
             self.ph_inc = [1.0 / (a * self.sr), 1.0 / (b * self.sr), 1.0 / (c * self.sr)];
             self.ph = [0.0; 3];
             self.fired = [false; 3];

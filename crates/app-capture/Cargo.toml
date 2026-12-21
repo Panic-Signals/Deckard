@@ -1,0 +1,33 @@
+[package]
+name = "deckard-app-capture"
+version = "0.1.0"
+edition = "2024"
+description = "Records another desktop application's audio (macOS process tap, Windows process loopback, Linux PipeWire) for the Sampling RECORD source App"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+
+# Opens libpipewire-0.3 at run time: no link-time dependency, no new system package.
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
+# The versions cpal already brings in, so no new crates for Windows (`#[implement]`
+# names windows-core).
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }

@@ -458,10 +458,10 @@ fn mikro_browse_screen_renders_live_deckard_results_and_kind_changes() {
     let mut app = app();
     app.browser.open = true;
     app.browser.query.kind = Kind::OneShot;
-    app.browser.results.items = vec![
+    app.browser.set_test_items(vec![
         Item { name: "ASURA kick 1".into(), kind: Kind::OneShot, ..Default::default() },
         Item { name: "Snare 02".into(), kind: Kind::OneShot, favorite: true, ..Default::default() },
-    ];
+    ]);
     app.browser.selected = Some(0);
 
     // Press BROWSE on Mikro -> screen returned from mikro_events MUST show live results, not (NO RESULTS)/PROJECTS!
@@ -626,7 +626,7 @@ fn mikro_browse_encoder_scrolls_past_16_wrap_and_prehears_sounds() {
     let mut app = app();
     app.browser.open = true;
     app.browser.query.kind = Kind::Sound;
-    app.browser.results.items = (1..=30).map(|i| Item { name: format!("Sound {i:02}"), kind: Kind::Sound, ..Default::default() }).collect();
+    app.browser.set_test_items((1..=30).map(|i| Item { name: format!("Sound {i:02}"), kind: Kind::Sound, ..Default::default() }).collect());
     app.browser.selected = None;
 
     press(&mut app, "BUTTON_BROWSE");
@@ -644,9 +644,9 @@ fn mikro_browse_encoder_scrolls_past_16_wrap_and_prehears_sounds() {
         let mut ev = Vec::new();
         dec.decode(&r, &mut ev);
         run(&mut app, ev);
-        assert_eq!(app.browser.selected, Some((step - 1) as usize), "step {step} should advance monotonically without wrapping back");
+        assert_eq!(app.browser.selected, Some(step as usize), "step {step} should advance monotonically without wrapping back");
     }
-    assert_eq!(app.browser.selected, Some(24));
+    assert_eq!(app.browser.selected, Some(25));
 
     // Prehear on a fresh idle project starts an engine on Output if an output device is open
     // (previously Output::prehear silently dropped previews until a sound was loaded/played).
@@ -673,10 +673,10 @@ fn mikro_browse_encoder_scrolls_past_16_wrap_and_prehears_sounds() {
         assert!(!out.has_engine(), "fresh output starts with no engine");
         app.output = Some(Ok(out));
         app.browser.query.kind = Kind::OneShot;
-        app.browser.results.items = vec![
+        app.browser.set_test_items(vec![
             Item { name: "A".into(), kind: Kind::OneShot, path: wav_path.clone(), ..Default::default() },
             Item { name: "B".into(), kind: Kind::OneShot, path: wav_path, ..Default::default() },
-        ];
+        ]);
         app.browser.selected = Some(0);
         run(&mut app, vec![Event::EncoderTurn(1)]);
         assert!(app.output.as_ref().unwrap().as_ref().unwrap().has_engine(), "scrolling to prehear must start an idle engine");
@@ -895,7 +895,8 @@ fn mikro_quick_param_latch_and_sound_group_targeting() {
         ],
     );
     run(&mut app, vec![Event::PadOn(2, 0.8), Event::EncoderTurn(2), Event::PadOff(2)]);
-    assert_eq!(doc.borrow().project().groups[0].sounds[1].sampler.as_ref().unwrap().tune, 2.0);
+    assert!((doc.borrow().project().groups[0].sounds[1].sampler.as_ref().unwrap().tune - 2.0 / 36.0).abs() < 1e-9);
+    assert!((app.surface_view().groups[0].sounds[1].mix.tune.unwrap() - 2.0).abs() < 1e-9);
 
     run(
         &mut app,
@@ -907,7 +908,8 @@ fn mikro_quick_param_latch_and_sound_group_targeting() {
             Event::Button("BUTTON_GROUP", false),
         ],
     );
-    assert_eq!(doc.borrow().project().groups[1].sounds[0].sampler.as_ref().unwrap().tune, -4.0);
+    assert!((doc.borrow().project().groups[1].sounds[0].sampler.as_ref().unwrap().tune + 4.0 / 36.0).abs() < 1e-9);
+    assert!((app.surface_view().groups[1].mix.tune.unwrap() + 4.0).abs() < 1e-9);
 
     press(&mut app, "BUTTON_TEMPO");
     let (leds, _screen, _) = run(&mut app, vec![]);

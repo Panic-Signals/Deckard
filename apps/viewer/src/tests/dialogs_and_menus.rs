@@ -296,6 +296,7 @@ fn the_header_fits_a_laptop_screen() {
 #[test]
 fn menus_undo_history_and_open_recent() {
     let Some(mut h) = harness(false, true) else { return };
+    h.state_mut().settings.small_screen_workarounds = true;
     let doc = h.state().doc.clone().unwrap();
     let tempo = doc.borrow().project().tempo;
     for t in [100.0, 101.0, 102.0] {

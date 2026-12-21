@@ -493,8 +493,8 @@ fn a_browser_result_dropped_on_a_row_becomes_a_region() {
     let (mut h, dir) = song();
     let bar = bar(&h);
     let f = wav(dir.path(), "f.wav", 1.0, 440.0);
-    h.state_mut().browser.results.items =
-        vec![deckard_library::Item { kind: deckard_library::Kind::OneShot, name: "f".into(), path: f.clone(), ..Default::default() }];
+    let item = deckard_library::Item { kind: deckard_library::Kind::OneShot, name: "f".into(), path: f.clone(), ..Default::default() };
+    h.state_mut().browser.results = deckard_library::BrowserResults { items: vec![item.clone()].into(), ..Default::default() }.into();
     let at = on_row(&h, 1, 10 * bar);
     egui::DragAndDrop::set_payload(&h.ctx, layout::browser::Dragged(0));
     h.hover_at(at);
@@ -506,7 +506,8 @@ fn a_browser_result_dropped_on_a_row_becomes_a_region() {
     assert_eq!(v[1].frames, RATE as u64);
 
     // Not a sample: no clip, and the payload is left for whatever else takes it.
-    h.state_mut().browser.results.items[0].kind = deckard_library::Kind::Group;
+    let group = deckard_library::Item { kind: deckard_library::Kind::Group, ..item };
+    h.state_mut().browser.results = deckard_library::BrowserResults { items: vec![group].into(), ..Default::default() }.into();
     let at = on_row(&h, 1, 12 * bar);
     egui::DragAndDrop::set_payload(&h.ctx, layout::browser::Dragged(0));
     h.hover_at(at);

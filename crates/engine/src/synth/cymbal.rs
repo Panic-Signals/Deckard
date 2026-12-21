@@ -18,6 +18,7 @@
 
 #![allow(dead_code)]
 
+use crate::madd::Madd;
 mod attached;
 mod attack;
 mod body;
@@ -27,6 +28,8 @@ mod memo;
 mod metal;
 mod res;
 mod ride;
+#[cfg(test)]
+mod ride_tests;
 mod rtmod;
 
 use super::Synth;
@@ -60,7 +63,7 @@ const FIELDS: [(&str, f64); 13] = [
 /// `NI::DSP::CymbalProcessor` and its wrapper.
 pub struct Cymbal {
     crash: Box<metal::Metal>,
-    ride: Box<metal::Metal>,
+    ride: Box<Ride>,
     /// +0x80: the shared parameters (mode, tune, decay, impact, width, velocity scale).
     shared: [f32; 6],
     /// +0x98: the last note's velocity (0..1).
@@ -196,7 +199,7 @@ impl Synth for Cymbal {
         self.mode = self.pending;
         let s = self.shared[5];
         let x = if s < 0.0 { v } else { 1.0 - v };
-        let g = (-x).mul_add(s.abs(), 1.0);
+        let g = (-x).madd(s.abs(), 1.0);
         self.velocity = v;
         self.vel_gain = g * (g * g);
         self.update_global();

@@ -66,6 +66,12 @@ pub struct Sync {
     heard: Option<(Instant, u64)>,
 }
 
+/// [`Engine::looped_quarters`] for a song that has played `played` ticks in all and is
+/// `at` ticks into its timeline.
+pub(crate) fn looped_quarters(played: f64, at: f64) -> f64 {
+    ((played - at) / PPQ as f64).max(0.0)
+}
+
 impl Sync {
     /// The song is waiting to start in time with the clock.
     pub fn waits(&self) -> bool {
@@ -77,6 +83,15 @@ impl Engine {
     /// Beats (quarter notes) in the song's bar: the quantum Link lines bars up on.
     pub fn quantum(&self) -> f64 {
         self.numerator.max(1) as f64 * 4.0 / self.denominator.max(1) as f64
+    }
+
+    /// Quarter notes the song played before its position last went back to a loop's
+    /// start (a pattern's or scene's loop, a switch): [`Transport::looped`], so hosted
+    /// plug-ins count on through the loops.
+    ///
+    /// [`Transport::looped`]: deckard_plugins::Transport::looped
+    pub(crate) fn looped_quarters(&self) -> f64 {
+        looped_quarters(self.song_played, self.frame as f64 / self.samples_per_tick())
     }
 
     /// Play at `bpm` from here (the song stays where it is).

@@ -602,6 +602,26 @@ fn only_a_quick_tap_on_the_same_pinnable_button_pins() {
     assert!(!double(&mut last, "BUTTON_PLAY", t) && !double(&mut last, "BUTTON_PLAY", t), "PLAY has no page to pin");
 }
 
+/// MUTE, a pad, then MUTE again, all quickly: the pad between makes it two taps, not a
+/// double-tap, so nothing is pinned (it was, on a machine fast enough to do all three
+/// inside the window).
+#[test]
+fn a_pad_between_two_taps_is_not_a_double_tap() {
+    let mut panel = Panel::default();
+    for id in ["BUTTON_MUTE", "pad1", "BUTTON_MUTE"] {
+        panel.pointer_down(0, center(id), None);
+        panel.pointer_up(0);
+    }
+    let pins = panel.take().into_iter().filter(|e| matches!(e, Event::Button("BUTTON_SCREEN_1", true))).count();
+    assert_eq!(pins, 0, "no pin");
+    for _ in 0..2 {
+        panel.pointer_down(0, center("BUTTON_MUTE"), None);
+        panel.pointer_up(0);
+    }
+    let pins = panel.take().into_iter().filter(|e| matches!(e, Event::Button("BUTTON_SCREEN_1", true))).count();
+    assert_eq!(pins, 1, "a real double-tap still pins");
+}
+
 /// With one pointer, through DECKARD's controller layer: a double-tap on MUTE keeps the
 /// mute page, so pad taps mute sounds; a double-tap again takes the pin off.
 #[test]
