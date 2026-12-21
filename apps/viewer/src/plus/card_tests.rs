@@ -194,6 +194,32 @@ fn a_card_keeps_its_id() {
     assert_eq!(named(&reader), Ok(id));
 }
 
+/// Many files to a card in this computer at once: each in place with its time, nothing
+/// left beside them, and one that can't be read said so without stopping the rest.
+#[test]
+fn a_card_reader_takes_many_files_at_once() {
+    use super::batch::Outgoing;
+    let root = tempfile::tempdir().unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let mut files: Vec<Outgoing> = (0..40)
+        .map(|i| {
+            let from = here.path().join(format!("{i}.wav"));
+            std::fs::write(&from, format!("RIFF{i}")).unwrap();
+            Outgoing { from, path: format!("DECKARD/From Desktop/w/{i}.wav"), modified: 1_700_000_000 + i, size: 5 }
+        })
+        .collect();
+    files.insert(3, Outgoing { from: here.path().join("gone.wav"), path: "DECKARD/gone.wav".into(), modified: 1, size: 1 });
+    let card = Reader { root: root.path().to_path_buf() };
+    let done = card.send_many(&files, &Tally::default());
+    assert_eq!(done.len(), 41);
+    assert!(done[3].is_err());
+    assert!(done.iter().enumerate().all(|(i, r)| i == 3 || r.is_ok()), "{done:?}");
+    let list = card.list("DECKARD").unwrap();
+    assert_eq!(list.len(), 40, "nothing beside them: {:?}", list.keys().collect::<Vec<_>>());
+    assert_eq!(list["DECKARD/From Desktop/w/7.wav"].modified, 1_700_000_007);
+    assert_eq!(std::fs::read(root.path().join("DECKARD/From Desktop/w/39.wav")).unwrap(), b"RIFF39");
+}
+
 /// A project open on the Maschine+ isn't sent: it says so, and it's sent next time.
 #[test]
 fn a_project_open_on_the_maschine_waits() {

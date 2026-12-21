@@ -127,6 +127,8 @@ fn render_sync_wizard() {
             Step::Review => {
                 let totals = Totals { send: 4821, back: 1, bytes: 5_300_000_000, refused: None };
                 app.plus.wizard.check = Some(super::wizard::Check { progress: Default::default(), totals: Some(Ok(totals)) });
+                // (Nothing being asked, as it's mostly seen.)
+                app.plus.pending.clear();
             }
             Step::Syncing => {
                 let p = job::Progress::default();
@@ -389,9 +391,11 @@ fn what_is_ticked_is_sized_by_where_it_goes() {
     let names = ["Utopia Library", "Monark", "Molten Veil Library", "Moebius Library"];
     let s = store::Store { libraries: names.map(String::from).to_vec(), ..Default::default() };
     let mut l = look();
-    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &s), (73_000_000_000, 0), "to the stick");
+    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &s), (0, 73_000_000_000), "to the card, unless the stick is chosen");
+    let stick = store::Store { libraries_to_stick: true, ..s.clone() };
+    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &stick), (73_000_000_000, 0), "to the stick");
     l.survey.as_mut().unwrap().places.stick = None;
-    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &s), (0, 73_000_000_000), "to the card");
+    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &stick), (0, 73_000_000_000), "to the card: no stick");
 }
 
 /// A library a chosen project uses is offered until it's chosen.
@@ -495,6 +499,56 @@ fn a_maschine_at_a_new_address_is_the_one_paired() {
     assert_eq!(app.plus.target, Some(Target::Wifi(moved)));
     assert!(h.query_by_label("Pair").is_none());
     assert_eq!(h.query_all_by_label("Forget it").count(), 1);
+}
+
+/// The review can ask the Maschine+ again (its SD card changed, say), and stays the review.
+#[test]
+fn the_review_checks_the_maschine_again() {
+    use egui_kittest::kittest::NodeT as _;
+    let mut a = app(Step::Review);
+    a.plus.wizard.go = None;
+    let mut h = harness(a);
+    h.get_by_label("Check again").click();
+    h.run_steps(2);
+    let app = h.state();
+    assert!(app.plus.busy(), "asked");
+    assert!(app.plus.message.starts_with("Looking at"), "{}", app.plus.message);
+    assert_eq!(app.plus.wizard.step, Step::Review);
+    assert!(h.get_by_label("Check again").accesskit_node().is_disabled(), "not twice at once");
+}
+
+/// The review offers an SD card in this computer's card reader too: chosen, the sync goes
+/// there instead, looked at afresh.
+#[test]
+fn the_review_can_go_to_a_card_in_this_computer() {
+    let card = tempfile::tempdir().unwrap();
+    let mut a = app(Step::Review);
+    a.plus.wizard.go = None;
+    a.plus.readers = vec![card.path().to_path_buf()];
+    let mut h = harness(a);
+    h.get_by_label("Maschine+ SD card (recommended)");
+    h.get_by_label(&format!("SD card in this computer: {}", card.path().display())).click();
+    h.run_steps(2);
+    let app = h.state();
+    assert_eq!(app.plus.target, Some(Target::Reader(card.path().to_path_buf())));
+    assert!(app.plus.look.is_none() && app.plus.busy(), "looked at afresh");
+    assert_eq!(app.plus.wizard.step, Step::Review);
+}
+
+/// Where it goes, in one choice: the Maschine+'s SD card or its USB stick, or a card here.
+#[test]
+fn the_review_chooses_the_maschines_card_or_stick() {
+    let mut a = app(Step::Review);
+    a.plus.wizard.go = None;
+    let _tx = quiet(&mut a);
+    let mut h = harness(a);
+    h.get_by_label("Maschine+ USB stick (erased by each new image)").click();
+    h.run_steps(2);
+    assert!(h.state_mut().plus.store().libraries_to_stick);
+    h.get_by_label("Maschine+ SD card (recommended)").click();
+    h.run_steps(2);
+    assert!(!h.state_mut().plus.store().libraries_to_stick);
+    assert_eq!(h.state().plus.target, Some(Target::Wifi(unit())), "still the Maschine+");
 }
 
 /// A Maschine+ not paired with says, before Pair is pressed, that FILES must be on.
