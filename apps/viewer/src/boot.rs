@@ -294,6 +294,7 @@ impl App {
                 if self.settings.mk3_panel {
                     self.mk3_sinks.set_panel_open(true);
                 }
+                self.apply_debug_settings();
                 // The Jam's panel and page, the same way: the flag turns either on for this
                 // session, and the persisted setting stands otherwise.
                 if self.jam_panel_flag {
