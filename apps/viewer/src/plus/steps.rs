@@ -460,7 +460,7 @@ impl crate::App {
         };
         let before = self.plus.store().clone();
         let mut s = before.clone();
-        let mut again = false;
+        let (mut again, mut go_to) = (false, None);
         let area = ui.available_rect_before_wrap();
         let split = area.left() + area.width() * 0.56;
         ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(area.min, pos2(split - 12.0, area.bottom()))), |ui| {
@@ -503,17 +503,13 @@ impl crate::App {
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
             egui::Frame::new().fill(draw::PANEL).corner_radius(12.0).inner_margin(20.0).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                let target = match &self.plus.target {
-                    Some(Target::Wifi(u)) => u.name.clone(),
-                    _ => "SD card in this computer".into(),
-                };
                 ui.label(RichText::new("THIS SYNC COPIES").size(11.5).color(ink(130)));
                 self.plus_totals(ui, speed);
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(6.0);
                 ui.label(RichText::new("WHERE IT GOES").size(11.5).color(ink(130)));
-                draw::note(ui, target);
+                go_to = self.plus_where(ui);
                 if self.plus.unit.now.is_some() && draw::link(ui, "Its settings and passwords").clicked() {
                     self.plus.wizard.go = Some(Step::Connect);
                 }
@@ -539,9 +535,46 @@ impl crate::App {
             self.plus.save();
             self.plus_check();
         }
-        if again {
+        if let Some(t) = go_to {
+            self.plus.target = Some(t);
+            self.plus.look = None;
+            self.plus_look();
+        } else if again {
             self.plus_look();
         }
+    }
+
+    /// Where the sync goes: each Maschine+ paired, over Wi-Fi, and each SD card in this
+    /// computer's card reader. The one chosen, if it's another.
+    fn plus_where(&mut self, ui: &mut Ui) -> Option<Target> {
+        let busy = self.plus.busy();
+        let mut places: Vec<(Target, String)> =
+            self.plus.store().units.iter().map(|u| (Target::Wifi(u.clone()), format!("{}, over Wi-Fi", u.name))).collect();
+        places.extend(self.plus.readers.iter().map(|r| (Target::Reader(r.clone()), format!("SD card in this computer: {}", r.display()))));
+        let mut to = None;
+        for (t, name) in places {
+            let here = self.plus.target.as_ref() == Some(&t);
+            if ui.add_enabled(!busy || here, egui::RadioButton::new(here, name)).clicked() && !here {
+                to = Some(t);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if draw::link(ui, "Look for an SD card in this computer").clicked() {
+                self.plus.readers = find::cards(&find::volumes());
+                if self.plus.readers.is_empty() {
+                    self.plus.message = "No Maschine+ SD card found in this computer. A new card: pick it.".into();
+                }
+            }
+            if draw::link(ui, "Pick the card…").clicked()
+                && let Some(dir) = rfd::FileDialog::new().set_title("The Maschine+'s SD card").pick_folder()
+            {
+                if !self.plus.readers.contains(&dir) {
+                    self.plus.readers.push(dir.clone());
+                }
+                to = Some(Target::Reader(dir));
+            }
+        });
+        to.filter(|_| !busy)
     }
 
     /// What a sync would copy now: worked out, or being worked out.
