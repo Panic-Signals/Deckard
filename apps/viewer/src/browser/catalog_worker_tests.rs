@@ -17,7 +17,14 @@ fn a_preferences_folder_sample_can_be_previewed_after_a_multi_library_scan() {
     let (jobs, _events) = mpsc::channel();
     let jobs = Arc::new(jobs);
     let (progress, reports) = mpsc::channel();
-    let catalogs = catalog_worker::Catalogs::start(lib, Arc::downgrade(&jobs), progress, Arc::default());
+    let catalogs = catalog_worker::Catalogs::start(
+        lib,
+        Arc::downgrade(&jobs),
+        move |report| {
+            let _ = progress.send(report);
+        },
+        Arc::default(),
+    );
     let installations = ["First", "Second"].map(|product| {
         let path = tmp.path().join(product);
         std::fs::create_dir(&path).unwrap();
