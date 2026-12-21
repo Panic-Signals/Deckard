@@ -528,8 +528,8 @@ impl crate::App {
                 if survey.places.stick.is_some() {
                     ui.add_space(4.0);
                     draw::note(ui, "New libraries, samples and plug-ins go to:");
-                    ui.radio_value(&mut s.libraries_to_card, false, "USB stick (recommended)");
-                    ui.radio_value(&mut s.libraries_to_card, true, "SD card (loads faster)");
+                    ui.radio_value(&mut s.libraries_to_stick, false, "SD card (recommended: kept when the stick gets a new image)");
+                    ui.radio_value(&mut s.libraries_to_stick, true, "USB stick (erased by each new image)");
                 }
             });
         });

@@ -389,9 +389,11 @@ fn what_is_ticked_is_sized_by_where_it_goes() {
     let names = ["Utopia Library", "Monark", "Molten Veil Library", "Moebius Library"];
     let s = store::Store { libraries: names.map(String::from).to_vec(), ..Default::default() };
     let mut l = look();
-    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &s), (73_000_000_000, 0), "to the stick");
+    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &s), (0, 73_000_000_000), "to the card, unless the stick is chosen");
+    let stick = store::Store { libraries_to_stick: true, ..s.clone() };
+    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &stick), (73_000_000_000, 0), "to the stick");
     l.survey.as_mut().unwrap().places.stick = None;
-    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &s), (0, 73_000_000_000), "to the card");
+    assert_eq!(ticked(&l, l.survey.as_ref().unwrap(), &stick), (0, 73_000_000_000), "to the card: no stick");
 }
 
 /// A library a chosen project uses is offered until it's chosen.

@@ -179,7 +179,7 @@ impl crate::App {
             pictures: if s.pictures { crate::plugin_pictures::ni_image_root() } else { None },
             libraries: look.libraries.clone(),
             chosen_libraries: s.libraries.clone(),
-            libraries_to_card: s.libraries_to_card,
+            libraries_to_card: !s.libraries_to_stick,
             sample_folders: s.sample_folders.clone(),
             projects: desk::desks(&look.projects, &|p| s.projects.iter().any(|c| c == p)),
             plugins: s.plugins.iter().filter(|p| look.plugins.contains(p)).cloned().collect(),
