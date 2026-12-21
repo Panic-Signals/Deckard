@@ -127,6 +127,8 @@ fn render_sync_wizard() {
             Step::Review => {
                 let totals = Totals { send: 4821, back: 1, bytes: 5_300_000_000, refused: None };
                 app.plus.wizard.check = Some(super::wizard::Check { progress: Default::default(), totals: Some(Ok(totals)) });
+                // (Nothing being asked, as it's mostly seen.)
+                app.plus.pending.clear();
             }
             Step::Syncing => {
                 let p = job::Progress::default();
