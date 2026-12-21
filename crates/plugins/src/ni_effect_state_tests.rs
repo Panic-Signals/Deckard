@@ -45,6 +45,52 @@ fn legacy_factory_parameters_replace_only_the_active_parameter_map() {
 }
 
 #[test]
+fn legacy_outer_map_accepts_one_padding_byte() {
+    let saved = map(&[("freq", &map(&[("value", &[0x02])]))]);
+    let mut preset = legacy(&saved);
+    preset.component.push(0);
+    assert_eq!(translate(&id(b"Ni$M", "Bite"), &preset, || versioned(b"Ni$M", 2, &[0x80])), Some(versioned(b"Ni$M", 2, &saved)));
+}
+
+#[test]
+fn legacy_outer_map_rejects_other_tails_and_truncated_entries() {
+    let saved = map(&[("freq", &map(&[("value", &[0x02])]))]);
+    let bite = id(b"Ni$M", "Bite");
+    for tail in [&[1][..], &[0, 0], &[0, 1]] {
+        let mut preset = legacy(&saved);
+        preset.component.extend_from_slice(tail);
+        assert_eq!(translate(&bite, &preset, || panic!("invalid trailing bytes")), None);
+    }
+
+    // Both nested maps claim a key that is missing from the payload.
+    for parameters in [
+        &[0x82, 0xa1, b'x', 0x81, 0xa5, b'v', b'a', b'l', b'u', b'e', 0x02][..],
+        &[0x81, 0xa1, b'x', 0x82, 0xa5, b'v', b'a', b'l', b'u', b'e', 0x02],
+    ] {
+        let mut preset = legacy(parameters);
+        preset.component.push(0);
+        assert_eq!(translate(&bite, &preset, || panic!("incomplete nested map")), None);
+    }
+}
+
+#[test]
+fn malformed_utf8_parameter_key_falls_back() {
+    let bite = id(b"Ni$M", "Bite");
+    for key in [&[0xa1, 0xff][..], &[0xd9, 1, 0xff], &[0xda, 0, 1, 0xff], &[0xdb, 0, 0, 0, 1, 0xff]] {
+        let mut parameters = vec![0x81];
+        parameters.extend_from_slice(key);
+        parameters.extend(map(&[("value", &[0x02])]));
+        assert_eq!(translate(&bite, &legacy(&parameters), || versioned(b"Ni$M", 2, &[0x80])), None);
+    }
+}
+
+#[test]
+fn valid_unicode_parameter_key_is_preserved() {
+    let saved = map(&[("�", &map(&[("value", &[0x02])]))]);
+    assert_eq!(translate(&id(b"Ni$M", "Bite"), &legacy(&saved), || versioned(b"Ni$M", 2, &[0x80])), Some(versioned(b"Ni$M", 2, &saved)));
+}
+
+#[test]
 fn native_saved_state_does_not_read_a_template() {
     let state = versioned(b"Ni$M", 2, &[0x80]);
     let mut bite = id(b"Ni$M", "Bite");
