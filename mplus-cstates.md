@@ -99,7 +99,7 @@ Boot env file is on **p1 FAT boot partition**:
 
 Mount p1 from WIC/image:
 ```sh
-cd /media/chrissy/22EC0D1EEC0CEDBB/tmp
+cd /PATH/TO/*.wic FILE
 IMG=deckard-0.12.0-plus.1-maschine-plus.wic
 
 sudo mkdir -p /mnt/mplus-boot
