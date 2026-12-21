@@ -20,7 +20,17 @@ fn small_files_go_together_and_large_ones_alone() {
     assert_eq!(sizes, [1, 88, 256, 256]);
     assert!(g.iter().any(|g| g.len() == 1 && g[0].path == "big.wav"), "a large one alone");
     let heavy = groups((0..40).map(|i| out(&format!("{i}.wav"), 900 << 10)).collect());
-    assert!(heavy.iter().all(|g| g.iter().map(|o| o.size).sum::<u64>() <= 16 << 20), "16 MB at most");
+    assert!(heavy.iter().all(|g| g.iter().map(|o| o.size).sum::<u64>() <= 64 << 20), "64 MB at most");
+}
+
+/// Samples of a few MB go together too: each sent alone, the network waited on the
+/// Maschine+'s stick saving it before the next could come (8.8 MB/s against 12.4).
+#[test]
+fn files_of_a_few_megabytes_go_together() {
+    let g = groups((0..30).map(|i| out(&format!("{i}.wav"), 5 << 20)).collect());
+    let sizes: Vec<usize> = g.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [12, 12, 6]);
+    assert!(groups(vec![out("a.wav", 20 << 20), out("b.wav", 20 << 20)]).iter().all(|g| g.len() == 1), "large ones alone");
 }
 
 fn sources(n: usize) -> (tempfile::TempDir, Vec<Outgoing>) {

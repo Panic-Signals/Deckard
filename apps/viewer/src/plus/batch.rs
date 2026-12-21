@@ -1,4 +1,4 @@
-//! Small files sent to a Maschine+ many at a time (`POST /_deckard/batch`,
+//! Files of up to a few MB sent to a Maschine+ many at a time (`POST /_deckard/batch`,
 //! src/sync_batch.rs): one request and one flush of its drives for a folder of small
 //! samples, not one each.
 
@@ -15,11 +15,12 @@ pub(crate) struct Outgoing {
     pub size: u64,
 }
 
-/// Smaller than this goes in a batch.
-const SMALL: u64 = 1 << 20;
+/// Smaller than this goes in a batch (sent alone, the network waits on the Maschine+'s
+/// stick saving each file before the next comes).
+const SMALL: u64 = 16 << 20;
 /// A batch holds this many files at most, and about this many bytes.
 const MOST_FILES: usize = 256;
-const MOST_BYTES: u64 = 16 << 20;
+const MOST_BYTES: u64 = 64 << 20;
 
 /// `files` as they're sent: small ones together, each large one alone.
 pub(crate) fn groups(files: Vec<Outgoing>) -> Vec<Vec<Outgoing>> {
