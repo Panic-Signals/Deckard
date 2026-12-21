@@ -524,11 +524,27 @@ fn the_review_can_go_to_a_card_in_this_computer() {
     a.plus.wizard.go = None;
     a.plus.readers = vec![card.path().to_path_buf()];
     let mut h = harness(a);
-    h.get_by_label("DECKARD on deckard-plus, over Wi-Fi");
+    h.get_by_label("Maschine+ SD card (recommended)");
     h.get_by_label(&format!("SD card in this computer: {}", card.path().display())).click();
     h.run_steps(2);
     let app = h.state();
     assert_eq!(app.plus.target, Some(Target::Reader(card.path().to_path_buf())));
     assert!(app.plus.look.is_none() && app.plus.busy(), "looked at afresh");
     assert_eq!(app.plus.wizard.step, Step::Review);
+}
+
+/// Where it goes, in one choice: the Maschine+'s SD card or its USB stick, or a card here.
+#[test]
+fn the_review_chooses_the_maschines_card_or_stick() {
+    let mut a = app(Step::Review);
+    a.plus.wizard.go = None;
+    let _tx = quiet(&mut a);
+    let mut h = harness(a);
+    h.get_by_label("Maschine+ USB stick (erased by each new image)").click();
+    h.run_steps(2);
+    assert!(h.state_mut().plus.store().libraries_to_stick);
+    h.get_by_label("Maschine+ SD card (recommended)").click();
+    h.run_steps(2);
+    assert!(!h.state_mut().plus.store().libraries_to_stick);
+    assert_eq!(h.state().plus.target, Some(Target::Wifi(unit())), "still the Maschine+");
 }

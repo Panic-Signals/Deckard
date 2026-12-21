@@ -509,7 +509,7 @@ impl crate::App {
                 ui.separator();
                 ui.add_space(6.0);
                 ui.label(RichText::new("WHERE IT GOES").size(11.5).color(ink(130)));
-                go_to = self.plus_where(ui);
+                go_to = self.plus_where(ui, &mut s, survey.places.stick.is_some());
                 if self.plus.unit.now.is_some() && draw::link(ui, "Its settings and passwords").clicked() {
                     self.plus.wizard.go = Some(Step::Connect);
                 }
@@ -521,12 +521,6 @@ impl crate::App {
                 wizard::room(ui, wide, Glyph::Card, "SD card", survey.space, card);
                 let tip = "Ask the Maschine+ again what it has and how much room: after changing its SD card, say";
                 again = draw::plain(ui, "Check again", !self.plus.busy()).on_hover_text(tip).clicked();
-                if survey.places.stick.is_some() {
-                    ui.add_space(4.0);
-                    draw::note(ui, "New libraries, samples and plug-ins go to:");
-                    ui.radio_value(&mut s.libraries_to_stick, false, "SD card (recommended: kept when the stick gets a new image)");
-                    ui.radio_value(&mut s.libraries_to_stick, true, "USB stick (erased by each new image)");
-                }
             });
         });
         self.plus.look = Some(look);
@@ -544,36 +538,55 @@ impl crate::App {
         }
     }
 
-    /// Where the sync goes: each Maschine+ paired, over Wi-Fi, and each SD card in this
-    /// computer's card reader. The one chosen, if it's another.
-    fn plus_where(&mut self, ui: &mut Ui) -> Option<Target> {
+    /// Where the sync goes, in one choice: for each Maschine+ paired, over Wi-Fi, its SD card
+    /// or its USB stick (where new libraries, samples and plug-ins go: projects and the
+    /// person's own files go to the card either way); or an SD card in this computer's card
+    /// reader. `stick`: the Maschine+ connected has one. The one chosen, if it's another.
+    fn plus_where(&mut self, ui: &mut Ui, s: &mut store::Store, stick: bool) -> Option<Target> {
         let busy = self.plus.busy();
-        let mut places: Vec<(Target, String)> =
-            self.plus.store().units.iter().map(|u| (Target::Wifi(u.clone()), format!("{}, over Wi-Fi", u.name))).collect();
-        places.extend(self.plus.readers.iter().map(|r| (Target::Reader(r.clone()), format!("SD card in this computer: {}", r.display()))));
         let mut to = None;
-        for (t, name) in places {
+        // (Another place waits while something's asked; the card or the stick of the one here
+        // only changes a setting.)
+        let radio = |ui: &mut Ui, can: bool, on: bool, text: &str| ui.add_enabled(can, egui::RadioButton::new(on, text)).clicked() && !on;
+        for u in s.units.clone() {
+            let t = Target::Wifi(u.clone());
             let here = self.plus.target.as_ref() == Some(&t);
-            if ui.add_enabled(!busy || here, egui::RadioButton::new(here, name)).clicked() && !here {
+            draw::note(ui, format!("{}, over Wi-Fi", u.name));
+            if radio(ui, here || !busy, here && !s.libraries_to_stick, "Maschine+ SD card (recommended)") {
+                s.libraries_to_stick = false;
+                to = Some(t.clone()).filter(|_| !here);
+            }
+            // (Not knowing whether another has a stick, it's offered.)
+            if (stick || !here) && radio(ui, here || !busy, here && s.libraries_to_stick, "Maschine+ USB stick (erased by each new image)")
+            {
+                s.libraries_to_stick = true;
+                to = Some(t).filter(|_| !here);
+            }
+            if here && stick && s.libraries_to_stick {
+                draw::note(ui, "New libraries, samples and plug-ins go to the stick; projects and your own files to the SD card.");
+            }
+        }
+        draw::note(ui, "In this computer");
+        for r in self.plus.readers.clone() {
+            let t = Target::Reader(r.clone());
+            let here = self.plus.target.as_ref() == Some(&t);
+            if radio(ui, here || !busy, here, &format!("SD card in this computer: {}", r.display())) {
                 to = Some(t);
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            if draw::link(ui, "Look for an SD card in this computer").clicked() {
-                self.plus.readers = find::cards(&find::volumes());
-                if self.plus.readers.is_empty() {
-                    self.plus.message = "No Maschine+ SD card found in this computer. A new card: pick it.".into();
-                }
-            }
-            if draw::link(ui, "Pick the card…").clicked()
-                && let Some(dir) = rfd::FileDialog::new().set_title("The Maschine+'s SD card").pick_folder()
-            {
-                if !self.plus.readers.contains(&dir) {
-                    self.plus.readers.push(dir.clone());
-                }
-                to = Some(Target::Reader(dir));
-            }
-        });
+        // (None found yet: offered anyway, and looked for, or picked, when it's chosen.)
+        if self.plus.readers.is_empty() && radio(ui, !busy, false, "SD card in this computer") {
+            self.plus.readers = find::cards(&find::volumes());
+            to = self.plus.readers.first().cloned().map(Target::Reader).or_else(|| pick_card().map(Target::Reader));
+        }
+        if !self.plus.readers.is_empty() && draw::link(ui, "Another card…").clicked() {
+            to = pick_card().map(Target::Reader);
+        }
+        if let Some(Target::Reader(dir)) = &to
+            && !self.plus.readers.contains(dir)
+        {
+            self.plus.readers.push(dir.clone());
+        }
         to.filter(|_| !busy)
     }
 
@@ -857,4 +870,13 @@ fn tile(ui: &mut Ui, width: f32, l: &Library, on: bool, there: bool, covers: &co
 #[cfg(test)]
 pub(crate) fn review_lines(look: &Look, survey: &Survey, s: &Store) -> Vec<String> {
     lines(look, survey, s).into_iter().map(|l| format!("{}: {}", l.2, l.3)).collect()
+}
+
+/// The Maschine+'s SD card in this computer, picked (a new card has no folders yet to be
+/// found by).
+fn pick_card() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    rfd::FileDialog::new().set_title("The Maschine+'s SD card").pick_folder()
 }
