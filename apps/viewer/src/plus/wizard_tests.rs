@@ -496,3 +496,32 @@ fn a_maschine_at_a_new_address_is_the_one_paired() {
     assert!(h.query_by_label("Pair").is_none());
     assert_eq!(h.query_all_by_label("Forget it").count(), 1);
 }
+
+/// A Maschine+ not paired with says, before Pair is pressed, that FILES must be on.
+#[test]
+fn a_maschine_to_pair_with_says_files_must_be_on() {
+    let mut a = app(Step::Connect);
+    a.plus.look = None;
+    a.plus.typed = vec![find::Found { name: "DECKARD on deckard-plus".into(), address: "192.0.2.9".into() }];
+    a.plus.asked.insert("192.0.2.9".into());
+    let _tx = quiet(&mut a);
+    let h = harness(a);
+    h.get_by_label("Pair");
+    h.get_by_label_contains("turn on FILES");
+}
+
+/// Asking for a code that isn't shown: the code's box goes, and it says why.
+#[test]
+fn no_code_shown_says_why_and_asks_for_none() {
+    let mut a = app(Step::Connect);
+    a.plus.look = None;
+    a.plus.typed = vec![find::Found { name: "DECKARD on deckard-plus".into(), address: "192.0.2.9".into() }];
+    a.plus.asked.insert("192.0.2.9".into());
+    a.plus.pairing = Some(("192.0.2.9".into(), "DECKARD on deckard-plus".into(), String::new()));
+    let tx = quiet(&mut a);
+    let mut h = harness(a);
+    tx.send(Answer::NoCode(card::FILES_OFF.into())).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().plus.pairing, None);
+    assert_eq!(h.state().plus.message, card::FILES_OFF);
+}
