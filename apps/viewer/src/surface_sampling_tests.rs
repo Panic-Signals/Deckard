@@ -59,6 +59,24 @@ fn the_sampling_knobs_set_the_zone() {
     assert_eq!(zone(&app).tune, 12.0);
 }
 
+/// Moving an end of the play range selects what is between the ends, in place of what
+/// was selected; another parameter of the zone leaves the selection alone.
+#[test]
+fn the_selection_follows_the_play_range() {
+    let (mut app, _tmp) = app();
+    app.surface_act(A::SamplingTab(1));
+    assert_eq!(app.sampling.selection, Some((0, 44_100)), "a sample comes up selected");
+    app.surface_act(A::SamplingKnob { page: 0, knob: 1, value: 22_049.0 });
+    assert_eq!(app.sampling.selection, Some((0, 22_050)));
+    app.surface_act(A::SamplingKnob { page: 0, knob: 0, value: 1_000.0 });
+    assert_eq!(zone(&app).play_range, (1_000, 22_049));
+    assert_eq!(app.sampling.selection, Some((1_000, 22_050)));
+    assert!(!app.sampling.selected, "the play range, not a selection made by hand");
+    app.sampling.selection = Some((5, 10));
+    crate::layout::apply_acts(&mut app, vec![crate::layout::Act::SetParam(deckard_doc::Target::Zone(0, 0, 0), "tune", 3.0)]);
+    assert_eq!(app.sampling.selection, Some((5, 10)));
+}
+
 #[test]
 fn the_slice_tab_slices_and_applies() {
     let (mut app, _tmp) = app();

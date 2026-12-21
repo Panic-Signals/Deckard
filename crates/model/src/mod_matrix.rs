@@ -1,7 +1,8 @@
 //! DECKARD's modulation matrix (docs/superpowers/specs/2026-10-24-expression-out-design.md,
 //! 2b; docs/FEATURES.md #1): a sound's routes, each a source (its notes' pressure, slide
-//! or pitch) driving a parameter of its chain between a low and a high point of the
-//! knob's travel. DECKARD's own: kept on the sound's object as [`FIELD`] (text) and saved
+//! or pitch, the mod wheel, an LFO) moving a parameter of its chain around its knob: the
+//! knob stays the centre, and the route moves it by up to its Depth of the knob's travel.
+//! DECKARD's own: kept on the sound's object as [`FIELD`] (text) and saved
 //! in the DECKARD block (docs/deckard-block.md).
 
 use crate::lfo::Lfo;
@@ -69,21 +70,12 @@ pub enum ModParam {
     Plugin(u32),
 }
 
-/// How a route combines with the knob and other routes on its target.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum RouteMode {
-    /// The source sweeps between Low and High, independently of the knob.
-    #[default]
-    Range,
-    /// Add `(high - low) * (shaped source - rest)` to the knob's travel.
-    Add,
-}
-
-/// One route: `source` drives `param` of the module in chain slot `slot` (`module`: its
-/// class, or the plug-in's id; a route whose slot holds another module does nothing),
-/// from `low` (the source at 0) to `high` (at 1), on the knob's travel (0..1; `low` above
-/// `high` inverts), along `curve` (0–100, 50 straight). Pitch spans ±`range` semitones
-/// and rests at the centre.
+/// One route: `source` moves `param` of the module in chain slot `slot` (`module`: its
+/// class, or the plug-in's id; a route whose slot holds another module does nothing)
+/// around the knob, by its [`depth`](ModRoute::depth) of the knob's travel along `curve`
+/// (0–100, 50 straight). Its Depth is `high - low` (each 0..1, so −1..1; negative inverts).
+/// Pressure, slide and the mod wheel rest at the knob and push one way; an LFO and pitch
+/// swing either side of it. Pitch spans ±`range` semitones.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModRoute {
     pub source: ModSource,
@@ -94,30 +86,54 @@ pub struct ModRoute {
     pub high: f32,
     pub curve: u8,
     pub range: u8,
-    pub mode: RouteMode,
 }
 
 /// The sound object's field holding its routes ([`to_text`]).
 pub const FIELD: &str = "deckard:mod_routes";
 
+/// A new route's Depth: half the knob's travel (an LFO swings ±25% around the knob).
+pub const NEW_DEPTH: f32 = 0.5;
+
 impl ModRoute {
-    /// A route over the whole travel, straight, ±2 semitones for Pitch.
+    /// A route at [`NEW_DEPTH`], straight, ±2 semitones for Pitch.
     pub fn new(source: ModSource, slot: usize, module: &str, param: ModParam) -> ModRoute {
-        ModRoute { source, slot, module: module.to_string(), param, low: 0.0, high: 1.0, curve: 50, range: 2, mode: RouteMode::Range }
+        ModRoute { source, slot, module: module.to_string(), param, low: 0.0, high: NEW_DEPTH, curve: 50, range: 2 }
     }
 
-    /// Where on the knob's travel (0..1) the source's value `x` puts the parameter
-    /// (`None`: no note counts for the source; Pressure and Slide rest at `low`, Pitch at
-    /// the centre).
-    pub fn travel(&self, x: Option<f32>) -> f32 {
-        if !self.low.is_finite() || !self.high.is_finite() {
-            return f32::NAN;
+    /// How far it moves the parameter from the knob, in the knob's travel: −1..1, negative
+    /// the other way.
+    pub fn depth(&self) -> f32 {
+        self.high - self.low
+    }
+
+    /// Set its Depth (clamped to −1..1), kept as `low`/`high` (`low` holds a negative one).
+    pub fn set_depth(&mut self, depth: f32) {
+        let depth = depth.clamp(-1.0, 1.0);
+        self.low = (-depth).max(0.0);
+        self.high = depth.max(0.0);
+    }
+
+    /// Whether its source swings either side of the knob (an LFO, pitch) rather than
+    /// pushing one way from it (pressure, slide, the mod wheel).
+    pub fn swings(&self) -> bool {
+        matches!(self.source, ModSource::Lfo(_) | ModSource::Pitch)
+    }
+
+    /// Its Depth as the screens show it: how far from the knob it moves the parameter. A
+    /// swing goes half its Depth either way (`±25%`, `±25% inv` inverted); a push its whole
+    /// Depth one way (`+50%`, `−50%`).
+    pub fn depth_text(&self) -> String {
+        let d = self.depth();
+        if self.swings() {
+            let at = (d.abs() * 50.0).round();
+            if d < 0.0 { format!("±{at}% inv") } else { format!("±{at}%") }
+        } else {
+            let at = (d.abs() * 100.0).round();
+            if d < 0.0 { format!("−{at}%") } else { format!("+{at}%") }
         }
-        let (lo, hi) = (self.low.clamp(0.0, 1.0), self.high.clamp(0.0, 1.0));
-        lo + (hi - lo) * self.shaped(x)
     }
 
-    /// The normalized, shaped source, before either route mode is applied.
+    /// The normalized, shaped source.
     fn shaped(&self, x: Option<f32>) -> f32 {
         if x.is_some_and(|v| !v.is_finite()) {
             return f32::NAN;
@@ -135,8 +151,10 @@ impl ModRoute {
         }
     }
 
-    /// Additive travel; `rest` is zero for pressure, slide and envelopes, 0.5 for
-    /// pitch, and `level / 2 + offset` for a periodic LFO. Invalid inputs sit out.
+    /// What it adds to the knob's travel with the source at `x`: Depth × (the shaped source
+    /// − `rest`). `rest` is zero for pressure, slide and the mod wheel (they push one way
+    /// from the knob), 0.5 for pitch, and `level / 2 + offset` for a periodic LFO (they
+    /// swing around it). Invalid inputs sit out.
     pub fn contribution(&self, x: Option<f32>, rest: f32) -> f32 {
         if !self.low.is_finite() || !self.high.is_finite() || !rest.is_finite() {
             return f32::NAN;
@@ -145,9 +163,10 @@ impl ModRoute {
     }
 }
 
-/// Routes as text: one per line, `source slot param low high curve range module`, the
-/// param `f:<field>` or `p:<id>`, then the module (it may hold spaces). Add routes
-/// append `mode:add`; without it, old routes retain Range behavior.
+/// Routes as text: one per line, `source slot param low high curve range module mode:add`,
+/// the param `f:<field>` or `p:<id>`, then the module (it may hold spaces). Every route is
+/// around the knob; `mode:add` says so to versions that still had Low/High routes (a line
+/// without it was one, and reads as a route around the knob of the same Depth).
 pub fn to_text(routes: &[ModRoute]) -> String {
     let mut s = String::new();
     for r in routes {
@@ -155,8 +174,7 @@ pub fn to_text(routes: &[ModRoute]) -> String {
             ModParam::Field(f) => format!("f:{f}"),
             ModParam::Plugin(id) => format!("p:{id}"),
         };
-        let mode = if r.mode == RouteMode::Add { " mode:add" } else { "" };
-        s.push_str(&format!("{} {} {param} {} {} {} {} {}{mode}\n", r.source.key(), r.slot, r.low, r.high, r.curve, r.range, r.module));
+        s.push_str(&format!("{} {} {param} {} {} {} {} {} mode:add\n", r.source.key(), r.slot, r.low, r.high, r.curve, r.range, r.module));
     }
     s
 }
@@ -180,10 +198,7 @@ fn line(l: &str) -> Option<ModRoute> {
     let curve: u8 = w.next()?.parse().ok()?;
     let range: u8 = w.next()?.parse().ok()?;
     let module = w.next().unwrap_or("");
-    let (module, mode) = match module.strip_suffix(" mode:add") {
-        Some(module) => (module, RouteMode::Add),
-        None => (module, RouteMode::Range),
-    };
+    let module = module.strip_suffix(" mode:add").or_else(|| module.strip_suffix("mode:add")).unwrap_or(module);
     (low.is_finite() && high.is_finite()).then_some(ModRoute {
         source,
         slot,
@@ -193,13 +208,12 @@ fn line(l: &str) -> Option<ModRoute> {
         high: high.clamp(0.0, 1.0),
         curve: curve.min(100),
         range: range.max(1),
-        mode,
     })
 }
 
 /// A route to a MIDI CC: an LFO (`source`) sends CC `cc` (0–[`CC_MAX`]) on `channel` (1–16) to the
-/// output port `port`, at 127 × its travel from `low` to `high` along `curve` (as
-/// [`ModRoute::travel`]). Project-wide, not on a sound: kept on the project's root
+/// output port `port`, at 127 × its travel from `low` to `high` along `curve`.
+/// Project-wide, not on a sound: kept on the project's root
 /// object as [`CC_FIELD`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CcRoute {
@@ -430,7 +444,7 @@ mod tests {
     }
 
     /// The mod wheel (MIDI CC 1) is a source: named, kept in the routes' text, and
-    /// travelling from Low at rest to High at the top, as Pressure does.
+    /// pushing from the knob as Pressure does.
     #[test]
     fn the_mod_wheel_is_a_source() {
         assert_eq!(ModSource::ModWheel.name(), "Mod Wheel");
@@ -439,9 +453,9 @@ mod tests {
         let text = to_text(std::slice::from_ref(&r));
         assert!(text.starts_with("modwheel 0 f:morph "), "{text}");
         assert_eq!(from_text(&text), vec![r.clone()]);
-        assert!((r.travel(None) - 0.2).abs() < 1e-6, "never moved: Low");
-        assert!((r.travel(Some(1.0)) - 0.8).abs() < 1e-6);
-        assert!((r.travel(Some(0.5)) - 0.5).abs() < 1e-6);
+        assert!(close(r.contribution(None, 0.0), 0.0), "never moved: the knob");
+        assert!(close(r.contribution(Some(1.0), 0.0), 0.6));
+        assert!(close(r.contribution(Some(0.5), 0.0), 0.3));
     }
 
     #[test]
@@ -452,37 +466,37 @@ mod tests {
     }
 
     #[test]
-    fn pressure_travels_from_low_to_high() {
+    fn pressure_pushes_by_its_depth() {
         let r = ModRoute { low: 0.2, high: 0.8, ..ModRoute::new(ModSource::Pressure, 0, "Sampler", ModParam::Field("cutoff".into())) };
-        assert!(close(r.travel(Some(0.0)), 0.2));
-        assert!(close(r.travel(Some(1.0)), 0.8));
-        assert!(close(r.travel(Some(0.5)), 0.5));
+        assert!(close(r.contribution(Some(0.0), 0.0), 0.0));
+        assert!(close(r.contribution(Some(1.0), 0.0), 0.6));
+        assert!(close(r.contribution(Some(0.5), 0.0), 0.3));
         let inverted = ModRoute { low: 0.9, high: 0.1, ..r };
-        assert!(close(inverted.travel(Some(1.0)), 0.1));
-        assert!(close(inverted.travel(Some(0.25)), 0.7));
+        assert!(close(inverted.contribution(Some(1.0), 0.0), -0.8));
+        assert!(close(inverted.contribution(Some(0.25), 0.0), -0.2));
     }
 
     #[test]
-    fn no_note_rests_at_low() {
+    fn no_note_rests_at_the_knob() {
         let r = ModRoute { low: 0.3, ..ModRoute::new(ModSource::Slide, 0, "Sampler", ModParam::Field("cutoff".into())) };
-        assert!(close(r.travel(None), 0.3));
+        assert!(close(r.contribution(None, 0.0), 0.0));
     }
 
     #[test]
-    fn pitch_rests_at_centre_and_spans_the_range() {
-        let r = ModRoute::new(ModSource::Pitch, 0, "Sampler", ModParam::Field("tune".into()));
-        assert!(close(r.travel(None), 0.5));
-        assert!(close(r.travel(Some(0.0)), 0.5));
-        assert!(close(r.travel(Some(2.0)), 1.0));
-        assert!(close(r.travel(Some(1.0)), 0.75));
-        assert!(close(r.travel(Some(-4.0)), 0.0), "clamped to the range");
+    fn pitch_rests_at_the_knob_and_spans_the_range() {
+        let r = ModRoute { high: 1.0, ..ModRoute::new(ModSource::Pitch, 0, "Sampler", ModParam::Field("tune".into())) };
+        assert!(close(r.contribution(None, 0.5), 0.0));
+        assert!(close(r.contribution(Some(0.0), 0.5), 0.0));
+        assert!(close(r.contribution(Some(2.0), 0.5), 0.5));
+        assert!(close(r.contribution(Some(1.0), 0.5), 0.25));
+        assert!(close(r.contribution(Some(-4.0), 0.5), -0.5), "clamped to the range");
     }
 
     #[test]
     fn the_curve_shapes_the_source() {
-        let r = ModRoute { curve: 100, ..ModRoute::new(ModSource::Pressure, 0, "Sampler", ModParam::Field("cutoff".into())) };
-        assert!(r.travel(Some(0.25)) > 0.25 + 0.1, "light presses count for more");
+        let r = ModRoute { curve: 100, high: 1.0, ..ModRoute::new(ModSource::Pressure, 0, "Sampler", ModParam::Field("cutoff".into())) };
+        assert!(r.contribution(Some(0.25), 0.0) > 0.25 + 0.1, "light presses count for more");
         let soft = ModRoute { curve: 0, ..r };
-        assert!(soft.travel(Some(0.25)) < 0.25 - 0.1);
+        assert!(soft.contribution(Some(0.25), 0.0) < 0.25 - 0.1);
     }
 }

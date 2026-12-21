@@ -4,6 +4,7 @@
 //! `deckard_engine::export`; this is the panel, the files it plans and the job.
 
 use crate::App;
+use deckard_engine::SampleCache;
 use deckard_engine::export::{self as ex, BitDepth, FileType, Format, Job, Range, Stem};
 use deckard_model::extra_out::{Channels, ExtraOut, Owner};
 use deckard_model::{AudioDest, Project};
@@ -184,11 +185,18 @@ impl<T: Send + 'static> Offline<T> {
     }
 }
 
-/// Export `jobs` of `p` into `dir` in the background.
-pub fn start(p: Project, path: Option<PathBuf>, jobs: Vec<Job>, format: Format, dir: PathBuf) -> Offline<Vec<PathBuf>> {
+/// Export `jobs` of `p` into `dir` in the background, its samples found as `cache` finds them.
+pub fn start(
+    p: Project,
+    path: Option<PathBuf>,
+    jobs: Vec<Job>,
+    format: Format,
+    dir: PathBuf,
+    mut cache: SampleCache,
+) -> Offline<Vec<PathBuf>> {
     Offline::start("Export", move |report, cancel| {
         let n = jobs.len().max(1) as f64;
-        ex::export(&p, path.as_deref(), &jobs, &format, &dir, cancel, &mut |k, f| report((k as f64 + f) / n))
+        ex::export(&p, path.as_deref(), &jobs, &format, &dir, &mut cache, cancel, &mut |k, f| report((k as f64 + f) / n))
     })
 }
 
@@ -235,7 +243,8 @@ impl App {
         if let Some(w) = warning(&p) {
             self.status = w.into();
         }
-        self.export.running = Some(start(p, self.path.clone(), jobs, self.export.settings.format, dir));
+        let cache = self.samples.empty_with_libraries();
+        self.export.running = Some(start(p, self.path.clone(), jobs, self.export.settings.format, dir, cache));
     }
 
     /// An export's end: the status line says what was written.
@@ -329,6 +338,7 @@ impl App {
             .max_height(crate::layout::dialog_max_height(ctx))
             .max_width(crate::layout::dialog_max_width(ctx))
             .vscroll(true)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ctx, |ui| {
                 crate::layout::dialog_style(ui);
                 ui.add_enabled_ui(running.is_none(), |ui| {
@@ -452,16 +462,19 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, v: &mut T, choices: &
 /// as a tree (a group's box checks all its sounds); then the extra-output strips on a
 /// hardware output, each a stem of its own.
 fn output_list(ui: &mut egui::Ui, p: &Project, s: &mut Settings, cv_mask: u32) {
-    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-        source_list(ui, p, s);
-        for (i, x) in extra_stems(p, cv_mask) {
-            let key = strip_key(x);
-            let mut on = !s.extras_off.contains(&key);
-            if ui.checkbox(&mut on, ex::extra_stem_name(p, i).unwrap_or_default()).changed() {
-                toggle(&mut s.extras_off, key, on);
+    egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(180.0)
+        .show(ui, |ui| {
+            source_list(ui, p, s);
+            for (i, x) in extra_stems(p, cv_mask) {
+                let key = strip_key(x);
+                let mut on = !s.extras_off.contains(&key);
+                if ui.checkbox(&mut on, ex::extra_stem_name(p, i).unwrap_or_default()).changed() {
+                    toggle(&mut s.extras_off, key, on);
+                }
             }
-        }
-    });
+        });
 }
 
 fn source_list(ui: &mut egui::Ui, p: &Project, s: &mut Settings) {

@@ -36,6 +36,30 @@ page:
 
 DECKARD reloads a script when you save it. Delete your copy to get DECKARD's back.
 
+### Wrapping a built-in script
+
+Instead of copying a whole script, a replacement file can load DECKARD's shipped version
+with `require("builtin.<module>")` and override only the handlers it wants to change:
+
+```lua
+local base = require("builtin.pages.control")
+local M = setmetatable({}, { __index = base })
+
+function M.button(name, down)
+  if name == "AUTO" and down then
+    deckard.auto_write(not deckard.state().auto_write)
+    return true
+  end
+  return base.button and base.button(name, down)
+end
+
+return M
+```
+
+`builtin.` always reads from DECKARD's built-in scripts (skipping your folder, including
+device-specific overrides under `devices/`), so updates to DECKARD's built-in script keep
+working for every handler you didn't replace.
+
 ### Looking up a file
 
 For each script it needs, DECKARD takes the first of these that exists:
@@ -64,6 +88,7 @@ optional.
 | `wheel(steps)` | The jog wheel turns by `steps` clicks. |
 | `tick()` | As often as DECKARD updates (while anything is held, at least every 30 ms): for what's timed, as Step mode's hold. The page first, then `global.lua`. |
 | `touch(finger, kind, pos)` | The Smart Strip: finger `finger` (1 or 2) went `"down"`, `"move"`d or came `"up"` at `pos` (0 left .. 1 right). DECKARD's global.lua hands it to `lib/strip.lua`. |
+| `shift_button(name)` | `global.lua` only, before a button pressed with SHIFT becomes held. Return `true` to consume both press and release. SHIFT + MUTE calls `deckard.choke_all()` to end sounding voices and sample previews without stopping transport. |
 | `shift_pad(n, velocity)` | `global.lua` only: pad `n` is hit with SHIFT held. Called before any page; return `true` and the page doesn't get the pad. DECKARD's does the shortcuts printed on the pads (Maschine's SHIFT + pad), and with ERASE held in Pad mode removes the pad's sound. |
 | `wheel_mode(steps)` | `global.lua` only: the jog wheel turns by `steps` clicks. Called before any page; return `true` and the page doesn't get the wheel. DECKARD's takes it while TEMPO, SWING or VOLUME is on. |
 | `restore(page, mode)` | `global.lua` only: a project opened that was saved on `page` with the pads in `mode` (`"pad"`, `"keyboard"`, `"chords"`, `"step"`). DECKARD's switches the pad mode and shows the page, unless it's a dialog or a page shown while a button is held (docs/deckard-block.md, the screen). |
@@ -183,10 +208,12 @@ Groups, sounds, knobs, pages and display buttons count from 1.
 | `variation` | The focused sound's Variation page (`nil` with no sound): `mode` (0 Humanize, 1 Random), `velocity_lo`, `velocity_hi`, `time_shift` (per cent of a step, 0–50), `probability` (per cent, 10–100), `note_lo`, `note_hi`, `note_count` (1–6), `steps` (a note's length in steps, 1–6), the three distributions (0 Equal, 1 Gauss, 2 ½ Gauss, 3 Fixed) `dist_note_count`, `dist_notes`, `dist_note_length`, and `keyboard` (the pads are in a keyboard layout, which is what shows the note range and the chords). |
 | `volume`, `volume_db` | The master level (0–1; 0.75 is unity), and in dB (−∞ silent). |
 | `playing`, `recording`, `looping`, `metronome`, `auto_write`, `fixed_velocity`, `follow` | `true` or `false`. |
+| `focus_pinned` | `true` when the pads' Focus mode is Pinned: a pad's hit leaves the focused sound where it is. `false`: On Trigger, a pad focuses its sound. The app's, shown as On Focus in the pattern editor's Pad view; the MK3's, Mikro's and JAM's pads all follow it. |
 | `velocity` | The velocity the pads play with Fixed Velocity on (0–127). |
 | `scale` | Keyboard and Chords mode's scale: `{ bank, kind }`, places in `deckard.scales`. |
 | `grid` | The song's grids, each value its place in Maschine's list from 0: `perform` (0 Off, 1 Bar, 1/2, 1/4, 1/8, 1/16, Section), `arrange` (1 Bar, 1/2, 1/4, 1/8, 1/16) with `arrange_snap` and `quick` (`true`/`false`), `step` (1 Bar … 1/128, then 1 Bar T … 1/64T) with `step_snap` and `step_ticks` (its step in ticks), `nudge` (Step, Step/2 … Step/16). |
 | `recent` | The projects opened lately, most recent first (their names). |
+| `folders` | FILE ▸ FOLDERS: `root` (the top folder's name, "SD card"), `path` (the folder shown under it; empty at the top), `top`, `entries` (`{name, folder}`: its folders, then its projects) and `from` (the folder just come back up from). |
 | `ask` | The app's question about unsaved changes while it waits for its answer (after NEW, LOAD, Revert or Quit with changes not saved), else nil: `question` (as the app's dialog words it) and `revert` (true for Revert: nothing to save). While it waits, `pages/ask.lua` shows in place of the page, which comes back once it's answered here or on the computer. |
 | `settings` | What the Settings page shows: `values` (each setting's value as shown, by the name `deckard.setting` takes: `count_in`, `quantize`, `driver`, `device`, `sample_rate`, `buffer_size`, `in_route_1` … `in_route_32`, `out_route_1` …, `midi_sync`, `clock_offset`, `default_input`, `link_start_stop`, `sensitivity`, `display_brightness`, `metronome_volume`, `metronome_auto`), `midi_inputs` and `midi_outputs` (`{ name, on }`), `audio_status` (the device's status line, its three latencies, their total), `link` and `link_peers`. Filled only while the `settings` page shows. |
 | `lock` | Lock: `active` (LOCK took a snapshot to recall), `slots` (`slots[n]` is `true` when slot `n` holds one, from 1; 16 a bank), `focus` (the focused slot, or `nil`), `bank` (shown, from 1) and `banks` (1-4), `morph`, and `mode` (0 Travel, 1 Target), `time` (1/2 Bar, 1 Bar, 2, 4, 8, 16 Bars) and `grid` (1/8, 1/4, 1/2, Bar) as places in those lists from 0. |
@@ -241,6 +268,11 @@ Groups, sounds, knobs, pages and display buttons count from 1.
 | `busy` | A search is running. |
 | `favorites` | Only favourites are shown. |
 
+`state().browser_window` has the same filters and focus, with up to seven `results`
+around `focus`. `first_result` is the index of the first displayed row in the full
+list, and `result_count` is the full list’s length. Both `focus` and `first_result`
+count from 1.
+
 `color` is `{ r, g, b }`, each 0–255; `palette` is the project colour's index (0–15,
 16 white), which is what lights take.
 
@@ -252,6 +284,15 @@ scale).
 `deckard.peaks(which)` is the focused sample's waveform, a column of a display each (480):
 `"overview"` the whole sample, `"detail"` the frames shown (`sampling.sample.view`), as
 `min, max, min, max …` (-1–1). Empty without a sample.
+
+`deckard.pad_picture(n)` is pad `n`'s picture (1–16) in the focused group, while the
+`pad_mode` page shows (`nil` on other pages, and for a pad with nothing to show):
+`{ kind, wave, head }`. `kind` is `"sample"`, `"instrument"`, `"effect"` (an effect first in
+the sound's chain) or `"other"`. `wave` is 96 columns read as `min, max, min, max …` (-1–1)
+with `#wave` and `wave[i]` (a handle, not a table: it isn't copied each frame): a sample's
+frames played, its loudest at full height, or about the last second of the sound's signal
+with the newest column last. `head` is where a sample is playing, 0–1, or `nil`.
+`lib/pad_picture.lua` draws one in a pad's tile (a tile's `picture`) with `screen:wave`.
 
 `deckard.chord(note, chord, auto)` is the chord a pad sending `note` plays in Chords mode,
 as Maschine voices it (`docs/scales.md`, "Chord voicings"), in the scale chosen:
@@ -279,6 +320,7 @@ and `positions`.
 | `deckard.play()`, `deckard.stop()`, `deckard.restart()` | The transport. |
 | `deckard.record(on, count_in)` | Recording on or off, with an optional count-in. |
 | `deckard.set_loop(on)`, `deckard.metronome(on)`, `deckard.auto_write(on)`, `deckard.fixed_velocity(on)`, `deckard.keyboard_mode(on)` | Switch each on or off. |
+| `deckard.focus_pinned(on)` | The pads' Focus mode: Pinned (`true`) or On Trigger. |
 | `deckard.lfo(what, pad, value)` | Edit LFO `pad` (1-16). `what`: `"focus"`, `"create"` (makes it, with the defaults, and focuses it), `"remove"`, `"mute"` (mutes or unmutes it), `"shape"` (`value` 1-5 in the order Sine, Square, Triangle, Saw, Random), `"sync"` (0/1), `"trigger_focused"` (0 Off, 1 the focused sound; an envelope's is never turned Off), `"env"` (toggles Envelope mode; with no trigger it takes the focused sound), `"retrigger"` (toggles), or a knob turned `value` whole steps: `"rate"` (one entry of the list, or 10 % when in Hz), `"phase"` (5 degrees), `"level"` (1 %), `"quantize"` (Off, 2 ... 32), `"trigger"` (Off, then each sound in turn; an envelope's skips Off), `"fade"` (a quarter beat), `"attack"`, `"decay"`, `"release"` (a hundredth of the exponential 1 ms-10 s knob), `"sustain"` (1 %). Every one stops at its ends. |
 | `deckard.mod_slot(slot, row, steps)` | Turn row `row` (1 Source, 2 Group, 3 Sound, 4 Module, 5 Destination, 6 Depth) of mod matrix slot `slot` (from 1) `steps` steps; each stops at its ends. Source steps through None, Pressure, Slide, Pitch and each LFO (None erases the slot). Group, Sound and Module step over the project's; on a route they make it a draft, in the route's place, until a Destination is chosen, when it moves there (one undo step; the old route drives until then). Destination steps over the module's parameters as the Control page has them, passing over those another route on the sound already drives (none free: the step does nothing): a new route starts there at the knob's place with Depth 0; an existing one moves, keeping its place. Depth is High − Low: a step moves High 5 % (0–1), Low fixed. `steps` 0 erases the slot. Group stepped past the last group is MIDI (it needs an LFO: Source becomes the first if it isn't one): rows 3–5 step over the output ports, channels 1–16 and CCs 0–119 (120–127 are channel mode messages), Source over None and the LFOs; the first CC step makes the CC route (the first port, channel 1 when unset; from none, `steps` on is CC `steps`), moving a sound's route there in one undo step. On a CC route, Group stepped back is a draft on the last group (the CC route stays until a Destination is chosen). |
 | `deckard.mod_slots_closed()` | The mod matrix page closed: the slot being made (no destination yet) is dropped; every route stays as it is. DECKARD does this itself when `deckard.show_page` leaves the page named `mod_matrix` for good: not for a page shown while a button is held over it (`hold`, `pattern`, `scene`, `grid`, `events`, `note_repeat`), only once the next page isn't `mod_matrix` again. |
@@ -316,6 +358,7 @@ and `positions`.
 | `deckard.set_color("pattern" \| "scene" \| "group" \| "sound", n)` | Colour the focused pattern, scene, group or sound: palette colour `n` (0–15), or `nil` for the default. |
 | `deckard.follow(on)` | Follow playback on or off. |
 | `deckard.grid(name, value)` | Set one of `state.grid`'s grids: a place in its list, or `true`/`false` for `arrange_snap`, `quick` and `step_snap`. |
+| `deckard.folder_look()`, `deckard.folder_open(n)`, `deckard.folder_up()` | FILE ▸ FOLDERS: read the folder shown again; open entry `n` (from 1: into a folder, or load a project); back up a folder. |
 | `deckard.file(what, n)` | A File command: `new`, `save`, `save_copy`, `export_audio`, `save_group`, `save_sound`, or `load` (recent project `n`, from 1). |
 | `deckard.ask(answer)` | Answer `state().ask`: `save` (then go on), `discard` (go on without saving) or `cancel`. |
 | `deckard.setting(name, step, index)` | A step (`step` +1 or -1; on or off for a switch) of one of the app's settings: `count_in`, `numerator`, `denominator`, `quantize`, `device`, `buffer_size`, `in_route` / `out_route` (channel `index`, from 1), `midi_sync`, `clock_offset`, `default_input`, `midi_in` / `midi_out` (port `index`, from 1), `link`, `link_start_stop`, `sensitivity`, `display_brightness`, `metronome_volume` (0–100 %), `metronome_auto` (the metronome clicks while recording), `metronome_ticks` (the note value it clicks on: 1/1 … 1/32), `velocity_scaling`, `led_brightness`, `strip_position`, `touch_auto_write`, `reload_last` (open the last project at start), `auto_backup` (keep it as it's edited), `duplicate` (duplicating a scene copies its patterns too), `link_duplicates` (a duplicated section plays the same scene), `pattern_length` (new patterns' length, a bar a step; `pattern_length_fine` a sixteenth), `pattern_grow` (an empty pattern grows as it's recorded into). Saved at once. |
@@ -379,6 +422,7 @@ screen is x 0–479 and the right screen x 480–959.
 | `screen:triangle(x, y, w, h, direction, color)` | A filled triangle pointing `"left"`, `"right"`, `"up"` or `"down"`. |
 | `screen:circle(cx, cy, r, color, width, from, to)` | A filled circle, or a ring `width` wide; with `from` and `to` (degrees, 0 to the right, clockwise) only that arc of it. |
 | `screen:line(x0, y0, x1, y1, width, color)` | A line. |
+| `screen:wave(x, y, w, h, wave, color, sample, head)` | A wave in the box, a column a pixel: a pad picture's `wave`, or `{ min, max, min, max … }`. With `sample`, faint and bright up to `head` (0–1) with a line there; otherwise bright on a faint middle line. |
 | `screen:label(x, y, w, h, text, style, align, valign)` | Text in a box: `align` `"left"`, `"center"` (the default) or `"right"`, `valign` `"top"`, `"center"` or `"bottom"`. Returns its width. |
 | `screen:text(x, baseline, text, style, max_width)` | Text, and returns its width. Text past `max_width` is cut. |
 | `screen:text_width(text, style)` | Returns how wide the text would be, without drawing it. |

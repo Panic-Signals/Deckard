@@ -40,6 +40,74 @@ fn another_controller_has_neither() {
     assert!(h.query_by_label("Display brightness").is_none());
 }
 
+/// The General tab exposes the group-sound auto-colour toggle, off by default.
+#[test]
+fn group_sound_auto_color_toggle_is_on_general_tab() {
+    let app = crate::App { prefs: Some(7), ..Default::default() };
+    let mut h = Harness::builder().with_size(egui::vec2(820.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut crate::App| {
+            let ctx = ui.ctx().clone();
+            app.preferences(&ctx);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Group sound auto color").is_some());
+    assert!(!h.state().settings.group_sound_auto_color);
+    h.get_by_label("Group sound auto color").click();
+    h.run_steps(3);
+    assert!(h.state().settings.group_sound_auto_color);
+}
+
+/// The General tab exposes the stems export toggle, on by default.
+#[test]
+fn stems_as_samplers_toggle_is_on_general_tab() {
+    let app = crate::App { prefs: Some(7), ..Default::default() };
+    let mut h = Harness::builder().with_size(egui::vec2(820.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut crate::App| {
+            let ctx = ui.ctx().clone();
+            app.preferences(&ctx);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Export stems as Samplers").is_some());
+    assert!(h.state().settings.stems_as_samplers);
+    h.get_by_label("Export stems as Samplers").click();
+    h.run_steps(3);
+    assert!(!h.state().settings.stems_as_samplers);
+    h.get_by_label("Export stems as Samplers").click();
+    h.run_steps(3);
+    assert!(h.state().settings.stems_as_samplers);
+    assert!(h.query_by_label("Use GPU for stem separation").is_some());
+    assert!(h.state().settings.stems_gpu);
+    h.get_by_label("Use GPU for stem separation").click();
+    h.run_steps(3);
+    assert!(!h.state().settings.stems_gpu);
+    h.get_by_label("Use GPU for stem separation").click();
+    h.run_steps(3);
+    assert!(h.state().settings.stems_gpu);
+}
+
+/// Small-screen workarounds are off by default and can be enabled from General.
+#[test]
+fn small_screen_workarounds_toggle_is_on_general_tab() {
+    let app = crate::App { prefs: Some(7), ..Default::default() };
+    let mut h = Harness::builder().with_size(egui::vec2(820.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut crate::App| {
+            let ctx = ui.ctx().clone();
+            app.preferences(&ctx);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Small Screen Workarounds").is_some());
+    assert!(!h.state().settings.small_screen_workarounds);
+    h.get_by_label("Small Screen Workarounds").click();
+    h.run_steps(3);
+    assert!(h.state().settings.small_screen_workarounds);
+}
+
 /// The pads' velocity curve is picked here too, as on the MK3's Settings page: Linear to
 /// begin with, and choosing another sets it.
 #[test]

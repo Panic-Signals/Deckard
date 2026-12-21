@@ -1,14 +1,15 @@
 mod additive_routes {
     use super::*;
 
+    /// Routes add around the knob, so a draft can take a parameter another route moves:
+    /// both stay, and the new one starts at Depth 0.
     #[test]
-    fn additive_draft_can_choose_a_taken_destination_without_replacing_it() {
+    fn a_draft_can_choose_a_taken_destination_without_replacing_it() {
         let mut app = app();
         let d = destinations(&app, 0, 0, 0);
         let taken = ModRoute { module: d[0].module.clone(), param: d[0].param.clone(), ..cutoff(ModSource::Pressure) };
         set_routes(&app, vec![taken.clone()]);
         app.surface_act(A::ModSlot(1, 0, 1)); // Pressure draft
-        app.surface_act(A::ModSlot(1, 6, 1)); // Add before choosing Destination
         for row in 1..=3 {
             app.surface_act(A::ModSlot(1, row, 1));
         }
@@ -17,25 +18,23 @@ mod additive_routes {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0], taken);
         assert_eq!(list[1].param, list[0].param);
-        assert_eq!(list[1].mode, RouteMode::Add);
-        assert!(rows(&app, 1)[5].starts_with("Add"));
+        assert_eq!(rows(&app, 1)[5], "+0%", "a new route starts at the knob");
         app.surface_act(A::ModSlot(1, 5, 2));
-        assert_eq!(routes(&app)[0], taken, "editing one contribution keeps the other");
-        app.surface_act(A::ModSlot(1, 6, 1));
-        assert_eq!(routes(&app)[1].mode, RouteMode::Add, "Range already owned");
+        assert_eq!(routes(&app)[0], taken, "editing one route keeps the other");
+        assert_eq!(rows(&app, 1)[5], "+10%");
         app.surface_act(A::ModSlot(1, 0, 0));
         assert_eq!(routes(&app), vec![taken]);
     }
 
+    /// Placing a route keeps every other, on whatever parameter: a new one goes last,
+    /// an edited one keeps its place.
     #[test]
-    fn destination_filter_and_placement_only_exclude_other_range_routes() {
+    fn placement_keeps_every_route() {
         let app = app();
         let dests = destinations(&app, 0, 0, 0);
         let range = ModRoute { module: dests[0].module.clone(), param: dests[0].param.clone(), ..cutoff(ModSource::Pressure) };
-        let add = ModRoute { mode: RouteMode::Add, source: ModSource::Slide, ..range.clone() };
+        let add = ModRoute { source: ModSource::Slide, ..range.clone() };
         let mut list = vec![range.clone()];
-        assert_eq!(free(dests.clone(), &list, 0, None, RouteMode::Add), dests);
-        assert_eq!(free(dests.clone(), &list, 0, None, RouteMode::Range).len(), dests.len() - 1);
         place(&mut list, add.clone(), None);
         assert_eq!(list, vec![range.clone(), add.clone()]);
         place(&mut list, add.clone(), Some(1));
@@ -45,9 +44,9 @@ mod additive_routes {
     }
 
     #[test]
-    fn additive_depth_covers_the_full_signed_range_from_any_knob_base() {
+    fn depth_covers_the_full_signed_range_from_any_knob_base() {
         let mut app = app();
-        let r = ModRoute { mode: RouteMode::Add, low: 1.0, high: 1.0, ..cutoff(ModSource::Pressure) };
+        let r = ModRoute { low: 1.0, high: 1.0, ..cutoff(ModSource::Pressure) };
         set_routes(&app, vec![r]);
         app.surface_act(A::ModSlot(0, 5, 2));
         assert_eq!((routes(&app)[0].low, routes(&app)[0].high), (0.0, 0.1));
@@ -67,8 +66,8 @@ mod additive_routes {
         let snd = &mut p.groups[0].sounds[0];
         snd.sampler.as_mut().unwrap().set("cutoff", 0.3);
         snd.mod_routes = vec![
-            ModRoute { mode: RouteMode::Add, ..cutoff(ModSource::Pressure) },
-            ModRoute { mode: RouteMode::Add, ..cutoff(ModSource::Slide) },
+            cutoff(ModSource::Pressure),
+            cutoff(ModSource::Slide),
         ];
         let vals = mod_routes::routed_values(snd, |k| Some(if k == 0 { 0.7 } else { 0.1 }));
         assert_eq!(vals.len(), 1);
@@ -82,12 +81,11 @@ mod additive_routes {
 #[test]
 fn review_second_shared_route_keeps_column_when_destination_changes() {
     use super::*;
-    use deckard_model::mod_matrix::RouteMode;
     let mut app = App::default();
     let mut doc = deckard_doc::Document::new_project().unwrap();
     doc.add_slot(0, 0, 0, &deckard_doc::NewModule::Sampler).unwrap();
     app.doc = Some(std::rc::Rc::new(std::cell::RefCell::new(doc)));
-    let a = ModRoute { mode: RouteMode::Add, ..cutoff(ModSource::Pressure) };
+    let a = cutoff(ModSource::Pressure);
     let b = ModRoute { source: ModSource::Slide, ..a.clone() };
     set_routes(&app, vec![a, b]);
     let initial = app.mod_slot_views();
@@ -113,7 +111,7 @@ fn additive_identical_routes_keep_the_second_draft_in_its_own_column() {
     doc.add_slot(0, 0, 0, &deckard_doc::NewModule::Sampler).unwrap();
     doc.add_slot(0, 1, 0, &deckard_doc::NewModule::Sampler).unwrap();
     app.doc = Some(std::rc::Rc::new(std::cell::RefCell::new(doc)));
-    let r = ModRoute { mode: RouteMode::Add, ..cutoff(ModSource::Pressure) };
+    let r = cutoff(ModSource::Pressure);
     set_routes(&app, vec![r.clone(), r]);
     let _ = app.mod_slot_views();
     step(&mut app, 1, 2, 1); // move only the second identical contribution to sound 2
@@ -134,7 +132,7 @@ fn additive_shared_routes_keep_order_when_an_earlier_route_is_removed_after_a_mo
         doc.set("Filter", deckard_doc::Target::Sampler(0, s), "filter", mxprj::decode::Value::Int(1)).unwrap();
     }
     app.doc = Some(std::rc::Rc::new(std::cell::RefCell::new(doc)));
-    let a = ModRoute { mode: RouteMode::Add, ..cutoff(ModSource::Pressure) };
+    let a = cutoff(ModSource::Pressure);
     let b = ModRoute { source: ModSource::Slide, ..a.clone() };
     let other = ModRoute { param: ModParam::Field("drive".into()), ..cutoff(ModSource::Pitch) };
     set_routes(&app, vec![a, other]);

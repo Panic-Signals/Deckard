@@ -3,6 +3,7 @@
 --
 --   pads              focus a pattern (it plays in the focused scene); the pad after
 --                     the last makes a new one
+--   ERASE + pad       delete that pattern (an empty place does nothing)
 --   display 3-6       DOUBLE, DUPLICATE, CREATE, DELETE
 --   display 7 / 8     the previous / next sixteen patterns
 --   LEFT / RIGHT      the knobs' pages: Pattern (POSITION, START, LENGTH; SHIFT
@@ -76,7 +77,9 @@ function pattern.pad(n)
   local s = deckard.state()
   local at = (bank - 1) * PADS + n
   local i = places(s)[at]
-  if i then
+  if deckard.held("ERASE") then
+    if i then deckard.delete_pattern(s.group, i) end
+  elseif i then
     deckard.pick_pattern(i)
   elseif s.groups[s.group] then
     deckard.new_pattern(s.group, at)
@@ -145,7 +148,7 @@ function pattern.leds()
   deckard.led("DUPLICATE", "dim")
   deckard.led("LEFT", page > 1 and "dim" or "off")
   deckard.led("RIGHT", page < PAGES and "dim" or "off")
-  for _, arrow in ipairs({ "UP", "LEFT", "RIGHT", "DOWN" }) do deckard.led("WHEEL_" .. arrow, 16, false) end
+  for _, arrow in ipairs({ "UP", "LEFT", "RIGHT", "DOWN" }) do deckard.led("WHEEL_" .. arrow, 16) end
   local list, at = patterns(s), places(s)
   for i = 1, PADS do
     local n = at[(bank - 1) * PADS + i]

@@ -12,6 +12,8 @@
 mod ahead;
 pub mod audio_loop;
 mod channel_sends;
+pub mod denormals;
+pub mod madd;
 use channel_sends as aux;
 #[cfg(feature = "output")]
 pub mod devices;
@@ -27,6 +29,7 @@ mod lfo_rt;
 pub mod library;
 pub mod meters;
 mod metronome;
+pub use metronome::Sound as MetronomeSound;
 pub mod midi;
 pub mod midi_input;
 mod mod_rt;
@@ -37,9 +40,11 @@ pub(crate) mod native_asio;
 pub mod note_echo;
 #[cfg(feature = "output")]
 pub mod output;
+pub mod pad_scope;
 pub mod pads;
 #[cfg(test)]
 mod performance_regressions;
+mod played;
 pub mod pool;
 mod prehear;
 pub mod queue;
@@ -54,6 +59,7 @@ mod looper_rt;
 pub mod sample;
 pub mod sampler;
 mod sampler_tables;
+mod sidechain;
 pub mod sync;
 pub mod synth;
 pub mod vintage;
@@ -67,6 +73,7 @@ use deckard_model::{Dim, ExprKind, MidiKind, PPQ, Project};
 use deckard_plugins::{MAX_BLOCK, Shared, Slot, Transport};
 use sample::Sample;
 use sampler::SamplerRt;
+use sidechain::{sidechain_index, sidechain_listeners, sidechain_sources, sound_feeds_sidechain};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -356,7 +363,7 @@ enum Seen<'a> {
     Event { t: u64, e: &'a NoteEvent, plays: bool, frame: u64, pass: u64 },
     /// Where the song is from here (at the start, and after a jump, a loop or a
     /// switch; `playing` false once the sequence has ended).
-    Position { t: u64, frame: u64, playing: bool },
+    Position { t: u64, frame: u64, playing: bool, looped: f64 },
 }
 
 /// Where the rolls of ratcheted notes ([`NoteEvent::roll`]) start: past any event's place
@@ -1239,7 +1246,7 @@ const GROUP_BUS: usize = 1 << 20;
 const SOUND_BUS: usize = 1 << 21;
 const SOUND_STRIDE: usize = 1 << 10;
 
-fn sound_bus_id(g: usize, s: usize) -> usize {
+pub(crate) fn sound_bus_id(g: usize, s: usize) -> usize {
     SOUND_BUS + g * SOUND_STRIDE + s
 }
 
@@ -1661,6 +1668,7 @@ fn mix_strip(
     buses: &mut [Option<Bus>],
     bufs: &mut [Vec<Option<Box<SoundBufs>>>],
     meters: &mut [(f32, f32)],
+    rms_meters: &mut [(f32, f32)],
 ) {
     let route = match x.ext {
         Some(n) if connected & (1 << n) == 0 => x.fallback,
@@ -1677,6 +1685,7 @@ fn mix_strip(
         return;
     };
     let mut peak = (0f32, 0f32);
+    let mut sum = (0f32, 0f32);
     let channels = x.channels;
     for (o, i) in dst.as_chunks_mut::<2>().0.iter_mut().zip(x.buf.as_chunks::<2>().0) {
         let gain = x.ramp.next();
@@ -1695,9 +1704,15 @@ fn mix_strip(
         o[0] += a;
         o[1] += z;
         peak = (peak.0.max(a.abs()), peak.1.max(z.abs()));
+        sum.0 += a * a;
+        sum.1 += z * z;
     }
     if let Some(m) = meters.get_mut(x.index) {
         *m = (m.0.max(peak.0), m.1.max(peak.1));
+        if let Some(r) = rms_meters.get_mut(x.index) {
+            let n = frames as f32;
+            *r = (r.0.max((sum.0 / n).sqrt()), r.1.max((sum.1 / n).sqrt()));
+        }
     }
 }
 
@@ -1842,6 +1857,7 @@ impl FxChain {
                     let sc = (!sources.is_empty()).then_some((&self.sl[..n], &self.sr[..n]));
                     let (ol, or) = p.process_input_sc(n, transport, Some((&self.l[..n], &self.r[..n])), sc);
                     if ol.len() >= n && or.len() >= n {
+                        shared.quiet().heard((&self.l[..n], &self.r[..n]), (&ol[..n], &or[..n]));
                         self.l[..n].copy_from_slice(&ol[..n]);
                         self.r[..n].copy_from_slice(&or[..n]);
                     }
@@ -2060,11 +2076,13 @@ struct InstrumentRt {
     extras: Vec<ExtraRt>,
     /// It is Zhora: it makes CV only, and its sound plays its return (see `zhora_rt`).
     cv_only: bool,
+    /// What it hears of the side-chain routed to its slot (`None`: nothing is).
+    sidechain: Option<sidechain::InstrumentListen>,
 }
 
 impl InstrumentRt {
     fn new(plugin: Shared, gain: (f32, f32), muted: bool) -> InstrumentRt {
-        InstrumentRt { plugin, gain, muted, owner: None, scan: 0, heard: None, extras: Vec::new(), cv_only: false }
+        InstrumentRt { plugin, gain, muted, owner: None, scan: 0, heard: None, extras: Vec::new(), cv_only: false, sidechain: None }
     }
 
     /// As [`Unit::listen`].
@@ -2194,7 +2212,10 @@ const RECORDED_ROOM: usize = 4096;
 pub struct Telemetry {
     /// Peak (left, right) of each sound since the UI last took them, `[group][sound]`.
     pub meters: Vec<Vec<(f32, f32)>>,
+    /// RMS (left, right) of each sound since the UI last took them.
+    pub rms: Vec<Vec<(f32, f32)>>,
     pub master_peak: (f32, f32),
+    pub master_rms: (f32, f32),
     /// Peak (left, right) of the cue bus since the UI last took it.
     pub cue_peak: (f32, f32),
     /// Ticks.
@@ -2204,6 +2225,8 @@ pub struct Telemetry {
     pub mode: Option<Mode>,
     pub queued: Option<Mode>,
     pub finished: bool,
+    /// Where each LFO is in its wave, in cycles, by pad (1–16 at 0–15).
+    pub lfo_cycles: [Option<f64>; 16],
     pub active_voices: usize,
     /// Zones whose play position the UI wants, (group, sound, zone), and where each
     /// is playing.
@@ -2242,9 +2265,13 @@ pub struct Telemetry {
     /// Peak (left, right) of each extra output's strip since the UI last took them, as
     /// `project.extra_outs` lists them (after the strip's level and pan).
     pub extra_meters: Vec<(f32, f32)>,
+    /// RMS (left, right) of each extra output since the UI last took them.
+    pub extra_rms: Vec<(f32, f32)>,
     /// Per-group bitmask (`1 << sound`, up to 64 sounds) of unmuted sounds currently
     /// playing a loop (`SamplerRt::loop_playing`).
     pub loop_playing: Vec<u64>,
+    /// The pads' pictures: the watched group's sounds' signals ([`pad_scope`]).
+    pub pad_scope: pad_scope::Shown,
 }
 
 /// Strips whose meters [`Engine::publish`] hands over without allocating (more: once,
@@ -2295,9 +2322,9 @@ fn owner_of(slot: Slot) -> Owner {
 
 /// The output pairs (bits, bus 1 and up, below 64) of `plugin`, as the plug-in
 /// `plugin_id` in `owner`'s slot, that have no strip in `project`: the ones to listen
-/// to. 0 for a plug-in with one pair. (Off the audio thread: it locks the plug-in.)
+/// to. 0 for a plug-in with one pair. (Never takes the instance: every edit asks.)
 fn scan_of(plugin: &Shared, owner: Owner, plugin_id: &str, project: &Project) -> u64 {
-    let count = plugin.lock().map_or(1, |p| p.output_count()).min(64);
+    let count = plugin.output_count().min(64);
     let mut bits = (1..count).fold(0u64, |b, bus| b | 1 << bus);
     for x in project.extra_outs.iter().filter(|x| x.owner == owner && x.plugin == plugin_id && x.bus < 64) {
         bits &= !(1 << x.bus);
@@ -2340,6 +2367,9 @@ pub struct Engine {
     /// A jump within the timeline: at tick `.0`, continue from tick `.1` (a section
     /// picked while the song plays).
     jump: Option<(i64, i64)>,
+    /// Ticks played since the last [`Engine::seek`], counting on through loops and jumps
+    /// (what hosted plug-ins are told the song position is).
+    song_played: f64,
     samples: Vec<Arc<Sample>>,
     /// [group][sound]: sounds played by the Sampler.
     sounds: Vec<Vec<Option<SamplerRt>>>,
@@ -2414,6 +2444,8 @@ pub struct Engine {
     bus_faders: Vec<Vec<usize>>,
     /// Peak output level (left, right) since the last `take_master_peak`.
     master_peak: (f32, f32),
+    master_rms: (f32, f32),
+    master_rms_frames: usize,
     /// The last note id given out.
     clock: u64,
     /// For note probability (a fixed seed, so renders repeat).
@@ -2428,6 +2460,11 @@ pub struct Engine {
     /// Peak output level (left, right) of each sound, [group][sound], since the last
     /// `take_meters`.
     meters: Vec<Vec<(f32, f32)>>,
+    /// RMS output level (left, right) of each sound, [group][sound], since the last
+    /// publish.
+    rms_meters: Vec<Vec<(f32, f32)>>,
+    /// The watched group's sounds' signals, for the pads' pictures.
+    pad_scope: pad_scope::PadScope,
     /// An internal recording's tap, and what it collected that the recorder hasn't
     /// taken yet (when its buffer was busy).
     tap: Option<Tap>,
@@ -2542,6 +2579,7 @@ pub struct Engine {
     /// last [`Engine::publish`].
     strips: Vec<(Owner, usize, Channels, StripRoute)>,
     meters_extra: Vec<(f32, f32)>,
+    meters_extra_rms: Vec<(f32, f32)>,
     /// The external outputs (bits, Out 1 = bit 0) the interface has connected: a strip
     /// onto one that isn't plays through its parent. All, unless told otherwise.
     connected: u16,
@@ -2632,9 +2670,10 @@ fn input_routes(p: &Project) -> Vec<InRoute> {
         for (s, snd) in grp.sounds.iter().enumerate() {
             let deckard_model::AudioSource::Ext(n) = snd.channel.audio_in else { continue };
             // A chain starting with an instrument plays that, not the input; Zhora's
-            // return is its own (see `zhora_rt`). A muted sound takes no input: unlike
-            // notes, nothing of it rings out (it still plays for strips it feeds).
-            if muting(p, g, s).muted
+            // return is its own (see `zhora_rt`). A muted sound still passes its input,
+            // as in Maschine (mute stops its notes: an external synth played by hand
+            // is still heard); with Audio Mute, or its group muted, it passes none.
+            if muting(p, g, s).silent
                 || snd.slots.first().is_some_and(|x| x.is_instrument())
                 || zhora_rt::is_zhora(snd)
                 || looper_rt::is_looper(snd)
@@ -2783,7 +2822,7 @@ type FoundKey = (i64, String, String, String, Option<std::path::PathBuf>);
 /// so background group preparation can skip files already in memory.
 #[derive(Default, Clone)]
 pub struct SampleCacheSnapshot {
-    library_dirs: Vec<std::path::PathBuf>,
+    resolver: library::Resolver,
     found: HashMap<FoundKey, std::path::PathBuf>,
     cached: std::collections::HashSet<std::path::PathBuf>,
 }
@@ -2794,6 +2833,7 @@ pub struct SampleCacheSnapshot {
 pub struct PreloadedSamples {
     found: Vec<(FoundKey, std::path::PathBuf)>,
     decoded: Vec<(std::path::PathBuf, Arc<Sample>)>,
+    missing: Vec<FoundKey>,
 }
 
 fn collect_sound_sample_refs(s: &deckard_model::Sound, out: &mut Vec<deckard_model::SampleRef>) {
@@ -2815,7 +2855,7 @@ fn collect_sound_sample_refs(s: &deckard_model::Sound, out: &mut Vec<deckard_mod
 fn parallel_preload_samples<F>(
     refs: Vec<deckard_model::SampleRef>,
     project_path: Option<&Path>,
-    library_dirs: &[std::path::PathBuf],
+    resolver: &library::Resolver,
     known_found: &HashMap<FoundKey, std::path::PathBuf>,
     is_cached: F,
 ) -> PreloadedSamples
@@ -2860,8 +2900,7 @@ where
                 }
             }
             Work::ResolveAndDecode(key, r) => {
-                let mut resolver = library::Resolver::new(project_path);
-                resolver.set_extra(library_dirs);
+                let mut resolver = resolver.clone();
                 if let Some(p) = resolver.resolve(&r) {
                     if !is_cached(&p)
                         && let Some(s) = decode_valid(&p)
@@ -2869,6 +2908,8 @@ where
                         out.decoded.push((p.clone(), s));
                     }
                     out.found.push((key, p));
+                } else {
+                    out.missing.push(key);
                 }
             }
         }
@@ -2883,7 +2924,7 @@ where
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             handles.push(scope.spawn(|| {
-                let mut resolver: Option<library::Resolver> = None;
+                let mut resolver = resolver.clone();
                 let mut local = PreloadedSamples::default();
                 loop {
                     let i = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2895,17 +2936,14 @@ where
                             }
                         }
                         Work::ResolveAndDecode(key, r) => {
-                            let res = resolver.get_or_insert_with(|| {
-                                let mut res = library::Resolver::new(project_path);
-                                res.set_extra(library_dirs);
-                                res
-                            });
-                            if let Some(p) = res.resolve(r) {
+                            if let Some(p) = resolver.resolve(r) {
                                 let should_decode = !is_cached(&p) && claimed.lock().unwrap().insert(p.clone());
                                 if should_decode && let Some(s) = decode_valid(&p) {
                                     local.decoded.push((p.clone(), s));
                                 }
                                 local.found.push((key.clone(), p));
+                            } else {
+                                local.missing.push(key.clone());
                             }
                         }
                     }
@@ -2916,6 +2954,7 @@ where
         for h in handles {
             if let Ok(part) = h.join() {
                 out.found.extend(part.found);
+                out.missing.extend(part.missing);
                 out.decoded.extend(part.decoded);
             }
         }
@@ -2929,11 +2968,19 @@ pub struct SampleCache {
     by_path: HashMap<std::path::PathBuf, Option<Arc<Sample>>>,
     /// Library folders added in Preferences, searched with the installed ones.
     pub library_dirs: Vec<std::path::PathBuf>,
+    /// Where full-path samples a sync copied are also looked for ([`library::Mirror`]).
+    pub mirrors: Vec<library::Mirror>,
+    installed_dirs: Vec<std::path::PathBuf>,
+    content_revision: u64,
     /// Where samples were found (by how the project refers to them, and the project's
     /// folder): each edit doesn't search the disk again. Only files found are kept.
     found: HashMap<FoundKey, std::path::PathBuf>,
+    /// Last resolutions before discovery invalidated lookup hits. Compare these with the worker's fresh paths.
+    previous_found: HashMap<FoundKey, std::path::PathBuf>,
     /// Plug-in instances, kept across engines (they are slow to load and hold state).
     pub plugins: deckard_plugins::Host,
+    /// The instance each slot's engine was given (an edit keeps only that one playing).
+    played: played::Played,
     /// Where the engines made with it note plug-ins' extra pairs making sound (one board,
     /// so parts an edit keeps and parts it makes anew note on the same).
     heard: Arc<meters::HeardBoard>,
@@ -2971,7 +3018,9 @@ impl SampleCache {
         if let Some((_, p)) = self.test_plugins.iter().find(|(s, _)| *s == slot) {
             return Ok(p.clone());
         }
-        self.plugins.instance(slot, plugin_id, name, chunk, sample_rate)
+        let p = self.plugins.instance(slot, plugin_id, name, chunk, sample_rate)?;
+        self.played.note(slot, &p);
+        Ok(p)
     }
 
     /// The instance already playing `slot` (see [`deckard_plugins::Host::loaded`]).
@@ -2985,16 +3034,12 @@ impl SampleCache {
 
     /// Where the file `sample` (as a project refers to it) is, if it's found.
     pub fn path_of(&self, sample: &deckard_model::SampleRef, project_path: Option<&Path>) -> Option<std::path::PathBuf> {
-        let mut resolver = library::Resolver::new(project_path);
-        resolver.set_extra(&self.library_dirs);
-        resolver.resolve(sample)
+        self.resolver(project_path).resolve(sample)
     }
 
     /// The sample `sample` (as a project refers to it) decoded, loading it if needed.
     pub fn sample(&mut self, sample: &deckard_model::SampleRef, project_path: Option<&Path>) -> Option<Arc<Sample>> {
-        let mut resolver = library::Resolver::new(project_path);
-        resolver.set_extra(&self.library_dirs);
-        let path = resolver.resolve(sample)?;
+        let path = self.path_of(sample, project_path)?;
         self.by_path
             .entry(path.clone())
             .or_insert_with(|| Sample::load(&path).ok().filter(|s| !s.frames.is_empty() && s.rate > 0).map(Arc::new))
@@ -3009,11 +3054,7 @@ impl SampleCache {
     /// Snapshot known sample paths and cached entries so a background worker can resolve
     /// and decode uncached samples without holding [`SampleCache`].
     pub fn known_sample_state(&self) -> SampleCacheSnapshot {
-        SampleCacheSnapshot {
-            library_dirs: self.library_dirs.clone(),
-            found: self.found.clone(),
-            cached: self.by_path.keys().cloned().collect(),
-        }
+        SampleCacheSnapshot { resolver: self.resolver(None), found: self.found.clone(), cached: self.by_path.keys().cloned().collect() }
     }
 
     /// Resolve and decode every sample referenced by `group`'s sounds in parallel.
@@ -3026,7 +3067,8 @@ impl SampleCache {
         for s in &group.sounds {
             collect_sound_sample_refs(s, &mut refs);
         }
-        parallel_preload_samples(refs, project_path, &snapshot.library_dirs, &snapshot.found, |p| snapshot.cached.contains(p))
+        let resolver = snapshot.resolver.for_project(project_path);
+        parallel_preload_samples(refs, project_path, &resolver, &snapshot.found, |p| snapshot.cached.contains(p))
     }
 
     /// Merge samples resolved and decoded off-thread into this cache.
@@ -3079,8 +3121,7 @@ impl Engine {
         cache: &mut SampleCache,
     ) -> (Engine, LoadReport) {
         let mut report = LoadReport::default();
-        let mut resolver = library::Resolver::new(project_path);
-        resolver.set_extra(&cache.library_dirs);
+        let mut resolver = cache.resolver(project_path);
         let mut samples: Vec<Arc<Sample>> = Vec::new();
         let mut index: HashMap<*const Sample, usize> = HashMap::new();
         let sr_f = sr as f64;
@@ -3134,7 +3175,7 @@ impl Engine {
                 (0..grp.sounds.len())
                     .map(|s| {
                         let (p, _) = prev?;
-                        let mut r = reuse_of(p, project, g, s, sr_f, &cache.plugins);
+                        let mut r = reuse_of(p, project, g, s, sr_f, cache);
                         // A sound whose level feeds a side-chain (its group's sum)
                         // has that in its chain.
                         let (a, b) = (&p.groups[g].sounds[s], &grp.sounds[s]);
@@ -3240,8 +3281,7 @@ impl Engine {
                 }
             }
             if refs.len() >= 2 {
-                let preloaded =
-                    parallel_preload_samples(refs, project_path, &cache.library_dirs, &cache.found, |p| cache.by_path.contains_key(p));
+                let preloaded = parallel_preload_samples(refs, project_path, &resolver, &cache.found, |p| cache.by_path.contains_key(p));
                 cache.ingest_preloaded(preloaded);
             }
         }
@@ -3460,6 +3500,7 @@ impl Engine {
                         };
                         let mut inst = InstrumentRt::new(plugin.clone(), gain, m.muted);
                         inst.cv_only = deckard_plugins::zhora::is_zhora(&pr.id);
+                        inst.sidechain = sidechain::InstrumentListen::of(s, hears(gi, si, 0), sr_f);
                         inst.listen(Owner::Sound(gi, si), &plugin, &pr.id, project);
                         inst.heard = Some(cache.heard.clone());
                         row.push(Some(inst));
@@ -3515,7 +3556,7 @@ impl Engine {
                         matches!(snd.channel.audio_in, deckard_model::AudioSource::Ext(_))
                             || sc_index.keys().any(|&(sg, ss, _)| (sg, ss) == (g, s))
                             // (From the project: an edit leaves a kept chain unbuilt here.)
-                            || effect_slots(snd).iter().any(|&(slot, x)| x.active && !hears(g, s, slot).is_empty())
+                            || snd.slots.iter().enumerate().any(|(slot, x)| sidechain::slot_listens(slot, x) && !hears(g, s, slot).is_empty())
                             || matches!(routes.get(g).and_then(|r| r.get(s)), Some(Some(midi::OutRoute::Sound(_))))
                             || routed_to(g, s)
                             || explicit(&snd.channel.midi_source)
@@ -3529,10 +3570,9 @@ impl Engine {
                             || sound_has_strip(project, g, s)
                             // A sound bus (or a sound listening to one) waits for the channels that feed it.
                             || sound_buses[g][s]
-                            // Its CV leaves with the outputs.
-                            || zhora_rt::is_zhora(snd)
-                            // It records what comes in now, in time with what goes out.
-                            || looper_rt::is_looper(snd)
+                            // Native plug-ins that must render live (e.g. Zhora's CV outputs).
+                            || snd.plugin.as_ref().is_some_and(|p| deckard_plugins::native::is_live_only(&p.id))
+                            || snd.slots.iter().filter_map(|x| x.plugin.as_ref()).any(|p| deckard_plugins::native::is_live_only(&p.id))
                     })
                     .collect()
             })
@@ -3649,6 +3689,7 @@ impl Engine {
             queued: None,
             loop_range: (0, 0),
             jump: None,
+            song_played: 0.0,
             samples,
             sounds,
             // Room for sounds that go away while they ring (no allocating on the audio
@@ -3697,12 +3738,16 @@ impl Engine {
             sound_faders,
             bus_faders,
             master_peak: (0.0, 0.0),
+            master_rms: (0.0, 0.0),
+            master_rms_frames: 0,
             clock: 0,
             rng: 0x9E37_79B9_7F4A_7C15,
             pass: 0,
             #[cfg(test)]
             fired: Vec::new(),
             meters: Vec::new(),
+            rms_meters: Vec::new(),
+            pad_scope: pad_scope::PadScope::new(),
             tap: None,
             tap_pending: Vec::new(),
             tap_total: 0,
@@ -3767,6 +3812,7 @@ impl Engine {
             heard_len: 0,
             strips,
             meters_extra: vec![(0.0, 0.0); project.extra_outs.len()],
+            meters_extra_rms: vec![(0.0, 0.0); project.extra_outs.len()],
             connected: u16::MAX,
             in_routes,
             inp_at: 0,
@@ -3865,7 +3911,7 @@ impl Engine {
         }
         self.note_offs.retain(|&(_, g, s, _, _)| {
             fresh.sounds.get(g).and_then(|r| r.get(s)).is_some_and(Option::is_some)
-                || fresh.instruments.get(g).and_then(|r| r.get(s)).is_some_and(|i| i.as_ref().is_some_and(|i| !i.muted))
+                || fresh.instruments.get(g).and_then(|r| r.get(s)).is_some_and(Option::is_some)
         });
         std::mem::swap(&mut self.samples, &mut fresh.samples);
         std::mem::swap(&mut self.sounds, &mut fresh.sounds);
@@ -3874,8 +3920,10 @@ impl Engine {
         self.adopt_lfos(&mut fresh);
         self.adopt_ccs(&mut fresh);
         self.adopt_cvs(&mut fresh);
-        // Notes held by plug-ins that are gone or muted now end.
-        let kept = |p: &Shared| fresh.instruments.iter().flatten().flatten().any(|i| !i.muted && Arc::ptr_eq(&i.plugin, p));
+        // Notes held by plug-ins that are gone now end. (A muted plug-in's play on to
+        // their own ends, as in Maschine: it only starts no more. A muted Zhora's
+        // gate drops at once: what it plays is outside, and can't be turned down.)
+        let kept = |p: &Shared| fresh.instruments.iter().flatten().flatten().any(|i| !(i.muted && i.cv_only) && Arc::ptr_eq(&i.plugin, p));
         for i in self.instruments.iter().flatten().flatten() {
             if !kept(&i.plugin) {
                 i.plugin.audio_all_notes_off();
@@ -3921,6 +3969,7 @@ impl Engine {
         // Strips: where each goes now (parts kept take theirs), and meters of the new list.
         std::mem::swap(&mut self.strips, &mut fresh.strips);
         std::mem::swap(&mut self.meters_extra, &mut fresh.meters_extra);
+        std::mem::swap(&mut self.meters_extra_rms, &mut fresh.meters_extra_rms);
         self.refresh_strips();
         std::mem::swap(&mut self.in_routes, &mut fresh.in_routes);
         std::mem::swap(&mut self.zhoras, &mut fresh.zhoras);
@@ -3951,6 +4000,8 @@ impl Engine {
         // Meters of the new shape, made here rather than on the audio thread.
         fresh.meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
         std::mem::swap(&mut self.meters, &mut fresh.meters);
+        fresh.rms_meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
+        std::mem::swap(&mut self.rms_meters, &mut fresh.rms_meters);
         self.retime_offs(self.tempo, fresh.tempo);
         self.tempo = fresh.tempo;
         self.song_tempo = fresh.song_tempo;
@@ -4436,6 +4487,11 @@ impl Engine {
                     && r.instrument
                     && let Some(mut i) = self.instruments.get_mut(g).and_then(|x| x.get_mut(s)).and_then(Option::take)
                 {
+                    // (A Zhora muted now drops its gate: kept, it is no longer among the
+                    // instruments `adopt_with` looks through for that.)
+                    if r.inst_muted && !i.muted && i.cv_only {
+                        i.plugin.audio_all_notes_off();
+                    }
                     (i.gain, i.muted) = (r.inst_gain, r.inst_muted);
                     fresh.instruments[g][s] = Some(i);
                 }
@@ -4559,6 +4615,7 @@ impl Engine {
 
     /// Continue from tick `to` now.
     pub fn seek(&mut self, to: i64) {
+        self.song_played = to.max(0) as f64;
         self.frame = self.frame_of(to.max(0));
         self.next = self.timeline.events.iter().position(|e| e.tick >= to).unwrap_or(self.timeline.events.len());
         self.jump = None;
@@ -4571,7 +4628,10 @@ impl Engine {
     }
 
     fn loop_range(&self) -> (i64, i64) {
-        let end = if self.loop_range.1 > self.loop_range.0 { self.loop_range.1 } else { self.timeline.length };
+        // An Ideas scene loops at its own cycle, which follows its patterns' lengths: a loop
+        // kept from before one got shorter would play silence past it.
+        let scene = matches!(self.mode, Mode::Scene(_));
+        let end = if self.loop_range.1 > self.loop_range.0 && !scene { self.loop_range.1 } else { self.timeline.length };
         (self.loop_range.0.min(end), end)
     }
 
@@ -4618,6 +4678,7 @@ impl Engine {
     /// playing anything.
     fn foresee(&self, skip: u64, frames: u64, mut fire: impl FnMut(Seen<'_>)) {
         let (mut frame, mut next, mut sequencing, mut jump, mut pass) = (self.frame, self.next, self.sequencing, self.jump, self.pass);
+        let (spt, mut played) = (self.samples_per_tick(), self.song_played);
         let mut switched = false;
         let total = skip + frames;
         let mut t = 0u64;
@@ -4634,6 +4695,7 @@ impl Engine {
                 && frame >= self.frame_of(at)
             {
                 frame = self.frame_of(to.max(0));
+                played = to.max(0) as f64;
                 next = tl.events.iter().position(|e| e.tick >= to).unwrap_or(tl.events.len());
                 jump = None;
                 moved = true;
@@ -4678,7 +4740,8 @@ impl Engine {
                 }
             }
             if moved && t >= skip {
-                fire(Seen::Position { t, frame, playing: sequencing });
+                let looped = sync::looped_quarters(played, frame as f64 / spt);
+                fire(Seen::Position { t, frame, playing: sequencing, looped });
                 moved = false;
             }
             let mut until = total - t;
@@ -4692,6 +4755,7 @@ impl Engine {
                 }
                 until = until.min(target.saturating_sub(frame).max(1));
                 frame += until;
+                played += until as f64 / spt;
             }
             t += until;
         }
@@ -4836,15 +4900,9 @@ impl Engine {
             a.driver.wake();
         }
         for i in self.instruments.iter().flatten().flatten() {
-            // A Zhora is waited for (the screens hold it only for moments): a gate left
-            // up on a modular drones.
-            if i.cv_only {
-                if let Ok(mut p) = i.plugin.lock() {
-                    p.all_notes_off();
-                }
-            } else {
-                i.plugin.audio_all_notes_off();
-            }
+            // A Zhora too: a reader is given a moment (`try_briefly`), and one holding it
+            // longer has its gate dropped on its next block, not waited for.
+            i.plugin.audio_all_notes_off();
         }
         if let Some(r) = &mut self.repeater {
             r.clear();
@@ -5271,6 +5329,7 @@ impl Engine {
             let lookahead = self.ahead.as_ref().map_or(0, |a| a.lookahead);
             self.send_notes(lookahead, Some((g, s)));
         }
+        let looped = self.looped_quarters();
         let Some(a) = self.ahead.as_mut() else { return };
         let now = self.time;
         for g in 0..a.links.len() {
@@ -5310,6 +5369,7 @@ impl Engine {
                         // It starts knowing where the song is (its notes were sent above).
                         let position = ahead::Ev::Position {
                             frame: self.frame,
+                            looped,
                             playing: self.sequencing,
                             tempo: self.tempo,
                             numerator: self.numerator,
@@ -5547,8 +5607,8 @@ impl Engine {
                     ahead.sent.push((e.tick, e.group, e.sound, e.pitch, pass, now + t));
                 }
             }
-            Seen::Position { t, frame, playing } => {
-                let ev = ahead::Ev::Position { frame, playing, tempo, numerator: num, denominator: den };
+            Seen::Position { t, frame, playing, looped } => {
+                let ev = ahead::Ev::Position { frame, looped, playing, tempo, numerator: num, denominator: den };
                 for (g, row) in ahead.links.iter().enumerate() {
                     for (s, l) in row.iter().enumerate() {
                         let Some(l) = l else { continue };
@@ -5623,6 +5683,13 @@ impl Engine {
         self.click.volume = volume.clamp(0.0, 1.0);
     }
 
+    /// The metronome's sound, eighth-note off-beats, and off-beat swing (-100..=100).
+    pub fn set_metronome_options(&mut self, sound: metronome::Sound, eighths: bool, swing: i8) {
+        self.click.sound = sound;
+        self.click.eighths = eighths;
+        self.click.swing = swing.clamp(-100, 100);
+    }
+
     /// Count in for `frames` (the metronome clicks, the song waits), then play.
     pub fn count_in(&mut self, frames: u64) {
         if frames > 0 {
@@ -5637,11 +5704,15 @@ impl Engine {
     pub fn set_repeat(&mut self, repeat: Option<(deckard_model::Arp, repeat::RepeatMode)>) {
         match (repeat, self.repeater.as_mut()) {
             (Some((arp, mode)), Some(r)) => {
+                let rate_changed = arp.rate != r.arp.rate;
                 if !arp.hold && r.arp.hold {
                     r.clear();
                 }
                 r.arp = arp;
                 r.mode = mode;
+                if rate_changed {
+                    r.reschedule();
+                }
             }
             (Some((arp, mode)), None) => self.repeater = Some(repeat::Repeater::new(arp, mode)),
             (None, _) => self.repeater = None,
@@ -5760,7 +5831,9 @@ impl Engine {
         }
         self.lfo_release(group, sound, None);
         self.touch.retain(|t| (t.group, t.sound) != (group, sound));
-        self.note_offs.retain(|&(_, g, s, ..)| (g, s) != (group, sound));
+        // (A plug-in's notes keep their ends: they play on until then.)
+        let plugin = self.instruments.get(group).and_then(|r| r.get(sound)).is_some_and(Option::is_some);
+        self.note_offs.retain(|&(_, g, s, ..)| plugin || (g, s) != (group, sound));
         if self.link_ahead(group, sound).is_none()
             && let Some(Some(smp)) = self.sounds.get_mut(group).and_then(|r| r.get_mut(sound))
         {
@@ -6328,6 +6401,7 @@ impl Engine {
             self.clock_span(until as u64);
             if self.sequencing {
                 self.frame += until as u64;
+                self.song_played += until as f64 / self.samples_per_tick();
             }
             // Waiting for a clock's bar, then the count-in; their end: the song plays
             // from the next frame.
@@ -6362,6 +6436,9 @@ impl Engine {
             frame[1] = if r.is_finite() { r.clamp(-4.0, 4.0) } else { 0.0 };
             self.master_peak.0 = self.master_peak.0.max(frame[0].abs());
             self.master_peak.1 = self.master_peak.1.max(frame[1].abs());
+            self.master_rms.0 += frame[0] * frame[0];
+            self.master_rms.1 += frame[1] * frame[1];
+            self.master_rms_frames += 1;
         }
         if self.tap.as_ref().is_some_and(|t| t.source == TapSource::Master) {
             self.flush_tap(out);
@@ -6432,7 +6509,7 @@ impl Engine {
             } else if modded_plugins.len() < modded_plugins.capacity() {
                 modded_plugins.push((plugin.clone(), id, true));
             }
-            if let Ok(mut p) = plugin.try_lock() {
+            if let Ok(mut p) = plugin.try_audio() {
                 let target = (p.knob_value(id) + dev).clamp(0.0, 1.0);
                 p.modulate(id, target);
             }
@@ -6519,7 +6596,7 @@ impl Engine {
             }) {
                 return false;
             }
-            match plugin.try_lock() {
+            match plugin.try_audio_now() {
                 Ok(mut p) => p.unmodulate(*id),
                 Err(_) if unrouted.len() < unrouted.capacity() => unrouted.push((plugin.clone(), *id)),
                 Err(_) => {}
@@ -6566,6 +6643,7 @@ impl Engine {
             quarters: (self.frame as f64 + done as f64) / spt / PPQ as f64,
             numerator: self.numerator,
             denominator: self.denominator,
+            looped: self.looped_quarters(),
         }
     }
 
@@ -6604,6 +6682,7 @@ impl Engine {
                     &mut self.buses,
                     &mut self.bufs,
                     &mut self.meters_extra,
+                    &mut self.meters_extra_rms,
                 );
             }
             let fader = self.bus_faders.get(g).map_or((1.0, 1.0), |path| path_gain(&self.faders, path));
@@ -6663,6 +6742,7 @@ impl Engine {
                     &mut self.buses,
                     &mut self.bufs,
                     &mut self.meters_extra,
+                    &mut self.meters_extra_rms,
                 );
             }
             self.master_fx = Some(chain);
@@ -6684,6 +6764,9 @@ impl Engine {
     ) {
         if self.meters.len() != self.sounds.len() {
             self.meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
+        }
+        if self.rms_meters.len() != self.sounds.len() {
+            self.rms_meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
         }
         let Some(mut b) = self.bufs.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::take) else { return };
         let smp = self.sounds.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut);
@@ -6868,15 +6951,13 @@ impl Engine {
             if inst.muted {
                 return;
             }
-            // Drop missed attacks so they do not sound late, while leaving any
-            // earlier note's release scheduled when the instance is busy.
-            if let Ok(mut p) = inst.plugin.try_audio() {
-                p.note_on(e.pitch, e.velocity);
-                self.note_offs.retain(|o| !(o.1 == e.group && o.2 == e.sound && o.3 == e.pitch));
-                if e.length != HELD {
-                    let gate = ((e.length.max(1) as f64) / tps).max(1.0) as u64;
-                    self.note_offs.push((self.time + gate, e.group, e.sound, e.pitch, 0));
-                }
+            // Busy, the note waits for it, unless that would sound late (then it's dropped
+            // and counted: deckard_plugins::note_counts); either way its release is scheduled.
+            inst.plugin.audio_note_on(e.pitch, e.velocity);
+            self.note_offs.retain(|o| !(o.1 == e.group && o.2 == e.sound && o.3 == e.pitch));
+            if e.length != HELD {
+                let gate = ((e.length.max(1) as f64) / tps).max(1.0) as u64;
+                self.note_offs.push((self.time + gate, e.group, e.sound, e.pitch, 0));
             }
             return;
         }
@@ -6899,6 +6980,20 @@ impl Engine {
         let shape: Vec<usize> = self.sounds.iter().map(Vec::len).collect();
         let mut out: Vec<Vec<(f32, f32)>> = shape.iter().map(|n| vec![(0.0, 0.0); *n]).collect();
         for (g, row) in std::mem::take(&mut self.meters).into_iter().enumerate() {
+            for (s, v) in row.into_iter().enumerate() {
+                if let Some(slot) = out.get_mut(g).and_then(|r| r.get_mut(s)) {
+                    *slot = v;
+                }
+            }
+        }
+        out
+    }
+
+    /// RMS levels (left, right; linear) of each sound since the last call.
+    pub fn take_rms_meters(&mut self) -> Vec<Vec<(f32, f32)>> {
+        let shape: Vec<usize> = self.sounds.iter().map(Vec::len).collect();
+        let mut out: Vec<Vec<(f32, f32)>> = shape.iter().map(|n| vec![(0.0, 0.0); *n]).collect();
+        for (g, row) in std::mem::take(&mut self.rms_meters).into_iter().enumerate() {
             for (s, v) in row.into_iter().enumerate() {
                 if let Some(slot) = out.get_mut(g).and_then(|r| r.get_mut(s)) {
                     *slot = v;
@@ -6941,13 +7036,24 @@ impl Engine {
     pub fn publish(&mut self, t: &mut Telemetry) {
         // Allocation here happens only when the project's shape or its list of strips
         // changed (rare), or the first time for `t`s not made with [`Telemetry::with_room`].
-        if t.meters.len() != self.meters.len() || t.meters.iter().zip(&self.meters).any(|(a, b)| a.len() != b.len()) {
+        if t.meters.len() != self.meters.len()
+            || t.meters.iter().zip(&self.meters).any(|(a, b)| a.len() != b.len())
+            || t.rms.len() != self.rms_meters.len()
+            || t.rms.iter().zip(&self.rms_meters).any(|(a, b)| a.len() != b.len())
+        {
             t.meters = self.meters.iter().map(|r| vec![(0.0, 0.0); r.len()]).collect();
+            t.rms = self.rms_meters.iter().map(|r| vec![(0.0, 0.0); r.len()]).collect();
         }
         for (trow, row) in t.meters.iter_mut().zip(self.meters.iter_mut()) {
             for (tm, m) in trow.iter_mut().zip(row.iter_mut()) {
                 *tm = (tm.0.max(m.0), tm.1.max(m.1));
                 *m = (0.0, 0.0);
+            }
+        }
+        for (trow, row) in t.rms.iter_mut().zip(self.rms_meters.iter_mut()) {
+            for (tr, r) in trow.iter_mut().zip(row.iter_mut()) {
+                *tr = (tr.0.max(r.0), tr.1.max(r.1));
+                *r = (0.0, 0.0);
             }
         }
         if t.extra_meters.len() != self.meters_extra.len() {
@@ -6959,12 +7065,27 @@ impl Engine {
             *tm = (tm.0.max(m.0), tm.1.max(m.1));
             *m = (0.0, 0.0);
         }
+        if t.extra_rms.len() != self.meters_extra_rms.len() {
+            t.extra_rms.clear();
+            t.extra_rms.resize(self.meters_extra_rms.len(), (0.0, 0.0));
+        }
+        for (tm, m) in t.extra_rms.iter_mut().zip(self.meters_extra_rms.iter_mut()) {
+            *tm = (tm.0.max(m.0), tm.1.max(m.1));
+            *m = (0.0, 0.0);
+        }
         let mp = std::mem::take(&mut self.master_peak);
         t.master_peak = (t.master_peak.0.max(mp.0), t.master_peak.1.max(mp.1));
+        let mr = std::mem::take(&mut self.master_rms);
+        let n = std::mem::take(&mut self.master_rms_frames);
+        if n > 0 {
+            let mr = ((mr.0 / n as f32).sqrt(), (mr.1 / n as f32).sqrt());
+            t.master_rms = (t.master_rms.0.max(mr.0), t.master_rms.1.max(mr.1));
+        }
         let cp = std::mem::take(&mut self.cue.peak);
         t.cue_peak = (t.cue_peak.0.max(cp.0), t.cue_peak.1.max(cp.1));
         t.position = self.position();
         t.played = self.played();
+        t.lfo_cycles = self.lfo_cycles_now();
         // Recorded notes, handed over without allocating here.
         let room = RECORDED_ROOM.saturating_sub(t.recorded.len());
         t.recorded.extend(self.recorded.drain(..).take(room));
@@ -7005,6 +7126,11 @@ impl Engine {
             *pos = self.zone_position(g, s, z);
         }
         t.morph = t.morph_watch.and_then(|(g, s)| self.morph_position(g, s));
+        if self.pad_scope.publish(&mut t.pad_scope, self.time)
+            && let Some(g) = t.pad_scope.group
+        {
+            t.pad_scope.heads = std::array::from_fn(|s| self.zone_position(g, s, t.pad_scope.zones[s]));
+        }
     }
 
     /// Where the morph of sound `sound`'s layers is (0 to 1) for its newest note; `None`
@@ -7108,6 +7234,9 @@ impl Engine {
         if self.meters.len() != self.sounds.len() {
             self.meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
         }
+        if self.rms_meters.len() != self.sounds.len() {
+            self.rms_meters = self.sounds.iter().map(|g| vec![(0.0, 0.0); g.len()]).collect();
+        }
         let spt = self.samples_per_tick();
         let frame = self.frame;
         let base = Transport {
@@ -7116,6 +7245,7 @@ impl Engine {
             quarters: self.frame as f64 / spt / PPQ as f64,
             numerator: self.numerator,
             denominator: self.denominator,
+            looped: self.looped_quarters(),
         };
         // This pass's sounds, and where their parts are.
         self.job_list.clear();
@@ -7140,7 +7270,7 @@ impl Engine {
                     continue;
                 }
                 let chain = self.fx.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut);
-                if chain.as_ref().is_some_and(|c| c.listens()) != (pass == 1) {
+                if (chain.as_ref().is_some_and(|c| c.listens()) || inst.as_ref().is_some_and(|i| i.sidechain.is_some())) != (pass == 1) {
                     continue;
                 }
                 self.job_list.push((g, s));
@@ -7272,6 +7402,7 @@ impl Engine {
                 glide,
             );
         }
+        self.pad_scope.feed(g, s, self.time, src);
         let ramp = &mut b.ramps[kind as usize];
         ramp.aim(mul(gain, fader), glide);
         // Onto the master's output, or another (none: dropped).
@@ -7281,6 +7412,7 @@ impl Engine {
             let src = if kind == 0 { &b.smp[..frames * 2] } else { &b.inst[..frames * 2] };
             let ramp = &mut b.ramps[kind as usize];
             let mut peak = (0f32, 0f32);
+            let mut sum = (0f32, 0f32);
             for f in 0..frames {
                 let gain = ramp.next();
                 let (mut a, mut z) = (src[f * 2] * gain.0, src[f * 2 + 1] * gain.1);
@@ -7298,6 +7430,8 @@ impl Engine {
                     t[1] += z;
                 }
                 peak = (peak.0.max(a.abs()), peak.1.max(z.abs()));
+                sum.0 += a * a;
+                sum.1 += z * z;
             }
             if kind == 1 && peak.0.max(peak.1) > 1e-4 {
                 loud = true;
@@ -7305,6 +7439,11 @@ impl Engine {
             if let Some(m) = self.meters.get_mut(g).and_then(|r| r.get_mut(s)) {
                 m.0 = m.0.max(peak.0);
                 m.1 = m.1.max(peak.1);
+            }
+            if let Some(m) = self.rms_meters.get_mut(g).and_then(|r| r.get_mut(s)) {
+                let n = frames as f32;
+                m.0 = m.0.max((sum.0 / n).sqrt());
+                m.1 = m.1.max((sum.1 / n).sqrt());
             }
         }
         self.bufs[g][s] = Some(b);
@@ -7317,12 +7456,12 @@ impl Engine {
         }
         let connected = self.connected;
         let inp_at = self.inp_at;
-        let (buses, bufs, meters) = (&mut self.buses, &mut self.bufs, &mut self.meters_extra);
+        let (buses, bufs, meters, rms_meters) = (&mut self.buses, &mut self.bufs, &mut self.meters_extra, &mut self.meters_extra_rms);
         let inst = self.instruments.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut).map(|i| &mut i.extras);
         let chain = self.fx.get_mut(g).and_then(|r| r.get_mut(s)).and_then(Option::as_mut).map(|c| &mut c.units);
         let units = chain.into_iter().flatten().map(|u| &mut u.extras);
         for x in inst.into_iter().chain(units).flatten() {
-            mix_strip(x, frames, glide, connected, out, ext, at, inp_at, buses, bufs, meters);
+            mix_strip(x, frames, glide, connected, out, ext, at, inp_at, buses, bufs, meters, rms_meters);
         }
     }
 }
@@ -7333,56 +7472,6 @@ const MIN_PARALLEL_FRAMES: usize = 32;
 /// The longest span rendered at once (longer blocks are split): the size of each
 /// sound's buffers.
 const JOB_FRAMES: usize = 2048;
-
-/// The sounds a side-chain source stands for: (group, sound, after its fader). As
-/// Maschine taps them (docs/fx-*.md, null-tested): a sound before its fader (whatever
-/// its output); a group as the sum of the sounds going into it, each after its fader.
-fn sidechain_sources(project: &Project, src: deckard_model::ScSource) -> Vec<(usize, usize, bool)> {
-    use deckard_model::AudioDest as D;
-    match src {
-        deckard_model::ScSource::Sound(g, s) => vec![(g, s, false)],
-        deckard_model::ScSource::Group(g) => project
-            .groups
-            .iter()
-            .enumerate()
-            .flat_map(|(gi, grp)| grp.sounds.iter().enumerate().map(move |(si, snd)| (gi, si, snd)))
-            .filter(|(gi, _, snd)| snd.channel.dest == D::Group(g) || (*gi == g && snd.channel.dest == D::Parent))
-            .map(|(gi, si, _)| (gi, si, true))
-            .collect(),
-    }
-}
-
-/// Side-chain links between buses, as `(source, listener)` bus ids (a group's index, or
-/// [`sound_bus_id`]): a sound that feeds a side-chain, and each group or sound whose
-/// active effects listen to it. Computed directly from `project` rather than `fresh.fx`,
-/// because incremental [`Engine::new_after`] edits leave reused sound chains as `None`
-/// in `fresh.fx` until [`Engine::keep_parts`] runs.
-fn sidechain_listeners(project: &Project) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    for (lg, grp) in project.groups.iter().enumerate() {
-        for &(slot, src) in &grp.channel.sidechain {
-            if src != deckard_model::ScSource::Group(lg) && grp.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
-                for (sg, ss, _) in sidechain_sources(project, src) {
-                    out.push((sound_bus_id(sg, ss), lg));
-                }
-            }
-        }
-        for (ls, snd) in grp.sounds.iter().enumerate() {
-            for &(slot, src) in &snd.channel.sidechain {
-                if snd.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
-                    for (sg, ss, _) in sidechain_sources(project, src) {
-                        if (sg, ss) != (lg, ls) {
-                            out.push((sound_bus_id(sg, ss), sound_bus_id(lg, ls)));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    out
-}
 
 /// Which sounds run in [`Engine::run_buses`] rather than [`Engine::render_pass`]: bus
 /// Sounds ([`is_sound_bus`]), plus any non-silent sound whose side-chain listens
@@ -7409,50 +7498,6 @@ fn sound_buses_of(project: &Project, listeners: &[(usize, usize)]) -> Vec<Vec<bo
         }
     }
     buses
-}
-
-/// Whether sound (`g`, `s`) feeds any active effect's side-chain.
-fn sound_feeds_sidechain(project: &Project, g: usize, s: usize) -> bool {
-    let feeds = |src| sidechain_sources(project, src).into_iter().any(|(sg, ss, _)| (sg, ss) == (g, s));
-    project.groups.iter().enumerate().any(|(gi, grp)| {
-        grp.channel.sidechain.iter().any(|&(slot, src)| {
-            src != deckard_model::ScSource::Group(gi) && grp.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) && feeds(src)
-        }) || grp.sounds.iter().enumerate().any(|(si, snd)| {
-            (gi, si) != (g, s)
-                && snd
-                    .channel
-                    .sidechain
-                    .iter()
-                    .any(|&(slot, src)| snd.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) && feeds(src))
-        })
-    })
-}
-
-/// Which sounds feed side-chains, each with its buffer: keys (group, sound, after the
-/// fader).
-fn sidechain_index(project: &Project) -> HashMap<(usize, usize, bool), usize> {
-    let mut sc_index = HashMap::new();
-    let mut add = |src| {
-        for k in sidechain_sources(project, src) {
-            let n = sc_index.len();
-            sc_index.entry(k).or_insert(n);
-        }
-    };
-    for (gi, g) in project.groups.iter().enumerate() {
-        for &(slot, src) in &g.channel.sidechain {
-            if src != deckard_model::ScSource::Group(gi) && g.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
-                add(src);
-            }
-        }
-        for s in &g.sounds {
-            for &(slot, src) in &s.channel.sidechain {
-                if s.slots.get(slot).is_some_and(|x| x.active && !x.is_instrument()) {
-                    add(src);
-                }
-            }
-        }
-    }
-    sc_index
 }
 
 /// For an edit (see [`Engine::new_after`]), a sound whose parts the playing engine has
@@ -7520,21 +7565,15 @@ fn chain_shape(s: &deckard_model::Sound) -> Vec<(usize, &str, bool, Option<(&str
 }
 
 /// Whether `slot`'s plug-in can be kept as it plays when `old` becomes `new`: either
-/// the saved chunk is unchanged, or the live instance already holds `new`'s chunk (a
-/// knob turn saved back into the document).
-fn plugin_kept(
-    plugins: &deckard_plugins::Host,
-    slot: Slot,
-    old: &Option<deckard_model::PluginRef>,
-    new: &Option<deckard_model::PluginRef>,
-) -> bool {
+/// the saved chunk is unchanged, or the playing instance already holds `new`'s chunk (a
+/// knob turn saved back into the document). A new instance put in the slot holding
+/// `new`'s chunk isn't the one playing: see [`played`].
+fn plugin_kept(cache: &SampleCache, slot: Slot, old: &Option<deckard_model::PluginRef>, new: &Option<deckard_model::PluginRef>) -> bool {
     if old == new {
         return true;
     }
     let (Some(a), Some(b)) = (old, new) else { return false };
-    a.id == b.id
-        && a.name == b.name
-        && plugins.existing(slot).is_some_and(|s| s.lock().ok().is_some_and(|p| p.chunk() == b.chunk.as_slice()))
+    a.id == b.id && a.name == b.name && cache.plugins.existing(slot).is_some_and(|s| s.chunk_is(&b.chunk) && cache.played.is(slot, &s))
 }
 
 /// The synth a sound plays (its first slot's module, when on and one of
@@ -7546,7 +7585,7 @@ fn synth_of(s: &deckard_model::Sound) -> Option<(&str, &[(String, f64)])> {
 
 /// What a sound being edited can keep of what plays, comparing it as it was (`old`,
 /// in `prev`) with what it is (`new`).
-fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, plugins: &deckard_plugins::Host) -> Reuse {
+fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, cache: &SampleCache) -> Reuse {
     let (og, ng) = (&prev.groups[g], &project.groups[g]);
     let (old, new) = (&og.sounds[s], &ng.sounds[s]);
     let same_silence = muting(prev, g, s).silent == muting(project, g, s).silent;
@@ -7588,13 +7627,14 @@ fn reuse_of(prev: &Project, project: &Project, g: usize, s: usize, sr: f64, plug
         v.sort_by_key(|&(o, bus, id, _)| (heard_rank(&Heard { owner: o, bus }), id));
         v
     }
-    r.instrument = plugin_kept(plugins, Slot::Sound { group: g, sound: s }, &old.plugin, &new.plugin)
-        && strips(prev, g, s, false) == strips(project, g, s, false);
+    r.instrument = plugin_kept(cache, Slot::Sound { group: g, sound: s }, &old.plugin, &new.plugin)
+        && strips(prev, g, s, false) == strips(project, g, s, false)
+        && sidechain::instrument_routes(old) == sidechain::instrument_routes(new);
     // The chain: the same slots and side-chains (its effects' settings may differ).
     let same_fx_plugins = effect_slots(old)
         .into_iter()
         .zip(effect_slots(new))
-        .all(|((slot, a), (_, b))| plugin_kept(plugins, Slot::Chain { group: g, sound: s, slot }, &a.plugin, &b.plugin));
+        .all(|((slot, a), (_, b))| plugin_kept(cache, Slot::Chain { group: g, sound: s, slot }, &a.plugin, &b.plugin));
     if chain_shape(old) == chain_shape(new)
         && same_fx_plugins
         && old.channel.sidechain == new.channel.sidechain
@@ -7794,7 +7834,9 @@ fn render_sound(
         {
             let n = (frames - done).min(MAX_BLOCK);
             let started = std::time::Instant::now();
-            match inst.plugin.lock() {
+            // Not waited for past a moment (a plain `lock` stalled every sound while
+            // another thread held it): its block is skipped, as any instrument's.
+            match inst.plugin.try_audio() {
                 Ok(mut p) => {
                     p.process(n, &at_frame(done));
                     timed(&inst.plugin, started);
@@ -7813,9 +7855,10 @@ fn render_sound(
             let n = (frames - done).min(MAX_BLOCK);
             let t = at_frame(done);
             let started = std::time::Instant::now();
+            let sc_in = inst.sidechain.as_mut().and_then(|x| x.take(sc, done, n));
             let mut p = inst.plugin.try_audio().ok();
             let (l, r) = if let Some(p) = p.as_mut() {
-                let out = p.process(n, &t);
+                let out = p.process_input_sc(n, &t, None, sc_in);
                 timed(&inst.plugin, started);
                 out
             } else {

@@ -296,6 +296,7 @@ fn the_header_fits_a_laptop_screen() {
 #[test]
 fn menus_undo_history_and_open_recent() {
     let Some(mut h) = harness(false, true) else { return };
+    h.state_mut().settings.small_screen_workarounds = true;
     let doc = h.state().doc.clone().unwrap();
     let tempo = doc.borrow().project().tempo;
     for t in [100.0, 101.0, 102.0] {
@@ -441,6 +442,12 @@ fn sampler_pages_edit_parameters() {
     let y = wf.center().y;
     drag(&mut h, egui::pos2(wf.left() + 1.0, y), egui::pos2(wf.left() + 100.0, y));
     assert!(smp(&h).zones[0].play_range.0 > before + 100, "{}", smp(&h).zones[0].play_range.0);
+    // With looping enabled, the loop endpoint is on top of the play endpoint.
+    let before_loop = smp(&h).zones[0].loop_range.0;
+    let sample_len = h.state().waveform.as_ref().expect("waveform loaded").len.max(1) as f32;
+    let loop_x = wf.left() + wf.width() * (before_loop as f32 / sample_len);
+    drag(&mut h, egui::pos2(loop_x, wf.bottom() - 9.0), egui::pos2(loop_x + 70.0, wf.bottom() - 9.0));
+    assert!(smp(&h).zones[0].loop_range.0 > before_loop, "loop start did not move");
     // Undo everything.
     for _ in 0..8 {
         h.state_mut().undo();
@@ -581,7 +588,7 @@ fn native_synth_from_the_add_menu() {
     let after = slot(&h).plugin.unwrap().chunk;
     assert_ne!(after, before, "the knob went into the project");
     let inst = h.state_mut().slot_plugin(g, s, 0).unwrap();
-    assert_eq!(inst.lock().unwrap().param_value(cutoff), 0.2);
+    assert_eq!(inst.park(deckard_plugins::Why::Test).param_value(cutoff), 0.2);
     let doc = h.state().doc.clone().unwrap();
     if let Some(dir) = render_dir() {
         std::fs::write(dir.join("native-synth-edited.mxprj"), doc.borrow().to_bytes().unwrap()).unwrap();
@@ -590,7 +597,7 @@ fn native_synth_from_the_add_menu() {
     h.run_steps(2);
     assert_eq!(slot(&h).plugin.unwrap().chunk, before, "undo restores it");
     let inst = h.state_mut().slot_plugin(g, s, 0).unwrap();
-    assert_eq!(inst.lock().unwrap().param_value(cutoff), 0.6, "and the synth follows");
+    assert_eq!(inst.park(deckard_plugins::Why::Test).param_value(cutoff), 0.6, "and the synth follows");
     // Saved and read back: the same plug-in and state.
     let bytes = doc.borrow().to_bytes().unwrap();
     if let Some(dir) = render_dir() {

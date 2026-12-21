@@ -9,6 +9,7 @@
 
 use super::kit::{MemoEnv, e, e_rate, et, vcurve2};
 use super::vcurve;
+use crate::madd::Madd;
 
 /// The parabolic sine of NI's oscillators for a phase `p` (cycles), as compiled:
 /// wrap to [−0.5, 0.5] (round half away), fold, `s·(π + s²(−5.13274 + 2.26548 s²))`.
@@ -18,8 +19,8 @@ fn sine(p: f32) -> f32 {
     let p = (p + p).abs();
     let s = 0.5 - p;
     let q = s * s;
-    let a = q.mul_add(f32::from_bits(0x4010_fda0), f32::from_bits(0xc0a4_3f68));
-    s * a.mul_add(q, f32::from_bits(0x4049_0fd0))
+    let a = q.madd(f32::from_bits(0x4010_fda0), f32::from_bits(0xc0a4_3f68));
+    s * a.madd(q, f32::from_bits(0x4049_0fd0))
 }
 
 /// `fcvtzs(x as f64 ± 0.5)`.
@@ -259,7 +260,7 @@ impl MainOsc {
         let pe = if pe < 0.0 { 0.0 } else { pe };
         let pe = if pe > 5.0 { 5.0 } else { pe };
         let env = self.env2.process();
-        let inc = self.inv * (f * pe.mul_add(env, 1.0));
+        let inc = self.inv * (f * pe.madd(env, 1.0));
         let inc = if inc < -1.0 { -1.0 } else { inc };
         let inc = if inc > 1.0 { 1.0 } else { inc };
         let p = self.phase + inc;
@@ -277,15 +278,15 @@ impl MainOsc {
         let x = x + x;
         let k = self.shape;
         let c = 1.0 - k;
-        let x = x * x.abs().mul_add(k, c);
-        let x = x * x.abs().mul_add(k, c);
-        let s = sine(x.mul_add(0.5, -0.25));
+        let x = x * x.abs().madd(k, c);
+        let x = x * x.abs().madd(k, c);
+        let s = sine(x.madd(0.5, -0.25));
         let amp = self.env1.process();
         let [lo, hi, k1, k2] = self.cut_curve;
         let y = vcurve2(self.vel, lo, hi, k1, k2);
-        let cut = (self.cut[1] - self.cut[0]).mul_add(y, self.cut[0]);
+        let cut = (self.cut[1] - self.cut[0]).madd(y, self.cut[0]);
         if cut != self.cut_last {
-            let fc = e(cut.mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+            let fc = e(cut.madd(5.0, f32::from_bits(0x44ac_bc36)));
             if self.fc != fc {
                 self.fc = fc;
                 let g = fc * (self.lp_inv * std::f32::consts::TAU);
@@ -293,7 +294,7 @@ impl MainOsc {
             }
             self.cut_last = cut;
         }
-        let lp = self.g.mul_add(self.hp, self.lp);
+        let lp = self.g.madd(self.hp, self.lp);
         let hp = s * amp - lp;
         self.lp = lp;
         self.hp = hp;
@@ -354,9 +355,9 @@ impl Fluffy {
         }
         let k = self.shape;
         let c = k + 1.0;
-        let y = v * (-v.abs()).mul_add(k, c);
-        let y = (y * (-y.abs()).mul_add(k, c)) * 0.5;
-        let out = (self.vel * self.level) * (y * y.abs().mul_add(-16.0, 8.0));
+        let y = v * (-v.abs()).madd(k, c);
+        let y = (y * (-y.abs()).madd(k, c)) * 0.5;
+        let out = (self.vel * self.level) * (y * y.abs().madd(-16.0, 8.0));
         self.n = self.n.wrapping_add(1);
         out
     }
@@ -388,7 +389,7 @@ impl Svf3 {
         let w2 = w * w;
         let w3 = w * w2;
         let w5 = w2 * w3;
-        let t = w5.mul_add(f32::from_bits(0x3e08_8886), w3 * f32::from_bits(0x3eaa_aaaa));
+        let t = w5.madd(f32::from_bits(0x3e08_8886), w3 * f32::from_bits(0x3eaa_aaaa));
         self.g = w + t;
         self.gk = self.g * (self.g + self.k);
         self.h = 1.0 / (self.gk + 1.0);
@@ -453,7 +454,7 @@ impl Noise {
         let g = ((f * std::f32::consts::TAU) * self.inv2).min(f32::from_bits(0x3ff3_3333));
         self.g2 = g;
         let a = ((g + 2.0) * (2.0 - g)) * self.k2;
-        let b = (g.mul_add(self.k2, 2.0) - g) * 2.0;
+        let b = (g.madd(self.k2, 2.0) - g) * 2.0;
         self.c2 = a / b;
     }
 
@@ -488,7 +489,7 @@ impl Noise {
             self.reset_k2 = false;
             self.k2 = 2.0;
             let g = self.g2;
-            self.c2 = (((g + 2.0) * (2.0 - g)) * 2.0) / ((g.mul_add(2.0, 2.0) - g) * 2.0);
+            self.c2 = (((g + 2.0) * (2.0 - g)) * 2.0) / ((g.madd(2.0, 2.0) - g) * 2.0);
         }
         // NoiseGen<white>::setSampleRate.
         self.scale = (sr / 44_100.0).sqrt() * f32::from_bits(0x3000_009d);
@@ -511,17 +512,17 @@ impl Noise {
         let x = self.level * (self.scale * self.seed as f32);
         let f = &mut self.svf;
         let [z1, z2, z3] = f.z;
-        let t = z2 * f.g.mul_add(2.0, f.k);
-        let t = z3 + z1.mul_add(f.gk, t);
+        let t = z2 * f.g.madd(2.0, f.k);
+        let t = z3 + z1.madd(f.gk, t);
         let hp = f.h * (x - t);
-        let bp = (z1 + hp).mul_add(f.g, z2);
-        let lp = (z2 + bp).mul_add(f.g, z3);
+        let bp = (z1 + hp).madd(f.g, z2);
+        let lp = (z2 + bp).madd(f.g, z3);
         f.z = [hp, bp, lp];
         let x = (self.prev + hp) * 0.25;
         self.prev = hp;
-        let s = x - self.c2.mul_add(self.z1, self.z2);
-        let b = self.g2.mul_add(s, self.z1);
-        let l = self.g2.mul_add(b, self.z2);
+        let s = x - self.c2.madd(self.z1, self.z2);
+        let b = self.g2.madd(s, self.z1);
+        let l = self.g2.madd(b, self.z2);
         let out = self.z2 + l;
         self.z1 = b;
         self.z2 = l;
@@ -591,8 +592,8 @@ impl Attack {
     fn update_delays(&mut self) {
         let m = if self.fluffy.mode == 1.0 { 2.0 } else { 1.0 };
         let p = 1.0 / (self.fluffy.freq * m);
-        let a = e(self.delay_p[0].mul_add(9.965_784, 602.052_9));
-        let b = e((self.delay_p[1] + self.delay_p[2]).mul_add(9.965_784, 602.052_9));
+        let a = e(self.delay_p[0].madd(9.965_784, 602.052_9));
+        let b = e((self.delay_p[1] + self.delay_p[2]).madd(9.965_784, 602.052_9));
         self.delay = (p + (a + b)) * 1000.0;
     }
 
@@ -660,7 +661,7 @@ impl Attack {
             self.busy = false;
         }
         let [g0, g1, g2] = self.gains;
-        g2.mul_add(n, g0.mul_add(fl, m * g1))
+        g2.madd(n, g0.madd(fl, m * g1))
     }
 
     /// The attack gains' smoother (inline in `DiscoSDCore::processControlRate`): its
@@ -685,7 +686,7 @@ impl Attack {
         if !(-60.0..=60.0).contains(&v) {
             return;
         }
-        let f = e((113.0 + v).mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+        let f = e((113.0 + v).madd(5.0, f32::from_bits(0x44ac_bc36)));
         let f = if f < 20.0 { 20.0 } else { f };
         let f = if f > 20_000.0 { 20_000.0 } else { f };
         self.noise.lp_fc = f;
@@ -709,7 +710,7 @@ impl Attack {
         if !(-64.0..=64.0).contains(&v) {
             return;
         }
-        let f = e(v.mul_add(5.0, 1200.0)).max(0.0);
+        let f = e(v.madd(5.0, 1200.0)).max(0.0);
         self.main.fmul2 = f;
         for o in self.main.osc.iter_mut() {
             o.ratio = f;

@@ -7,6 +7,7 @@
 //! Field comments give the member's byte offset in `P5` (voices: in the 0x124-byte
 //! voice slot at `P5 + 0x310 + i·0x124`).
 
+use crate::madd::Madd;
 /// Voice slots `P5` keeps (the allocation lists, MIDI note table and voice array are
 /// all 32 long; `Voices` picks how many of them play).
 pub(crate) const SLOTS: usize = 32;
@@ -704,7 +705,7 @@ impl P5 {
         // Bend range and bend wheel at their definitions' defaults (both type 1).
         let range = 1.0f32 / 12.0;
         self.program[0x3b] = range;
-        self.bend_range = range.mul_add(24.0, 0.5) as i32 as f32;
+        self.bend_range = range.madd(24.0, 0.5) as i32 as f32;
         self.retarget_bend();
         self.reset_bend();
         self.set_sample_rate(self.sr);
@@ -750,16 +751,16 @@ impl P5 {
         self.two_pi_sr = f32::from_bits(0x40c90e56) / sr;
         self.pi_sr = std::f32::consts::PI / sr;
         self.noise_amp = (sr / 44100.0).sqrt();
-        self.smooth_len = (sr.mul_add(0.02, 0.5) as i32).max(1);
-        self.noise_coef = self.slope[1631].mul_add(NOISE_FRAC, self.table[1631]) * self.two_pi_sr;
-        self.dc_coef = self.slope[1181].mul_add(NOISE_FRAC, self.table[1181]) * self.two_pi_sr;
+        self.smooth_len = (sr.madd(0.02, 0.5) as i32).max(1);
+        self.noise_coef = self.slope[1631].madd(NOISE_FRAC, self.table[1631]) * self.two_pi_sr;
+        self.dc_coef = self.slope[1181].madd(NOISE_FRAC, self.table[1181]) * self.two_pi_sr;
     }
 
     /// Pitch (semitones, MIDI note numbers) → frequency (Hz): the table at
     /// `5·x + 1381.8816`, interpolated (`fmadd`).
     #[inline]
     pub fn hz(&self, semis: f32) -> f32 {
-        self.lookup(semis.mul_add(5.0, 1381.8816))
+        self.lookup(semis.madd(5.0, 1381.8816))
     }
 
     /// The table at fractional index `y` (`fcvtzs` truncation; negative → 0, past the
@@ -773,14 +774,14 @@ impl P5 {
             0.0
         } else {
             let i = i as usize;
-            (y - i as f32).mul_add(self.slope[i], self.table[i])
+            (y - i as f32).madd(self.slope[i], self.table[i])
         }
     }
 
     /// An envelope time knob → table value (`v·a + b`, then `·−9.965784 + 1797.947`).
     #[inline]
     pub fn env_time(&self, v: f32, a: f32, b: f32) -> f32 {
-        self.lookup(v.mul_add(a, b).mul_add(-9.965784, 1797.947))
+        self.lookup(v.madd(a, b).madd(-9.965784, 1797.947))
     }
 }
 

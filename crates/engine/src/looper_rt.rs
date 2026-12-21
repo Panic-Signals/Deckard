@@ -48,7 +48,7 @@ pub(crate) fn load_loops(project: &Project, path: Option<&std::path::Path>, cach
         for (s, snd) in grp.sounds.iter().enumerate().filter(|(_, snd)| is_looper(snd)) {
             let Some(pr) = &snd.plugin else { continue };
             let Some(plugin) = cache.loaded_plugin(Slot::Sound { group: g, sound: s }, &pr.id, &pr.name) else { continue };
-            let Ok(mut p) = plugin.lock() else { continue };
+            let mut p = plugin.park(deckard_plugins::held::Why::LoadState);
             let name = p.loop_file();
             if name.is_empty() || p.looper().is_none_or(|v| v.state != deckard_plugins::native::LooperState::Empty) {
                 continue;
@@ -65,7 +65,7 @@ pub(crate) fn load_loops(project: &Project, path: Option<&std::path::Path>, cach
 pub(crate) fn hear(loopers: &[LooperRt], scratch: &mut (Vec<f32>, Vec<f32>), q: &VecDeque<[f32; 32]>, frames: usize) {
     let n = q.len().min(frames).min(JOB_FRAMES).min(scratch.0.len()).min(scratch.1.len());
     for z in loopers {
-        let Ok(mut p) = z.plugin.try_lock() else { continue };
+        let Ok(mut p) = z.plugin.try_audio_now() else { continue };
         for (f, frame) in q.iter().take(n).enumerate() {
             (scratch.0[f], scratch.1[f]) = (frame[z.channels.0] * z.gain, frame[z.channels.1] * z.gain);
         }

@@ -179,21 +179,6 @@ fn an_update_shows_in_a_narrow_window() {
     assert!(button.is_none() && dot.is_some(), "no room for the button: the dot ({button:?}, {dot:?})");
 }
 
-/// Launched on a newer release than the last one run: it asks to open the release notes
-/// (once); the same release, or a first run, doesn't.
-#[test]
-fn a_new_release_offers_its_release_notes_once() {
-    let mut app = crate::App::default();
-    app.after_update("0.2.0");
-    assert_eq!(app.whats_new, None, "a first run");
-    assert_eq!(app.settings.last_version, "0.2.0");
-    app.after_update("0.2.0");
-    assert_eq!(app.whats_new, None, "the same release");
-    app.after_update("0.3.0");
-    assert_eq!(app.whats_new.as_deref(), Some("0.3.0"));
-    assert_eq!(app.settings.last_version, "0.3.0");
-}
-
 /// NEW on the MK3 with unsaved changes: the question is asked on its displays too, and
 /// answered there (DON'T SAVE starts the new project; CANCEL keeps this one).
 #[test]
@@ -223,4 +208,12 @@ fn the_mk3_asks_about_unsaved_changes_and_takes_the_answer() {
     press(&mut h, "BUTTON_SCREEN_6");
     assert!(h.state().confirm.is_none());
     assert!(h.state().path.is_none() && !h.state().dirty(), "an untitled new project");
+}
+
+#[test]
+fn the_controller_sees_the_load_in_whole_percent_and_none_without_audio() {
+    use crate::layout::cpu_for_controller;
+    assert_eq!(cpu_for_controller(0.2349, true), Some(0.23));
+    assert_eq!(cpu_for_controller(0.236, true), Some(0.24));
+    assert_eq!(cpu_for_controller(0.5, false), None, "no audio out");
 }

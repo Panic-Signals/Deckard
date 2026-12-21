@@ -233,6 +233,50 @@ fn zoom_bar_zooms_and_scrolls_the_sample() {
 }
 
 #[test]
+fn small_screen_sampling_pane_scrolls_with_shift_and_side_swipe() {
+    let mut app = App {
+        settings: settings::Settings { small_screen_workarounds: true, ..Default::default() },
+        model: "M3".into(),
+        show_controller: true,
+        follow: true,
+        grid: PPQ / 4,
+        prop_set: 1,
+        ..Default::default()
+    };
+    app.new_project();
+    let mut h = Harness::builder().with_size(egui::vec2(900.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut App| {
+            let project = app.doc.as_ref().unwrap().borrow().project().clone();
+            let mut acts = Vec::new();
+            layout::sampling::panel(
+                ui,
+                app,
+                &project,
+                egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(500.0, 300.0)),
+                &mut acts,
+            );
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.hover_at(egui::pos2(250.0, 150.0));
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 48.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.run_steps(2);
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(48.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::default(),
+    });
+    h.run_steps(2);
+}
+
+#[test]
 fn sampling_edit_and_slice() {
     let Some(mut h) = harness(false, true) else { return };
     let tmp = tempfile::tempdir().unwrap();
@@ -269,6 +313,9 @@ fn sampling_edit_and_slice() {
     drag(&mut h, flag, egui::pos2(wave.left() + wave.width() * 0.2, wave.top() + 7.0));
     let lo = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].play_range.0 as f64;
     assert!((lo / len as f64 - 0.2).abs() < 0.02, "the start moved to {lo} of {len}");
+    // What is between the markers is selected now, in place of what was.
+    let sel = h.state().sampling.selection.expect("the play range selected");
+    assert_eq!((sel.0, sel.1), (lo as usize, len), "{sel:?}");
     // NORM.
     let tool = |h: &Harness<'static, App>, id: &str| -> egui::Rect {
         h.ctx.data(|d| d.get_temp(egui::Id::new(("deckard-tool", id.to_string())))).expect("tool drawn")
@@ -441,4 +488,165 @@ fn edits_apply_to_the_whole_selection() {
     drag(&mut h, Pos2::new(x, y(prob_bottom, 100.0, 100.0)), Pos2::new(x, y(prob_bottom, 50.0, 100.0)));
     let probs: Vec<i64> = notes_of(&h).iter().filter(|n| n.sound == sound).map(|n| n.probability).collect();
     assert!((40..=60).contains(&probs[0]) && probs[0] == probs[1], "{probs:?}");
+}
+
+/// Moving the play range's start or end selects what is between them: by its marker on
+/// the waveform, or by any other way of setting it.
+#[test]
+fn the_selection_follows_the_play_range() {
+    let Some(mut h) = harness(false, true) else { return };
+    (h.state_mut().group, h.state_mut().sound) = (0, 0);
+    h.run_steps(3);
+    let panel_top = 33.0 + 3.0 + 343.0 + 2.0 + 140.0 + 2.0;
+    click(&mut h, Pos2::new(3.0 + 16.0, panel_top + 7.0 + 4.0 * 28.0 + 12.0));
+    h.run_steps(3);
+    let play = |h: &Harness<'static, App>| project_of(h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].play_range;
+    let between = |h: &Harness<'static, App>| {
+        let (lo, hi) = play(h);
+        Some((lo as usize, hi as usize + 1))
+    };
+    let zone = deckard_doc::Target::Zone(0, 0, 0);
+    let len = h.state().sampling.len() as f64;
+    // Set (a field, a knob of the controller): the selection is the new range.
+    layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(zone, "play_range/low", (len * 0.25).round())]);
+    layout::apply_acts(h.state_mut(), vec![layout::Act::SetParam(zone, "play_range/high", (len * 0.75).round())]);
+    h.run_steps(2);
+    assert_eq!(play(&h), ((len * 0.25).round() as i64, (len * 0.75).round() as i64));
+    assert_eq!(h.state().sampling.selection, between(&h), "what is outside is no longer selected");
+    // A selection made by hand gives way when a marker is dragged.
+    layout::apply_acts(h.state_mut(), vec![layout::Act::Sampling(layout::sampling::SamplingAct::View(None))]);
+    layout::apply_acts(h.state_mut(), vec![layout::Act::Sampling(layout::sampling::SamplingAct::Select(Some((0, 10))))]);
+    h.run_steps(2);
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).expect("waveform drawn");
+    let x = |f: f64| wave.left() + (f / len) as f32 * wave.width();
+    let before = play(&h);
+    let from = Pos2::new(x(before.1 as f64 + 1.0), wave.center().y);
+    drag(&mut h, from, from + egui::vec2(-60.0, 0.0));
+    assert!(play(&h).1 < before.1, "the end moved: {:?}", play(&h));
+    assert_eq!(play(&h).0, before.0);
+    assert_eq!(h.state().sampling.selection, between(&h));
+    assert!(!h.state().sampling.selected, "the play range, not a selection of its own");
+}
+
+/// EDIT ▸ STRETCH shows APPLY / CANCEL / HEAR, drags TUNE at 0.1 st per step, and HEAR
+/// audits without mutating the zone.
+#[test]
+fn stretch_bar_has_hear_button_and_responsive_tune_drag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wav = tmp.path().join("tone.wav");
+    let mut tone = vec![[0.0f32; 2]; 22_050];
+    for (i, f) in tone.iter_mut().enumerate() {
+        let v = (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin() * 0.5;
+        *f = [v, v];
+    }
+    deckard_engine::edit::write_wav(&wav, &deckard_engine::sample::Sample { rate: 44_100, frames: tone }).unwrap();
+
+    let mut app = App::default();
+    app.new_project();
+    app.path = Some(tmp.path().join("x.mxprj"));
+    {
+        let mut d = app.doc.as_ref().unwrap().borrow_mut();
+        d.sampler_only(0, 0).unwrap();
+        let spec = crate::new_zone(&wav, 22_050, deckard_doc::ZoneFrom::Template);
+        d.set_zones(0, 0, &[spec], "Load").unwrap();
+    }
+    app.update_sampling();
+    app.sampling_act(layout::sampling::SamplingAct::Open(true));
+    app.sampling_act(layout::sampling::SamplingAct::Tab(1));
+    app.sampling_act(layout::sampling::SamplingAct::StretchOpen(true));
+
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
+    layout::style(&h.ctx);
+    h.run_steps(3);
+
+    for id in ["stretch-apply", "stretch-cancel", "stretch-hear"] {
+        let r = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-tool", id.to_string()))));
+        assert!(r.is_some(), "{id} button rendered");
+    }
+
+    let tune_rect = h
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-sample-field", "STRETCH".to_string(), "TUNE".to_string()))))
+        .expect("STRETCH TUNE field rendered");
+    let c = tune_rect.center();
+    // Drag upward 24 px across steps (~0.5 st at 0.1 st per 4 px step).
+    h.hover_at(c);
+    h.step();
+    h.event(Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    for k in 1..=6 {
+        h.event(Event::PointerMoved(c + egui::vec2(0.0, -4.0 * k as f32)));
+        h.step();
+    }
+    h.event(Event::PointerButton {
+        pos: c + egui::vec2(0.0, -24.0),
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    h.run_steps(2);
+    let tune = h.state().sampling.stretch.expect("stretch still open").tune;
+    assert!(tune >= 0.45 && tune <= 0.65, "coarse TUNE drag moves ~0.1 st/step (got {tune})");
+
+    let hear_rect =
+        h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-tool", "stretch-hear".to_string())))).expect("HEAR rect");
+    let before = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones[0].sample.path.clone();
+    click(&mut h, hear_rect.center());
+    assert!(h.state().status.contains("STRETCH: playing it"), "{}", h.state().status);
+    assert!(h.state().sampling.stretch.is_some(), "HEAR leaves the bar open");
+    assert_eq!(project_of(&h).groups[0].sounds[0].sampler.as_ref().unwrap().zones[0].sample.path, before);
+}
+
+/// Sampling ▸ ZONE ▸ TUNE drags at 0.10 st per step (matching EDIT ▸ STRETCH and BPM fields).
+#[test]
+fn zone_tune_drags_at_tenths_of_a_semitone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wav = tmp.path().join("tone.wav");
+    deckard_engine::edit::write_wav(&wav, &deckard_engine::sample::Sample { rate: 44_100, frames: vec![[0.25; 2]; 4410] }).unwrap();
+
+    let mut app = App::default();
+    app.new_project();
+    app.path = Some(tmp.path().join("x.mxprj"));
+    {
+        let mut d = app.doc.as_ref().unwrap().borrow_mut();
+        d.sampler_only(0, 0).unwrap();
+        let spec = crate::new_zone(&wav, 4410, deckard_doc::ZoneFrom::Template);
+        d.set_zones(0, 0, &[spec], "Load").unwrap();
+    }
+    app.update_sampling();
+    app.sampling_act(layout::sampling::SamplingAct::Open(true));
+    app.sampling_act(layout::sampling::SamplingAct::Tab(3));
+
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut App| app.frame(ui), app);
+    layout::style(&h.ctx);
+    h.run_steps(3);
+
+    let r = h
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-sample-field", "TUNE / MIX".to_string(), "TUNE".to_string()))))
+        .expect("ZONE TUNE field rendered");
+    let c = r.center();
+    h.hover_at(c);
+    h.step();
+    h.event(Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    for k in 1..=6 {
+        h.event(Event::PointerMoved(c + egui::vec2(0.0, -4.0 * k as f32)));
+        h.step();
+    }
+    h.event(Event::PointerButton {
+        pos: c + egui::vec2(0.0, -24.0),
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    h.run_steps(2);
+    let tune = project_of(&h).groups[0].sounds[0].sampler.as_ref().unwrap().zones[0].tune;
+    assert!(tune >= 0.45 && tune <= 0.65, "ZONE TUNE drag moves ~0.1 st/step (got {tune})");
 }

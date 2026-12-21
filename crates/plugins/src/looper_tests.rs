@@ -20,7 +20,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+        let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
         Rig { inst: Instance::new(&CLASS, SR), t, clock: 0 }
     }
 

@@ -17,6 +17,8 @@
 //! parameters (missing ones load at their default) and drop them (ignored).
 
 use crate::{ParamInfo, Transport};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What an engine that listens wants to hear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,22 @@ pub struct Param {
     pub default: f64,
     /// 0 = continuous, else the number of steps (a choice of `steps + 1` values).
     pub steps: i32,
+    /// It rests at the middle and goes both ways (a pan, a signed depth): a knob shows its
+    /// value from the centre.
+    pub centred: bool,
+}
+
+impl Param {
+    /// A parameter with optional display flags at their defaults (`centred: false`).
+    pub const fn new(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Self {
+        Self { id, name, short, default, steps, centred: false }
+    }
+
+    /// Mark the parameter as centred (rests at the middle and goes both ways, like a pan).
+    pub const fn centred(mut self) -> Self {
+        self.centred = true;
+        self
+    }
 }
 
 /// A page of eight knobs: its name, and (parameter id, the section heading starting
@@ -331,6 +349,9 @@ pub struct Class {
     pub make: fn(sample_rate: f64) -> Box<dyn Engine>,
     /// Whether this class renders a preview for its scope (built-in synths only).
     pub scope: bool,
+    /// Must render live on the audio thread rather than being rendered ahead (e.g. CV
+    /// outputs or live state).
+    pub live_only: bool,
 }
 
 impl Class {
@@ -342,12 +363,24 @@ impl Class {
 }
 
 /// Every native plug-in.
-pub static CLASSES: &[&Class] =
-    &[&crate::replicant::CLASS, &crate::plaits::CLASS, &crate::zhora::CLASS, &crate::tuner::CLASS, &crate::looper::CLASS];
+pub static CLASSES: &[&Class] = &[
+    &crate::replicant::CLASS,
+    &crate::plaits::CLASS,
+    &crate::zhora::CLASS,
+    &crate::tuner::CLASS,
+    &crate::tribe::CLASS,
+    &crate::vinyl_emulation::CLASS,
+    &crate::looper::CLASS,
+];
 
 /// The native plug-in with class id `cid`.
 pub fn find(cid: &[u8; 16]) -> Option<&'static Class> {
     CLASSES.iter().copied().find(|c| &c.cid == cid)
+}
+
+/// Whether `plugin_id` names a native plug-in that must render live (never rendered ahead).
+pub fn is_live_only(plugin_id: &str) -> bool {
+    CLASSES.iter().any(|c| c.live_only && c.plugin_id() == plugin_id)
 }
 
 const MAGIC: &[u8; 4] = b"DKRD";
@@ -371,8 +404,9 @@ pub struct Instance {
     /// One second of the preview note at the current knob values: what the scope draws.
     preview: Option<Vec<f32>>,
     /// Counts the knob changes that dropped the preview: a render from older values
-    /// isn't kept.
-    preview_version: u64,
+    /// isn't kept. Shared, so the screens can tell a picture is still current without
+    /// taking the instance ([`crate::SharedPlugin::scope_rev`]).
+    preview_version: Arc<AtomicU64>,
     /// The Maschine chunk last applied.
     pub(crate) chunk: Vec<u8>,
 }
@@ -396,7 +430,7 @@ impl Instance {
             sample_rate,
             dirty: Default::default(),
             preview: None,
-            preview_version: 0,
+            preview_version: Default::default(),
             chunk: Vec::new(),
         }
     }
@@ -466,6 +500,7 @@ impl Instance {
                 units: String::new(),
                 steps: p.steps,
                 default: p.default,
+                centred: p.centred,
             })
             .collect()
     }
@@ -674,14 +709,14 @@ impl Instance {
             class: self.class,
             values: self.values.clone(),
             sample_rate: self.sample_rate,
-            version: self.preview_version,
+            version: self.preview_version.load(Ordering::Relaxed),
         })
     }
 
     /// Keep a rendered preview, unless a knob moved since its job was taken (the next
     /// look renders it again). Whether it was kept.
     pub(crate) fn set_preview(&mut self, rendered: Preview) -> bool {
-        let current = rendered.version == self.preview_version && std::ptr::eq(rendered.class, self.class);
+        let current = rendered.version == self.preview_version.load(Ordering::Relaxed) && std::ptr::eq(rendered.class, self.class);
         if current {
             self.preview = Some(rendered.mono);
         }
@@ -700,7 +735,12 @@ impl Instance {
     /// The preview no longer shows the knobs: the next look renders it again.
     fn drop_preview(&mut self) {
         self.preview = None;
-        self.preview_version += 1;
+        self.preview_version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The preview's version, for a plug-in with a scope.
+    pub(crate) fn scope_rev(&self) -> Option<Arc<AtomicU64>> {
+        self.class.scope.then(|| self.preview_version.clone())
     }
 
     pub(crate) fn changed(&self) -> bool {
@@ -941,10 +981,19 @@ mod tests {
         pages: &[],
         make: |_| Box::new(Multi { aux: (vec![0.25; crate::MAX_BLOCK], vec![0.5; crate::MAX_BLOCK]) }),
         scope: false,
+        live_only: false,
     };
 
-    static PLAIN: Class =
-        Class { cid: [8; 16], name: "Plain", instrument: true, params: &[], pages: &[], make: |_| Box::new(Plain), scope: false };
+    static PLAIN: Class = Class {
+        cid: [8; 16],
+        name: "Plain",
+        instrument: true,
+        params: &[],
+        pages: &[],
+        make: |_| Box::new(Plain),
+        scope: false,
+        live_only: false,
+    };
 
     /// A native plug-in says how many output buses it has and what they're called.
     #[test]
@@ -980,8 +1029,16 @@ mod tests {
             fn reset(&mut self) {}
             fn process(&mut self, _: &mut [f32], _: &mut [f32], _: &Transport) {}
         }
-        static PRESSED: Class =
-            Class { cid: [9; 16], name: "Pressed", instrument: true, params: &[], pages: &[], make: |_| Box::new(Pressed), scope: false };
+        static PRESSED: Class = Class {
+            cid: [9; 16],
+            name: "Pressed",
+            instrument: true,
+            params: &[],
+            pages: &[],
+            make: |_| Box::new(Pressed),
+            scope: false,
+            live_only: false,
+        };
         let id = crate::PluginId::parse(&PRESSED.plugin_id(), PRESSED.name).unwrap();
         let mut p = crate::Plugin::native(&PRESSED, id, "Pressed", 48_000.0);
         p.channel_pressure(127);
@@ -1024,23 +1081,23 @@ mod tests {
         let mut host = Host::default();
         let a = host.instance(Slot::Sound { group: 0, sound: 0 }, &id, class.name, &[], 48_000.0).unwrap();
         let chunk = {
-            let mut p = a.lock().unwrap();
+            let mut p = a.park(crate::Why::Test);
             assert!(p.is_native());
             p.set_param(param, 0.123);
             assert!(p.take_dirty());
             p.save_chunk()
         };
         let b = host.instance(Slot::Sound { group: 0, sound: 1 }, &id, class.name, &chunk, 48_000.0).unwrap();
-        assert_eq!(b.lock().unwrap().param_value(param), 0.123);
-        assert_eq!(b.lock().unwrap().save_chunk(), chunk);
+        assert_eq!(b.park(crate::Why::Test).param_value(param), 0.123);
+        assert_eq!(b.park(crate::Why::Test).save_chunk(), chunk);
         let empty = [1u32.to_le_bytes(), 1u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
         let c = host.instance(Slot::Sound { group: 0, sound: 2 }, &id, class.name, &empty, 48_000.0).unwrap();
         let default = class.params.iter().find(|p| p.id == param).unwrap().default;
-        assert_eq!(c.lock().unwrap().param_value(param), default);
+        assert_eq!(c.park(crate::Why::Test).param_value(param), default);
         // The same slot with another chunk reloads in place.
         let again = host.instance(Slot::Sound { group: 0, sound: 2 }, &id, class.name, &chunk, 48_000.0).unwrap();
         assert!(Arc::ptr_eq(&c, &again));
-        assert_eq!(again.lock().unwrap().param_value(param), 0.123);
+        assert_eq!(again.park(crate::Why::Test).param_value(param), 0.123);
     }
 
     /// Modulation moves what the engine plays, not the knob (nor the saved state);
@@ -1120,6 +1177,7 @@ mod tests {
             Box::new(Plain)
         },
         scope: true,
+        live_only: false,
     };
 
     /// The preview is never rendered with the plug-in locked, which the audio thread
@@ -1161,5 +1219,33 @@ mod tests {
         inst.set_param(id, 1.0);
         assert!(!inst.set_preview(job.render()));
         assert!(inst.scope(8).is_none() && inst.preview_job().is_some());
+    }
+
+    #[test]
+    fn live_only_identifies_live_native_plugins() {
+        assert!(is_live_only(&crate::zhora::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::replicant::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::plaits::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::tribe::CLASS.plugin_id()));
+        assert!(!is_live_only(&crate::tuner::CLASS.plugin_id()));
+        assert!(!is_live_only("Other:VST3:INSTR:00"));
+    }
+
+    #[test]
+    fn param_builder_and_param_info_defaults() {
+        const PLAIN: Param = Param::new(1, "Cutoff", "CUTOFF", 0.5, 0);
+        const CENTRED: Param = Param::new(2, "Pan", "PAN", 0.5, 0).centred();
+        assert!(!PLAIN.centred);
+        assert_eq!((PLAIN.id, PLAIN.name, PLAIN.short, PLAIN.default, PLAIN.steps), (1, "Cutoff", "CUTOFF", 0.5, 0));
+        assert!(CENTRED.centred);
+        assert_eq!((CENTRED.id, CENTRED.name, CENTRED.short), (2, "Pan", "PAN"));
+
+        let info = ParamInfo { id: 3, title: "Level".into(), default: 0.75, ..Default::default() };
+        assert_eq!(info.id, 3);
+        assert_eq!(info.title, "Level");
+        assert!(info.short.is_empty() && info.units.is_empty());
+        assert_eq!(info.steps, 0);
+        assert_eq!(info.default, 0.75);
+        assert!(!info.centred);
     }
 }

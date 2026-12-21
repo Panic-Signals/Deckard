@@ -88,6 +88,44 @@ impl Document {
         })
     }
 
+    /// Insert as Clip: a copy of pattern `pi` of group `g` as a clip at `position`, as
+    /// long as the pattern. One undo step; returns the clip's index.
+    pub fn insert_as_clip(&mut self, g: usize, pi: usize, position: i64) -> Result<usize, String> {
+        let length = self.project.groups.get(g).and_then(|x| x.patterns.get(pi)).ok_or("no such pattern")?.length;
+        let mut k = 0;
+        self.transaction("Insert as Clip", |d| {
+            k = d.new_clip(g, From::Pattern(pi), position, length)?;
+            Ok(())
+        })?;
+        Ok(k)
+    }
+
+    /// Insert as Clips: each pattern `scene` plays becomes a clip at `position`, `length`
+    /// ticks long. One undo step.
+    pub fn insert_scene_as_clips(&mut self, scene: usize, position: i64, length: i64) -> Result<(), String> {
+        let patterns = self.project.scenes.get(scene).ok_or("no such scene")?.patterns.clone();
+        if patterns.is_empty() {
+            return Err("the scene plays no patterns".into());
+        }
+        self.transaction("Insert as Clips", |d| {
+            for (g, pi) in patterns {
+                d.new_clip(g, From::Pattern(pi), position, length)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Clear clip `c`: its notes and MIDI events go, the clip stays.
+    pub fn clear_clip(&mut self, g: usize, c: usize) -> Result<(), String> {
+        let clip = *self.project.groups.get(g).and_then(|x| x.clips.get(c)).ok_or("no such clip")?;
+        let pat = self.project.groups[g].clip_patterns.get(clip.pattern).ok_or("no such clip")?.clone();
+        let ops = self.event_ops(g, CLIP + clip.pattern, &pat.notes, &[], &pat.midi, &[])?;
+        if ops.is_empty() {
+            return Ok(());
+        }
+        self.apply("Clear Clip", ops)
+    }
+
     /// A copy of clip `c` right after it. One undo step; returns the copy's index.
     pub fn duplicate_clip(&mut self, g: usize, c: usize) -> Result<usize, String> {
         let clip = *self.project.groups.get(g).and_then(|x| x.clips.get(c)).ok_or("no such clip")?;
@@ -367,6 +405,56 @@ mod tests {
         let path = tmp.path().join("clips-edit.mxprj");
         d.save_as(&path).unwrap();
         let again = Document::open(&path).unwrap();
+        assert_eq!(again.project().groups[0].clips, d.project().groups[0].clips);
+    }
+
+    /// A clip made empty on the lane, one inserted from a pattern, a scene's patterns
+    /// inserted as clips; a clip cleared, renamed and coloured. Saved and opened again
+    /// they're the same.
+    #[test]
+    fn creating_and_dressing_clips() {
+        use crate::Target;
+        use deckard_model::Color;
+        let mut d = doc();
+        let bar = d.project().bar_length();
+        assert_eq!(d.create_empty_clip(0, 2 * bar, bar).unwrap(), 0);
+        let g = &d.project().groups[0];
+        assert_eq!(g.clips, [Clip { position: 2 * bar, length: bar, pattern: 0 }]);
+        assert!(g.clip_patterns[0].notes.is_empty());
+        assert_eq!(g.clip_patterns[0].length, bar);
+        assert_eq!(g.clip_patterns[0].name, "Clip 1");
+        // Its notes are its own.
+        d.edit_notes("Notes", 0, CLIP, &[], &[note(0, 0, 50)]).unwrap();
+        assert_eq!(d.project().groups[0].clip_patterns[0].notes.len(), 1);
+        assert_eq!(d.project().groups[0].patterns[0].notes.len(), 2, "the pattern stays");
+        d.clear_clip(0, 0).unwrap();
+        assert!(d.project().groups[0].clip_patterns[0].notes.is_empty());
+        assert_eq!(d.project().groups[0].clips.len(), 1, "cleared, it stays");
+
+        assert_eq!(d.insert_as_clip(0, 0, 4 * bar).unwrap(), 1);
+        let g = &d.project().groups[0];
+        assert_eq!(g.clips[1], Clip { position: 4 * bar, length: g.patterns[0].length, pattern: 1 });
+        assert_eq!(g.clip_patterns[1].notes, g.patterns[0].notes);
+
+        d.rename(Target::Pattern(0, CLIP + 1), "Fill").unwrap();
+        d.set_color(&[Target::Pattern(0, CLIP + 1)], Color::Palette(5)).unwrap();
+        let look = |d: &Document| {
+            let g = &d.project().groups[0];
+            assert_eq!(g.clip_patterns[1].name, "Fill");
+            assert_eq!(g.clip_patterns[1].color, Color::Palette(5));
+            assert_eq!(g.clips.len(), 2);
+        };
+        look(&d);
+
+        d.insert_scene_as_clips(0, 6 * bar, 2 * bar).unwrap();
+        assert_eq!(d.project().groups[0].clips[2], Clip { position: 6 * bar, length: 2 * bar, pattern: 2 });
+        assert_eq!(d.undo_labels().first().copied(), Some("Insert as Clips"));
+        d.undo();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("clips-new.mxprj");
+        d.save_as(&path).unwrap();
+        let again = Document::open(&path).unwrap();
+        look(&again);
         assert_eq!(again.project().groups[0].clips, d.project().groups[0].clips);
     }
 

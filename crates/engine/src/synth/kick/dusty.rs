@@ -12,6 +12,7 @@ use super::simd::recip;
 use super::smooth::Smooth;
 use super::sub::{exp2_poly, log_time, pitch_hz, tan_approx};
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 const PI: f32 = std::f32::consts::PI;
 
@@ -46,7 +47,7 @@ impl Clip {
             let d = x - self.thr;
             let k = self.knee + self.knee;
             let d = if k < d { k } else { d };
-            self.gain * d.mul_add((d * -0.25).mul_add(self.sat, 1.0), self.thr)
+            self.gain * d.madd((d * -0.25).madd(self.sat, 1.0), self.thr)
         } else {
             self.gain * x
         }
@@ -76,20 +77,20 @@ impl Svf {
         self.hz = hz;
         let g = tan_approx(inv * (hz * PI));
         self.g = g;
-        self.d = 1.0 / g.mul_add(self.k + g, 1.0);
+        self.d = 1.0 / g.madd(self.k + g, 1.0);
     }
     /// (high-pass, band-pass, low-pass)
     #[inline]
     fn process(&mut self, x: f32) -> (f32, f32, f32) {
         let (g, k, z1, z2) = (self.g, self.k, self.z1, self.z2);
         let s4 = z1 + z1;
-        let s6 = z2.mul_add(2.0, g * s4);
-        let gg = g.mul_add(k, g * g);
-        let s4 = s4.mul_add(k, s6);
-        let hp = x - self.d * x.mul_add(gg, s4);
-        let v1 = g.mul_add(hp, z1);
+        let s6 = z2.madd(2.0, g * s4);
+        let gg = g.madd(k, g * g);
+        let s4 = s4.madd(k, s6);
+        let hp = x - self.d * x.madd(gg, s4);
+        let v1 = g.madd(hp, z1);
         let bp = z1 + v1;
-        let v2 = g.mul_add(bp, z2);
+        let v2 = g.madd(bp, z2);
         self.z1 = v1;
         self.z2 = v2;
         (hp, bp, z2 + v2)
@@ -174,8 +175,8 @@ impl Click {
         let t = (t + t) * PI * f32::from_bits(0x3e22_f981);
         let t = 0.5 - (t + t).abs();
         let t2 = t * t;
-        let p = t2.mul_add(f32::from_bits(0x4010_fda0), f32::from_bits(0xc0a4_3f68));
-        let p = t2.mul_add(p, f32::from_bits(0x4049_0fd0));
+        let p = t2.madd(f32::from_bits(0x4010_fda0), f32::from_bits(0xc0a4_3f68));
+        let p = t2.madd(p, f32::from_bits(0x4049_0fd0));
         let y = self.gain * (t * p);
         let m = f32::from_bits(0x3f7f_be77);
         y.clamp(-m, m)
@@ -216,7 +217,7 @@ impl Knack {
         let n = self.scale * self.seed as f32;
         let n = n + n;
         let j = self.jitter.clamp(0.0, 1.0);
-        let step = self.rate * (a - n).mul_add(j, n);
+        let step = self.rate * (a - n).madd(j, n);
         let p = self.phase + step;
         let t = (p + 1.0) * 0.25 + 10.0;
         let t = (t - ((t + 0.5) as i32 as f32)).abs() * 4.0;
@@ -225,7 +226,7 @@ impl Knack {
         let e = self.env.process();
         let y =
             if self.hold { self.gain * (tri * e).clamp(-self.clip, self.clip) } else { e * (self.gain * tri.clamp(-self.clip, self.clip)) };
-        let z = self.hp_a * (-self.hp_b).mul_add(self.hp_z, y);
+        let z = self.hp_a * (-self.hp_b).madd(self.hp_z, y);
         let h = z - self.hp_z;
         self.hp_z = z;
         let m = f32::from_bits(0x3f7f_be77);
@@ -502,7 +503,7 @@ impl Dusty {
             self.svf4.hz = f;
             let g = tan_approx(inv * (f * PI));
             self.svf4.g = g;
-            self.svf4.d = 1.0 / g.mul_add(self.svf4.k + g, 1.0);
+            self.svf4.d = 1.0 / g.madd(self.svf4.k + g, 1.0);
         }
         self.svf4.z1 = 0.0;
         self.svf4.z2 = 0.0;
@@ -540,15 +541,15 @@ impl Dusty {
     }
 
     fn pitch_freq(&mut self) {
-        self.sm.target[RES_HZ] = pitch_hz(self.top.mul_add(f32::from_bits(0x3f66_6666), self.filt) + 36.0);
+        self.sm.target[RES_HZ] = pitch_hz(self.top.madd(f32::from_bits(0x3f66_6666), self.filt) + 36.0);
     }
 
     fn knack_rel(&mut self) {
-        let a = self.raw[1].mul_add(15.0, 35.0) + -3.0;
+        let a = self.raw[1].madd(15.0, 35.0) + -3.0;
         let n = self.raw[4];
         let n = if n > 1.0 { 1.0 } else { n };
         let n = if n < 0.0 { 1.0 } else { n };
-        let b = n.mul_add(23.0, 17.0);
+        let b = n.madd(23.0, 17.0);
         self.sm.target[KNACK] = if a < b { a } else { b };
     }
 
@@ -561,32 +562,32 @@ impl Dusty {
         match i {
             0 => {
                 let n = self.note as f32 + -60.0;
-                let b = (v.mul_add(12.0, 12.0) + n).clamp(12.0, 24.0);
+                let b = (v.madd(12.0, 12.0) + n).clamp(12.0, 24.0);
                 self.sm.target[BASE] = b;
-                let p = (v.clamp(0.0, 1.0).mul_add(25.0, 30.0) + n).clamp(30.0, 55.0);
+                let p = (v.clamp(0.0, 1.0).madd(25.0, 30.0) + n).clamp(30.0, 55.0);
                 self.pitch = p;
                 self.sm.target[PITCH] = p;
-                self.top = p + self.raw[2].clamp(0.0, 1.0).mul_add(30.0, -20.0);
+                self.top = p + self.raw[2].clamp(0.0, 1.0).madd(30.0, -20.0);
                 self.sm.target[TOP] = self.top;
                 self.pitch_freq();
             }
             1 => {
-                let d = v.mul_add(15.0, 51.0);
+                let d = v.madd(15.0, 51.0);
                 self.sm.target[DEC_C] = log_time(d);
                 self.sm.target[DEC_D] = log_time(d + 6.0);
                 self.sm.target[DEC_A] = log_time(d + -3.0);
-                let r = v.mul_add(15.0, 35.0);
+                let r = v.madd(15.0, 35.0);
                 self.sm.target[REL_B] = log_time(if r > 41.0 { 41.0 } else { r });
                 self.knack_rel();
             }
             2 => {
-                let f = v.clamp(0.0, 1.0).mul_add(10.0, 35.0);
+                let f = v.clamp(0.0, 1.0).madd(10.0, 35.0);
                 self.sm.target[FILT] = f;
                 self.filt = f;
-                self.top = self.pitch + self.raw[2].clamp(0.0, 1.0).mul_add(30.0, -20.0);
+                self.top = self.pitch + self.raw[2].clamp(0.0, 1.0).madd(30.0, -20.0);
                 self.sm.target[TOP] = self.top;
                 self.pitch_freq();
-                self.sm.target[BAND_HZ] = pitch_hz(f.mul_add(1.5, -10.0));
+                self.sm.target[BAND_HZ] = pitch_hz(f.madd(1.5, -10.0));
             }
             3 => self.sm.target[IMPACT] = v + v,
             _ => {
@@ -661,7 +662,7 @@ impl Dusty {
         self.am_vel = vel;
         self.c1.phase = 0.0;
         self.c1.active = true;
-        self.c1.level = self.c1.scale * (vel + -1.0).mul_add(self.c1.sens.clamp(0.0, 1.0), 1.0);
+        self.c1.level = self.c1.scale * (vel + -1.0).madd(self.c1.sens.clamp(0.0, 1.0), 1.0);
         self.c2.phase = 0.0;
         self.c2.active = false;
         self.c2.level = 0.0;
@@ -779,7 +780,7 @@ impl Dusty {
                 let c2 = &mut self.c2;
                 c2.phase = 0.0;
                 c2.active = true;
-                c2.level = c2.scale * (self.am_vel + -1.0).mul_add(c2.sens.clamp(0.0, 1.0), 1.0);
+                c2.level = c2.scale * (self.am_vel + -1.0).madd(c2.sens.clamp(0.0, 1.0), 1.0);
             }
         } else if self.c2.active && self.en[1] {
             let c = &mut self.c2;
@@ -835,7 +836,7 @@ impl Dusty {
         self.fol_v *= self.fol_coef;
         let m = if held < eb { eb } else { held };
         let mix = self.fol_mix.clamp(0.0, 1.0);
-        let lvl = ((eb + held) - m).mul_add(mix, m);
+        let lvl = ((eb + held) - m).madd(mix, m);
         let lvl = if lvl < 0.0 { 0.0 } else { lvl };
         self.fol_out = lvl;
         let fade = if lvl < self.fol_thr {
@@ -846,17 +847,17 @@ impl Dusty {
                 self.fade_len
             };
             self.fade_n = n;
-            let g = (n as f32).mul_add(-self.fade_inv, 1.0);
+            let g = (n as f32).madd(-self.fade_inv, 1.0);
             g * (g * g)
         } else {
             1.0
         };
         let ec = self.env_c.process();
         let ed = self.env_d.process();
-        let p1 = c[PITCH].mul_add(ec, c[BASE]);
+        let p1 = c[PITCH].madd(ec, c[BASE]);
         let f1 = pitch_hz(p1);
         let pn = ((p1 + -40.0) / 12.0).clamp(0.0, 1.0);
-        let f2 = pitch_hz(c[TOP].mul_add(ed, c[FILT]));
+        let f2 = pitch_hz(c[TOP].madd(ed, c[FILT]));
         let inc1 = (f1 * self.inv_sr).clamp(-1.0, 1.0);
         let f1b = f1 * f32::from_bits(0x3fa7_ecab);
         let inc2 = (f1b * self.inv_sr).clamp(-1.0, 1.0);
@@ -873,7 +874,7 @@ impl Dusty {
         if self.svf1.hz != f2 {
             self.svf1.set(self.sr, self.inv_sr, f2);
         }
-        let amp = pn.mul_add(f32::from_bits(0xbf19_999a), f32::from_bits(0x3fcc_cccd)) * f32::from_bits(0x3f66_6666);
+        let amp = pn.madd(f32::from_bits(0xbf19_999a), f32::from_bits(0x3fcc_cccd)) * f32::from_bits(0x3f66_6666);
         let x = (self.p1[0] - self.p1[1]) + (self.p2[0] - self.p2[1]);
         let (_, _, lp) = self.svf1.process(x + x);
         let shaped = Clip::both(&self.sh1.0, &self.sh1.1, lp * f32::from_bits(0x3f42_8f5c));
@@ -881,8 +882,8 @@ impl Dusty {
         let t = self.p3 + inc3 + 10.0;
         let ti = (t + 0.5) as i32 as f32;
         self.p3 = t - ti;
-        let tri = self.p3 * (t - ti).abs().mul_add(-16.0, 8.0);
-        let body = tri.mul_add(amp, shaped);
+        let tri = self.p3 * (t - ti).abs().madd(-16.0, 8.0);
+        let body = tri.madd(amp, shaped);
         self.seed = self.seed.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
         if check(&self.sm, KNACK) {
             let r = log_time(c[KNACK]);
@@ -890,9 +891,9 @@ impl Dusty {
         }
         let at = self.attack() * 3.0;
         let (h4, b4, _) = self.svf4.process(at);
-        let at = self.vel * (c[IMPACT] * h4.mul_add(f32::from_bits(0x3f33_3333), b4));
+        let at = self.vel * (c[IMPACT] * h4.madd(f32::from_bits(0x3f33_3333), b4));
         let at = at.clamp(-self.att_clip, self.att_clip);
-        let sat = (at.abs() * -0.25).mul_add(self.att_sat, 1.0);
+        let sat = (at.abs() * -0.25).madd(self.att_sat, 1.0);
         self.bank.set([f2, 30.0, c[BAND_HZ], c[RES_HZ]]);
         let inp = [body, self.fb, self.noise_scale * self.seed as f32, at * sat];
         let (hp, bp, lpb) = self.bank.process(inp);
@@ -905,7 +906,7 @@ impl Dusty {
             let p = self.xf_pos - self.xf_rate;
             self.xf_pos = p;
             let s = p + -0.5;
-            let s = (-s).mul_add(s.abs(), s).mul_add(2.0, 0.5);
+            let s = (-s).madd(s.abs(), s).madd(2.0, 0.5);
             let acc = self.xf_acc;
             self.xf_acc = acc + self.xf_step;
             o += (self.xf_start + acc) * s;
@@ -931,8 +932,8 @@ impl Dusty {
                 }
             }
         };
-        let k = k * (k.abs() * -0.25).mul_add(self.clk_sat, 1.0) + f32::from_bits(0x3ecc_cccd);
-        let n = lf.mul_add(f32::from_bits(0x3dcc_cccd), sh) * 6.0;
+        let k = k * (k.abs() * -0.25).madd(self.clk_sat, 1.0) + f32::from_bits(0x3ecc_cccd);
+        let n = lf.madd(f32::from_bits(0x3dcc_cccd), sh) * 6.0;
         let n = c[NOISE] * (k * (bp[2] * n));
         let out = lpb[3] + (o + n);
         out * f32::from_bits(0x3e82_274a) * gate

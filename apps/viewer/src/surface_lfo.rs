@@ -36,7 +36,6 @@ impl App {
         let Some(doc) = &self.doc else { return Vec::new() };
         let project = doc.borrow();
         let tempo = project.project().tempo;
-        let seconds = display_seconds();
         project
             .project()
             .lfos
@@ -64,12 +63,39 @@ impl App {
                 } else if l.env {
                     l.picture(240)
                 } else {
-                    l.picture_at(240, l.display_cycles(seconds, tempo))
+                    l.picture_around(240, self.lfo_cycles_now(l, tempo))
                 },
-                marks: l.picture_marks(),
+                // The playhead: the wave there is what the LFO puts out now.
+                marks: if l.env { Vec::new() } else { vec![deckard_model::lfo::PLAYHEAD] },
                 note_off: l.picture_note_off(),
+                ..self.lfo_smear_view(l, tempo, points)
             })
             .collect()
+    }
+
+    /// The smear of `l`'s picture on the controller's screen (`lo`, `hi` and `blur` of
+    /// an [`LfoView`], the rest empty): where its wave travelled since the screen last
+    /// showed it.
+    fn lfo_smear_view(&self, l: &Lfo, tempo: f64, points: bool) -> LfoView {
+        if !points || l.env {
+            return LfoView::default();
+        }
+        let now = self.lfo_cycles_now(l, tempo);
+        let travel = lfo_travel(Viewer::Controller, l.pad, now);
+        let (lo, hi) = l.picture_smear(240, now, travel).into_iter().unzip();
+        LfoView { lo, hi, blur: l.picture_blur(travel), ..LfoView::default() }
+    }
+
+    /// Where LFO `l` is in its wave now, in cycles: as the engine has it (so a picture's
+    /// playhead shows what is heard); with no engine running, by the clock at its rate.
+    pub(crate) fn lfo_cycles_now(&self, l: &Lfo, tempo: f64) -> f64 {
+        let live = match &self.output {
+            Some(Ok(out)) => {
+                out.telemetry(|t| if t.has_engine { t.lfo_cycles.get(usize::from(l.pad).wrapping_sub(1)).copied().flatten() } else { None })
+            }
+            _ => None,
+        };
+        live.unwrap_or_else(|| l.clock_cycles(display_seconds(), tempo))
     }
 
     /// An LFO edit from the surface.
@@ -166,10 +192,39 @@ impl App {
     }
 }
 
-/// Seconds since the first picture, so the hardware wave scrolls with the panel.
+/// Seconds since the first picture: the pictures' clock while no engine runs.
 fn display_seconds() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// Who draws an LFO's picture: each keeps its own count of how far the wave travelled.
+#[derive(Clone, Copy)]
+pub(crate) enum Viewer {
+    Window,
+    Controller,
+}
+
+/// How far (cycles) the LFO on `pad` travelled since `who` drew it a frame ago at an
+/// earlier `now`: none the first time, when it went back (a trigger restarted it), or
+/// when `who` has not drawn it for a while (it was not on show).
+pub(crate) fn lfo_travel(who: Viewer, pad: u8, now: f64) -> f64 {
+    lfo_travel_at(who, pad, now, std::time::Instant::now())
+}
+
+/// [`lfo_travel`] at the time `when`.
+pub(crate) fn lfo_travel_at(who: Viewer, pad: u8, now: f64, when: std::time::Instant) -> f64 {
+    /// Longer than this since the last picture and it is not the frame before.
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(250);
+    static LAST: std::sync::Mutex<[[Option<(f64, std::time::Instant)>; 17]; 2]> = std::sync::Mutex::new([[None; 17]; 2]);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = &mut last[who as usize][usize::from(pad).min(16)];
+    let travel = match *slot {
+        Some((was, then)) if when.saturating_duration_since(then) <= FRAME => (now - was).max(0.0),
+        _ => 0.0,
+    };
+    *slot = Some((now, when));
+    travel
 }
 
 fn round2(x: f32) -> f32 {

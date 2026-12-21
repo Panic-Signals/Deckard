@@ -50,7 +50,7 @@ fn run(e: &mut Engine, live: &LiveIn, frames: usize, (l, r): (f32, f32)) -> Vec<
 }
 
 fn press(plugin: &Shared, id: u32) {
-    let mut p = plugin.lock().unwrap();
+    let mut p = plugin.peek_wait();
     p.set_param(id, 1.0);
     p.set_param(id, 0.0);
 }
@@ -70,10 +70,10 @@ fn a_looper_records_its_sounds_input() {
     run(&mut e, &live, 640, (0.0, 0.0));
     press(&plugin, START);
     run(&mut e, &live, 9_600, (0.5, -0.25));
-    assert_eq!(plugin.lock().unwrap().looper().unwrap().state, LooperState::Recording);
+    assert_eq!(plugin.peek_wait().looper().unwrap().state, LooperState::Recording);
     press(&plugin, STOP);
     run(&mut e, &live, 640, (0.0, 0.0));
-    let g = plugin.lock().unwrap();
+    let g = plugin.peek_wait();
     assert_eq!(g.looper().unwrap().state, LooperState::Loaded);
     let mut frames = vec![[0f32; 2]; 9_600];
     assert_eq!(g.loop_copy(0, &mut frames), 9_600);
@@ -87,7 +87,7 @@ fn only_the_loopers_monitor_passes_the_input() {
     let (mut e, plugin, live) = engine(&p);
     let out = run(&mut e, &live, 1_280, (0.5, 0.5));
     let heard = out[out.len() - 2];
-    plugin.lock().unwrap().set_param(MONITOR, 0.0);
+    plugin.peek_wait().set_param(MONITOR, 0.0);
     let out = run(&mut e, &live, 1_280, (0.5, 0.5));
     assert!(out[640..].iter().all(|&v| v == 0.0), "Monitor off: silent");
     // What Monitor passes is the input once (not also as an input sound's).
@@ -115,7 +115,7 @@ fn a_looper_follows_the_songs_transport() {
     run(&mut e, &live, 9_600, (0.5, 0.5));
     press(&plugin, STOP);
     run(&mut e, &live, 640, (0.0, 0.0));
-    plugin.lock().unwrap().set_param(MONITOR, 0.0);
+    plugin.peek_wait().set_param(MONITOR, 0.0);
     let quiet = run(&mut e, &live, 1_280, (0.0, 0.0));
     assert!(quiet.iter().all(|&v| v == 0.0), "the song is stopped: the loop is silent");
     e.sequencing = true;
@@ -125,7 +125,7 @@ fn a_looper_follows_the_songs_transport() {
     run(&mut e, &live, 640, (0.0, 0.0));
     let quiet = run(&mut e, &live, 1_280, (0.0, 0.0));
     assert!(quiet.iter().all(|&v| v == 0.0), "stopped again: silent");
-    assert_eq!(plugin.lock().unwrap().looper().unwrap().state, LooperState::Loaded, "the loop is kept");
+    assert_eq!(plugin.peek_wait().looper().unwrap().state, LooperState::Loaded, "the loop is kept");
 }
 
 /// An engine built for a project (an export, a bounce, the song started before the
@@ -153,9 +153,9 @@ fn an_engine_gives_a_looper_its_loop_from_its_file() {
     let (mut e, _) = Engine::new(&p, Some(&tmp.path().join("Song.mxprj")), SR, Mode::Arrangement, &mut cache);
     let pr = p.groups[0].sounds[0].plugin.clone().unwrap();
     let plugin = cache.loaded_plugin(Slot::Sound { group: 0, sound: 0 }, &pr.id, &pr.name).expect("the Looper's instance");
-    assert_eq!(plugin.lock().unwrap().looper().unwrap().state, LooperState::Loaded);
+    assert_eq!(plugin.peek_wait().looper().unwrap().state, LooperState::Loaded);
     // And it plays with the song.
-    plugin.lock().unwrap().set_param(MONITOR, 0.0);
+    plugin.peek_wait().set_param(MONITOR, 0.0);
     e.sequencing = true;
     let mut out = vec![0f32; 4_096];
     let mut ext = vec![vec![0f32; 4_096]; 16];

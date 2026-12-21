@@ -540,4 +540,36 @@ mod tests {
         assert_eq!(d.project().groups[g].patterns.len(), n + 1);
         assert_eq!(d.project().scenes, scenes_now);
     }
+
+    /// A new project's sounds and a new group's are named "Sound 1" to "Sound 16", and
+    /// the names survive a save.
+    #[test]
+    fn new_sounds_are_named_by_their_pad() {
+        let mut d = Document::new_project().unwrap();
+        let g = d.add_group().unwrap();
+        let want: Vec<String> = (1..=16).map(|n| format!("Sound {n}")).collect();
+        for d in [&d, &reload(&d)] {
+            for group in [0, g] {
+                let names: Vec<&str> = d.project().groups[group].sounds.iter().map(|s| s.name.as_str()).collect();
+                assert_eq!(names, want, "group {group}");
+            }
+            consistent(d);
+        }
+    }
+
+    /// A sound given a blank name keeps the one it had, and no undo step is made.
+    #[test]
+    fn a_sound_keeps_its_name_when_given_a_blank_one() {
+        let mut d = Document::new_project().unwrap();
+        let t = Target::Sound(0, 2);
+        d.rename(t, "Kick").unwrap();
+        let steps = d.undo_label().map(str::to_string);
+        for blank in ["", "   "] {
+            d.rename(t, blank).unwrap();
+            assert_eq!(d.project().groups[0].sounds[2].name, "Kick");
+        }
+        assert_eq!(d.undo_label().map(str::to_string), steps);
+        assert!(d.undo());
+        assert_eq!(d.project().groups[0].sounds[2].name, "Sound 3");
+    }
 }

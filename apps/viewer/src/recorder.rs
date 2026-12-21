@@ -1,7 +1,7 @@
 //! Sampling ▸ RECORD, as Maschine 3's recorder (docs/recording-software.md): the
 //! source is an audio interface's input (Ext. Ster. / Ext. Mono, as routed in
-//! Preferences ▸ Audio) or audio from inside the engine (Internal: the master or a
-//! group; Auto: one sound). Modes:
+//! Preferences ▸ Audio), audio from inside the engine (Internal: the master or a
+//! group; Auto: one sound) or another application's (App, `recorder_app`). Modes:
 //! - Detect: starts when the input passes the threshold (10 ms of pre-roll kept), or at
 //!   once with the threshold OFF; Stop ends it.
 //! - Sync: starts at the next bar while the song plays, for Length bars (FREE: until
@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const SOURCES: [&str; 3] = ["Ext. Ster.", "Ext. Mono", "Internal"];
+pub const SOURCES: [&str; 4] = ["Ext. Ster.", "Ext. Mono", "Internal", "App"];
+/// The App source: another application's audio.
+pub const SOURCE_APP: usize = 3;
 pub const MODES: [&str; 4] = ["Detect", "Sync", "Loop", "Auto"];
 pub const LENGTHS: [&str; 6] = ["1 Bar", "2 Bars", "4 Bars", "8 Bars", "16 Bars", "FREE"];
 pub const TARGETS: [&str; 3] = ["Take", "Sound", "Pattern"];
@@ -34,7 +36,7 @@ pub const INPUT_PAIRS: usize = 16;
 pub const THRESHOLD_OFF: f64 = -59.99;
 /// Frames of input the input's callback can add between two polls without allocating
 /// (0.34 s at 48 kHz; polls come at least a few times a second).
-const INCOMING_ROOM: usize = 16_384;
+pub(crate) const INCOMING_ROOM: usize = 16_384;
 
 /// `In k L+R`.
 pub fn stereo_input_name(i: usize) -> String {
@@ -149,22 +151,49 @@ struct Run {
 }
 
 /// What the idle meter listens to: the source, its external inputs, the interface,
-/// monitoring, and whether an engine runs (to tap, for the internal source).
-type MeterKey = (usize, usize, usize, TapSource, Option<String>, bool, bool);
+/// monitoring, whether an engine runs (to tap, for the internal source), and the app.
+/// (Tests: the error callback an app capture is opened with.)
+#[cfg(test)]
+pub(crate) type AppErrorFn = Box<dyn FnMut(String) + Send>;
+
+type MeterKey = (usize, usize, usize, TapSource, Option<String>, bool, bool, Option<deckard_app_capture::AppId>);
+
+/// An open input: the interface's, or an application's. Dropping it stops it.
+#[allow(dead_code)] // Only held.
+pub(crate) enum Input {
+    Device(deckard_engine::devices::InputStream),
+    App(deckard_app_capture::CaptureStream),
+    /// (Tests: an app capture with no stream behind it, fed through `app_sink`.)
+    #[cfg(test)]
+    Fake,
+}
 
 #[derive(Default)]
 pub struct Recorder {
     pub view: RecorderView,
-    incoming: Arc<Mutex<Vec<[f32; 2]>>>,
-    peaks: Arc<[AtomicU32; 2]>,
-    recording: Arc<AtomicBool>,
+    pub(crate) incoming: Arc<Mutex<Vec<[f32; 2]>>>,
+    pub(crate) peaks: Arc<[AtomicU32; 2]>,
+    pub(crate) recording: Arc<AtomicBool>,
     polled_at: Option<Instant>,
-    stream: Option<deckard_engine::devices::InputStream>,
+    pub(crate) stream: Option<Input>,
     tap: Option<Arc<Mutex<Vec<f32>>>>,
     run: Option<Run>,
     midi: Option<midir::MidiOutputConnection>,
     /// The source the input meter listens to while nothing is recorded.
     meter_key: Option<MeterKey>,
+    /// When the App source's list of applications was last looked up.
+    pub(crate) apps_at: Option<Instant>,
+    /// The failure of that lookup that `view.error` took (cleared with it, if still shown).
+    pub(crate) apps_error: Option<String>,
+    /// An error the open app capture told from its own thread, for `poll` to show.
+    pub(crate) app_errors: Arc<Mutex<Option<String>>>,
+    /// (Tests: what opens an app capture in place of `deckard_app_capture::open`.)
+    #[cfg(test)]
+    pub(crate) app_opener: Option<fn(&deckard_app_capture::Target, AppErrorFn) -> Result<deckard_app_capture::Format, String>>,
+    /// (Tests: what lists the applications in place of `deckard_app_capture::apps`;
+    /// without one, the list is left as the test set it.)
+    #[cfg(test)]
+    pub(crate) app_lister: Option<fn() -> Result<Vec<deckard_app_capture::AppInfo>, String>>,
 }
 
 enum Done {
@@ -239,10 +268,20 @@ impl Recorder {
         self.tap.is_some()
     }
 
-    /// Whether START can be pressed: Auto needs something to play.
+    /// Whether START can be pressed: Auto needs something to play, and can't play an app.
     pub fn can_start(&self) -> bool {
         let v = &self.view;
-        v.mode != 3 || if v.source == 2 { v.auto_sound.is_some() } else { v.auto.midi_to.is_some() }
+        v.mode != 3
+            || match v.source {
+                2 => v.auto_sound.is_some(),
+                SOURCE_APP => false,
+                _ => v.auto.midi_to.is_some(),
+            }
+    }
+
+    /// Whether what's recorded is heard through the output: MONITOR on an Ext. source.
+    pub(crate) fn monitoring(&self) -> bool {
+        self.view.monitor && self.view.source < 2
     }
 
     /// Meter the chosen source while nothing is recorded (`on`: the RECORD tab shows),
@@ -252,9 +291,16 @@ impl Recorder {
         if self.run.is_some() {
             return;
         }
+        if on && self.view.source == SOURCE_APP {
+            self.refresh_apps();
+        }
         let v = &self.view;
         let engine = with.output.is_some_and(Output::has_engine);
-        let key = (v.source, v.ext_stereo, v.ext_mono, v.internal, with.device.clone(), v.monitor, engine);
+        // The App source neither follows the interface nor is monitored.
+        let device = if v.source == SOURCE_APP { None } else { with.device.clone() };
+        // Nor does it care whether an engine runs.
+        let engine = engine && v.source != SOURCE_APP;
+        let key = (v.source, v.ext_stereo, v.ext_mono, v.internal, device, self.monitoring(), engine, v.app.clone());
         if on && self.meter_key.as_ref() == Some(&key) {
             return;
         }
@@ -386,6 +432,9 @@ impl Recorder {
 
     /// Open the interface input for the chosen Ext. input; returns its rate.
     fn open_input(&mut self, with: &StartWith) -> Result<u32, String> {
+        if self.view.source == SOURCE_APP {
+            return self.open_app(with);
+        }
         let format = deckard_engine::devices::input_format(with.device.as_deref())?;
         let channels = format.channels;
         let route = |i: usize| with.routing.get(i).copied().unwrap_or(Some(i)).filter(|&c| c < channels);
@@ -407,7 +456,7 @@ impl Recorder {
         peaks[0].store(0, Relaxed);
         peaks[1].store(0, Relaxed);
         let recording = self.recording.clone();
-        let monitor = self.view.monitor.then(|| with.output.map(Output::monitor)).flatten();
+        let monitor = self.monitoring().then(|| with.output.map(Output::monitor)).flatten();
         let rate = format.rate;
         let stream = deckard_engine::devices::open_input_stream(
             with.device.as_deref(),
@@ -437,14 +486,14 @@ impl Recorder {
             },
             |e| eprintln!("audio input error: {e}"),
         )?;
-        self.stream = Some(stream);
+        self.stream = Some(Input::Device(stream));
         Ok(rate)
     }
 
     /// Let go of the interface's input, ending what it records. An ASIO driver can't take
     /// another buffer size while anything holds it. The meter opens it again by itself.
     pub fn release_input(&mut self) {
-        if self.stream.is_some() {
+        if matches!(self.stream, Some(Input::Device(_))) {
             self.meter_key = None;
             self.cancel(None);
         }
@@ -514,6 +563,7 @@ impl Recorder {
 
     /// Take up what arrived (call every frame). Returns a finished recording.
     pub fn poll(&mut self, output: Option<&Output>, clock: Clock) -> Option<Finished> {
+        self.poll_app();
         let now = Instant::now();
         let dt = self.polled_at.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         self.polled_at = Some(now);
@@ -755,6 +805,11 @@ impl Recorder {
         if let Some(a) = &run.auto {
             let it = &a.items[a.i.min(a.items.len() - 1)];
             return format!("Recording {} at {} ({}/{})", note_name(it.note), it.velocity, a.i + 1, a.items.len());
+        }
+        if self.view.status == RecStatus::Waiting
+            && let Some(w) = self.waiting_for()
+        {
+            return w;
         }
         match (self.view.status, self.view.mode) {
             (RecStatus::Waiting, 0) => "Waiting for input...".into(),

@@ -130,7 +130,7 @@ fn rows_rename_and_mute() {
     // Song view: group B's row.
     let rows_top = 33.0 + 3.0 + 50.0;
     let gy = rows_top + 24.0 + 12.0;
-    // (A group's double-click mutes it: Rename is in its menu.)
+    // (A group renames from its menu: its badge mutes it.)
     layout::apply_acts(h.state_mut(), vec![layout::Act::StartRename(deckard_doc::Target::Group(1))]);
     h.run_steps(2);
     assert_eq!(h.state().renaming, Some(deckard_doc::Target::Group(1)));
@@ -173,7 +173,7 @@ fn scenes_and_groups_rename() {
     // Group tile B.
     let tiles: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-tiles"))).expect("tiles drawn");
     let tile = Pos2::new(tiles.left() + 99.0 + 49.0, tiles.center().y);
-    // (A group's double-click mutes it: Rename is in its menu.)
+    // (A group renames from its menu: its badge mutes it.)
     click(&mut h, tile);
     layout::apply_acts(h.state_mut(), vec![layout::Act::StartRename(deckard_doc::Target::Group(1))]);
     h.run_steps(2);
@@ -357,10 +357,10 @@ fn chord_notes_drag() {
 }
 
 /// A piano-roll key sounds when the button goes down, before it is released.
-/// Pressing a sound's number in the list plays the root note, in the drum grid
-/// and in the piano roll, until the button is let go.
+/// Pressing a sound in the list plays it at its base key (Audition, on by default),
+/// in the drum grid and in the piano roll, until the button is let go.
 #[test]
-fn sound_number_plays_the_root_note() {
+fn a_pressed_sound_plays_at_its_base_key() {
     let Some(mut h) = harness(false, true) else { return };
     for piano in [false, true] {
         h.state_mut().piano_roll = piano;
@@ -377,8 +377,9 @@ fn sound_number_plays_the_root_note() {
             eprintln!("no audio output; skipping");
             return;
         }
-        let (g, root) = (h.state().group, h.state().scale.0);
-        assert_eq!(h.state().held, Some((g, 1, root)), "piano roll: {piano}");
+        let g = h.state().group;
+        let key = h.state().doc.as_ref().unwrap().borrow().project().groups[g].sounds[1].channel.base_key;
+        assert_eq!(h.state().held, Some((g, 1, key)), "piano roll: {piano}");
         h.step();
         assert!(h.state().lit.contains(&(g, 1)), "the held sound's number is lit");
         h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
@@ -462,6 +463,8 @@ fn mk3_touchstrip_move_burst_lights_pitch_and_mod_without_redrawing_screens() {
     let mut app = App::default();
     app.new_project();
     app.controller = None;
+    // (The first touch opens the audio output, which the CPU meter on the screens shows.)
+    app.ensure_engine();
     let mut req = Vec::new();
     let (_, frame) = app.mk3_events(Vec::new(), &mut req).screens.expect("initial screen draw");
     assert!(matches!(&frame, mk3_io::ScreenFrame::Picture(p) if p.px.is_empty()), "UI thread records DrawOps without rasterizing");

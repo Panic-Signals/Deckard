@@ -11,9 +11,9 @@ fn part(h: &Harness<'static, App>, name: &str) -> egui::Rect {
 /// The audio thread's part: `frames` more of `level` on the Looper's input, the song stopped.
 fn run(h: &mut Harness<'static, App>, frames: usize, level: f32) -> LooperState {
     let inst = h.state_mut().slot_plugin(0, 0, 0).unwrap();
-    let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+    let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
     let block = [level; 256];
-    let mut g = inst.lock().unwrap();
+    let mut g = inst.peek_wait();
     for _ in 0..frames / 256 {
         g.input(&block, &block);
         g.process(256, &t);
@@ -64,8 +64,8 @@ fn the_mixer_draws_a_loopers_cassette_beside_its_knobs() {
         // Recorded the usual way, so it has its bars and tempo.
         let inst = h.state_mut().slot_plugin(0, 0, 0).unwrap();
         {
-            let mut g = inst.lock().unwrap();
-            let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+            let mut g = inst.peek_wait();
+            let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
             g.set_param(deckard_plugins::looper::START, 1.0);
             for block in frames.chunks(256) {
                 let x: Vec<f32> = block.iter().map(|f| f[0]).collect();
@@ -89,7 +89,7 @@ fn the_controller_gets_the_focused_loopers_cassette() {
     assert!(!tape.loaded && !tape.lit && tape.label.is_empty(), "{tape:?}");
     // A loop put in it shows on the label.
     let inst = h.state_mut().slot_plugin(0, 0, 0).unwrap();
-    inst.lock().unwrap().loop_load(&vec![[0.1f32; 2]; 96_000], 48_000);
+    inst.peek_wait().loop_load(&vec![[0.1f32; 2]; 96_000], 48_000);
     assert!(h.state().focused_cassette().unwrap().loaded);
     // Another sound focused: none.
     h.state_mut().sound = 1;
@@ -145,7 +145,7 @@ fn the_waveform_drags_out_as_a_take() {
     h.state_mut().mixer = true;
     let inst = h.state_mut().slot_plugin(0, 0, 0).unwrap();
     let frames: Vec<[f32; 2]> = (0..44_100).map(|i| [(i as f32 * 0.01).sin() * 0.5; 2]).collect();
-    inst.lock().unwrap().loop_load(&frames, 44_100);
+    inst.peek_wait().loop_load(&frames, 44_100);
     h.run_steps(4);
     let wave = part(&h, "wave");
     let slot = deckard_plugins::Slot::Sound { group: 0, sound: 0 };

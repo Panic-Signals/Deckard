@@ -167,8 +167,10 @@ end
 
 -- The wave (`points`, 0..1) in the box `x, y, w, h`, with a line at each of `marks`
 -- (0..1 of the width); an envelope's (`note_off` given) with a dashed line where the
--- note ends instead.
-local function wave(screen, points, x, y, w, h, marks, note_off)
+-- note ends instead. Drawn as a tube would: a glowing line, smeared over where it
+-- travelled since the last picture (`l.lo`, `l.hi`, `l.blur`).
+local function wave(screen, l, x, y, w, h, marks, note_off)
+  local points = l.points or {}
   screen:rect(x, y, w, 1, "ideas_line")
   screen:rect(x, y + h, w, 1, "ideas_line")
   if note_off then
@@ -181,13 +183,8 @@ local function wave(screen, points, x, y, w, h, marks, note_off)
       screen:rect(x + math.floor(m * w + 0.5), y, 1, h, "ideas_line")
     end
   end
-  local n = #points
-  if n < 2 then return end
-  local px = function(i) return x + (i - 1) / (n - 1) * w end
-  local py = function(i) return y + h - points[i] * h end
-  for i = 1, n - 1 do
-    screen:line(px(i), py(i), px(i + 1), py(i + 1), 2, "accent")
-  end
+  if #points < 2 then return end
+  screen:trace(x, y, w, h, points, l.lo, l.hi, l.blur, "accent")
 end
 
 function lfo.draw(screen, theme)
@@ -225,7 +222,7 @@ function lfo.draw(screen, theme)
 
   if env then
     bar(screen, 480, "Envelope", l.trigger)
-    wave(screen, l.points or {}, 492, 64, 456, 132, nil, l.note_off or 0.5)
+    wave(screen, l, 492, 64, 456, 132, nil, l.note_off or 0.5)
     widgets.params(screen, theme, 0, { { text = "Envelope", at = 1 } }, nil, {
       { name = "ATTACK", value = l.attack },
       { name = "DECAY", value = l.decay },
@@ -242,7 +239,7 @@ function lfo.draw(screen, theme)
   local head = l.shape .. " · " .. l.rate
   if triggered(l) then head = head .. " · trig" end
   bar(screen, 480, head, triggered(l) and l.trigger or nil)
-  wave(screen, l.points or {}, 492, 64, 456, 132, l.marks)
+  wave(screen, l, 492, 64, 456, 132, l.marks)
 
   widgets.params(screen, theme, 0, { { text = "Wave", at = 1 } }, nil, {
     { name = "SHAPE", value = l.shape },

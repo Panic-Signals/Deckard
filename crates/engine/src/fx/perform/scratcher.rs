@@ -11,6 +11,7 @@
 //! parameters (Maschine smooths them itself); `Ctx::pos` is not used.
 
 use super::{Ctx, Mode, Params};
+use crate::madd::Madd;
 
 const fn c(bits: u32) -> f32 {
     f32::from_bits(bits)
@@ -95,8 +96,8 @@ fn recip(x: f32) -> f32 {
     #[cfg(not(target_arch = "aarch64"))]
     {
         let r = frecpe(x);
-        let r = r * (-x).mul_add(r, 2.0);
-        (-x).mul_add(r, 2.0) * r
+        let r = r * (-x).madd(r, 2.0);
+        (-x).madd(r, 2.0) * r
     }
 }
 
@@ -106,17 +107,17 @@ fn psin(x: f32) -> f32 {
     let yr = ax * c(0x3f22_f983) + c(0x4b40_0000);
     let q = yr.to_bits();
     let y = yr + c(0xcb40_0000);
-    let mut r = c(0xbfc9_0fd8).mul_add(y, ax);
-    r = c(0xb4a8_885a).mul_add(y, r);
-    r = c(0xa7c2_34c4).mul_add(y, r);
+    let mut r = c(0xbfc9_0fd8).madd(y, ax);
+    r = c(0xb4a8_885a).madd(y, r);
+    r = c(0xa7c2_34c4).madd(y, r);
     let sign = ((q << 30) ^ x.to_bits()) & 0x8000_0000;
     let x2 = r * r;
     let v = if q & 1 == 0 {
-        let p = x2.mul_add(c(0xb94d_70ca).mul_add(x2, c(0x3c08_85d3)), c(0xbe2a_aaa8));
-        r.mul_add(x2 * p, r)
+        let p = x2.madd(c(0xb94d_70ca).madd(x2, c(0x3c08_85d3)), c(0xbe2a_aaa8));
+        r.madd(x2 * p, r)
     } else {
-        let p = x2.mul_add(c(0x37cc_730b).mul_add(x2, c(0xbab6_036e)), c(0x3d2a_aa9e));
-        x2.mul_add(x2.mul_add(p, -0.5), 1.0)
+        let p = x2.madd(c(0x37cc_730b).madd(x2, c(0xbab6_036e)), c(0x3d2a_aa9e));
+        x2.madd(x2.madd(p, -0.5), 1.0)
     };
     f32::from_bits(v.to_bits() ^ sign)
 }
@@ -157,7 +158,7 @@ fn saturator_column() -> [f32; 5] {
     for i in 0..5 {
         let b = -x[i];
         for r in i + 1..5 {
-            x[r] = b.mul_add(m[r][i], x[r]);
+            x[r] = b.madd(m[r][i], x[r]);
         }
     }
     for i in (0..5).rev() {
@@ -166,7 +167,7 @@ fn saturator_column() -> [f32; 5] {
         x[i] = inv * b;
         let nb = -(inv * b);
         for r in 0..i {
-            x[r] = nb.mul_add(m[r][i], x[r]);
+            x[r] = nb.madd(m[r][i], x[r]);
         }
     }
     x
@@ -243,8 +244,8 @@ impl Svf {
         let w2 = w * w;
         let w3 = w * w2;
         let w5 = w2 * w3;
-        let g = w5.mul_add(T5, w3.mul_add(T3, w));
-        let a1 = 1.0 / g.mul_add(g + 2.0, 1.0);
+        let g = w5.madd(T5, w3.madd(T3, w));
+        let a1 = 1.0 / g.madd(g + 2.0, 1.0);
         let a2 = g * a1;
         (a1, a2, g * a2)
     }
@@ -255,10 +256,10 @@ impl Svf {
 
     fn step(&mut self, x: f64) -> f64 {
         let v3 = x - self.ic2;
-        let v1 = self.a1.mul_add(self.ic1, v3 * self.a2);
-        let v2 = self.ic2 + self.a2.mul_add(self.ic1, v3 * self.a3);
-        self.ic1 = v1.mul_add(2.0, -self.ic1);
-        self.ic2 = v2.mul_add(2.0, -self.ic2);
+        let v1 = self.a1.madd(self.ic1, v3 * self.a2);
+        let v2 = self.ic2 + self.a2.madd(self.ic1, v3 * self.a3);
+        self.ic1 = v1.madd(2.0, -self.ic1);
+        self.ic2 = v2.madd(2.0, -self.ic2);
         v2
     }
 
@@ -287,15 +288,15 @@ impl OnePole {
         let x2 = x * x;
         let x3 = x * x2;
         let x5 = x2 * x3;
-        self.g = x5.mul_add(c(0x3e08_8889), x3.mul_add(c(0x3eaa_aaab), x));
+        self.g = x5.madd(c(0x3e08_8889), x3.madd(c(0x3eaa_aaab), x));
         self.gg = 1.0 / (self.g + 1.0);
     }
 
     /// (u, o).
     fn tick(&mut self, x: f32) -> (f32, f32) {
-        let u = x + self.gg * (-self.g).mul_add(x, self.s * -2.0);
-        let o = self.s.mul_add(2.0, self.g * u);
-        self.s = self.g.mul_add(u, self.s);
+        let u = x + self.gg * (-self.g).madd(x, self.s * -2.0);
+        let o = self.s.madd(2.0, self.g * u);
+        self.s = self.g.madd(u, self.s);
         (u, o)
     }
 }
@@ -379,12 +380,12 @@ impl Ring {
         let base = n + self.at as i64 + i;
         let y = |k: i64| self.buf[ch][(base + k).rem_euclid(n) as usize];
         let (y0, y1, y2, y3) = (y(-1), y(0), y(1), y(2));
-        let c3 = y3.mul_add(0.5, y2.mul_add(-1.5, y0.mul_add(-0.5, y1 * 1.5)));
-        let c2 = y3.mul_add(-0.5, y2.mul_add(2.0, y1.mul_add(-2.5, y0)));
-        let c1 = y0.mul_add(-0.5, y2 * 0.5);
+        let c3 = y3.madd(0.5, y2.madd(-1.5, y0.madd(-0.5, y1 * 1.5)));
+        let c2 = y3.madd(-0.5, y2.madd(2.0, y1.madd(-2.5, y0)));
+        let c1 = y0.madd(-0.5, y2 * 0.5);
         let t2 = t * t;
         let t3 = t * t2;
-        (f64::from(c1).mul_add(t, f64::from(c3).mul_add(t3, t2 * f64::from(c2))) + f64::from(y1)) as f32
+        (f64::from(c1).madd(t, f64::from(c3).madd(t3, t2 * f64::from(c2))) + f64::from(y1)) as f32
     }
 }
 
@@ -521,7 +522,7 @@ impl Scratcher {
         let n = self.rec_len as i32 as usize;
         self.a.size(n);
         self.c.size(n);
-        self.b.size(srd.mul_add(F05, 10.0) as u64 as usize);
+        self.b.size(srd.madd(F05, 10.0) as u64 as usize);
         // The shifter.
         let lag = (((sr + 1.0) / 44_100.0) as i32).min(8) as usize;
         for (i, st) in self.hilbert.iter_mut().enumerate() {
@@ -657,26 +658,26 @@ impl Scratcher {
             0 => self.dirty_pos = true,
             1 => self.dirty_on = true,
             2 => {
-                self.scr.to(xd.mul_add(f64::from(-0.2f32), 1.0) as f32);
-                self.swl.to(xd.mul_add(f64::from(0.7f32), 0.0) as f32);
+                self.scr.to(xd.madd(f64::from(-0.2f32), 1.0) as f32);
+                self.swl.to(xd.madd(f64::from(0.7f32), 0.0) as f32);
             }
             3 => {
-                self.hi.to(xd.mul_add(38.0, 12.0) as f32);
-                self.lo.to(xd.mul_add(30.0, -10.0) as f32);
+                self.hi.to(xd.madd(38.0, 12.0) as f32);
+                self.lo.to(xd.madd(30.0, -10.0) as f32);
             }
             4 => {
                 let tenth = c(0x3dcc_cccd);
                 let u = unit((raw + c(0xbdcc_cccd)) / c(0x3f66_6666));
                 let v = unit(raw / tenth);
                 let f = if raw >= tenth || raw.is_nan() {
-                    f64::from(u).mul_add(f64::from(0.6f32), f64::from(0.4f32))
+                    f64::from(u).madd(f64::from(0.6f32), f64::from(0.4f32))
                 } else {
-                    f64::from(v).mul_add(f64::from(0.4f32), 0.0)
+                    f64::from(v).madd(f64::from(0.4f32), 0.0)
                 };
                 self.fb.to(f as f32 * c(0x3f7d_70a4));
             }
             5 => {
-                let s = xd.mul_add(2.0, -1.0) as f32;
+                let s = xd.madd(2.0, -1.0) as f32;
                 self.hz.to(s * if s > 0.0 { 50.0 } else { 100.0 });
             }
             _ => {}
@@ -699,7 +700,7 @@ impl Scratcher {
         let p = f64::from(p_raw);
         let p = if p > 1.0 { 1.0 } else { p };
         let p = if p_raw < 0.0 { 0.0 } else { p };
-        let s = p.mul_add(d(0x3fdc_cccc_cccc_cccd), -F05);
+        let s = p.madd(d(0x3fdc_cccc_cccc_cccd), -F05);
         let c8 = if s < F05 { F05 } else { s };
         self.c8 = c8;
         self.brake.tune(d(0x3fd4_5a1c_ac08_3127) / c8 * PI * self.isr);
@@ -721,7 +722,7 @@ impl Scratcher {
             (x, jump) = (s, s != c8);
         }
         let v = self.brake.step(0.0);
-        self.travel = self.isr.mul_add(v, self.travel);
+        self.travel = self.isr.madd(v, self.travel);
         let f = self.travel / self.c0;
         let f = if f > 1.0 { 1.0 } else { f };
         let f = if f < 0.0 { 0.0 } else { f };
@@ -739,7 +740,7 @@ impl Scratcher {
             let lim = if lim > 1e10 { 1e10 } else { lim };
             let tiny = d(0x3ddb_7cdf_d9d7_bdbb);
             let lim = if lim < tiny { tiny } else { lim };
-            at = ((at - self.travel) / lim).tanh().mul_add(lim, self.travel);
+            at = ((at - self.travel) / lim).tanh().madd(lim, self.travel);
         }
         at *= f64::from(self.sr);
         self.delta = at - self.prev_pos;
@@ -753,7 +754,7 @@ impl Scratcher {
         let i = offset(rd, rd <= 0.0);
         let t = rd - i as f64;
         for (ch, m) in mix.iter_mut().enumerate() {
-            *m = (on * self.a.cubic(ch, i, t)).mul_add(gain, *m);
+            *m = (on * self.a.cubic(ch, i, t)).madd(gain, *m);
         }
         self.n_since += 1;
     }
@@ -805,7 +806,7 @@ impl Mode for Scratcher {
         self.prev_on = on;
         let srd = f64::from(self.sr);
         // Record and dry.
-        let rec = (on == 0.0 && !self.touched) || srd.mul_add(d(0xbfac_28f5_c28f_5c2a), self.rec_len as f64) > self.n_rec as f64;
+        let rec = (on == 0.0 && !self.touched) || srd.madd(d(0xbfac_28f5_c28f_5c2a), self.rec_len as f64) > self.n_rec as f64;
         if rec {
             self.n_rec += 1;
             self.a.push(l, r);
@@ -823,7 +824,7 @@ impl Mode for Scratcher {
         // The swirl.
         let (lo, hi, hz) = (self.lo.cur, self.hi.cur, self.hz.cur);
         let (sn, cs) = sincos(f64::from(hz) * TAU / srd);
-        let db = f64::from(unit(p_raw)).mul_add(f64::from(hi - lo), f64::from(lo)) as f32;
+        let db = f64::from(unit(p_raw)).madd(f64::from(hi - lo), f64::from(lo)) as f32;
         let secs = (exp10(f64::from(db) * F05) * d(0x3f50_624d_d2f1_a9fc)) as f32;
         let dly = self.sr * self.time.step(f64::from(secs)) as f32;
         let rd = -f64::from(dly);
@@ -831,7 +832,7 @@ impl Mode for Scratcher {
         let t = rd - i as f64;
         let wet = [self.c.cubic(0, i, t), self.c.cubic(1, i, t)];
         let fb = self.fb.cur;
-        let o = [0, 1].map(|ch| self.f15[ch].tick(on * wet[ch].mul_add(fb, mix[ch])).1);
+        let o = [0, 1].map(|ch| self.f15[ch].tick(on * wet[ch].madd(fb, mix[ch])).1);
         let mut v = [o[0], o[0], o[1], o[1]];
         let mut a6 = v;
         for (k, st) in self.hilbert.iter_mut().enumerate() {
@@ -840,8 +841,8 @@ impl Mode for Scratcher {
                 a6 = v;
             }
         }
-        let re = cs.mul_add(self.re, -(sn * self.im)) + 0.0;
-        let im = sn.mul_add(self.re, cs * self.im);
+        let re = cs.madd(self.re, -(sn * self.im)) + 0.0;
+        let im = sn.madd(self.re, cs * self.im);
         (self.re, self.im) = (re, im);
         let (re, im) = (re as f32, im as f32);
         let y = [im * a6[0] + re * v[1], im * a6[2] + re * v[3]];
@@ -851,7 +852,7 @@ impl Mode for Scratcher {
         });
         self.c.push(u[0], u[1]);
         let (scr, swl) = (self.scr.cur, self.swl.cur);
-        let out = |ch: usize| off.mul_add(dry[ch], on * (mix[ch] * scr + swl * wet[ch]));
+        let out = |ch: usize| off.madd(dry[ch], on * (mix[ch] * scr + swl * wet[ch]));
         (out(0), out(1))
     }
 }

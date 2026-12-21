@@ -1,5 +1,6 @@
 -- Pad mode's page (PAD MODE): the groups, the focused sound's base key, its settings
--- on two pages of knobs, and the focused group's pads.
+-- on two pages of knobs, and the focused group's pads, each with its sound's picture:
+-- its sample and where that's playing, or the signal it's making.
 --
 --   display 3 / 4     the previous / next bank of groups
 --   SHIFT + 3 / 4     move the Group one slot left / right
@@ -73,7 +74,7 @@ local function second(n, amount)
     local steps = knobs.gather(n, amount)
     if steps == 0 then return end
     if n == 4 then
-      pads.focus_pinned = steps > 0
+      deckard.focus_pinned(steps > 0)
     elseif n == 1 and s.groups[s.group] then
       colour("group", s.groups[s.group], steps)
     elseif n == 2 and snd then
@@ -145,7 +146,7 @@ function page.draw(screen, theme)
       { name = "GROUP", value = colour_name(s.groups[s.group]) },
       { name = "SOUND", value = colour_name(snd) },
       { name = "VELOCITY", value = tostring(s.velocity) },
-      { name = "MODE", value = FOCUS[pads.focus_pinned and 2 or 1] },
+      { name = "MODE", value = FOCUS[s.focus_pinned and 2 or 1] },
     })
   else
     local params = {}
@@ -161,6 +162,8 @@ function page.draw(screen, theme)
     if sound and not p.empty and (sound.loop_playing or deckard.pad_held(i)) then
       p.on = true
     end
+    -- Its sample, or the signal it's making (lib/pad_picture.lua).
+    if not p.empty then p.picture = deckard.pad_picture(i) end
   end
   widgets.pad_grid(screen, theme, pad_tiles)
 end

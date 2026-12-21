@@ -8,6 +8,7 @@
 
 use super::engine::{P5, SLOTS, Voice};
 use super::params::xorshift;
+use crate::madd::Madd;
 
 /// Polynomial step correction (BLEP residual) at distance `x` (0..2) samples:
 /// −0.034064297, 0.21099688, −0.359775, −0.20318376, 0.97941124, −0.059825, −1.48783,
@@ -40,18 +41,18 @@ const Q: [f32; 9] = [
 
 #[inline]
 fn blep(x: f32) -> f32 {
-    let mut p = x.mul_add(P[0], P[1]);
+    let mut p = x.madd(P[0], P[1]);
     for &c in &P[2..] {
-        p = p.mul_add(x, c);
+        p = p.madd(x, c);
     }
     p
 }
 
 #[inline]
 fn blamp(x: f32) -> f32 {
-    let mut p = x.mul_add(Q[0], Q[1]);
+    let mut p = x.madd(Q[0], Q[1]);
     for &c in &Q[2..] {
-        p = p.mul_add(x, c);
+        p = p.madd(x, c);
     }
     p
 }
@@ -92,10 +93,10 @@ fn step_tmp(i: i32, t: f32, amp: f32) -> [f32; 4] {
 fn step_into(ring: &mut [f32; 4], i: i32, t: f32, amp: f32) {
     let k = taps(i);
     let p = blep4(t);
-    ring[k[0]] = amp.mul_add(p[0], ring[k[0]]);
-    ring[k[1]] = amp.mul_add(p[1], ring[k[1]]);
-    ring[k[2]] = (-amp).mul_add(p[2], ring[k[2]]);
-    ring[k[3]] = (-amp).mul_add(p[3], ring[k[3]]);
+    ring[k[0]] = amp.madd(p[0], ring[k[0]]);
+    ring[k[1]] = amp.madd(p[1], ring[k[1]]);
+    ring[k[2]] = (-amp).madd(p[2], ring[k[2]]);
+    ring[k[3]] = (-amp).madd(p[3], ring[k[3]]);
 }
 
 /// A corner correction of slope change `amp` at `t` into a scratch ring.
@@ -148,7 +149,7 @@ impl P5 {
             if r > half {
                 pulse = self.lfo_pulse;
                 saw = ph * self.lfo_saw;
-                tri = ph.mul_add(2.0, -1.5) * self.lfo_tri;
+                tri = ph.madd(2.0, -1.5) * self.lfo_tri;
             } else {
                 let t = r / inc + 0.5;
                 pulse = t * self.lfo_pulse;
@@ -165,7 +166,7 @@ impl P5 {
         } else {
             let r = 0.5 - ph;
             if r > half {
-                tri = ph.mul_add(-2.0, 0.5) * self.lfo_tri;
+                tri = ph.madd(-2.0, 0.5) * self.lfo_tri;
                 pulse = 0.0;
             } else {
                 let t = 0.5 - r / inc;
@@ -182,7 +183,7 @@ impl P5 {
         // White noise (1-bit shift register) and its lowpassed copy.
         self.rng = xorshift(self.rng);
         let noise = self.noise_amp * ((self.rng & 1) as f32 + -0.5);
-        self.noise_lp = (noise - self.noise_lp).mul_add(self.noise_coef, self.noise_lp);
+        self.noise_lp = (noise - self.noise_lp).madd(self.noise_coef, self.noise_lp);
         let mut lfo = saw + pulse;
         lfo = tri + lfo;
         lfo += self.lfo_sh;
@@ -192,14 +193,14 @@ impl P5 {
         let w = self.wheel_step + self.wheel;
         let w = if self.wheel_step * (w - self.wheel_target) < 0.0 { w } else { self.wheel_target };
         self.wheel = w;
-        let depth = (5.0 - w).mul_add(self.mod_amount, w);
-        let src = self.lfo_noise.mul_add(self.noise_lp - lfo, lfo);
+        let depth = (5.0 - w).madd(self.mod_amount, w);
+        let src = self.lfo_noise.madd(self.noise_lp - lfo, lfo);
         let m = src * depth;
 
-        let pwm = self.wm_pw_a.mul_add(m, self.pw_a);
+        let pwm = self.wm_pw_a.madd(m, self.pw_a);
         let pwm_a_prev = self.pwm_a[1];
         self.pwm_a = [pwm, self.pwm_a[0]];
-        let pw_b = self.wm_pw_b.mul_add(m, self.pw_b);
+        let pw_b = self.wm_pw_b.madd(m, self.pw_b);
         let pw_b = if pw_b > 1.0 { 1.0 } else { pw_b };
         let wm_a_prev = self.wm_a[1];
         self.wm_a = [m * self.wm_freq_a, self.wm_a[0]];
@@ -240,12 +241,12 @@ impl P5 {
                 continue;
             }
             v.active = 1;
-            let x = v.velocity.mul_add(0.0078125, -0.5);
-            let amp = va.mul_add(x, 0.5);
+            let x = v.velocity.madd(0.0078125, -0.5);
+            let amp = va.madd(x, 0.5);
             let a = v.amp.value;
             if a > amp {
                 v.amp.coef = self.amp_decay;
-                v.amp.floor = (a + 0.02).mul_add(self.amp_sustain, -0.02);
+                v.amp.floor = (a + 0.02).madd(self.amp_sustain, -0.02);
                 v.amp.target = a;
                 v.amp.rem = a - v.amp.floor;
                 v.amp.stage = 1;
@@ -254,7 +255,7 @@ impl P5 {
                 v.amp.inc = amp * self.amp_attack;
                 v.amp.stage = 0;
             }
-            let flt = vf.mul_add(x, 0.5);
+            let flt = vf.madd(x, 0.5);
             let f = v.flt.value;
             if f > flt {
                 v.flt.target = f;
@@ -325,7 +326,7 @@ impl P5 {
                 self.v[i].off_b = off_b;
                 let p = self.v[i].pitch;
                 self.v[i].freq_a = self.hz(off_a + p);
-                self.v[i].freq_b = self.hz(self.kbd_b.mul_add(p, off_b));
+                self.v[i].freq_b = self.hz(self.kbd_b.madd(p, off_b));
             }
         }
         let n = (self.voices as usize).min(SLOTS);
@@ -346,8 +347,8 @@ impl P5 {
             if self.v[i].active == 0 {
                 continue;
             }
-            let y = self.env_amt.mul_add(self.v[i].flt.value, wm_cut) + self.v[i].cut;
-            let y = self.kbd.mul_add(self.v[i].pitch, y);
+            let y = self.env_amt.madd(self.v[i].flt.value, wm_cut) + self.v[i].cut;
+            let y = self.kbd.madd(self.v[i].pitch, y);
             self.v[i].cutoff = self.hz(y);
             let v = &mut self.v[i];
             let mut fv = v.flt.value;
@@ -396,7 +397,7 @@ impl P5 {
                     let t = e.target;
                     e.value = t;
                     e.stage = 1;
-                    e.floor = (t + 0.02).mul_add(sus, -0.02);
+                    e.floor = (t + 0.02).madd(sus, -0.02);
                     e.rem = t - e.floor;
                     e.coef = dec;
                 }
@@ -419,8 +420,8 @@ impl P5 {
                     e.floor = t * sus;
                     e.rem = t - e.floor;
                     e.coef = dec;
-                    let y = self.env_amt.mul_add(t, wm_cut) + self.v[i].cut;
-                    let y = self.kbd.mul_add(self.v[i].pitch, y);
+                    let y = self.env_amt.madd(t, wm_cut) + self.v[i].cut;
+                    let y = self.kbd.madd(self.v[i].pitch, y);
                     self.v[i].cutoff = self.hz(y);
                 }
             }
@@ -433,7 +434,7 @@ impl P5 {
 
         // ---- Osc B: phase −1..1; saw = phase·level, triangle = |phase| − ½, pulse ±½.
         let mut st = v.state_b;
-        let inc = clamp_inc(v.freq_b.mul_add(fm_b, v.freq_b) * inv_sr);
+        let inc = clamp_inc(v.freq_b.madd(fm_b, v.freq_b) * inv_sr);
         let mut ph = v.phase_b + inc;
         let mut sgn = st as f32 + -0.5;
         let mut d = ph - pw_b;
@@ -446,10 +447,10 @@ impl P5 {
                 sync_at = t;
             }
             let prev = v.prev_b;
-            let x = (prev - d).mul_add(t, d);
+            let x = (prev - d).madd(t, d);
             let one_t = 1.0 - t;
             if sgn * x < 0.0 {
-                let t2 = (x / (x - prev)).mul_add(one_t, t);
+                let t2 = (x / (x - prev)).madd(one_t, t);
                 st ^= 1;
                 v.state_b = st;
                 let amp = -(sgn * pulse_b);
@@ -476,12 +477,12 @@ impl P5 {
             for j in 0..4 {
                 tq[k[j]] = q[j] * qs;
             }
-            let s3 = (pulse_b * -0.5).mul_add(st as f32, -saw_b);
+            let s3 = (pulse_b * -0.5).madd(st as f32, -saw_b);
             let half_p = pulse_b * 0.5;
-            let s2 = half_p.mul_add(st as f32, -saw_b);
+            let s2 = half_p.madd(st as f32, -saw_b);
             for j in 0..4 {
-                v.ring_b[j] = tp[j].mul_add(s3, v.ring_b[j]) + tq[j];
-                v.ring_bm[j] = tp[j].mul_add(s2, v.ring_bm[j]) - tq[j];
+                v.ring_b[j] = tp[j].madd(s3, v.ring_b[j]) + tq[j];
+                v.ring_bm[j] = tp[j].madd(s2, v.ring_bm[j]) - tq[j];
             }
             v.state_b = 0;
             v.corner_b = 0.0;
@@ -522,8 +523,8 @@ impl P5 {
             let idx = v.idx_b;
             let k = taps(idx);
             let s1 = ph * saw_b;
-            let s3 = sgn.mul_add(pulse_b, (ph.abs() + -0.5) * tri_b);
-            let s0 = pulse_b.mul_add(0.5, saw_b);
+            let s3 = sgn.madd(pulse_b, (ph.abs() + -0.5) * tri_b);
+            let s0 = pulse_b.madd(0.5, saw_b);
             let w = k[2];
             v.ring_b[w] += s1 + s3;
             v.ring_bm[w] += s0 + (s1 - s3);
@@ -541,20 +542,20 @@ impl P5 {
         // ---- Poly mod: Osc B (modulation ring) and the delayed filter envelope.
         let fenv_d = v.env_d[1];
         v.env_d = [v.flt.value, v.env_d[0]];
-        let pm = self.pm_osc_b.mul_add(mod_b, (fenv_d * v.drift) * self.pm_env);
+        let pm = self.pm_osc_b.madd(mod_b, (fenv_d * v.drift) * self.pm_env);
 
         // ---- Osc A: phase −1..1, saw + pulse, hard-synced by B's wrap.
         let fa = v.freq_a_d[1];
         v.freq_a_d = [v.freq_a, v.freq_a_d[0]];
-        let fm = self.pm_freq_a.mul_add(pm, wm_a_prev);
-        let f = inv_sr * fa.mul_add(fm, fa);
+        let fm = self.pm_freq_a.madd(pm, wm_a_prev);
+        let f = inv_sr * fa.madd(fm, fa);
         v.inc_a = (v.inc_a + f) * 0.5;
         let inc = clamp_inc(v.inc_a);
         let mut ph = v.phase_a + inc;
         let st0 = v.state_a;
         let mut sgn = st0 as f32 + -0.5;
         let pamp = (self.mix_a + self.mix_a) * self.pulse_on_a as f32;
-        let pw = self.pm_pw_a.mul_add(pm, pwm_a_prev);
+        let pw = self.pm_pw_a.madd(pm, pwm_a_prev);
         let pw = if pw > 1.0 { 1.0 } else { pw };
         let pw = if pw < -1.0 { -1.0 } else { pw };
         let mut d = ph - pw;
@@ -568,15 +569,15 @@ impl P5 {
             Some(t) if !(sync > t) => {
                 // Wrap (unless the sync comes first).
                 let prev = v.prev_a;
-                let x = (prev - d).mul_add(t, d);
+                let x = (prev - d).madd(t, d);
                 let one_t = 1.0 - t;
                 let mut st = st0;
                 if sgn * x < 0.0 {
-                    let t2 = (x / (x - prev)).mul_add(one_t, t);
+                    let t2 = (x / (x - prev)).madd(one_t, t);
                     step_into(&mut v.ring_a, idx, t2, pamp * 0.5);
                     st = 1;
                 }
-                let a = (pamp * -0.5).mul_add(st as f32, -saw_a);
+                let a = (pamp * -0.5).madd(st as f32, -saw_a);
                 v.state_a = 0;
                 step_into(&mut v.ring_a, idx, t, a);
                 ph += -2.0;
@@ -607,12 +608,12 @@ impl P5 {
                         let amp = -(sgn * pamp);
                         let k = taps(idx);
                         let p = blep4(t);
-                        v.ring_a[k[0]] = amp.mul_add(p[0], v.ring_a[k[0]]);
+                        v.ring_a[k[0]] = amp.madd(p[0], v.ring_a[k[0]]);
                         v.state_a = st0 ^ 1;
-                        v.ring_a[k[1]] = amp.mul_add(p[1], v.ring_a[k[1]]);
-                        v.ring_a[k[2]] = (-amp).mul_add(p[2], v.ring_a[k[2]]);
+                        v.ring_a[k[1]] = amp.madd(p[1], v.ring_a[k[1]]);
+                        v.ring_a[k[2]] = (-amp).madd(p[2], v.ring_a[k[2]]);
                         sgn = -sgn;
-                        v.ring_a[k[3]] = (-amp).mul_add(p[3], v.ring_a[k[3]]);
+                        v.ring_a[k[3]] = (-amp).madd(p[3], v.ring_a[k[3]]);
                     }
                 }
                 if !do_sync && sync > -1.0 {
@@ -626,13 +627,13 @@ impl P5 {
             let nph = inc * sync + -1.0;
             let jump = cur - nph;
             let s0 = -((sgn + 0.5) * pamp);
-            let s0 = (-saw_a).mul_add(jump, s0);
+            let s0 = (-saw_a).madd(jump, s0);
             v.state_a = 0;
             step_into(&mut v.ring_a, idx, sync, s0 * 0.5);
             d = nph - pw;
             sgn = -0.5;
             if d * -0.5 < 0.0 {
-                let x = ((v.prev_a - jump) - d).mul_add(sync, d);
+                let x = ((v.prev_a - jump) - d).madd(sync, d);
                 let lim = if x > 0.0 { 0.0 } else { x };
                 let t = sync * (d / (d - lim));
                 step_into(&mut v.ring_a, idx, t, pamp * 0.5);
@@ -642,7 +643,7 @@ impl P5 {
             ph = nph;
         }
         let k = taps(idx);
-        let s = ph.mul_add(saw_a, pamp * sgn);
+        let s = ph.madd(saw_a, pamp * sgn);
         v.ring_a[k[2]] = s + v.ring_a[k[2]];
         v.phase_a = ph;
         v.prev_a = d;
@@ -652,30 +653,30 @@ impl P5 {
 
         // ---- Mixer.
         let fb = v.fb;
-        let x = self.mix_b.mul_add(out_b, out_a);
-        let x = self.noise_mix.mul_add(noise, x);
+        let x = self.mix_b.madd(out_b, out_a);
+        let x = self.noise_mix.madd(noise, x);
         let x = ext + x;
 
         // ---- Filter: cutoff (delayed, poly-modulated) → tan-like warp.
         let c = v.cut_d[1];
         v.cut_d = [v.cutoff, v.cut_d[0]];
-        let cm = (pm * self.pm_cut).mul_add(c, c);
+        let cm = (pm * self.pm_cut).madd(c, c);
         let c = v.cutm_d[1];
         v.cutm_d = [cm, v.cutm_d[0]];
         let c = if c < 1.0 { 1.0 } else { c };
         let w = c * self.pi_sr;
         let w = if w > 1.5 { 1.5 } else { w };
         // tan(w) ≈ w·(1.00005 + 0.0388452w − 0.0896638w²)/(1 + 0.0404318w − 0.430871w²).
-        let num = w * w.mul_add(f32::from_bits(0xbdb7a1a8), f32::from_bits(0x3d1f1c25)).mul_add(w, f32::from_bits(0x3f8001a3));
-        let den = w.mul_add(f32::from_bits(0xbedc9b20), f32::from_bits(0x3d259bd1)).mul_add(w, 1.0);
+        let num = w * w.madd(f32::from_bits(0xbdb7a1a8), f32::from_bits(0x3d1f1c25)).madd(w, f32::from_bits(0x3f8001a3));
+        let den = w.madd(f32::from_bits(0xbedc9b20), f32::from_bits(0x3d259bd1)).madd(w, 1.0);
         let g = num / den;
         const TINY: f32 = f32::from_bits(0x33d6bf95);
         // Stage 1 (state-variable, damping `damp1`).
         let x = x - fb;
         let k1 = self.damp1 + g;
         let [za, zb] = v.z1;
-        let x = x - za.mul_add(k1, zb);
-        let hp1 = x / g.mul_add(k1, 1.0);
+        let x = x - za.madd(k1, zb);
+        let hp1 = x / g.madd(k1, 1.0);
         let s = g * hp1;
         let bp1 = za + s;
         let za2 = (s + bp1) + TINY;
@@ -688,8 +689,8 @@ impl P5 {
         // Stage 2.
         let k2 = g + self.damp2;
         let [za, zb] = v.z2;
-        let x = in2 - za.mul_add(k2, zb);
-        let hp2 = x / g.mul_add(k2, 1.0);
+        let x = in2 - za.madd(k2, zb);
+        let hp2 = x / g.madd(k2, 1.0);
         let s = g * hp2;
         let bp2 = za + s;
         let za2 = (s + bp2) + TINY;
@@ -702,21 +703,21 @@ impl P5 {
         // ±0.2667.
         v.fb = if y <= 0.0 {
             if y > -4.0 {
-                (y * y.mul_add(f32::from_bits(0x3c888ce7), f32::from_bits(0x3e088ce7))) * self.fb_sign
+                (y * y.madd(f32::from_bits(0x3c888ce7), f32::from_bits(0x3e088ce7))) * self.fb_sign
             } else {
                 self.fb_sign * f32::from_bits(0xbe888ce7)
             }
         } else if y < 4.0 {
-            (y * y.mul_add(f32::from_bits(0xbc888ce7), f32::from_bits(0x3e088ce7))) * self.fb_sign
+            (y * y.madd(f32::from_bits(0xbc888ce7), f32::from_bits(0x3e088ce7))) * self.fb_sign
         } else {
             self.fb_sign * f32::from_bits(0x3e888ce7)
         };
         // DC removal, then the amplifier (its envelope delayed 4 samples).
         let hp = y - v.dc;
-        v.dc = hp.mul_add(self.dc_coef, v.dc);
+        v.dc = hp.madd(self.dc_coef, v.dc);
         let env = v.amp_d[3];
         v.amp_d = [v.amp.value, v.amp_d[0], v.amp_d[1], v.amp_d[2]];
-        self.acc = (-hp).mul_add(env, self.acc);
+        self.acc = (-hp).madd(env, self.acc);
         self.acc
     }
 }

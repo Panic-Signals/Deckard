@@ -242,6 +242,14 @@ const ENV_POINTS: usize = 240;
 /// Columns in the scope beside the picture (1 px each: 218 px inside its frame).
 const SCOPE_COLUMNS: usize = 218;
 
+/// The picture [`App::scope_view`] last made of one of DECKARD's own synths: `of` the
+/// slot and its instance, `rev` the preview's version it shows.
+pub(crate) struct ScopeShown {
+    of: ((Chain, usize), usize),
+    rev: u64,
+    view: ScopeView,
+}
+
 /// A hosted plug-in's live scope ([`App::live_scope_view`]).
 pub(crate) struct LiveScope {
     key: (deckard_doc::Chain, usize),
@@ -292,7 +300,7 @@ impl App {
         let key = self.focused_tuner()?;
         let inst = self.samples.plugins.existing(self.plugin_slot_key(key.0, key.1))?;
         let mut shown = self.tuner_shown.borrow_mut();
-        let Ok(t) = inst.try_lock() else {
+        let Some(t) = inst.peek() else {
             return shown.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone());
         };
         let (r, reference) = (t.readout()?, t.param_value(deckard_plugins::tuner::REFERENCE));
@@ -325,23 +333,35 @@ impl App {
         }
         let inst = self.samples.plugins.existing(self.plugin_slot_key(chain, i))?;
         let mut shown = self.scope_shown.borrow_mut();
-        let Ok(p) = inst.try_lock() else {
-            return shown.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()).or_else(|| self.live_scope_seen(key, &inst));
+        // Asked every frame, and the audio thread plays a block of silence when it finds
+        // the instance taken: only a picture that is out of date takes it.
+        let rev = match inst.scope_rev() {
+            // A VST3 or Audio Unit: what it plays, as it plays.
+            None => {
+                *shown = None;
+                return self.live_scope_view(key, &inst);
+            }
+            Some(None) => {
+                *shown = None;
+                return None;
+            }
+            Some(Some(rev)) => rev,
         };
-        // A VST3 or Audio Unit: what it plays, as it plays.
-        if !p.is_native() {
-            drop(p);
-            *shown = None;
-            return self.live_scope_view(key, &inst);
+        let of = (key, std::sync::Arc::as_ptr(&inst) as usize);
+        if let Some(s) = shown.as_ref().filter(|s| s.of == of && s.rev == rev) {
+            return Some(s.view.clone());
         }
+        let Some(p) = inst.peek() else {
+            return shown.as_ref().filter(|s| s.of == of).map(|s| s.view.clone());
+        };
         let (scope, job) = (p.scope(SCOPE_COLUMNS), p.preview_job());
         drop(p);
         let scope = match job {
             Some(job) => {
                 let rendered = job.render();
                 let scope = rendered.scope(SCOPE_COLUMNS);
-                // (Kept for the next look; with the instance busy, that look renders again.)
-                if let Ok(mut p) = inst.try_lock() {
+                // (Kept for the next look that needs it.)
+                if let Some(mut p) = inst.peek() {
                     p.set_preview(rendered);
                 }
                 Some(scope)
@@ -353,7 +373,7 @@ impl App {
             return None;
         };
         let v = ScopeView { wave: scope.wave, envelope: scope.envelope };
-        *shown = Some((key, v.clone()));
+        *shown = Some(ScopeShown { of, rev, view: v.clone() });
         Some(v)
     }
 
@@ -367,7 +387,7 @@ impl App {
             *live = None;
             let (tap, reader) = deckard_plugins::tap::channel();
             // (Busy: next look.)
-            inst.try_lock().ok()?.set_tap(Some(tap));
+            inst.peek()?.set_tap(Some(tap));
             *live = Some(LiveScope { key, instance: inst.clone(), reader, view: ScopeView::default() });
         }
         let l = live.as_mut()?;
@@ -430,7 +450,7 @@ impl App {
         let (g, s, i) = key;
         let inst = self.samples.plugins.existing(self.plugin_slot_key(Chain::Sound(g, s), i))?;
         let mut shown = self.zhora_shown.borrow_mut();
-        let Ok(z) = inst.try_lock() else {
+        let Some(z) = inst.peek() else {
             return shown.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone());
         };
         // Only the raw values under the lock (the audio thread waits for it).
@@ -456,7 +476,7 @@ impl App {
     pub(crate) fn zhora_press(&mut self, what: &str) {
         let Some((g, s, i)) = self.focused_zhora() else { return };
         let Some(inst) = self.samples.plugins.existing(self.plugin_slot_key(Chain::Sound(g, s), i)) else { return };
-        let Ok(mut z) = inst.lock() else { return };
+        let mut z = inst.peek_wait();
         let writes = press(what, z.readout().is_some_and(|r| r.holding), z.param_value(LIVE) > 0.5);
         if what == "live" {
             drop(z);
@@ -494,7 +514,7 @@ impl App {
             if p.cid() != deckard_plugins::zhora::CLASS.cid {
                 continue;
             }
-            let p = if wait { p.lock().ok() } else { p.try_lock().ok() };
+            let p = if wait { Some(p.peek_wait()) } else { p.peek() };
             let Some(mut p) = p else { continue };
             tuning |= p.readout().is_some_and(|r| r.state == TuneState::Tuning);
             if !p.changed_by_itself() {
@@ -774,7 +794,7 @@ mod tests {
         let sine: Vec<f32> = (0..deckard_plugins::MAX_BLOCK).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect();
         let t = deckard_plugins::Transport::default();
         for _ in 0..deckard_plugins::tap::FRAMES / deckard_plugins::MAX_BLOCK {
-            inst.lock().unwrap().process_input(deckard_plugins::MAX_BLOCK, &t, Some((&sine, &sine)));
+            inst.park(deckard_plugins::Why::Test).process_input(deckard_plugins::MAX_BLOCK, &t, Some((&sine, &sine)));
         }
         let v = app.live_scope_view(key, &inst).expect("a scope");
         assert_eq!(v.wave.len(), SCOPE_COLUMNS);
@@ -847,16 +867,16 @@ mod tests {
         app.add_slot(crate::layout::AddWhat::Plugin(crate::layout::native_entry(class)));
         app.slot = Some(0);
         let inst = app.slot_plugin_in(Chain::Sound(0, 0), 0).unwrap();
-        assert!(inst.lock().unwrap().scope(SCOPE_COLUMNS).is_none(), "nothing rendered yet");
+        assert!(inst.park(deckard_plugins::Why::Test).scope(SCOPE_COLUMNS).is_none(), "nothing rendered yet");
         let first = app.scope_view().expect("Replicant has a scope");
         assert_eq!(first.wave.len(), SCOPE_COLUMNS);
-        assert!(inst.lock().unwrap().preview_job().is_none(), "kept in the instance");
+        assert!(inst.park(deckard_plugins::Why::Test).preview_job().is_none(), "kept in the instance");
         assert_eq!(app.scope_view(), Some(first.clone()));
         let id = class.params.iter().find(|p| p.name == "Cutoff").unwrap().id;
-        let now = inst.lock().unwrap().param_value(id);
-        inst.lock().unwrap().set_param(id, if now > 0.5 { 0.1 } else { 0.9 });
+        let now = inst.park(deckard_plugins::Why::Test).param_value(id);
+        inst.park(deckard_plugins::Why::Test).set_param(id, if now > 0.5 { 0.1 } else { 0.9 });
         {
-            let _audio = inst.lock().unwrap();
+            let _audio = inst.park(deckard_plugins::Why::Test);
             assert_eq!(app.scope_view(), Some(first.clone()), "busy: the last picture stays");
         }
         let turned = app.scope_view().expect("a scope");
@@ -901,16 +921,16 @@ mod tests {
         while r > 60_000.0 {
             (per, r) = (per * 2, r / 2.0);
         }
-        let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
-        inst.lock().unwrap().process(1024, &t);
+        let t = deckard_plugins::Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
+        inst.park(deckard_plugins::Why::Test).process(1024, &t);
         // Detections the instance made before this Tune.
-        let before = inst.lock().unwrap().readout().unwrap().analysed;
+        let before = inst.park(deckard_plugins::Why::Test).readout().unwrap().analysed;
         app.zhora_press("tune");
         let deadline = Instant::now() + Duration::from_secs(240);
         let (mut hops, mut phase) = (0u32, 0f64);
         loop {
             {
-                let mut z = inst.lock().unwrap();
+                let mut z = inst.park(deckard_plugins::Why::Test);
                 z.process(1024, &t);
                 if z.readout().unwrap().state != TuneState::Tuning {
                     return z.readout().unwrap();
@@ -928,7 +948,7 @@ mod tests {
             }
             hops += 1;
             // Each hop analysed before the next, as the voice would answer in time.
-            while inst.lock().unwrap().readout().unwrap().analysed != before.wrapping_add(hops / per) {
+            while inst.park(deckard_plugins::Why::Test).readout().unwrap().analysed != before.wrapping_add(hops / per) {
                 std::thread::sleep(Duration::from_millis(1));
                 assert!(Instant::now() < deadline, "the analysis fell silent");
             }
@@ -954,7 +974,7 @@ mod tests {
     /// What sound 1's Zhora plays from, as the project has it now (an undo reloads it).
     fn tuned_in_project(app: &mut App) -> Readout {
         let z = app.slot_plugin_in(Chain::Sound(0, 0), 0).unwrap();
-        z.lock().unwrap().readout().unwrap()
+        z.park(deckard_plugins::Why::Test).readout().unwrap()
     }
 
     /// A finished Tune is in the project as soon as the screens next look: quitting asks
@@ -1039,7 +1059,7 @@ mod tests {
         let mut again = App { settings: Settings::default(), ..App::default() };
         again.show_document(deckard_doc::Document::from_bytes(bytes, None));
         let z = again.slot_plugin_in(chain, 0).unwrap();
-        let back = z.lock().unwrap().readout().unwrap();
+        let back = z.park(deckard_plugins::Why::Test).readout().unwrap();
         assert_eq!(back.tuned_at, r.tuned_at, "the table is in the saved project");
         assert_eq!(back.worst_cents, r.worst_cents);
     }

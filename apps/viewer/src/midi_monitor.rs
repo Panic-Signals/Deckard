@@ -349,11 +349,12 @@ fn side(ui: &mut eframe::egui::Ui, m: &Monitor, dir: Dir, title: &str, all: &str
         }
     });
     let n = m.view(dir, |rows| rows.iter().filter(|r| keep(r)).count());
-    egui::ScrollArea::vertical().id_salt(("monitor-rows", title)).stick_to_bottom(true).auto_shrink([false, false]).show_rows(
-        ui,
-        row_h,
-        n,
-        |ui, range| {
+    egui::ScrollArea::vertical()
+        .id_salt(("monitor-rows", title))
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .stick_to_bottom(true)
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, n, |ui, range| {
             let shown: Vec<Row> =
                 m.view(dir, |rows| rows.iter().filter(|r| keep(r)).skip(range.start).take(range.len()).cloned().collect());
             for r in shown {
@@ -366,8 +367,7 @@ fn side(ui: &mut eframe::egui::Ui, m: &Monitor, dir: Dir, title: &str, all: &str
                     cell(ui, widths[5], egui::RichText::new(&r.value));
                 });
             }
-        },
-    );
+        });
 }
 
 #[cfg(test)]

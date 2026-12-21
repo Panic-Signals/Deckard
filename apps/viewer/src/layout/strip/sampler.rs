@@ -380,45 +380,135 @@ fn waveform(
             .collect();
         sampler_ui::paint_wave(&clip, &cols);
     }
-    // The loop.
+    // Start and end: white lines with their S and E.
+    for (i, (x, letter)) in [(x_of(lo), "S"), (x_of(hi), "E")].into_iter().enumerate() {
+        clip.vline(x, rect.top() + ruler_h..=rect.bottom() - 6.0, Stroke::new(1.5, crate::layout::ink()));
+        let c = Pos2::new(x.clamp(rect.left() + 8.0, rect.right() - 8.0), rect.bottom() - 9.0);
+        let square_x = if i == 0 { c.x } else { c.x - 8.0 };
+        let square = Rect::from_min_size(Pos2::new(square_x, c.y - 4.0), Vec2::splat(8.0));
+        clip.rect_filled(square, 1.0, crate::layout::ink());
+        clip.text(c, Align2::CENTER_CENTER, letter, font(11.0), Color32::BLACK);
+    }
+    // Draw active loop handles after S/E so coincident handles are visibly on top.
     if zone.loop_active && zone.loop_range.1 > zone.loop_range.0 {
         let r = Rect::from_min_max(Pos2::new(x_of(zone.loop_range.0), lanes.top()), Pos2::new(x_of(zone.loop_range.1), lanes.bottom()));
         clip.rect_filled(r, 0.0, Color32::from_white_alpha(14));
-        for x in [r.left(), r.right()] {
-            clip.vline(x, lanes.y_range(), Stroke::new(1.0, white(150)));
+        for (i, x) in [r.left(), r.right()].into_iter().enumerate() {
+            clip.vline(x, lanes.y_range(), Stroke::new(3.0, white(200)));
+            let c = Pos2::new(x.clamp(rect.left() + 8.0, rect.right() - 8.0), rect.bottom() - 9.0);
+            let square_x = if i == 0 { c.x } else { c.x - 8.0 };
+            let square = Rect::from_min_size(Pos2::new(square_x, c.y - 4.0), Vec2::splat(8.0));
+            clip.rect_filled(square, 1.0, Color32::from_rgb(0x53, 0xff, 0x53));
+            clip.text(c, Align2::CENTER_CENTER, if x == r.left() { "L" } else { "R" }, font(10.0), Color32::BLACK);
         }
-    }
-    // Start and end: white lines with their S and E.
-    for (x, letter) in [(x_of(lo), "S"), (x_of(hi), "E")] {
-        clip.vline(x, rect.top() + ruler_h..=rect.bottom() - 6.0, Stroke::new(1.5, crate::layout::ink()));
-        let c = Pos2::new(x.clamp(rect.left() + 8.0, rect.right() - 8.0), rect.bottom() - 9.0);
-        clip.circle_filled(c, 8.0, crate::layout::ink());
-        clip.text(c, Align2::CENTER_CENTER, letter, font(11.0), Color32::BLACK);
     }
     if let Some(f) = playhead {
         clip.vline(x_of(f as i64), lanes.y_range(), Stroke::new(1.0, crate::layout::ink()));
         ui.ctx().request_repaint_after(crate::BACKGROUND_PACE);
     }
-    // Drag the nearest marker.
-    let resp = ui.interact(rect, id.with("wave"), Sense::drag()).on_hover_text("Drag the S and E markers (and the loop's, when it's on)");
-    let marker = id.with("marker");
-    if resp.drag_started()
-        && let Some(p) = ui.input(|i| i.pointer.press_origin())
+    // The waveform itself has no interaction. Only the endpoint strips below
+    // can claim a drag, so the loop handles cannot be shadowed by a full-panel
+    // response.
+    let play_start_hit = ui
+        .interact(
+            Rect::from_min_max(Pos2::new(x_of(lo) - 10.0, lanes.top()), Pos2::new(x_of(lo) + 10.0, lanes.bottom())),
+            id.with("play-start-handle"),
+            Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let play_end_hit = ui
+        .interact(
+            Rect::from_min_max(Pos2::new(x_of(hi) - 10.0, lanes.top()), Pos2::new(x_of(hi) + 10.0, lanes.bottom())),
+            id.with("play-end-handle"),
+            Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let loop_handles = zone.loop_active && zone.loop_range.1 > zone.loop_range.0;
+    let loop_start_hit = loop_handles.then(|| {
+        ui.interact(
+            Rect::from_min_max(
+                Pos2::new(x_of(zone.loop_range.0) - 10.0, lanes.top()),
+                Pos2::new(x_of(zone.loop_range.0) + 12.0, lanes.bottom()),
+            ),
+            id.with("loop-start-handle"),
+            Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+    });
+    let loop_end_hit = loop_handles.then(|| {
+        ui.interact(
+            Rect::from_min_max(
+                Pos2::new(x_of(zone.loop_range.1) - 10.0, lanes.top()),
+                Pos2::new(x_of(zone.loop_range.1) + 12.0, lanes.bottom()),
+            ),
+            id.with("loop-end-handle"),
+            Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+    });
+    if loop_start_hit.as_ref().is_some_and(|r| r.hovered() || r.dragged())
+        || loop_end_hit.as_ref().is_some_and(|r| r.hovered() || r.dragged())
     {
-        let mut marks = vec![("play_range/low", x_of(lo)), ("play_range/high", x_of(hi))];
-        if zone.loop_active {
-            marks.push(("loop_range/low", x_of(zone.loop_range.0)));
-            marks.push(("loop_range/high", x_of(zone.loop_range.1)));
-        }
-        let near = marks.into_iter().min_by(|a, b| (a.1 - p.x).abs().total_cmp(&(b.1 - p.x).abs())).filter(|m| (m.1 - p.x).abs() < 12.0);
-        ui.data_mut(|d| d.insert_temp::<Option<&'static str>>(marker, near.map(|m| m.0)));
+        ui.ctx().set_cursor_image(Some(crate::loop_cursor::image(ui.ctx())));
+    } else {
+        ui.ctx().set_cursor_image(None);
     }
-    if resp.dragged()
+    let marker = id.with("marker");
+    if (loop_start_hit.as_ref().is_some_and(egui::Response::drag_started)
+        || loop_end_hit.as_ref().is_some_and(egui::Response::drag_started)
+        || play_start_hit.drag_started()
+        || play_end_hit.drag_started())
+    {
+        let near = if loop_start_hit.as_ref().is_some_and(egui::Response::drag_started) {
+            Some("loop_range/low")
+        } else if loop_end_hit.as_ref().is_some_and(egui::Response::drag_started) {
+            Some("loop_range/high")
+        } else if play_start_hit.drag_started() {
+            Some("play_range/low")
+        } else if play_end_hit.drag_started() {
+            Some("play_range/high")
+        } else {
+            None
+        };
+        ui.data_mut(|d| d.insert_temp::<Option<&'static str>>(marker, near));
+    }
+    if (loop_start_hit.as_ref().is_some_and(egui::Response::dragged)
+        || loop_end_hit.as_ref().is_some_and(egui::Response::dragged)
+        || play_start_hit.dragged()
+        || play_end_hit.dragged())
         && let Some(Some(field)) = ui.data(|d| d.get_temp::<Option<&'static str>>(marker))
-        && let Some(p) = resp.interact_pointer_pos()
+        && let Some(p) = loop_start_hit
+            .as_ref()
+            .and_then(egui::Response::interact_pointer_pos)
+            .or_else(|| loop_end_hit.as_ref().and_then(egui::Response::interact_pointer_pos))
+            .or_else(|| play_start_hit.interact_pointer_pos())
+            .or_else(|| play_end_hit.interact_pointer_pos())
     {
         let frame = (((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) * (len - 1.0)).round() as f64;
         acts.push(Act::SetParam(target, field, frame));
+    }
+    for (i, (response, x)) in [(&play_start_hit, x_of(lo)), (&play_end_hit, x_of(hi))].into_iter().enumerate() {
+        if response.hovered() {
+            let hover_x = if i == 0 { x } else { x - 16.0 };
+            let hover = Rect::from_min_size(Pos2::new(hover_x, rect.bottom() - 17.0), Vec2::splat(16.0));
+            clip.rect_filled(hover, 1.5, crate::layout::ink().gamma_multiply(0.2));
+            clip.vline(x, lanes.y_range(), Stroke::new(2.5, crate::layout::ink()));
+            let square_x = if i == 0 { x } else { x - 8.0 };
+            clip.rect_filled(Rect::from_min_size(Pos2::new(square_x, rect.bottom() - 13.0), Vec2::splat(8.0)), 1.0, Color32::WHITE);
+            clip.rect_stroke(hover, 1.5, Stroke::new(2.0, crate::layout::ink()), egui::StrokeKind::Outside);
+        }
+    }
+    for (i, (response, x)) in
+        [(loop_start_hit.as_ref(), x_of(zone.loop_range.0)), (loop_end_hit.as_ref(), x_of(zone.loop_range.1))].into_iter().enumerate()
+    {
+        if response.is_some_and(egui::Response::hovered) {
+            let color = Color32::from_rgb(0x53, 0xff, 0x53);
+            let hover_x = if i == 0 { x } else { x - 16.0 };
+            let hover = Rect::from_min_size(Pos2::new(hover_x, rect.bottom() - 17.0), Vec2::splat(16.0));
+            clip.rect_filled(hover, 1.5, color.gamma_multiply(0.2));
+            clip.vline(x, lanes.y_range(), Stroke::new(3.0, color));
+            clip.rect_stroke(hover, 1.5, Stroke::new(2.0, color), egui::StrokeKind::Outside);
+        }
     }
 }
 

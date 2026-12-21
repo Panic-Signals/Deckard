@@ -19,11 +19,13 @@ fn sounds_play_their_audio_input() {
     assert!(live.lock().unwrap().is_empty());
 }
 
-/// A muted sound doesn't pass its external input (Audio Mute or not).
+/// A muted sound still passes its external input, as in Maschine (mute stops notes);
+/// with Audio Mute, or with its group muted, it passes none.
 #[test]
-fn a_muted_sound_plays_no_audio_input() {
-    for audio_mute in [false, true] {
+fn a_muted_sound_passes_its_audio_input_unless_audio_muted() {
+    for (audio_mute, group_muted, heard) in [(false, false, true), (true, false, false), (false, true, false)] {
         let mut p = project();
+        p.groups[0].muted = group_muted;
         let snd = &mut p.groups[0].sounds[0];
         (snd.channel.audio_in, snd.muted, snd.channel.audio_mute) = (deckard_model::AudioSource::Ext(1), true, audio_mute);
         let mut e = click_engine_for(&p, 1000);
@@ -35,7 +37,12 @@ fn a_muted_sound_plays_no_audio_input() {
         live.lock().unwrap().extend(std::iter::repeat_n(frame, 4));
         let mut out = vec![0f32; 8];
         e.process(&mut out);
-        assert!(out.iter().all(|v| *v == 0.0), "audio_mute {audio_mute}: {out:?}");
+        let said = format!("audio_mute {audio_mute}, group muted {group_muted}: {out:?}");
+        if heard {
+            assert!((out[0] - 0.5).abs() < 1e-4 && (out[1] + 0.25).abs() < 1e-4, "{said}");
+        } else {
+            assert!(out.iter().all(|v| *v == 0.0), "{said}");
+        }
     }
 }
 
@@ -47,6 +54,7 @@ static SPLIT_INSTRUMENT: deckard_plugins::native::Class = deckard_plugins::nativ
     pages: &[],
     make: |_| Box::new(Split { instrument: true, ..Default::default() }),
     scope: false,
+    live_only: false,
 };
 
 /// [`Split`] as an effect in `owner`'s slot of `p`, listening as the engine sets it.
@@ -103,6 +111,7 @@ static HELD_TEST_INSTRUMENT: deckard_plugins::native::Class = deckard_plugins::n
     pages: &[],
     make: |_| Box::<HeldTestInstrument>::default(),
     scope: false,
+    live_only: false,
 };
 
 // Hold the instance as the UI would. The timeout lets a blocking regression
@@ -112,7 +121,7 @@ fn with_editor_lock(plugin: &Shared, f: impl FnOnce()) {
         let (ready, acquired) = std::sync::mpsc::channel();
         let (done, release) = std::sync::mpsc::channel();
         scope.spawn(move || {
-            let _lock = plugin.lock().unwrap();
+            let _lock = plugin.park(deckard_plugins::Why::Test);
             ready.send(()).unwrap();
             let _ = release.recv_timeout(std::time::Duration::from_secs(3));
         });
@@ -133,10 +142,17 @@ fn busy_instrument_keeps_input_running_and_releases_only_the_ended_notes() {
     assert!(about(split_block(&mut e, 0.25).0.0, 0.5));
     with_editor_lock(&plugin, || {
         e.note_release(0, 0, 60); // Preserve this off.
-        e.note_hold(0, 0, 65, 127); // A missed on never plays late.
+        e.note_hold(0, 0, 65, 127); // Waits for the instrument: it's soon free.
         assert!(about(split_block(&mut e, 0.25).0.0, 0.25));
     });
+    assert!(about(split_block(&mut e, 0.25).0.0, 0.5), "60 released; 72 and the waiting 65 sound");
+    e.note_release(0, 0, 65);
     assert!(about(split_block(&mut e, 0.25).0.0, 0.375), "only pitch 72 remains");
+    with_editor_lock(&plugin, || {
+        e.note_hold(0, 0, 67, 127); // Waits too long: it would sound out of time.
+        std::thread::sleep(deckard_plugins::held::NOTE_LATE + std::time::Duration::from_millis(10));
+    });
+    assert!(about(split_block(&mut e, 0.25).0.0, 0.375), "the late note is dropped");
     with_editor_lock(&plugin, || {
         e.stop();
         assert!(about(split_block(&mut e, 0.25).0.0, 0.25));
@@ -287,14 +303,14 @@ fn a_new_strip_remakes_what_is_heard() {
         channels: Default::default(),
     };
     b.extra_outs = vec![strip.clone()];
-    let r = reuse_of(&a, &b, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&a, &b, 0, 0, 1000.0, &SampleCache::default());
     assert!(!r.chain && r.instrument);
     b.extra_outs[0].owner = Owner::Sound(0, 0);
-    let r = reuse_of(&a, &b, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&a, &b, 0, 0, 1000.0, &SampleCache::default());
     assert!(r.chain && !r.instrument);
     let mut c = b.clone();
     c.extra_outs[0].level = 0.5;
-    let r = reuse_of(&b, &c, 0, 0, 1000.0, &deckard_plugins::Host::default());
+    let r = reuse_of(&b, &c, 0, 0, 1000.0, &SampleCache::default());
     assert!(r.chain && r.instrument, "a level is no new strip");
 }
 
@@ -304,7 +320,7 @@ fn a_new_strip_remakes_what_is_heard() {
 fn a_new_motion_remakes_the_sampler() {
     use deckard_model::new_sampler::Motion;
     let (_tmp, a, _) = new_sampler_project(deckard_model::new_sampler::PlayMode::Repitch);
-    let host = deckard_plugins::Host::default();
+    let host = SampleCache::default();
     assert!(reuse_of(&a, &a.clone(), 0, 0, 48_000.0, &host).sampler, "nothing changed: kept");
     let mut b = a.clone();
     b.groups[0].sounds[0].new_sampler.as_mut().unwrap().motion = Motion::Next;
@@ -621,6 +637,7 @@ static PRESSED: deckard_plugins::native::Class = deckard_plugins::native::Class 
     pages: &[],
     make: |_| Box::new(Pressed::default()),
     scope: false,
+    live_only: false,
 };
 
 /// Channel pressure reaches a plug-in instrument (the woosh's Z on Pigments), as

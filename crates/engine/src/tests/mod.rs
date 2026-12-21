@@ -5,14 +5,20 @@ use deckard_model::{Group, Note, Pattern, Sampler, Scene, Section, Sound, Zone};
 mod audio_loops;
 mod aux_sends;
 mod cv;
+#[cfg(feature = "output")]
+mod devices_names;
 mod effects;
 mod expression;
 mod extra_outs;
+mod instrument_sidechain;
 mod looper_rt;
 mod midi_input_plugins;
 mod mixer;
 mod modulation;
+mod mute_playing;
 mod playback;
+mod plugin_song_position;
+mod preset_swap;
 mod sampler_playing;
 mod scenes_and_loops;
 
@@ -434,6 +440,7 @@ pub(crate) static SPLIT: deckard_plugins::native::Class = deckard_plugins::nativ
     pages: &[],
     make: |_| Box::new(Split::default()),
     scope: false,
+    live_only: false,
 };
 
 pub(crate) fn split_plugin(class: &'static deckard_plugins::native::Class) -> Shared {

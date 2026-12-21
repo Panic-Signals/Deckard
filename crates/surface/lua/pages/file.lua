@@ -1,14 +1,18 @@
 -- The File page (FILE): the project's files.
 --
 --   display 2-4       NEW, SAVE (the Save page), SAVE COPY
+--   display 4         SAVE COPY: name the copy, then save it
 --   display 5         EXPORT AUDIO
---   display 7 / 8     RECENT (the projects opened lately, on the right), LOAD the
---                     chosen one
+--   display 6         PROJECTS: the browser, on your projects
+--   display 7         FOLDERS: the SD card's folders and projects (pages/folders.lua)
+--   display 8         LOAD the chosen recent project (the ones opened lately, on the
+--                     right)
 --   jog wheel, knob 8 choose a recent project; the wheel's push loads it
 
 local widgets = require("lib.widgets")
 local knobs = require("lib.knobs")
 local back = require("lib.back")
+local naming = require("pages.name")
 
 local file = {}
 
@@ -41,11 +45,18 @@ function file.button(name, down)
   elseif n == 3 then
     deckard.show_page("save")
   elseif n == 4 then
-    deckard.file("save_copy")
-    back.go()
+    naming.open("copy")
+  elseif n == 6 then
+    deckard.browse_kind(1)
+    deckard.browse_user(true)
+    back.page = nil
+    deckard.show_page("browse")
   elseif n == 5 then
     back.go()
     deckard.file("export_audio")
+  elseif n == 7 then
+    deckard.folder_look()
+    deckard.show_page("folders")
   elseif n == 8 then
     load()
   end
@@ -69,8 +80,8 @@ function file.leds()
   local any = #recent() > 0
   deckard.led("SCREEN_1", "on")
   for i = 2, 5 do deckard.led("SCREEN_" .. i, "dim") end
-  deckard.led("SCREEN_6", "off")
-  deckard.led("SCREEN_7", any and "on" or "off")
+  deckard.led("SCREEN_6", "dim")
+  deckard.led("SCREEN_7", "dim")
   deckard.led("SCREEN_8", any and "dim" or "off")
   deckard.led("LEFT", "off")
   deckard.led("RIGHT", "off")
@@ -93,7 +104,8 @@ function file.draw(screen, theme)
     [3] = { text = "SAVE" },
     [4] = { text = "SAVE COPY" },
     [5] = { text = "EXPORT AUDIO" },
-    [7] = { text = "RECENT", selected = any, disabled = not any },
+    [6] = { text = "PROJECTS" },
+    [7] = { text = "FOLDERS" },
     [8] = { text = "LOAD", disabled = not any },
   })
   widgets.info_bar(screen, theme, file.project_info(s))

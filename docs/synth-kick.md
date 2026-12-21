@@ -64,4 +64,6 @@ lost **[unknown]**. DECKARD shows a percentage for every engine for now.
 ## 4. Rasper, Snappy, Bold, Maple, Push
 
 These five engines are not ported. DECKARD plays its own designs of them
-(`synth/kick/bd.rs`), tuned against Maschine's renders. See docs/drum-engines-own.md.
+(`synth/kick/bd.rs`), fitted to Maschine's renders. See docs/drum-engines-own.md. Rasper's
+Crispness Mode, Decay and Amount change nothing in Maschine's render, so they change nothing
+in DECKARD either.

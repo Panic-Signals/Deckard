@@ -40,12 +40,12 @@ fn missing(ctx: &egui::Context, key: &(Slot, String), add: bool) -> bool {
 /// while there is none.
 fn copy_loop(p: &Shared) -> Option<(Vec<[f32; 2]>, u32, u64)> {
     'again: loop {
-        let view = p.lock().ok()?.looper()?;
+        let view = p.peek_wait().looper()?;
         let mut frames: Vec<[f32; 2]> = Vec::new();
         loop {
             let at = frames.len();
             frames.resize(at + SLICE, [0.0; 2]);
-            let g = p.lock().ok()?;
+            let g = p.peek_wait();
             if g.looper()?.version != view.version {
                 continue 'again;
             }
@@ -91,7 +91,7 @@ impl App {
         let (mut requests, mut stored, mut wanted, mut any, mut busy) = (Vec::new(), Vec::new(), Vec::new(), false, false);
         for (slot, p) in self.samples.plugins.instances().filter(|(_, p)| is_looper(p)) {
             any = true;
-            let Ok(mut g) = p.try_lock() else { continue };
+            let Some(mut g) = p.peek() else { continue };
             busy |= g.looper().is_some_and(|v| v.rate != 0.0 || !matches!(v.state, LooperState::Empty | LooperState::Loaded));
             g.latency(latency);
             while let Some(r) = g.take_request() {
@@ -140,9 +140,7 @@ impl App {
         }
         match deckard_engine::sample::Sample::load(&self.sample_dir(FOLDER).join(&key.1)) {
             Ok(sample) => {
-                if let Ok(mut g) = p.lock() {
-                    g.loop_load(&sample.frames, sample.rate);
-                }
+                p.park(deckard_plugins::held::Why::LoadState).loop_load(&sample.frames, sample.rate);
             }
             Err(e) => {
                 self.status = format!("the Looper's loop {} was not loaded: {e}", key.1);
@@ -178,7 +176,7 @@ impl App {
 /// is in its file there already.
 fn store_loop(p: &Shared, dir: &Path, from: &Path) -> Result<(), String> {
     let (view, name) = {
-        let g = p.lock().map_err(|e| e.to_string())?;
+        let g = p.peek_wait();
         let Some(view) = g.looper() else { return Ok(()) };
         (view, g.loop_file())
     };
@@ -197,7 +195,7 @@ fn store_loop(p: &Shared, dir: &Path, from: &Path) -> Result<(), String> {
     let name = free_name(dir);
     write_wav(&dir.join(&name), &frames, rate).map_err(|e| format!("{name}: {e}"))?;
     // (A loop changed while it was written is written again at the next save.)
-    let mut g = p.lock().map_err(|e| e.to_string())?;
+    let mut g = p.peek_wait();
     if g.looper().is_some_and(|v| v.version == version) {
         g.set_loop_file(&name);
     }
@@ -242,7 +240,7 @@ impl App {
     /// the audio thread: while it has the instance, the last view read stays.
     pub(crate) fn looper_shown(&self, slot: Slot) -> Option<LooperView> {
         let p = self.samples.plugins.existing(slot).filter(is_looper)?;
-        if let Ok(g) = p.try_lock() {
+        if let Some(g) = p.peek() {
             let v = g.looper()?;
             SHOWN.with(|s| s.borrow_mut().insert(slot, v));
             return Some(v);
@@ -266,7 +264,7 @@ impl App {
             return wave;
         }
         let Some(p) = self.samples.plugins.existing(slot) else { return Vec::new() };
-        let Ok(g) = p.try_lock() else { return Vec::new() };
+        let Some(g) = p.peek() else { return Vec::new() };
         let mut wave = Vec::with_capacity(columns);
         g.loop_peaks(columns, &mut wave);
         drop(g);

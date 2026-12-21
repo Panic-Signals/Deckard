@@ -25,6 +25,7 @@ pub static CLASS: Class = Class {
     pages: PAGES,
     make: |sr| Box::new(Zhora::new(sr)),
     scope: false,
+    live_only: true,
 };
 
 /// Whether `id` (a saved `plugin_id`) is Zhora.
@@ -57,10 +58,6 @@ pub const HOLD: u32 = 40;
 pub const TUNE: u32 = 41;
 pub const CHECK: u32 = 42;
 
-const fn p(id: u32, name: &'static str, short: &'static str, default: f64, steps: i32) -> Param {
-    Param { id, name, short, default, steps }
-}
-
 /// Steps of an output picker.
 const OUT_STEPS: usize = 32;
 /// Steps of the input picker: None, the sound's input, then each mono channel.
@@ -82,29 +79,29 @@ const DIVISION_STEPS: usize = DIVISIONS.len() - 1;
 const DEFAULT_DIVISION: f64 = 2.0 / DIVISION_STEPS as f64;
 
 static PARAMS: &[Param] = &[
-    p(PITCH_OUT, "Pitch Output", "PITCH", 0.0, OUT_STEPS as i32),
-    p(GATE_OUT, "Gate Output", "GATE", 0.0, OUT_STEPS as i32),
-    p(CLOCK_OUT, "Clock Output", "CLOCK", 0.0, OUT_STEPS as i32),
-    p(ENV_OUT, "Envelope Output", "ENV", 0.0, OUT_STEPS as i32),
-    p(VEL_OUT, "Velocity Output", "VEL OUT", 0.0, OUT_STEPS as i32),
-    p(MOD_OUT, "Mod Wheel Output", "MOD OUT", 0.0, OUT_STEPS as i32),
-    p(ATTACK, "Attack", "ATTACK", 0.1, 0),
-    p(DECAY, "Decay", "DECAY", 0.5, 0),
-    p(SUSTAIN, "Sustain", "SUSTAIN", 0.7, 0),
-    p(RELEASE, "Release", "RELEASE", 0.4, 0),
-    p(DIVISION, "Clock Division", "DIVISION", DEFAULT_DIVISION, DIVISION_STEPS as i32),
-    p(CLOCK_LEVEL, "Clock Level", "CLK LVL", 0.5, 0),
-    p(GATE_LEVEL, "Gate Level", "GATE LVL", 0.5, 0),
-    p(ENV_LEVEL, "Envelope Level", "ENV LVL", 0.5, 0),
-    p(VEL_LEVEL, "Velocity Level", "VEL LVL", 0.5, 0),
-    p(MOD_LEVEL, "Mod Wheel Level", "MOD LVL", 0.5, 0),
-    p(INPUT, "Input", "INPUT", 0.0, INPUT_STEPS as i32),
-    p(HOLD_NOTE, "Hold Note", "HOLD NOTE", HOLD_DEFAULT, 127),
-    p(LIVE, "Tune While Playing", "LIVE", 0.0, 1),
-    p(GLIDE, "Glide", "GLIDE", 0.0, 0),
-    p(HOLD, "Hold", "HOLD", 0.0, 1),
-    p(TUNE, "Tune", "TUNE", 0.0, 1),
-    p(CHECK, "Check", "CHECK", 0.0, 1),
+    Param::new(PITCH_OUT, "Pitch Output", "PITCH", 0.0, OUT_STEPS as i32),
+    Param::new(GATE_OUT, "Gate Output", "GATE", 0.0, OUT_STEPS as i32),
+    Param::new(CLOCK_OUT, "Clock Output", "CLOCK", 0.0, OUT_STEPS as i32),
+    Param::new(ENV_OUT, "Envelope Output", "ENV", 0.0, OUT_STEPS as i32),
+    Param::new(VEL_OUT, "Velocity Output", "VEL OUT", 0.0, OUT_STEPS as i32),
+    Param::new(MOD_OUT, "Mod Wheel Output", "MOD OUT", 0.0, OUT_STEPS as i32),
+    Param::new(ATTACK, "Attack", "ATTACK", 0.1, 0),
+    Param::new(DECAY, "Decay", "DECAY", 0.5, 0),
+    Param::new(SUSTAIN, "Sustain", "SUSTAIN", 0.7, 0),
+    Param::new(RELEASE, "Release", "RELEASE", 0.4, 0),
+    Param::new(DIVISION, "Clock Division", "DIVISION", DEFAULT_DIVISION, DIVISION_STEPS as i32),
+    Param::new(CLOCK_LEVEL, "Clock Level", "CLK LVL", 0.5, 0),
+    Param::new(GATE_LEVEL, "Gate Level", "GATE LVL", 0.5, 0),
+    Param::new(ENV_LEVEL, "Envelope Level", "ENV LVL", 0.5, 0),
+    Param::new(VEL_LEVEL, "Velocity Level", "VEL LVL", 0.5, 0),
+    Param::new(MOD_LEVEL, "Mod Wheel Level", "MOD LVL", 0.5, 0),
+    Param::new(INPUT, "Input", "INPUT", 0.0, INPUT_STEPS as i32),
+    Param::new(HOLD_NOTE, "Hold Note", "HOLD NOTE", HOLD_DEFAULT, 127),
+    Param::new(LIVE, "Tune While Playing", "LIVE", 0.0, 1),
+    Param::new(GLIDE, "Glide", "GLIDE", 0.0, 0),
+    Param::new(HOLD, "Hold", "HOLD", 0.0, 1),
+    Param::new(TUNE, "Tune", "TUNE", 0.0, 1),
+    Param::new(CHECK, "Check", "CHECK", 0.0, 1),
 ];
 
 static PAGES: &[Page] = &[
@@ -974,7 +971,7 @@ mod tests {
     const BLOCK: usize = 480;
 
     fn stopped() -> Transport {
-        Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 }
+        Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 }
     }
 
     /// What `Instance::new` does before the first `process`.

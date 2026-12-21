@@ -125,6 +125,12 @@ Run the full suite once, at the end of a branch. CI runs it on all three systems
 | `crates/library` | `deckard-library` | The browser's library: NI's index (read-only) and DECKARD's own |
 | `crates/stems` | `deckard-stems` | Stem separation (Demucs v4 through demucs-rs) |
 | `crates/stretch` | `deckard-stretch` | Time-stretching and pitch-shifting (Signalsmith Stretch, vendored) |
+| `crates/app-capture` | `deckard-app-capture` | Other applications' audio for Sampling ▸ RECORD's App source: Core Audio process taps (macOS 14.2+), WASAPI process loopback (Windows 10 2004+), PipeWire (Linux) |
+
+App capture on Linux needs PipeWire as the sound server. DECKARD loads its library at
+run time, so it starts without it. To check a platform's capture by hand, run
+`mise exec -- cargo run -p deckard-app-capture --example capture -- list` (the apps with
+audio), `-- all 3` (everything but DECKARD, 3 seconds) or `-- <app id> 3`.
 
 ## Where code goes
 
@@ -192,6 +198,7 @@ past them.
   - [docs/launchpad-pro-mk3.md](docs/launchpad-pro-mk3.md): the Launchpad Pro MK3 script
     and its hardware checklist.
   - [docs/mk3-usb.md](docs/mk3-usb.md): the MK3's USB protocol.
+  - [docs/virtual-mk3.md](docs/virtual-mk3.md): the on-screen panel and the browser client, and the protocol a page speaks to the app.
   - [docs/lua-mods.md](docs/lua-mods.md): mods.
 - **The app:**
   - [docs/ui-layout.md](docs/ui-layout.md), [docs/mixer-layout.md](docs/mixer-layout.md)
@@ -241,10 +248,16 @@ to the crate's and is shown in About DECKARD.
   held to the 70%, since a moved line counts as a new one; a maintainer adds the label
   after checking that nothing but the code's place changed, then re-runs the Patch
   coverage job if it had already failed.
-- **Release builds:** `release.yml` builds all three when a release is published,
+- **Release builds:** `release.yml` builds all three, and the Maschine+ drive image
+  ([Maschine+ image](#maschine-image)), when a release is published,
   versioned from the release's name (else its tag; a leading `v` is dropped), and
   attaches them to the release. It can also be run by hand with a version, which keeps
   the builds as workflow artifacts.
+- **Signing the macOS release:** `release.yml` signs and notarizes the app with these
+  repository secrets: `MACOS_CERT_P12` (a Developer ID Application certificate and its
+  key, exported as a `.p12`, as base64), `MACOS_CERT_PASSWORD` (that file's password),
+  `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password).
+  Without the certificate, as in a fork, the app is signed ad hoc.
 - **Pull requests:** fill in `.github/pull_request_template.md`: the type, a one-to-two
   sentence summary, how a reviewer can check it works, and the platforms it's for. In
   Claude Code, the `pull-request` skill (`.claude/skills/pull-request/`) writes it. A
@@ -252,6 +265,47 @@ to the crate's and is shown in About DECKARD.
 - **Release notes:** start from [docs/release-notes-template.md](docs/release-notes-template.md):
   New and Enhanced Features, Bug Fixes, thanks to everyone who contributed, then
   first-time contributors.
+
+### Maschine+ image
+
+A Maschine+ with firmware 2.4.0, unlocked (Settings ▸ System ▸ Advanced), boots from a
+USB drive. `scripts/maschine-plus/` builds a drive image that starts DECKARD on the
+unit's pads, screens and audio, on top of NI's Maschine+ developer image (Maschine Plus
+Lab). Without the drive, the unit boots its own system as before.
+
+1. **DECKARD for the unit:** `scripts/maschine-plus/build-deckard.sh` builds it on Linux
+   x86-64 with glibc 2.35 or older (Ubuntu 22.04, as NativeOS has) into
+   `dist/maschine-plus/deckard`, linking libstdc++ in and setting the loader to `/lib`, as
+   NativeOS needs. Elsewhere, `build-linux-docker.sh` runs it in Docker (`… test <cargo
+   test args>` runs tests there).
+2. **The image:** `scripts/maschine-plus/build-image.sh dist/maschine-plus/deckard
+   [version]` (`mise run release:plus …`) downloads NI's image once
+   (`base-image.env` pins its address and SHA-256), adds DECKARD and `rootfs/`, and writes
+   `dist/deckard-<version>-maschine-plus.wic` with its `.wic.bmap` and `.wic.bz2`.
+   `check-image.sh` checks the result (it runs at the end of every build):
+   - DECKARD starts at boot as user `deckard` (`deckard.service`), with real-time
+     priority allowed; NI's demo and text console are masked.
+   - The unit's own NI content and plug-ins come from its internal storage, read-only, at
+     `/ni` (`ni.mount`). The rest of the internal storage is kept from DECKARD and from
+     NI's automount (`deckard-emmc.rules`).
+   - root is locked, and SSH, rpcbind and NI's MCP proxy are off. SSH comes on
+     in Settings ▸ WI-FI, with a password.
+   - Wi-Fi comes from `DECKARD/wifi.txt` on the SD card (`deckard-wifi.service`,
+     `rootfs/usr/lib/deckard/wifi.sh`, tested by `wifi.test.sh` in `mise run lint`).
+     It starts when NI's automount mounts the card.
+   Both need Linux and root (loop devices); on a Mac they run themselves in Docker
+   (`in-docker.sh`).
+3. **Writing a drive:** `sudo bmaptool copy <image>.wic.bz2 /dev/sdX` on Linux. On macOS,
+   `sudo scripts/maschine-plus/write-stick-macos.sh <image>.wic.bz2 diskN` (external
+   physical disks only; it asks first). With the `.wic.bmap` beside the image it writes
+   only the image's data, about 2.6 GB of 14.5, each part checked against the bmap
+   (`bmap-write.py`, tested by `bmap-write.test.sh`); `brew install lbzip2` unpacks on
+   every core. On a Mac, `build-image.sh` works in the Docker volume `deckard-plus-work`,
+   since a folder shared into Docker loses the image's empty space and its bmap would map
+   all of it.
+4. **Trying a build without a drive:** `scripts/maschine-plus/try-on-unit.sh
+   dist/maschine-plus/deckard [host]` runs it on the unit's stock system over SSH (Maschine Plus
+   Lab's SSH Access), with Maschine stopped, and gives the unit back on exit.
 
 Plug-ins are hosted on all three systems; see [Plug-ins](#plug-ins-cratesplugins) for
 what each one needs. Windows hosting is type-checked by CI but hasn't been tried with a
@@ -355,7 +409,7 @@ Writing:
 
 `crates/model` turns a decoded project into typed songs, groups, sounds, patterns
 (notes in ticks, 960 per quarter note), scenes and sections. It also models DECKARD's
-own parts: `mod_matrix` (routes: source, low/high/curve, target), `lfo` (16 LFO and
+own parts: `mod_matrix` (routes: source, Depth around the knob, curve, target), `lfo` (16 LFO and
 envelope slots) and `pad_touch`.
 
 ## The open project (`crates/doc`)
@@ -502,6 +556,22 @@ module) play through the installed VST3, restored to the state Maschine saved.
   "Plug-in Edit". Plug-ins you didn't touch are saved byte for byte as they were.
 - **Main thread only:** plug-ins are only created on the main thread (NI's abort
   otherwise).
+- **Who holds an instance** (`shared.rs`, `held.rs`): the audio thread owns each
+  instance while it renders it and never waits for one (`try_audio`). Nothing else can
+  lock it: other threads read a hosted plug-in through its controller (`params()`),
+  and reach the instance only in one of two named ways, both timed:
+  - `peek()` / `peek_wait()`: a moment, to read or set a knob of one of DECKARD's own.
+    The audio thread waits up to 200 µs for it, then skips its block.
+  - `park(why)`: exclusive, for what can't run while it processes (loading a state,
+    Kontakt's and NKS libraries). The audio thread stands aside at once and skips it
+    by design.
+
+  While an instance is busy its notes, releases, controls and DECKARD's own knob
+  changes queue (`audio_note_on`, `set_param_soon`) and reach it, in order, before its
+  next block; a note-on that waited more than 20 ms is dropped instead (it would sound
+  out of time). Dropped and late note-ons are counted (`note_counts`), and every hold
+  over 1 ms is kept with where it was taken (`take_long_holds`); the `audio-stress`
+  example prints both for each of its phases.
 
 ```sh
 cargo run --release --offline -p deckard-plugins --example plugin-state file.mxprj   # load each one
@@ -640,6 +710,11 @@ The pads, buttons and encoders come over HID; on macOS the device is opened shar
 NI's agent. The two 480×272 displays are driven over the bulk interface, which NI's
 NIHostIntegrationAgent claims while it runs. See [docs/mk3-usb.md](docs/mk3-usb.md).
 
+The same surface can be shown without the hardware: an on-screen panel in its own window, and
+a page served over the local network for a tablet. Both are sinks in the same seam the device
+is, so they see the frames the device sees and their input merges with it. See
+[docs/virtual-mk3.md](docs/virtual-mk3.md).
+
 ## Roadmap
 
 What's still open lives in two lists:
@@ -664,3 +739,5 @@ What's still open lives in two lists:
 ## `out/`
 
 `out/` is git-ignored scratch space. Don't commit or redistribute anything in it.
+
+See [Native Access library discovery and indexing](docs/native-access-libraries.md) for installation sources, supported metadata, refresh behavior and verification.

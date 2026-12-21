@@ -114,12 +114,12 @@ fn set(app: &mut App, chain: Chain, slot: usize, id: u32, v: f64) {
 fn feed(app: &mut App, chain: Chain, slot: usize, hz: Option<f64>, hops: u32, effect: bool) {
     let inst = app.samples.plugins.existing(app.plugin_slot_key(chain, slot)).unwrap();
     let rate = app.output_rate();
-    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
+    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
     let mut phase = 0.0f64;
     let deadline = Instant::now() + Duration::from_secs(30);
-    let start = inst.lock().unwrap().readout().unwrap().analysed;
+    let start = inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed;
     let mut sent = 0u32;
-    while inst.lock().unwrap().readout().unwrap().analysed.wrapping_sub(start) < hops {
+    while inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed.wrapping_sub(start) < hops {
         let mut b = [0f32; 1024];
         if let Some(hz) = hz {
             for s in &mut b {
@@ -128,7 +128,7 @@ fn feed(app: &mut App, chain: Chain, slot: usize, hz: Option<f64>, hops: u32, ef
             }
         }
         {
-            let mut p = inst.lock().unwrap();
+            let mut p = inst.park(deckard_plugins::Why::Inspect);
             if effect {
                 p.process_input(1024, &t, Some((&b, &b)));
             } else {
@@ -143,7 +143,7 @@ fn feed(app: &mut App, chain: Chain, slot: usize, hz: Option<f64>, hops: u32, ef
         assert!(Instant::now() < deadline, "never analysed");
     }
     // What it shows, now read.
-    let mut p = inst.lock().unwrap();
+    let mut p = inst.park(deckard_plugins::Why::Inspect);
     if effect {
         p.process_input(16, &t, Some((&[0.0; 16], &[0.0; 16])));
     }
@@ -159,15 +159,15 @@ fn tune(app: &mut App) {
     while r > 60_000.0 {
         (per, r) = (per * 2, r / 2.0);
     }
-    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4 };
-    inst.lock().unwrap().process(1024, &t);
-    let before = inst.lock().unwrap().readout().unwrap().analysed;
+    let t = Transport { tempo: 120.0, playing: false, quarters: 0.0, numerator: 4, denominator: 4, looped: 0.0 };
+    inst.park(deckard_plugins::Why::Inspect).process(1024, &t);
+    let before = inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed;
     app.zhora_press("tune");
     let deadline = Instant::now() + Duration::from_secs(240);
     let (mut hops, mut phase) = (0u32, 0f64);
     loop {
         {
-            let mut z = inst.lock().unwrap();
+            let mut z = inst.park(deckard_plugins::Why::Inspect);
             z.process(1024, &t);
             if z.readout().unwrap().state != TuneState::Tuning {
                 break;
@@ -185,7 +185,7 @@ fn tune(app: &mut App) {
             z.input(&b, &b);
         }
         hops += 1;
-        while inst.lock().unwrap().readout().unwrap().analysed != before.wrapping_add(hops / per) {
+        while inst.park(deckard_plugins::Why::Inspect).readout().unwrap().analysed != before.wrapping_add(hops / per) {
             std::thread::sleep(Duration::from_millis(1));
             assert!(Instant::now() < deadline, "the analysis fell silent");
         }
@@ -589,4 +589,118 @@ fn desktop_theme_shots() {
     h.state_mut().lfos = false;
     h.state_mut().sampling_open = true;
     window(&mut h, &format!("desktop-{theme}-sampling.png"), None);
+}
+
+/// The Modulation chapter's LFOs page: the LFO panel over the modulation matrix, with a
+/// stepped LFO at its playhead, and the same LFO on the MK3's screens.
+#[test]
+#[ignore]
+fn lfo_matrix_shots() {
+    use deckard_model::lfo::{Lfo, RATES, Shape};
+    use deckard_model::mod_matrix::{ModRoute, ModSource};
+
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    quiet(&mut app);
+    app.new_project();
+    {
+        let doc = app.doc.clone().unwrap();
+        let mut d = doc.borrow_mut();
+        for s in 0..2 {
+            if d.project().groups[0].sounds[s].slots.is_empty() {
+                d.add_slot(0, s, 0, &deckard_doc::NewModule::Sampler).unwrap();
+            }
+        }
+        let n = d.project().groups[0].sounds[0].slots.len();
+        d.add_slot(0, 0, n, &deckard_doc::NewModule::Effect("Filter")).unwrap();
+    }
+    let half = RATES.iter().position(|r| r.0 == "1/2").unwrap();
+    let stepped = Lfo { shape: Shape::Triangle, sync: true, rate: half, phase: 90.0, level: 0.8, quantize: 8, ..Lfo::new(1) };
+    apply_acts(&mut app, vec![Act::SetLfo(stepped), Act::SetLfo(Lfo::new(2)), Act::FocusLfo(1), Act::ToggleLfos]);
+    (app.group, app.sound) = (0, 0);
+
+    // LFO 1 on sound 1's filter, LFO 2 on its Sampler and on sound 2's.
+    let route = |app: &App, s: usize, slot: usize, knob: &str, source: ModSource| {
+        let all = crate::mod_slots::destinations(app, 0, s, slot);
+        let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
+        let d = all.iter().find(|d| d.name.eq_ignore_ascii_case(knob)).unwrap_or_else(|| panic!("no {knob} in {names:?}"));
+        ModRoute::new(source, slot, &d.module, d.param.clone())
+    };
+    let filter = app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].slots.len() - 1;
+    let first = vec![
+        ModRoute { low: 0.2, high: 0.9, ..route(&app, 0, filter, "Cutoff", ModSource::Lfo(1)) },
+        ModRoute { low: 0.4, high: 0.6, ..route(&app, 0, 0, "Tune", ModSource::Lfo(2)) },
+    ];
+    let second = vec![ModRoute { low: 0.3, high: 1.0, ..route(&app, 1, 0, "Pan", ModSource::Pressure) }];
+    apply_acts(&mut app, vec![Act::ModRoutes(0, 0, first), Act::ModRoutes(0, 1, second)]);
+
+    let mut h = harness(app);
+    window(&mut h, "lfos-full.png", None);
+    {
+        use deckard_mk3::Event;
+        for (name, down) in [("BUTTON_SHIFT", true), ("BUTTON_SELECT", true), ("BUTTON_SELECT", false), ("BUTTON_SHIFT", false)] {
+            let app = h.state_mut();
+            let v = app.surface_view();
+            for a in app.surface.event(&Event::Button(name, down), &v, Instant::now()) {
+                app.surface_act(a);
+            }
+        }
+        mk3(&mut h, "mk3-lfo.png");
+    }
+}
+
+/// Sampling ▸ RECORD with Source App (manual: "Sampling from another app"): a stand-in
+/// list of applications, so nothing from this machine shows, and no real capture.
+#[test]
+#[ignore]
+fn record_app_shots() {
+    use crate::layout::sampling::RecParam;
+    use deckard_app_capture::{AppId, AppInfo, Format, Target};
+
+    fn apps() -> Result<Vec<AppInfo>, String> {
+        let app = |id: &str, name: &str| AppInfo { id: AppId(id.into()), name: name.into(), live: false };
+        Ok(vec![app("com.apple.Music", "Music"), app("org.mozilla.firefox", "Firefox"), app("com.spotify.client", "Spotify")])
+    }
+    fn open(_: &Target, _: crate::recorder::AppErrorFn) -> Result<Format, String> {
+        Ok(Format { rate: 48_000, channels: 2 })
+    }
+
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    quiet(&mut app);
+    app.new_project();
+    app.sampling_open = true;
+    app.sampling.tab = 0;
+    app.recorder.with_app_lister(apps);
+    app.recorder.with_app_opener(open);
+    app.recorder.view.set(RecParam::Source, crate::recorder::SOURCE_APP as i64);
+    let mut h = harness(app);
+    h.run_steps(10);
+    window(&mut h, "sampling-record-app.png", Some((208, 535, 900, 385)));
+}
+
+/// The synths chapter's Tribe pictures: its Voice page in the Control area and on the
+/// MK3, and its Side-Chain Input page with another sound chosen as the partner.
+#[test]
+#[ignore]
+fn tribe_shots() {
+    let tribe = deckard_plugins::native::CLASSES.iter().copied().find(|c| c.name == "Tribe").unwrap();
+    let mut app = App { settings: crate::settings::Settings::default(), ..App::default() };
+    quiet(&mut app);
+    app.new_project();
+    // A Tribe on sound 2 as the partner, then the one shown on sound 1, hearing it.
+    for sound in [1, 0] {
+        (app.group, app.sound, app.chain_tab, app.channel) = (0, sound, ChainTab::Sound, false);
+        app.add_slot(AddWhat::Plugin(native_entry(tribe)));
+    }
+    app.slot = Some(0);
+    app.slot_plugin_in(Chain::Sound(0, 0), 0).unwrap();
+    app.doc.as_ref().unwrap().borrow_mut().set_chain_sidechain(Chain::Sound(0, 0), 0, Some(deckard_model::ScSource::Sound(0, 1))).unwrap();
+    // Ring Mod (parameter 20) up, as the partner page would be used.
+    set(&mut app, Chain::Sound(0, 0), 0, 20, 0.6);
+    let mut h = harness(app);
+    mk3(&mut h, "mk3-tribe.png");
+    window(&mut h, "tribe.png", Some(CONTROL));
+    apply_acts(h.state_mut(), vec![Act::PluginPage(3)]);
+    window(&mut h, "tribe-partner.png", Some(CONTROL));
+    apply_acts(h.state_mut(), vec![Act::PluginPage(4)]);
+    window(&mut h, "tribe-side-chain.png", Some(CONTROL));
 }

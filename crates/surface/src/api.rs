@@ -35,12 +35,13 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                 return Ok(t);
             }
             if let Some(prev) = lua.app_data_ref::<StatePrev>().map(|p| p.0.clone())
-                && can_patch_state_in_place(&prev, &cur)
+                && let Some(stale) = stale_state(&prev, &cur)
                 && let Ok(Some(t)) = lua.named_registry_value::<Option<Table>>("deckard.state_cache")
-                && patch_state_in_place(lua, &t, &prev, &cur).is_ok()
+                && let Ok(t) = patch_state_in_place(lua, &t, &prev, &cur, &stale)
             {
                 lua.set_app_data(StatePrev(cur));
                 lua.set_named_registry_value("deckard.state_id", id)?;
+                lua.set_named_registry_value("deckard.state_cache", t.clone())?;
                 return Ok(t);
             }
             let t = state(lua, &cur)?;
@@ -179,11 +180,19 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     let parked = std::cell::Cell::new(false);
     d.set(
         "show_page",
-        lua.create_function(move |_, name: String| {
+        lua.create_function(move |lua, name: String| {
+            let from = sh.borrow().page.clone();
+            if from == "browse"
+                && name != from
+                && let Some(page) = crate::page_table(lua, &from)?
+                && let Some(leave) = page.get::<Option<Function>>("leave")?
+            {
+                leave.call::<()>(())?;
+            }
             // The mod matrix gone for good (not just under a held page): the slot being
             // made goes with it.
             const HELD: [&str; 6] = ["hold", "pattern", "scene", "grid", "events", "note_repeat"];
-            let from_matrix = sh.borrow().page == "mod_matrix";
+            let from_matrix = from == "mod_matrix";
             if name == "mod_matrix" {
                 parked.set(false);
             } else if from_matrix && HELD.contains(&name.as_str()) {
@@ -253,7 +262,17 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     )?;
 
     // Requests.
-    let act = |sh: &Rc<RefCell<Shared>>, a: Action| sh.borrow_mut().actions.push(a);
+    let act = |sh: &Rc<RefCell<Shared>>, a: Action| {
+        let mut sh = sh.borrow_mut();
+        let revision = sh.view.browser.filter_revision;
+        let a = match a {
+            Action::Browse(b @ (Browse::Vendor(_) | Browse::Product(_) | Browse::Bank(..) | Browse::Attribute(..))) if revision != 0 => {
+                Action::BrowseAt(b, revision)
+            }
+            other => other,
+        };
+        sh.actions.push(a);
+    };
     macro_rules! request {
         ($name:literal, ($($arg:ident : $t:ty),*) => $make:expr) => {{
             let sh = shared.clone();
@@ -283,6 +302,16 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         }};
     }
     request!("play", () => Action::Play);
+    request!("folder_look", () => Action::FolderLook);
+    request!("sync_forget", () => Action::SyncForget);
+    request!("folder_open", (n: usize) => Action::FolderOpen(index(n, "folder_open(n)")?));
+    request!("jam_share", (on: bool) => Action::JamShare(on));
+    request!("ni_sign_in", () => Action::Ni(crate::NiAsk::SignIn));
+    request!("ni_sign_out", () => Action::Ni(crate::NiAsk::SignOut));
+    request!("ni_cancel", () => Action::Ni(crate::NiAsk::Cancel));
+    request!("wifi_disconnect", () => Action::WifiDisconnect);
+    request!("ni_restart", () => Action::Ni(crate::NiAsk::Restart));
+    request!("folder_up", () => Action::FolderUp);
     request!("stop", () => Action::Stop);
     request!("record", (on: bool, count_in: Option<bool>) => Action::Record { on, count_in: count_in.unwrap_or(false) });
     request!("restart", () => Action::Restart);
@@ -329,6 +358,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("volume", (level: f64) => Action::Volume(level.clamp(0.0, 1.0)));
     request!("volume_db", (db: f64) => Action::VolumeDb(db.min(MAX_DB)));
     request!("fixed_velocity", (on: bool) => Action::FixedVelocity(on));
+    request!("focus_pinned", (on: bool) => Action::FocusPinned(on));
     request!("prob_lock", (on: bool) => Action::ProbLock(on));
     request!("velocity", (v: i64) => Action::VelocityValue(v.clamp(0, 127)));
     request!("add_group", () => Action::AddGroup);
@@ -479,9 +509,104 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "wifi_scan",
+            lua.create_function(move |_, ()| {
+                act(&sh, Action::WifiScan);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "wifi_look",
+            lua.create_function(move |_, ()| {
+                act(&sh, Action::WifiLook);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "remember",
+            lua.create_function(move |_, (key, value): (String, Option<String>)| {
+                let memo = sh.borrow().memo.clone();
+                match value {
+                    Some(v) => memo.borrow_mut().insert(key, v),
+                    None => memo.borrow_mut().remove(&key),
+                };
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set("recall", lua.create_function(move |_, key: String| Ok(sh.borrow().memo.borrow().get(&key).cloned()))?)?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "channel_name",
+            lua.create_function(move |_, (input, channel, name): (bool, usize, String)| {
+                if channel < 1 {
+                    return Err(mlua::Error::runtime("channel_name(input, channel, name): channel from 1"));
+                }
+                sh.borrow_mut().channel_name = Some(name);
+                act(&sh, Action::ChannelName { input, channel: channel - 1 });
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "ssh",
+            lua.create_function(move |_, (on, password): (bool, Option<String>)| {
+                sh.borrow_mut().ssh_password = password;
+                act(&sh, Action::Ssh(on));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "wifi_hotspot",
+            lua.create_function(move |_, on: bool| {
+                act(&sh, Action::WifiHotspot(on));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "wifi_connect",
+            lua.create_function(move |_, (ssid, password): (String, Option<String>)| {
+                sh.borrow_mut().wifi = Some((ssid, password));
+                act(&sh, Action::WifiConnect);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "save_named",
+            lua.create_function(move |_, (name, copy, replace): (String, bool, bool)| {
+                sh.borrow_mut().name = Some(name);
+                act(&sh, Action::SaveNamed { copy, replace });
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "setting",
             lua.create_function(move |_, (name, step, index): (String, i64, Option<usize>)| {
-                const NAMES: [&str; 35] = [
+                const NAMES: [&str; 43] = [
                     "count_in",
                     "numerator",
                     "denominator",
@@ -505,7 +630,12 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "led_brightness",
                     "strip_position",
                     "touch_auto_write",
+                    "pad_pictures",
                     "metronome_ticks",
+                    "metronome_sound",
+                    "metronome_eighths",
+                    "metronome_swing",
+                    "metronome_advanced",
                     "reload_last",
                     "auto_backup",
                     "duplicate",
@@ -517,6 +647,9 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "jam_iso_layout",
                     "jam_iso_type",
                     "jam_iso_dir",
+                    "theme",
+                    "device_at",
+                    "out_cv",
                 ];
                 let Some(&name) = NAMES.iter().find(|n| **n == name) else {
                     return Err(mlua::Error::runtime(format!("no setting \"{name}\" ({})", NAMES.join(", "))));
@@ -533,6 +666,17 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         )?;
     }
     request!("show_plugins", (on: bool) => Action::ModulesVisible(on));
+    {
+        let sh = shared.clone();
+        d.set(
+            "files",
+            lua.create_function(move |_, (on, password): (bool, Option<String>)| {
+                sh.borrow_mut().files_password = password;
+                act(&sh, Action::Files(on));
+                Ok(())
+            })?,
+        )?;
+    }
     {
         let sh = shared.clone();
         d.set(
@@ -617,16 +761,24 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         )?;
     }
     // The library (BROWSE): the content kind (1–7), user content (else factory), a
-    // product, an attribute (1 Type, 2 Sub-type, 3 Character; `nil` for all), the
+    // product, a filter row (`nil` clears it), the
     // result focus moved; the focused result loaded, preheard or made a favourite (or
     // not); favourites only.
     request!("browse_kind", (n: usize) => Action::Browse(Browse::Kind(index(n, "a content kind")?.min(6))));
     request!("browse_user", (on: bool) => Action::Browse(Browse::User(on)));
+    request!("browse_vendor", (n: Option<usize>) => Action::Browse(Browse::Vendor(n.map(|n| index(n, "a vendor")).transpose()?)));
     request!("browse_product", (n: Option<usize>) => Action::Browse(Browse::Product(n.map(|n| index(n, "a product")).transpose()?)));
+    request!("browse_bank", (which: usize, n: Option<usize>) => {
+        let which = index(which, "a bank level")?;
+        if which > 1 {
+            return Err(mlua::Error::runtime("a bank level is 1 (Bank) or 2 (Sub-bank)"));
+        }
+        Action::Browse(Browse::Bank(which, n.map(|n| index(n, "a value")).transpose()?))
+    });
     request!("browse_attribute", (which: usize, n: Option<usize>) => {
         let which = index(which, "an attribute")?;
         if which > 2 {
-            return Err(mlua::Error::runtime("an attribute is 1 (Type), 2 (Sub-type) or 3 (Character)"));
+            return Err(mlua::Error::runtime("an attribute is 1 (Type), 2 (Sub-Type) or 3 (third-level Type or Character)"));
         }
         Action::Browse(Browse::Attribute(which, n.map(|n| index(n, "a value")).transpose()?))
     });
@@ -641,6 +793,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("browse_patterns", (on: bool) => Action::Browse(Browse::Patterns(on)));
     request!("song_view", (on: bool) => Action::SongView(on));
     request!("mixer_view", (on: bool) => Action::MixerView(on));
+    request!("preferences", (on: bool) => Action::Preferences(on));
     request!("move_section", (next: bool) => Action::SectionMove(next));
     request!("section_scene", (next: bool) => Action::SectionScene(next));
     request!("section_length", (ticks: i64) => Action::SectionLength(ticks.max(1)));
@@ -795,6 +948,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
             })?,
         )?;
     }
+    crate::pad_pictures::install(lua, &d, shared)?;
     indexed!("focus_sound", "a sound", Action::FocusSound);
     {
         let sh = shared.clone();
@@ -937,11 +1091,12 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     d.set(
         "events",
         lua.create_function(move |_, (what, n): (String, Option<i64>)| {
-            const WHAT: [&str; 25] = [
+            const WHAT: [&str; 27] = [
                 "nudge",
                 "nudge_fine",
                 "pitch",
                 "velocity",
+                "velocity_by",
                 "length",
                 "length_fine",
                 "probability",
@@ -951,6 +1106,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                 "nudge_shown",
                 "nudge_shown_fine",
                 "transpose",
+                "transpose_scale",
                 "quantize",
                 "quantize_half",
                 "clear",
@@ -971,7 +1127,8 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
             let n = match what {
                 // (Sounds count from 1, as the pages count.)
                 "select_sound" => index(usize::try_from(n).unwrap_or(0), "a sound")? as i64,
-                "transpose" | "select_pitch" | "erase_pitch" | "clear_all" | "velocity_to" | "probability_to" => n,
+                "transpose" | "transpose_scale" | "select_pitch" | "erase_pitch" | "clear_all" | "velocity_by" | "velocity_to"
+                | "probability_to" => n,
                 _ => n.signum(),
             };
             act(&sh, Action::Events(what, n));
@@ -1016,6 +1173,15 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime(format!("no knob {knob} (1-8)")));
             }
             act(&sh, Action::StepMod { from, length: length.max(1), pads, knob: knob - 1, inc });
+            Ok(())
+        })?,
+    )?;
+    let sh = shared.clone();
+    d.set(
+        "select_steps",
+        lua.create_function(move |_, (from, length, held): (i64, i64, Vec<usize>)| {
+            let pads = held.iter().filter(|p| (1..=16).contains(*p)).fold(0u16, |m, p| m | 1 << (p - 1));
+            act(&sh, Action::SelectSteps { from, length: length.max(1), pads });
             Ok(())
         })?,
     )?;
@@ -1252,22 +1418,25 @@ fn mix(lua: &Lua, t: &Table, m: &crate::MixView) -> mlua::Result<()> {
 }
 
 /// The library as BROWSE shows it (counts from 1).
-fn browser(lua: &Lua, b: &crate::BrowserView) -> mlua::Result<Table> {
+fn browser(lua: &Lua, b: &crate::BrowserView, screen_rows: Option<usize>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    t.set("filter_revision", b.filter_revision)?;
     t.set("kind", b.kind + 1)?;
     t.set("user", b.user)?;
+    t.set("vendors", browser_choice(lua, &b.vendors, b.vendor, b.vendor.as_slice())?)?;
     t.set("products", lua.create_sequence_from(b.products.iter().map(String::as_str))?)?;
     t.set("product", b.product.map(|p| p + 1))?;
-    let attributes = lua.create_table()?;
-    for (i, (values, chosen)) in b.attributes.iter().enumerate() {
-        let a = lua.create_table()?;
-        a.set("values", lua.create_sequence_from(values.iter().map(String::as_str))?)?;
-        a.set("chosen", chosen.map(|c| c + 1))?;
-        attributes.set(i + 1, a)?;
+    t.set("banks", browser_choices(lua, &b.banks, &[])?)?;
+    t.set("attributes", browser_choices(lua, &b.attributes, &b.attribute_selected)?)?;
+    let count = b.results.len();
+    let first = screen_rows.map_or(0, |rows| b.focus.saturating_sub(rows / 2).min(count.saturating_sub(rows)));
+    let rows = screen_rows.unwrap_or(count).min(count);
+    if screen_rows.is_some() {
+        t.set("first_result", first + 1)?;
+        t.set("result_count", count)?;
     }
-    t.set("attributes", attributes)?;
-    let results = lua.create_table()?;
-    for (i, (name, favorite)) in b.results.iter().enumerate() {
+    let results = lua.create_table_with_capacity(rows, 0)?;
+    for (i, (name, favorite)) in b.results.iter().skip(first).take(rows).enumerate() {
         let r = lua.create_table()?;
         r.set("name", name.as_str())?;
         r.set("favorite", *favorite)?;
@@ -1280,6 +1449,23 @@ fn browser(lua: &Lua, b: &crate::BrowserView) -> mlua::Result<Table> {
     t.set("routing", b.routing)?;
     t.set("patterns", b.patterns)?;
     Ok(t)
+}
+
+fn browser_choices(lua: &Lua, choices: &[(Vec<String>, Option<usize>)], selections: &[Vec<usize>]) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    for (i, (values, chosen)) in choices.iter().enumerate() {
+        let selected = selections.get(i).map(Vec::as_slice).filter(|selected| !selected.is_empty()).unwrap_or(chosen.as_slice());
+        list.set(i + 1, browser_choice(lua, values, *chosen, selected)?)?;
+    }
+    Ok(list)
+}
+
+fn browser_choice(lua: &Lua, values: &[String], chosen: Option<usize>, selected: &[usize]) -> mlua::Result<Table> {
+    let entry = lua.create_table()?;
+    entry.set("values", lua.create_sequence_from(values.iter().map(String::as_str))?)?;
+    entry.set("chosen", chosen.or(selected.first().copied()).map(|index| index + 1))?;
+    entry.set("selected", lua.create_sequence_from(selected.iter().map(|index| index + 1))?)?;
+    Ok(entry)
 }
 
 /// `deckard.scales`: Keyboard and Chords mode's lists, as Maschine has them
@@ -1324,6 +1510,7 @@ const STATE_PARTS: &[&str] = &[
     "sections",
     "notes",
     "browser",
+    "browser_window",
     "recent",
     "settings",
     "lock",
@@ -1331,6 +1518,8 @@ const STATE_PARTS: &[&str] = &[
     "note_repeat",
     "groups",
     "control",
+    "jam_share",
+    "ni",
 ];
 
 /// The parts of a group's table made only when a script reads them.
@@ -1340,29 +1529,88 @@ const GROUP_PARTS: &[&str] = &["patterns", "sounds"];
 /// now, its lists and tables ([`STATE_PARTS`]) when first read.
 fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
-    t.set("project", v.project.as_str())?;
-    if let Some(a) = &v.ask {
-        let at = lua.create_table()?;
-        at.set("question", a.question.as_str())?;
-        at.set("revert", a.revert)?;
-        t.set("ask", at)?;
+    state_top(lua, &t, v)?;
+    attach_lazy(lua, &t, v.clone(), None, "deckard.state_mt")?;
+    Ok(t)
+}
+
+/// `deckard.state()`'s values (not its parts) from `v`, written over what `t` had.
+fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
+    t.raw_set("project", v.project.as_str())?;
+    t.raw_set("project_file", v.project_file)?;
+    let wifi = lua.create_table()?;
+    wifi.set("available", v.wifi.available)?;
+    wifi.set("busy", v.wifi.busy)?;
+    wifi.set("status", v.wifi.status.as_str())?;
+    wifi.set("hotspot", v.wifi.hotspot)?;
+    wifi.set("hotspot_name", v.wifi.hotspot_name.as_str())?;
+    wifi.set("hotspot_password", v.wifi.hotspot_password.as_str())?;
+    wifi.set("address", v.wifi.address.as_str())?;
+    wifi.set("ssh_available", v.wifi.ssh_available)?;
+    wifi.set("ssh", v.wifi.ssh)?;
+    wifi.set("ssh_password", v.wifi.ssh_password.as_str())?;
+    wifi.set("files_available", v.wifi.files_available)?;
+    wifi.set("files", v.wifi.files)?;
+    wifi.set("files_port", v.wifi.files_port)?;
+    wifi.set("files_password", v.wifi.files_password.as_str())?;
+    wifi.set("paired", lua.create_sequence_from(v.wifi.paired.iter().map(String::as_str))?)?;
+    let nets = lua.create_table()?;
+    for n in &v.wifi.networks {
+        let nt = lua.create_table()?;
+        nt.set("ssid", n.ssid.as_str())?;
+        nt.set("signal", n.signal)?;
+        nt.set("secure", n.secure)?;
+        nt.set("in_use", n.in_use)?;
+        nt.set("saved", n.saved)?;
+        nets.push(nt)?;
     }
-    t.set("scene_name", v.scene_name.as_str())?;
-    t.set("scene_palette", v.scene_color)?;
-    t.set("lfo_focus", v.lfo_focus)?;
-    t.set("scene", v.scene + 1)?;
-    t.set("playing_scene", v.playing_scene.map(|s| s + 1))?;
-    t.set("queued_scene", v.queued_scene.map(|s| s + 1))?;
-    t.set("song_view", v.song_view)?;
-    t.set("section", v.section.map(|s| s + 1))?;
-    t.set("pattern", v.pattern + 1)?;
-    t.set("pattern_start", v.pattern_start)?;
-    t.set("pattern_length", v.pattern_length)?;
-    t.set("pattern_auto", v.pattern_auto)?;
-    t.set("pattern_position", v.pattern_position)?;
-    t.set("tempo", v.tempo)?;
-    t.set("swing", v.swing)?;
-    t.set(
+    wifi.set("networks", nets)?;
+    t.raw_set("wifi", wifi)?;
+    let folders = lua.create_table()?;
+    folders.set("root", v.folders.root.as_str())?;
+    folders.set("path", v.folders.path.as_str())?;
+    folders.set("top", v.folders.top)?;
+    folders.set("from", v.folders.from.as_deref())?;
+    let entries = lua.create_table()?;
+    for e in &v.folders.entries {
+        let et = lua.create_table()?;
+        et.set("name", e.name.as_str())?;
+        et.set("folder", e.folder)?;
+        entries.push(et)?;
+    }
+    folders.set("entries", entries)?;
+    t.raw_set("folders", folders)?;
+    t.raw_set("notice", v.notice.as_deref())?;
+    let naming = lua.create_table()?;
+    naming.set("taken", v.naming.taken.as_str())?;
+    naming.set("saved", v.naming.saved)?;
+    naming.set("error", v.naming.error.as_str())?;
+    t.raw_set("naming", naming)?;
+    match &v.ask {
+        Some(a) => {
+            let at = lua.create_table()?;
+            at.set("question", a.question.as_str())?;
+            at.set("revert", a.revert)?;
+            t.raw_set("ask", at)?;
+        }
+        None => t.raw_set("ask", Value::Nil)?,
+    }
+    t.raw_set("scene_name", v.scene_name.as_str())?;
+    t.raw_set("scene_palette", v.scene_color)?;
+    t.raw_set("lfo_focus", v.lfo_focus)?;
+    t.raw_set("scene", v.scene + 1)?;
+    t.raw_set("playing_scene", v.playing_scene.map(|s| s + 1))?;
+    t.raw_set("queued_scene", v.queued_scene.map(|s| s + 1))?;
+    t.raw_set("song_view", v.song_view)?;
+    t.raw_set("section", v.section.map(|s| s + 1))?;
+    t.raw_set("pattern", v.pattern + 1)?;
+    t.raw_set("pattern_start", v.pattern_start)?;
+    t.raw_set("pattern_length", v.pattern_length)?;
+    t.raw_set("pattern_auto", v.pattern_auto)?;
+    t.raw_set("pattern_position", v.pattern_position)?;
+    t.raw_set("tempo", v.tempo)?;
+    t.raw_set("swing", v.swing)?;
+    t.raw_set(
         "variation",
         match &v.variation {
             None => mlua::Value::Nil,
@@ -1390,39 +1638,42 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
         },
     )?;
 
-    t.set("volume", v.master_volume)?;
-    t.set("volume_db", v.master_db)?;
-    t.set("master_meter", lua.create_sequence_from([db(v.master_meter.0), db(v.master_meter.1)])?)?;
-    t.set("cue_meter", lua.create_sequence_from([db(v.cue_meter.0), db(v.cue_meter.1)])?)?;
-    t.set("cue_level", v.cue_level)?;
+    t.raw_set("volume", v.master_volume)?;
+    t.raw_set("volume_db", v.master_db)?;
+    t.raw_set("master_meter", lua.create_sequence_from([db(v.master_meter.0), db(v.master_meter.1)])?)?;
+    t.raw_set("cpu", v.cpu_load)?;
+    t.raw_set("cue_meter", lua.create_sequence_from([db(v.cue_meter.0), db(v.cue_meter.1)])?)?;
+    t.raw_set("cue_level", v.cue_level)?;
     let inputs = lua.create_table()?;
     for m in v.input_meters {
         inputs.push(lua.create_sequence_from([db(m.0), db(m.1)])?)?;
     }
-    t.set("input_meters", inputs)?;
-    t.set("input_levels", lua.create_sequence_from(v.input_levels)?)?;
-    t.set("playing", v.playing)?;
+    t.raw_set("input_meters", inputs)?;
+    t.raw_set("input_levels", lua.create_sequence_from(v.input_levels)?)?;
+    t.raw_set("playing", v.playing)?;
     // The desktop library panel is open: the strip is hidden, so a script declines an
     // ENCODER press there rather than setting an edit nobody can see.
-    t.set("browser_open", v.browser_open)?;
+    t.raw_set("browser_open", v.browser_open)?;
     // The controller's page, which a page change closes a static OSO with.
-    t.set("surface_page", v.page.as_str())?;
-    t.set("recording", v.recording)?;
-    t.set("looping", v.looping)?;
-    t.set("metronome", v.metronome)?;
-    t.set("auto_write", v.auto_write)?;
-    t.set("strip_position", v.strip_position)?;
-    t.set("touch_auto_write", v.touch_auto_write)?;
-    t.set("keep_focus", v.keep_focus)?;
-    t.set("relative_strips", v.relative_strips)?;
-    t.set("fixed_velocity", v.fixed_velocity)?;
-    t.set("velocity", v.velocity)?;
+    t.raw_set("surface_page", v.page.as_str())?;
+    t.raw_set("recording", v.recording)?;
+    t.raw_set("looping", v.looping)?;
+    t.raw_set("metronome", v.metronome)?;
+    t.raw_set("auto_write", v.auto_write)?;
+    t.raw_set("strip_position", v.strip_position)?;
+    t.raw_set("touch_auto_write", v.touch_auto_write)?;
+    t.raw_set("keep_focus", v.keep_focus)?;
+    t.raw_set("focus_pinned", v.focus_pinned)?;
+    t.raw_set("relative_strips", v.relative_strips)?;
+    t.raw_set("fixed_velocity", v.fixed_velocity)?;
+    t.raw_set("velocity", v.velocity)?;
     let scale = lua.create_table()?;
     scale.set("bank", v.scale_bank + 1)?;
     scale.set("kind", v.scale_kind + 1)?;
     scale.set("root", v.scale_root)?;
-    t.set("scale", scale)?;
-    t.set("follow", v.follow)?;
+    scale.set("fold", v.scale_fold)?;
+    t.raw_set("scale", scale)?;
+    t.raw_set("follow", v.follow)?;
     let grid = lua.create_table()?;
     grid.set("perform", v.grid.perform)?;
     grid.set("arrange", v.grid.arrange)?;
@@ -1432,21 +1683,50 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
     grid.set("step_snap", v.grid.step_snap)?;
     grid.set("step_ticks", v.grid.step_ticks)?;
     grid.set("nudge", v.grid.nudge)?;
-    t.set("grid", grid)?;
-    t.set("position", v.position)?;
-    t.set("progress", v.progress)?;
-    t.set("numerator", v.numerator)?;
-    t.set("denominator", v.denominator)?;
-    t.set("group", v.group + 1)?;
-    t.set("sound", v.sound + 1)?;
-    attach_lazy(lua, &t, v.clone(), None, "deckard.state_mt")?;
-    Ok(t)
+    t.raw_set("grid", grid)?;
+    t.raw_set("position", v.position)?;
+    t.raw_set("progress", v.progress)?;
+    t.raw_set("numerator", v.numerator)?;
+    t.raw_set("denominator", v.denominator)?;
+    t.raw_set("group", v.group + 1)?;
+    t.raw_set("sound", v.sound + 1)?;
+    Ok(())
 }
 
 /// `deckard.state()`'s part `part` (one of [`STATE_PARTS`]).
 fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
     let rgb = |c: [u8; 3]| lua.create_sequence_from(c);
     let t = match part {
+        "ni" => {
+            let n = lua.create_table()?;
+            n.set("available", v.ni.available)?;
+            n.set("busy", v.ni.busy)?;
+            n.set("restart", v.ni.restart)?;
+            n.set("status", v.ni.status.as_str())?;
+            n.set("account", v.ni.account.as_str())?;
+            n.set("code", v.ni.code.as_str())?;
+            n.set("address", v.ni.address.as_str())?;
+            n.set("qr", lua.create_sequence_from(v.ni.qr.iter().map(String::as_str))?)?;
+            let products = lua.create_table()?;
+            for p in &v.ni.products {
+                let t = lua.create_table()?;
+                t.set("title", p.title.as_str())?;
+                t.set("tag", p.tag.as_str())?;
+                products.push(t)?;
+            }
+            n.set("products", products)?;
+            n
+        }
+        "jam_share" => {
+            let j = lua.create_table()?;
+            j.set("on", v.jam_share.on)?;
+            j.set("address", v.jam_share.address.as_str())?;
+            j.set("code", v.jam_share.code.as_str())?;
+            j.set("connected", v.jam_share.connected)?;
+            j.set("note", v.jam_share.note.as_str())?;
+            j.set("qr", lua.create_sequence_from(v.jam_share.qr.iter().map(String::as_str))?)?;
+            j
+        }
         "scenes" => {
             let scenes = lua.create_table()?;
             for (i, sc) in v.scenes.iter().enumerate() {
@@ -1487,6 +1767,9 @@ fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
                 lt.set("retrigger", l.retrigger)?;
                 lt.set("name", l.name.as_str())?;
                 lt.set("points", lua.create_sequence_from(l.points.iter().copied())?)?;
+                lt.set("lo", lua.create_sequence_from(l.lo.iter().copied())?)?;
+                lt.set("hi", lua.create_sequence_from(l.hi.iter().copied())?)?;
+                lt.set("blur", l.blur)?;
                 lt.set("marks", lua.create_sequence_from(l.marks.iter().copied())?)?;
                 lt.set("note_off", l.note_off)?;
                 lfos.set(i + 1, lt)?;
@@ -1539,7 +1822,8 @@ fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
             }
             notes
         }
-        "browser" => browser(lua, &v.browser)?,
+        "browser" => browser(lua, &v.browser, None)?,
+        "browser_window" => browser(lua, &v.browser, Some(7))?,
         "recent" => lua.create_sequence_from(v.recent.iter().map(String::as_str))?,
         "settings" => {
             let settings = lua.create_table()?;
@@ -1555,6 +1839,15 @@ fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
                 settings.set(key, list)?;
             }
             settings.set("audio_status", lua.create_sequence_from(v.settings.audio_status.iter().map(String::as_str))?)?;
+            let devices = lua.create_table()?;
+            for d in &v.settings.audio_devices {
+                let t = lua.create_table()?;
+                t.set("name", d.name.as_str())?;
+                t.set("ins", d.ins)?;
+                t.set("outs", d.outs)?;
+                devices.push(t)?;
+            }
+            settings.set("audio_devices", devices)?;
             settings.set("link", v.settings.link)?;
             settings.set("link_peers", v.settings.link_peers)?;
             settings
@@ -1668,6 +1961,9 @@ fn group_part(lua: &Lua, g: &crate::GroupView, part: &str) -> mlua::Result<Value
                 st.set("used", s.used)?;
                 st.set("playing", s.playing)?;
                 st.set("hits", lua.create_sequence_from(s.hits.iter().copied())?)?;
+                st.set("held", lua.create_sequence_from(s.held.iter().copied())?)?;
+                st.set("hit_vels", lua.create_sequence_from(s.hit_vels.iter().copied().map(|v| v as i64))?)?;
+                st.set("held_notes", lua.create_sequence_from(s.held_notes.iter().copied())?)?;
                 st.set("choke_group", s.choke_group)?;
                 st.set("choke_mode", s.choke_mode)?;
                 st.set("link_group", s.link_group)?;
@@ -1933,6 +2229,9 @@ fn sound_static_eq(old: &crate::SoundView, new: &crate::SoundView) -> bool {
         mix,
         playing: _,
         hits: _,
+        held: _,
+        hit_vels: _,
+        held_notes: _,
     } = old;
     *name == new.name
         && *rgb == new.rgb
@@ -1992,16 +2291,23 @@ fn group_static_eq(old: &crate::GroupView, new: &crate::GroupView) -> bool {
         && sounds.iter().zip(&new.sounds).all(|(x, y)| sound_static_eq(x, y))
 }
 
-/// Whether `deckard.state()`'s table may be patched field by field instead of made again.
+/// What of `deckard.state()`'s table `new` makes stale, `old` having made it: its values
+/// (`top`), parts by bit ([`STATE_PARTS`]; `groups` is never set here: a group is made again
+/// on its own, see `patch_state_in_place`), or the whole table (`None`: the groups were
+/// added or removed).
 ///
-/// The invariant: a `View` field either appears here (so a change to it rebuilds the
-/// table) or is written by `patch_state_in_place` below. A field in neither is a value
-/// the scripts keep reading at its old setting — the Variation page's mode was one, and
-/// its page never left Humanize. **A new `View` field goes here** unless it is patched.
-fn can_patch_state_in_place(old: &View, new: &View) -> bool {
+/// The invariant: a `View` field either marks what it's shown in here (so a change to it
+/// remakes that) or is written by `patch_state_in_place` below. A field in neither is a
+/// value the scripts keep reading at its old setting — the Variation page's mode was one,
+/// and its page never left Humanize. **A new `View` field goes here** unless it is patched.
+fn stale_state(old: &View, new: &View) -> Option<Stale> {
+    const fn bit(part: &str) -> u32 {
+        part_bit(STATE_PARTS, part)
+    }
     // Every field is named, with no `..`: a field added to the struct doesn't build until it's
-    // put with the compared ones (a change rebuilds the table) or the patched ones (`_`, which
-    // patch_state_in_place updates), so the cached table can't silently keep a stale value.
+    // put with the compared ones (a change remakes what shows it) or the patched ones (`_`,
+    // which patch_state_in_place updates), so the cached table can't silently keep a stale
+    // value.
     let View {
         project,
         tempo,
@@ -2017,6 +2323,7 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         strip_position,
         touch_auto_write,
         keep_focus,
+        focus_pinned,
         relative_strips,
         fixed_velocity,
         velocity,
@@ -2025,13 +2332,22 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         scale_root,
         scale_bank,
         scale_kind,
+        scale_fold,
         user_chords,
         follow,
         grid,
         recent,
         ask,
+        project_file,
+        naming,
+        folders,
+        notice,
+        wifi,
+        jam_share,
+        ni,
         settings,
         lock,
+        lfos,
         lfo_focus,
         mod_slots,
         note_repeat,
@@ -2053,78 +2369,108 @@ fn can_patch_state_in_place(old: &View, new: &View) -> bool {
         notes,
         group,
         sound,
+        control,
         browser,
         browser_open,
         page,
         sampling,
         loading,
         groups,
+        pad_pictures: _,
         master_meter: _,
+        cpu_load: _,
         cue_meter: _,
         input_meters: _,
-        lfos: _,
         position: _,
         progress: _,
         pattern_position: _,
-        control: _,
     } = old;
-    *project == new.project
-        && *tempo == new.tempo
-        && *swing == new.swing
-        && *variation == new.variation
-        && *master_volume == new.master_volume
-        && *master_db == new.master_db
-        && *playing == new.playing
-        && *recording == new.recording
-        && *looping == new.looping
-        && *metronome == new.metronome
-        && *auto_write == new.auto_write
-        && *strip_position == new.strip_position
-        && *touch_auto_write == new.touch_auto_write
-        && *keep_focus == new.keep_focus
-        && *relative_strips == new.relative_strips
-        && *fixed_velocity == new.fixed_velocity
-        && *velocity == new.velocity
-        && *cue_level == new.cue_level
-        && *input_levels == new.input_levels
-        && *scale_root == new.scale_root
-        && *scale_bank == new.scale_bank
-        && *scale_kind == new.scale_kind
-        && *user_chords == new.user_chords
-        && *follow == new.follow
-        && *grid == new.grid
-        && *recent == new.recent
-        && *ask == new.ask
-        && *settings == new.settings
-        && *lock == new.lock
-        && *lfo_focus == new.lfo_focus
-        && *mod_slots == new.mod_slots
-        && *note_repeat == new.note_repeat
-        && *numerator == new.numerator
-        && *denominator == new.denominator
-        && *scene_name == new.scene_name
-        && *scene_color == new.scene_color
-        && *scenes == new.scenes
-        && *scene == new.scene
-        && *playing_scene == new.playing_scene
-        && *queued_scene == new.queued_scene
-        && *song_view == new.song_view
-        && *sections == new.sections
-        && *section == new.section
-        && *pattern == new.pattern
-        && *pattern_start == new.pattern_start
-        && *pattern_length == new.pattern_length
-        && *pattern_auto == new.pattern_auto
-        && *notes == new.notes
-        && *group == new.group
-        && *sound == new.sound
-        && *browser == new.browser
-        && *browser_open == new.browser_open
-        && *page == new.page
-        && *sampling == new.sampling
-        && *loading == new.loading
-        && groups.len() == new.groups.len()
-        && groups.iter().zip(&new.groups).all(|(x, y)| group_static_eq(x, y))
+    if groups.len() != new.groups.len() {
+        return None;
+    }
+    // (`user_chords` and `loading` aren't in the table; a change to them costs no more
+    // than its values written again.)
+    let top = *project != new.project
+        || *tempo != new.tempo
+        || *swing != new.swing
+        || *variation != new.variation
+        || *master_volume != new.master_volume
+        || *master_db != new.master_db
+        || *playing != new.playing
+        || *recording != new.recording
+        || *looping != new.looping
+        || *metronome != new.metronome
+        || *auto_write != new.auto_write
+        || *strip_position != new.strip_position
+        || *touch_auto_write != new.touch_auto_write
+        || *keep_focus != new.keep_focus
+        || *focus_pinned != new.focus_pinned
+        || *relative_strips != new.relative_strips
+        || *fixed_velocity != new.fixed_velocity
+        || *velocity != new.velocity
+        || *cue_level != new.cue_level
+        || *input_levels != new.input_levels
+        || *scale_root != new.scale_root
+        || *scale_bank != new.scale_bank
+        || *scale_kind != new.scale_kind
+        || *scale_fold != new.scale_fold
+        || *user_chords != new.user_chords
+        || *follow != new.follow
+        || *grid != new.grid
+        || *ask != new.ask
+        || *project_file != new.project_file
+        || *naming != new.naming
+        || *folders != new.folders
+        || *notice != new.notice
+        || *wifi != new.wifi
+        || *lfo_focus != new.lfo_focus
+        || *numerator != new.numerator
+        || *denominator != new.denominator
+        || *scene_name != new.scene_name
+        || *scene_color != new.scene_color
+        || *scene != new.scene
+        || *playing_scene != new.playing_scene
+        || *queued_scene != new.queued_scene
+        || *song_view != new.song_view
+        || *section != new.section
+        || *pattern != new.pattern
+        || *pattern_start != new.pattern_start
+        || *pattern_length != new.pattern_length
+        || *pattern_auto != new.pattern_auto
+        || *group != new.group
+        || *sound != new.sound
+        || *browser_open != new.browser_open
+        || *page != new.page
+        || *loading != new.loading;
+    let mut parts = 0;
+    for (changed, part) in [
+        (*scenes != new.scenes, bit("scenes")),
+        (*lfos != new.lfos, bit("lfos")),
+        (*mod_slots != new.mod_slots, bit("mod_slots")),
+        (*sections != new.sections, bit("sections")),
+        // (A note's loop tail is cut at the pattern's end.)
+        (*notes != new.notes || *pattern_start != new.pattern_start || *pattern_length != new.pattern_length, bit("notes")),
+        (*browser != new.browser, bit("browser") | bit("browser_window")),
+        (*recent != new.recent, bit("recent")),
+        (*jam_share != new.jam_share, bit("jam_share")),
+        (*ni != new.ni, bit("ni")),
+        (*settings != new.settings, bit("settings")),
+        (*lock != new.lock, bit("lock")),
+        (*sampling != new.sampling, bit("sampling")),
+        (*note_repeat != new.note_repeat, bit("note_repeat")),
+        (*control != new.control, bit("control")),
+    ] {
+        if changed {
+            parts |= part;
+        }
+    }
+    Some(Stale { top, parts })
+}
+
+/// What [`stale_state`] found.
+struct Stale {
+    top: bool,
+    parts: u32,
 }
 
 fn patch_meter_pair(t: &Table, key: &str, m: (f32, f32)) -> mlua::Result<()> {
@@ -2167,21 +2513,58 @@ const fn part_bit(parts: &[&str], target: &str) -> u32 {
     panic!("missing part name")
 }
 
-fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) -> mlua::Result<()> {
-    const LFOS_BIT: u32 = part_bit(STATE_PARTS, "lfos");
+/// `deckard.state()`'s table for `new`, from `t` made for `old`. With only moving values
+/// changed (play position, meters, notes just started), `t` itself with them written in.
+/// Otherwise a new table (one kept from before still reads the view it was made for)
+/// that takes over every part already made whose values `stale` doesn't name, and every
+/// group whose own values are the same: a change makes again only what shows it, not the
+/// whole table (trace 2026-12-08: remade every frame for each controller, ~36 ms/s).
+fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>, stale: &Stale) -> mlua::Result<Table> {
     const GROUPS_BIT: u32 = part_bit(STATE_PARTS, "groups");
-    const CONTROL_BIT: u32 = part_bit(STATE_PARTS, "control");
     const SOUNDS_BIT: u32 = part_bit(GROUP_PARTS, "sounds");
 
     let lazy_map: Table = lua.named_registry_value("deckard.lazy")?;
-    let Some(ud) = lazy_map.raw_get::<Option<mlua::AnyUserData>>(t.clone())? else {
-        return Err(mlua::Error::runtime("missing lazy entry"));
+    let entry = |t: &Table| match lazy_map.raw_get::<Option<mlua::AnyUserData>>(t.clone())? {
+        Some(ud) => Ok(ud),
+        None => Err(mlua::Error::runtime("missing lazy entry")),
     };
-    let mut made = {
-        let mut e = ud.borrow_mut::<LazyEntry>()?;
-        e.view = new.clone();
-        e.made.get()
+    let remade: Vec<bool> = old.groups.iter().zip(&new.groups).map(|(o, n)| !group_static_eq(o, n)).collect();
+    let was_made = entry(t)?.borrow::<LazyEntry>()?.made.get();
+    let t = if stale.top || stale.parts & was_made != 0 || (was_made & GROUPS_BIT != 0 && remade.contains(&true)) {
+        let fresh = lua.create_table()?;
+        state_top(lua, &fresh, new)?;
+        attach_lazy(lua, &fresh, new.clone(), None, "deckard.state_mt")?;
+        let mut kept = 0;
+        for (i, part) in STATE_PARTS.iter().enumerate() {
+            let bit = 1 << i;
+            if was_made & bit == 0 || stale.parts & bit != 0 {
+                continue;
+            }
+            // (Only a part as made: one a script set or cleared is made again.)
+            let Value::Table(value) = t.raw_get::<Value>(*part)? else { continue };
+            if bit == GROUPS_BIT && remade.contains(&true) {
+                let groups = lua.create_table()?;
+                for (g, again) in remade.iter().enumerate() {
+                    if *again {
+                        groups.raw_set(g + 1, group(lua, new, g)?)?;
+                    } else {
+                        groups.raw_set(g + 1, value.raw_get::<Value>(g + 1)?)?;
+                    }
+                }
+                fresh.raw_set(*part, groups)?;
+            } else {
+                fresh.raw_set(*part, value)?;
+            }
+            kept |= bit;
+        }
+        entry(&fresh)?.borrow::<LazyEntry>()?.made.set(kept);
+        fresh
+    } else {
+        entry(t)?.borrow_mut::<LazyEntry>()?.view = new.clone();
+        t.clone()
     };
+    let t = &t;
+    let made = entry(t)?.borrow::<LazyEntry>()?.made.get();
     if old.position != new.position {
         t.raw_set("position", new.position)?;
     }
@@ -2193,6 +2576,9 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) ->
     }
     if old.master_meter != new.master_meter {
         patch_meter_pair(t, "master_meter", new.master_meter)?;
+    }
+    if old.cpu_load != new.cpu_load {
+        t.raw_set("cpu", new.cpu_load)?;
     }
     if old.cue_meter != new.cue_meter {
         patch_meter_pair(t, "cue_meter", new.cue_meter)?;
@@ -2207,20 +2593,14 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) ->
             }
         }
     }
-    if old.lfos != new.lfos && (made & LFOS_BIT) != 0 {
-        made &= !LFOS_BIT;
-        t.raw_set("lfos", Value::Nil)?;
-    }
-    if old.control != new.control && (made & CONTROL_BIT) != 0 {
-        made &= !CONTROL_BIT;
-        t.raw_set("control", Value::Nil)?;
-    }
-    ud.borrow::<LazyEntry>()?.made.set(made);
 
     if (made & GROUPS_BIT) != 0 {
         let groups: Table = t.raw_get("groups")?;
         for (i, (og, ng)) in old.groups.iter().zip(&new.groups).enumerate() {
-            let gt: Table = groups.raw_get(i + 1)?;
+            if remade[i] {
+                continue;
+            }
+            let Value::Table(gt) = groups.raw_get::<Value>(i + 1)? else { continue };
             let g_made = if let Some(gud) = lazy_map.raw_get::<Option<mlua::AnyUserData>>(gt.clone())? {
                 let mut ge = gud.borrow_mut::<LazyEntry>()?;
                 ge.view = new.clone();
@@ -2241,7 +2621,11 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) ->
             if (g_made & SOUNDS_BIT) != 0 {
                 let mut sounds_tbl: Option<Table> = None;
                 for (j, (os, ns)) in og.sounds.iter().zip(&ng.sounds).enumerate() {
-                    if os.playing == ns.playing && os.hits == ns.hits && os.mix.meter == ns.mix.meter && os.mix.headroom == ns.mix.headroom
+                    if os.playing == ns.playing
+                        && os.hits == ns.hits
+                        && os.held == ns.held
+                        && os.mix.meter == ns.mix.meter
+                        && os.mix.headroom == ns.mix.headroom
                     {
                         continue;
                     }
@@ -2258,13 +2642,18 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>) ->
                     }
                     if os.hits != ns.hits {
                         st.raw_set("hits", lua.create_sequence_from(ns.hits.iter().copied())?)?;
+                        st.raw_set("hit_vels", lua.create_sequence_from(ns.hit_vels.iter().copied().map(|v| v as i64))?)?;
+                        st.raw_set("held_notes", lua.create_sequence_from(ns.held_notes.iter().copied())?)?;
+                    }
+                    if os.held != ns.held {
+                        st.raw_set("held", lua.create_sequence_from(ns.held.iter().copied())?)?;
                     }
                     patch_mix_telemetry(&st, &os.mix, &ns.mix)?;
                 }
             }
         }
     }
-    Ok(())
+    Ok(t.clone())
 }
 
 fn install_lazy(lua: &Lua) -> mlua::Result<()> {

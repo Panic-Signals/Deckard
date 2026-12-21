@@ -9,6 +9,7 @@
 
 use super::kit::{Glide, Tpt, exp10, tan5};
 use super::{Ctx, Mode, Params};
+use crate::madd::Madd;
 
 const PI_F: f32 = std::f32::consts::PI;
 /// ln(0.001): a −60 dB time constant.
@@ -33,7 +34,7 @@ impl Bank {
     fn tune(&mut self, f: &[f32; 10], k: f32, inv_sr: f32) {
         for (i, f) in f.iter().enumerate() {
             let g = tan5(f * PI_F * inv_sr);
-            self.a1[i] = 1.0 / (k + g).mul_add(g, 1.0);
+            self.a1[i] = 1.0 / (k + g).madd(g, 1.0);
             self.a2[i] = g * self.a1[i];
             self.a3[i] = g * self.a2[i];
         }
@@ -43,8 +44,8 @@ impl Bank {
         for (i, x) in x.iter().enumerate() {
             let (ic1, ic2) = (self.ic1[i], self.ic2[i]);
             let v3 = x - ic2;
-            let v1 = self.a1[i].mul_add(ic1, v3 * self.a2[i]);
-            let v2 = ic2 + self.a2[i].mul_add(ic1, v3 * self.a3[i]);
+            let v1 = self.a1[i].madd(ic1, v3 * self.a2[i]);
+            let v2 = ic2 + self.a2[i].madd(ic1, v3 * self.a3[i]);
             self.v1[i] = v1;
             self.ic1[i] = v1 * 2.0 - ic1;
             self.ic2[i] = v2 * 2.0 - ic2;
@@ -65,7 +66,7 @@ struct HighPass {
 impl HighPass {
     fn new(inv_sr: f32) -> HighPass {
         let g = tan5(inv_sr * f32::from_bits(0x433c_7edd));
-        let a1 = 1.0 / g.mul_add(g + 2.0, 1.0);
+        let a1 = 1.0 / g.madd(g + 2.0, 1.0);
         let a2 = g * a1;
         HighPass { a1, a2, a3: g * a2, ..HighPass::default() }
     }
@@ -75,11 +76,11 @@ impl HighPass {
         for c in 0..2 {
             let (ic1, ic2) = (self.ic1[c], self.ic2[c]);
             let v3 = x[c] - ic2;
-            let v2 = ic2 + ic1.mul_add(self.a2, self.a3 * v3);
-            let v1 = ic1.mul_add(self.a1, v3 * self.a2);
-            out[c] = (-v1).mul_add(2.0, x[c]) - v2;
-            self.ic1[c] = 2.0f32.mul_add(v1, -ic1);
-            self.ic2[c] = 2.0f32.mul_add(v2, -ic2);
+            let v2 = ic2 + ic1.madd(self.a2, self.a3 * v3);
+            let v1 = ic1.madd(self.a1, v3 * self.a2);
+            out[c] = (-v1).madd(2.0, x[c]) - v2;
+            self.ic1[c] = 2.0f32.madd(v1, -ic1);
+            self.ic2[c] = 2.0f32.madd(v2, -ic2);
         }
         out
     }
@@ -103,8 +104,8 @@ impl Limiter {
         let e = crate::fx::exp_e;
         let rel = (0.01f32 * 6.0).max(0.001);
         Limiter {
-            pre: e(((1.0 - 0.9f32) * 40.0).mul_add(K_DB, 1200.0)),
-            post: e(((1.0 - f32::from_bits(0x3f70_a3d7)) * -40.0).mul_add(K_DB, 1200.0)),
+            pre: e(((1.0 - 0.9f32) * 40.0).madd(K_DB, 1200.0)),
+            post: e(((1.0 - f32::from_bits(0x3f70_a3d7)) * -40.0).madd(K_DB, 1200.0)),
             env: 0.0,
             slow: 0.0,
             c_up: 1.0 - 1.0 / (0.005 * sr),
@@ -115,16 +116,16 @@ impl Limiter {
     }
 
     fn tick(&mut self, x: [f32; 2]) -> [f32; 2] {
-        let a = x[0].mul_add(self.pre, 1e-12).abs();
-        let b = x[1].mul_add(self.pre, 1e-12).abs();
+        let a = x[0].madd(self.pre, 1e-12).abs();
+        let b = x[1].madd(self.pre, 1e-12).abs();
         let peak = if a < b { b } else { a };
         let db = peak.ln() * f32::from_bits(0x410a_f968);
         let c = if self.env < db { self.c_up } else { self.c_down };
-        self.env = c.mul_add(self.env - db, db);
+        self.env = c.madd(self.env - db, db);
         let c = if self.slow < db { self.c_rise } else { self.c_fall };
-        self.slow = c.mul_add(self.slow - db, db);
+        self.slow = c.madd(self.slow - db, db);
         let m = if self.env < self.slow { self.slow } else { self.env };
-        let g = crate::fx::exp_e((0.0 - m).min(0.0).mul_add(K_DB, 1200.0));
+        let g = crate::fx::exp_e((0.0 - m).min(0.0).madd(K_DB, 1200.0));
         x.map(|v| (self.post * (g * v)).clamp(-2.5, 2.5))
     }
 }
@@ -173,7 +174,7 @@ pub struct ResoEcho {
 impl ResoEcho {
     pub fn new(sr: f32) -> ResoEcho {
         let inv_sr = 1.0 / sr;
-        let len = (sr.mul_add(0.5, 5.0) as usize).next_power_of_two();
+        let len = (sr.madd(0.5, 5.0) as usize).next_power_of_two();
         ResoEcho {
             sr,
             inv_sr,
@@ -201,18 +202,18 @@ impl ResoEcho {
     fn feedback(&mut self) {
         let fb = self.raw[3];
         let a = ((self.res - 0.6) * 4.0).clamp(0.0, 1.0);
-        let gain = exp10(f64::from(f64::from(a).mul_add(3.0, -1.5) as f32) * 0.05) as f32;
+        let gain = exp10(f64::from(f64::from(a).madd(3.0, -1.5) as f32) * 0.05) as f32;
         let p = (self.raw[0] / 0.2).clamp(0.0, 1.0);
-        let pos = f64::from(p).mul_add(f64::from(-0.200_000_05f32), f64::from(1.2f32)) as f32;
+        let pos = f64::from(p).madd(f64::from(-0.200_000_05f32), f64::from(1.2f32)) as f32;
         let t = ((self.time_db - 30.0) / 23.0).clamp(0.0, 1.0);
-        let t = f64::from(t).mul_add(f64::from(0.099_999_964f32), f64::from(0.6f32)) as f32;
-        let amt = f64::from(fb.clamp(0.0, 1.0)).mul_add(f64::from(t + -0.2), f64::from(0.2f32)) as f32;
+        let t = f64::from(t).madd(f64::from(0.099_999_964f32), f64::from(0.6f32)) as f32;
+        let amt = f64::from(fb.clamp(0.0, 1.0)).madd(f64::from(t + -0.2), f64::from(0.2f32)) as f32;
         self.glides[FEEDBACK].set(gain * pos * amt);
         // Released, the feedback falls to 0.15 of itself over this long (−60 dB).
         let u = ((self.time_db + -38.0) / 12.0).clamp(0.0, 1.0);
-        let d0 = 45.0 - f64::from(f64::from(u).mul_add(10.0, 0.0) as f32);
+        let d0 = 45.0 - f64::from(f64::from(u).madd(10.0, 0.0) as f32);
         let f = if fb < 0.0 { 0.0 } else { f64::from(fb).min(1.0) };
-        let secs = exp10(f.mul_add(79.0 - d0, d0) * 0.05) * 0.001;
+        let secs = exp10(f.madd(79.0 - d0, d0) * 0.05) * 0.001;
         self.fall = if secs > 0.0 { 1.0 - (LN_MILLI / (secs * f64::from(self.sr))).exp() } else { 1.0 };
     }
 
@@ -233,8 +234,8 @@ impl ResoEcho {
                     (f64::from(80.2f32), f64::from(49.8f32)),
                 ];
                 for (k, (a, b)) in notes.into_iter().enumerate() {
-                    let note = f64::from(c.mul_add(a, b) as f32);
-                    let hz = note.mul_add(f64::from_bits(0x3fb5_5555_5555_5555), f64::from_bits(0x4008_4039_7fa8_81bf)).exp2();
+                    let note = f64::from(c.madd(a, b) as f32);
+                    let hz = note.madd(f64::from_bits(0x3fb5_5555_5555_5555), f64::from_bits(0x4008_4039_7fa8_81bf)).exp2();
                     self.glides[FREQ + k].set(hz as f32);
                 }
                 self.glides[POS].set(v);
@@ -250,23 +251,23 @@ impl ResoEcho {
                 self.dry();
             }
             2 => {
-                self.res = f64::from(unit).mul_add(f64::from(0.26f32), f64::from(0.6f32)) as f32;
+                self.res = f64::from(unit).madd(f64::from(0.26f32), f64::from(0.6f32)) as f32;
                 self.glides[RES].set(self.res);
                 self.feedback();
             }
             3 => self.feedback(),
             4 => {
-                let x = (v.abs().mul_add(-0.5, 1.5) * v).clamp(0.0, 1.0);
-                self.time_db = f64::from(x).mul_add(f64::from(30.9794f32), 23.0) as f32;
+                let x = (v.abs().madd(-0.5, 1.5) * v).clamp(0.0, 1.0);
+                self.time_db = f64::from(x).madd(f64::from(30.9794f32), 23.0) as f32;
                 self.glides[TIME].set(self.sr * (exp10(f64::from(self.time_db) * 0.05) * 0.001) as f32);
                 self.feedback();
             }
             5 => {
                 let c = f64::from(unit);
-                self.glides[DRIVE].set(db(c.mul_add(14.0, -4.0)));
-                self.glides[SAT_OUT].set(db(c.mul_add(-14.0, 4.0)));
+                self.glides[DRIVE].set(db(c.madd(14.0, -4.0)));
+                self.glides[SAT_OUT].set(db(c.madd(-14.0, 4.0)));
             }
-            6 => self.glides[PUMP].set(db(f64::from(unit).mul_add(24.0, 0.0))),
+            6 => self.glides[PUMP].set(db(f64::from(unit).madd(24.0, 0.0))),
             7 => {
                 if v <= 0.5 {
                     self.mix = 0;
@@ -327,12 +328,12 @@ impl ResoEcho {
         let base = self.w as i64 + i;
         let y = |k: i64| self.buf[c][(base + k) as usize & mask];
         let (ym1, y0, y1, y2) = (y(-1), y(0), y(1), y(2));
-        let c3 = 0.5f32.mul_add(y2, (-1.5f32).mul_add(y1, (-0.5f32).mul_add(ym1, y0 * 1.5)));
-        let c1 = (-0.5f32).mul_add(ym1, y1 * 0.5);
-        let c2 = (-0.5f32).mul_add(y2, 2.0f32.mul_add(y1, (-2.5f32).mul_add(y0, ym1)));
+        let c3 = 0.5f32.madd(y2, (-1.5f32).madd(y1, (-0.5f32).madd(ym1, y0 * 1.5)));
+        let c1 = (-0.5f32).madd(ym1, y1 * 0.5);
+        let c2 = (-0.5f32).madd(y2, 2.0f32.madd(y1, (-2.5f32).madd(y0, ym1)));
         let f2 = f * f;
         let f3 = f * f2;
-        let out = f.mul_add(f64::from(c1), f3.mul_add(f64::from(c3), f2 * f64::from(c2)));
+        let out = f.madd(f64::from(c1), f3.madd(f64::from(c3), f2 * f64::from(c2)));
         (out + f64::from(y0)) as f32
     }
 }
@@ -367,12 +368,12 @@ impl Mode for ResoEcho {
         }
         let gl = |i: usize| self.glides[i].cur;
         let f: [f32; 10] = std::array::from_fn(|k| gl(FREQ + k / 2));
-        let k = gl(RES).mul_add(-2.0, 2.0);
+        let k = gl(RES).madd(-2.0, 2.0);
         self.bank.tune(&f, k, self.inv_sr);
         let e = self.on.tick(gl(ON));
         let feed = e * 1.3;
-        let a = feed.mul_add(l, self.fb[0]);
-        let b = feed.mul_add(r, self.fb[1]);
+        let a = feed.madd(l, self.fb[0]);
+        let b = feed.madd(r, self.fb[1]);
         self.bank.tick(&[l * 0.8, r * 0.8, a, b, a, b, a, b, a, b]);
         let band = |i: usize| k * self.bank.v1[i];
         let insert = [band(0), band(1)];
@@ -382,16 +383,16 @@ impl Mode for ResoEcho {
             let u = (x - ((x + 10.5) as i32) as f32) + 10.0;
             ((u.abs() + -0.25) * 4.0) * depth
         };
-        let w = [tri(p * 0.7, 0.25), tri(p.mul_add(1.3, 0.1), 0.4), tri(p.mul_add(1.3, -0.3), -0.3), tri(p.mul_add(0.1, -0.2), -0.25)];
+        let w = [tri(p * 0.7, 0.25), tri(p.madd(1.3, 0.1), 0.4), tri(p.madd(1.3, -0.3), -0.3), tri(p.madd(0.1, -0.2), -0.25)];
         let third = f32::from_bits(0x3eaa_aa9f);
         let curve = |g: f32| (g * third) * (4.0 - g);
         let mut sum = [0.0f32; 2];
         for (c, s) in sum.iter_mut().enumerate() {
             let side = |i: usize| if c == 0 { 1.0 - w[i] } else { w[i] + 1.0 };
             let mut v = band(4 + c) * curve(side(1));
-            v = band(2 + c).mul_add(curve(side(0)), v);
-            v = band(6 + c).mul_add(curve(side(2)), v);
-            v = band(8 + c).mul_add(curve(side(3)), v);
+            v = band(2 + c).madd(curve(side(0)), v);
+            v = band(6 + c).madd(curve(side(2)), v);
+            v = band(8 + c).madd(curve(side(3)), v);
             *s = v + v;
         }
         let pump = gl(PUMP);
@@ -401,11 +402,11 @@ impl Mode for ResoEcho {
         let y = lim.map(|v| gl(SAT_OUT) * (gl(DRIVE) * v).tanh());
         let d = self.delay.tick(gl(TIME));
         let c = if self.env < 0.0 { 1.0 } else { self.fall };
-        self.env = (0.0 - self.env).mul_add(c, self.env);
+        self.env = (0.0 - self.env).madd(c, self.env);
         let on = if self.engaged { 1.0f32 } else { 0.0 };
         let env = self.env as f32;
         let m = if on > env { on } else { env };
-        let fb_gain = f64::from(m).mul_add(f64::from(gl(FEEDBACK) + -0.15), f64::from(0.15f32)) as f32;
+        let fb_gain = f64::from(m).madd(f64::from(gl(FEEDBACK) + -0.15), f64::from(0.15f32)) as f32;
         let mask = self.buf[0].len() - 1;
         self.buf[0][self.w] = y[0];
         self.buf[1][self.w] = y[1];
@@ -416,12 +417,12 @@ impl Mode for ResoEcho {
         let echo = (1.0 - shape) * (2.0 - (1.0 - shape));
         let wet = gl(WET);
         let z = f64::from(gl(INSERT) * e);
-        let dry_gain = z.mul_add(f64::from(wet - gl(DRY)), f64::from(gl(DRY))) as f32;
+        let dry_gain = z.madd(f64::from(wet - gl(DRY)), f64::from(gl(DRY))) as f32;
         let mut out = [0.0f32; 2];
         for (ch, x) in [l, r].into_iter().enumerate() {
-            let wet_out = tap[ch].mul_add(echo, y[ch] * own) * wet;
+            let wet_out = tap[ch].madd(echo, y[ch] * own) * wet;
             self.fb[ch] = (tap[ch] * fb_gain) * un_pump;
-            let dry = z.mul_add(f64::from(insert[ch] - x), f64::from(x)) as f32;
+            let dry = z.madd(f64::from(insert[ch] - x), f64::from(x)) as f32;
             out[ch] = wet_out + dry * dry_gain;
         }
         (out[0], out[1])

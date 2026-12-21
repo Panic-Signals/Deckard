@@ -44,6 +44,8 @@ pub static CLASS: Class = Class {
     pages: PAGES,
     make: |sr| Box::new(Looper::new(sr)),
     scope: false,
+    // It records what comes in now, in time with what goes out.
+    live_only: true,
 };
 
 /// Whether `id` (a saved `plugin_id`) is the Looper.
@@ -52,21 +54,21 @@ pub fn is_looper(id: &str) -> bool {
 }
 
 static PARAMS: &[Param] = &[
-    Param { id: START, name: "Start", short: "START", default: 0.0, steps: 1 },
-    Param { id: STOP, name: "Stop", short: "STOP", default: 0.0, steps: 1 },
-    Param { id: CLEAR, name: "Clear", short: "CLEAR", default: 0.0, steps: 1 },
-    Param { id: MODE, name: "Mode", short: "MODE", default: 0.0, steps: 2 },
-    Param { id: LENGTH, name: "Length", short: "LENGTH", default: 0.0, steps: 5 },
-    Param { id: FADE, name: "Fade", short: "FADE", default: 0.7, steps: 0 },
-    Param { id: SET_TEMPO, name: "Set Tempo", short: "SET BPM", default: 1.0, steps: 1 },
-    Param { id: MONITOR, name: "Monitor", short: "MONITOR", default: 1.0, steps: 1 },
-    Param { id: SPEED, name: "Speed", short: "SPEED", default: 0.5, steps: 0 },
-    Param { id: INERTIA, name: "Inertia", short: "INERTIA", default: 0.45, steps: 0 },
-    Param { id: WARBLE, name: "Warble", short: "WARBLE", default: 0.0, steps: 0 },
-    Param { id: LEVEL, name: "Level", short: "LEVEL", default: 0.8, steps: 0 },
-    Param { id: OFFSET, name: "Offset", short: "OFFSET", default: 0.5, steps: 0 },
-    Param { id: BARS_HALVE, name: "Bars ÷2", short: "BARS ÷2", default: 0.0, steps: 1 },
-    Param { id: BARS_DOUBLE, name: "Bars ×2", short: "BARS ×2", default: 0.0, steps: 1 },
+    Param::new(START, "Start", "START", 0.0, 1),
+    Param::new(STOP, "Stop", "STOP", 0.0, 1),
+    Param::new(CLEAR, "Clear", "CLEAR", 0.0, 1),
+    Param::new(MODE, "Mode", "MODE", 0.0, 2),
+    Param::new(LENGTH, "Length", "LENGTH", 0.0, 5),
+    Param::new(FADE, "Fade", "FADE", 0.7, 0),
+    Param::new(SET_TEMPO, "Set Tempo", "SET BPM", 1.0, 1),
+    Param::new(MONITOR, "Monitor", "MONITOR", 1.0, 1),
+    Param::new(SPEED, "Speed", "SPEED", 0.5, 0).centred(),
+    Param::new(INERTIA, "Inertia", "INERTIA", 0.45, 0),
+    Param::new(WARBLE, "Warble", "WARBLE", 0.0, 0),
+    Param::new(LEVEL, "Level", "LEVEL", 0.8, 0),
+    Param::new(OFFSET, "Offset", "OFFSET", 0.5, 0).centred(),
+    Param::new(BARS_HALVE, "Bars ÷2", "BARS ÷2", 0.0, 1),
+    Param::new(BARS_DOUBLE, "Bars ×2", "BARS ×2", 0.0, 1),
 ];
 
 static PAGES: &[Page] = &[

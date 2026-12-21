@@ -22,7 +22,9 @@ local knobs = require("lib.knobs")
 local pads = require("lib.pads")
 local util = require("lib.util")
 local editor = require("lib.pattern_editor")
+local pitch_rows = require("lib.pitch_rows")
 local notes = require("lib.notes")
+local quick_edit = require("lib.quick_edit")
 
 local page = {}
 
@@ -149,6 +151,7 @@ end
 
 function page.shown()
   pressed, down = {}, {}
+  if quick_edit.clear_step_velocity then quick_edit.clear_step_velocity() end
 end
 
 function page.tick()
@@ -171,6 +174,7 @@ function page.button(name, is_down)
     elseif pressed[n] then
       if not pressed[n].held then place(s, pressed[n].at) end
       pressed[n] = nil
+      if next(pressed) == nil and quick_edit.step_velocity_release then quick_edit.step_velocity_release() end
     end
     return true
   end
@@ -185,7 +189,23 @@ function page.button(name, is_down)
   return notes.wheel_button(name, is_down)
 end
 
-page.wheel = notes.wheel
+local VEL_STEP = 5
+
+function page.wheel(steps)
+  if next(pressed) ~= nil then
+    if steps == 0 then return true end
+    hold_pressed()
+    local list = {}
+    for n in pairs(pressed) do list[#list + 1] = n end
+    table.sort(list)
+    local delta = steps * (deckard.held("SHIFT") and 1 or VEL_STEP)
+    deckard.events("velocity_by", delta)
+    local label = #list == 1 and ("STEP " .. (offset * STEPS + list[1]) .. " VELOCITY") or "STEPS VELOCITY"
+    if quick_edit.step_velocity then quick_edit.step_velocity(label, true) end
+    return true
+  end
+  return notes.wheel(steps)
+end
 
 -- Keep `v` within lo..hi, stepped by `steps`; `set` takes a changed value.
 local function change(v, steps, lo, hi, set)
@@ -206,7 +226,7 @@ local function keys_knob(s, n, amount)
   if n == 5 then
     pads.move(steps)
   elseif n == 8 then
-    top_pitch = util.clamp(pitch_top(s) + steps, KEY_ROWS - 1, 127)
+    top_pitch = editor.pitch_scroll(s, pitch_top(s), steps, KEY_ROWS)
   elseif pads.mode == "chords" and n == 7 then
     local list, _, key = pads.chord_list()
     change(pads.chord_types[key], steps, 1, #list, function(t) pads.chord_types[key] = t end)
@@ -218,6 +238,7 @@ local function keys_knob(s, n, amount)
 end
 
 function page.knob(n, amount)
+  if quick_edit.clear_step_velocity then quick_edit.clear_step_velocity() end
   local s = deckard.state()
   if n <= 4 then
     if n == 3 and s.fixed_velocity then
@@ -320,10 +341,7 @@ local function show_picked(s)
     return
   end
   local low, high = math.min(table.unpack(to_show)), math.max(table.unpack(to_show))
-  local top = pitch_top(s)
-  if high > top then top = high end
-  if low < top - KEY_ROWS + 1 then top = low + KEY_ROWS - 1 end
-  top_pitch = util.clamp(top, KEY_ROWS - 1, 127)
+  top_pitch = pitch_rows.show(s, pitch_top(s), low, high, KEY_ROWS)
   to_show = nil
 end
 
@@ -366,13 +384,13 @@ function page.draw(screen, theme)
     local bound = scale_shown()
     editor.lanes(screen, theme, s, 480 + LIST_W, y, 480 - LIST_W, LANES_H, {
       from = from, to = to, rows = KEY_ROWS, row = KEY_ROW, high = high,
-      row_of = function(n) return n.sound == s.sound and high - n.pitch + 1 or nil end,
+      row_of = editor.pitch_row(s, high, KEY_ROWS),
       tint = function(pitch)
         if is_picked(pitch) then return ROW_PICKED end
         if bound and not pads.in_scale(pitch) then return ROW_OUT end
       end,
     })
-    editor.keys(screen, theme, 480, y + editor.HEADER, LIST_W, KEY_ROW, KEY_ROWS, high, pads.note_name, function(pitch)
+    editor.keys(screen, theme, s, 480, y + editor.HEADER, LIST_W, KEY_ROW, KEY_ROWS, high, pads.note_name, function(pitch)
       if is_picked(pitch) then return theme.colors.text end
       if bound and not pads.in_scale(pitch) then return KEY_OUT end
     end)

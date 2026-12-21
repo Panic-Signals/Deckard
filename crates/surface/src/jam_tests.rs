@@ -299,6 +299,8 @@ fn pad_mode_plays_the_printed_block() {
     assert_eq!(*at(8, 5), [(0, 15, 60)], "pad 16");
     assert!(at(1, 1).is_empty() && at(4, 8).is_empty(), "the others don't play");
     assert_eq!(apps(&pad(&mut d, &v, 6, 8)), [Action::FocusSound(1)]);
+    let pinned = View { focus_pinned: true, ..v.clone() };
+    assert_eq!(apps(&pad(&mut d, &pinned, 7, 8)), [], "Pinned (the app's Focus mode): a pad leaves the focus");
     assert_eq!(apps(&pad(&mut d, &v, 1, 1)), []);
     assert_eq!(pad_light(&mut d, &v, 5, 8), colour(0, SHADE_BRIGHT), "the focused sound");
     assert_eq!(pad_light(&mut d, &v, 6, 8), colour(0, SHADE_DIM), "a used one");
@@ -1101,10 +1103,32 @@ fn up_and_down_scroll_patterns_in_project_view() {
     v.groups[0].patterns = (0..12).map(|slot| PatternView { slot, ..p.clone() }).collect();
     v.groups[0].scene_pattern = None;
     press(&mut d, &v, "DOWN");
-    assert_eq!(apps(&pad(&mut d, &v, 1, 1)), [Action::PickPattern(1)], "scrolled a row");
+    // A press moves a whole page of eight rows, as the hardware does: 12 patterns, one press of DOWN
+    // puts the top of the window at slot 8 rather than slot 1.
+    assert_eq!(apps(&pad(&mut d, &v, 1, 1)), [Action::PickPattern(8)], "scrolled a page");
     press(&mut d, &v, "UP");
     press(&mut d, &v, "UP");
     assert_eq!(apps(&pad(&mut d, &v, 1, 1)), [Action::PickPattern(0)], "stops at the top");
+}
+
+/// The d-pad lights what the grid can page to. South is always lit in the project view: an empty page
+/// below is reachable to fill with clips, so "you can scroll down" is true at every position. North is
+/// dark only at the top, and west until the window has moved off the first bank.
+#[test]
+fn the_d_pad_lights_what_the_grid_can_page() {
+    let mut d = jam();
+    let mut v = jam_view();
+    v.groups[0].scene_pattern = None;
+
+    // A fresh window: south on (there is always a page to add to), north dark at the top.
+    assert_eq!(button_light(&mut d, &v, "UP"), 0, "north is dark at the top");
+
+    // One page down: north can go back, and south stays on — the next empty page is still reachable.
+    press(&mut d, &v, "DOWN");
+    assert_eq!(button_light(&mut d, &v, "UP"), deckard_jam::leds::ON, "north says there is a page above");
+    assert_eq!(button_light(&mut d, &v, "DOWN"), deckard_jam::leds::ON, "south still pages, into an empty page");
+    // And the west arrow is dark until the window has moved off the first bank.
+    assert_eq!(button_light(&mut d, &v, "LEFT"), 0, "nothing to the left of the first bank");
 }
 
 #[test]

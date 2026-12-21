@@ -26,7 +26,7 @@ hardware. `MODELS` in `crates/mk3/src/lib.rs` has each controller's ids.
 | 11 | low nibble: 4-D encoder position, +1 per clockwise click, wraps 0–15 |
 | 12–27 | knobs 1–8, u16 LE, 0–999 per turn, wraps |
 | 28–29 | touch-strip timestamp |
-| 30–31 | touch strip finger 1, 0–1023 (0 = not touched) |
+| 30–31 | touch strip finger 1, 1–1024 (`0x0001`–`0x0400`; `0` = not touched) |
 | 32–33 | finger 2 (assumed) |
 | 34–41 | unknown (constant: 00 00 da 0f 00 00 57 0f) |
 

@@ -3,6 +3,7 @@
 //! fed to the resonators' second input. Also the small filters it shares with the
 //! exciter and the body ([`Svf`], [`OnePole`]) and the velocity curve.
 
+use crate::madd::Madd;
 use super::super::memo::MemoEnvelope;
 use super::super::res::{self, NOISE_LEN};
 use super::img::layout;
@@ -17,7 +18,7 @@ pub(in super::super) fn tan3(x: f32) -> f32 {
     let x2 = x * x;
     let x3 = x * x2;
     let x5 = x2 * x3;
-    x + x5.mul_add(f32::from_bits(0x3e08_8886), x3 * f32::from_bits(0x3eaa_aaaa))
+    x + x5.madd(f32::from_bits(0x3e08_8886), x3 * f32::from_bits(0x3eaa_aaaa))
 }
 
 /// Maschine's velocity curve (`lo, hi, c1, c2`): `v` mapped to 0..1 between `lo` and
@@ -30,7 +31,7 @@ pub(in super::super) fn curve(v: f32, [lo, hi, c1, c2]: [f32; 4]) -> f32 {
     let d = if d < 1e-7 { f32::from_bits(0x33d6_bf95) } else { d };
     let mut x = (v - lo) / d;
     for c in [c1, c2] {
-        x *= (-x.abs()).mul_add(c, c + 1.0);
+        x *= (-x.abs()).madd(c, c + 1.0);
     }
     let x = if x < 0.0 { 0.0 } else { x };
     if x > 1.0 { 1.0 } else { x }
@@ -39,7 +40,7 @@ pub(in super::super) fn curve(v: f32, [lo, hi, c1, c2]: [f32; 4]) -> f32 {
 /// `E(x)` clamped to 20..20000 Hz, from a pitch: `E(p·5 + 1381.88)`.
 #[inline]
 pub(in super::super) fn pitch_hz(p: f32) -> f32 {
-    let f = exp_e(p.mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+    let f = exp_e(p.madd(5.0, f32::from_bits(0x44ac_bc36)));
     let f = if f < 20.0 { 20.0 } else { f };
     if f > 20000.0 { 20000.0 } else { f }
 }
@@ -116,11 +117,11 @@ impl Svf {
     /// One sample; returns `(hp, band, low)`.
     #[inline]
     pub fn tick(&mut self, x: f32) -> (f32, f32, f32) {
-        let s = self.band * self.g.mul_add(2.0, self.k);
-        let s = self.low + self.hp.mul_add(self.gk, s);
+        let s = self.band * self.g.madd(2.0, self.k);
+        let s = self.low + self.hp.madd(self.gk, s);
         let hp = self.a * (x - s);
-        let band = (self.hp + hp).mul_add(self.g, self.band);
-        let low = (self.band + band).mul_add(self.g, self.low);
+        let band = (self.hp + hp).madd(self.g, self.band);
+        let low = (self.band + band).madd(self.g, self.low);
         self.out_hp = hp;
         self.out_band = band;
         self.out_low = low;
@@ -179,7 +180,7 @@ impl OnePole {
     /// High-pass sample.
     #[inline]
     pub fn hp(&mut self, x: f32) -> f32 {
-        let y = self.a * (-self.gm1).mul_add(self.s, x);
+        let y = self.a * (-self.gm1).madd(self.s, x);
         let o = y - self.s;
         self.out = o;
         self.s = y;
@@ -382,7 +383,7 @@ impl Air {
         self.glide_inc[0] = 0.0;
         self.glide_target[0] = m;
         self.glide_cur[0] = m;
-        let f = exp_e((self.pitch + m).mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+        let f = exp_e((self.pitch + m).madd(5.0, f32::from_bits(0x44ac_bc36)));
         self.cutoff = f;
         let f = if f < 20.0 { 20.0 } else { f };
         let f = if f > 20000.0 { 20000.0 } else { f };
