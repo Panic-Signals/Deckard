@@ -1,8 +1,10 @@
 //! Native content shares the user's connection; publication and favorite migration are atomic.
-use crate::{Item, Query, user::UserIndex};
+use crate::{Item, Query, native_alias_paths::AliasPaths, user::UserIndex};
 use deckard_ni_content::{Availability, DiscoveryReport, Installation, select_installations};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
 pub(crate) fn initialize(db: &Connection) -> Result<(), String> {
     // Let SQLite wait for an in-flight catalog writer before reading the schema.
     db.execute_batch("BEGIN IMMEDIATE;
@@ -193,7 +195,7 @@ pub(crate) fn stage_unread(db: &Connection, product: &str, unread: &[std::path::
     }
     Ok(())
 }
-pub(crate) fn publish(db: &Connection, product: &str) -> Result<(bool, bool), String> {
+pub(crate) fn publish(db: &Connection, product: &str, paths: &mut AliasPaths) -> Result<(bool, bool), String> {
     let changed = |sql| db.query_row(sql, [product], |r| r.get::<_, bool>(0)).map_err(|e| e.to_string());
     let removed = changed(
         "SELECT EXISTS(SELECT 1 FROM native_items n WHERE n.product=?1 AND NOT EXISTS
@@ -215,7 +217,7 @@ pub(crate) fn publish(db: &Connection, product: &str) -> Result<(bool, bool), St
     db.execute_batch("SAVEPOINT native_publish").map_err(|e| e.to_string())?;
     let tx = db;
     let before = db.total_changes();
-    migrate_aliases(tx, product)?;
+    migrate_aliases(tx, product, paths)?;
     for table in ["favorites", "not_favorites"] {
         tx.execute(&format!("INSERT OR IGNORE INTO {table}(path) SELECT s.key FROM native_staging s JOIN {table} f ON f.path=CASE WHEN json_extract(s.item,'$.reaktor_snapshot') IS NULL THEN s.path ELSE s.path||'#'||json_extract(s.item,'$.uuid') END WHERE s.product=?1 AND NOT EXISTS(SELECT 1 FROM native_migrations m WHERE m.key=s.key)"),[product]).map_err(|e|e.to_string())?;
     }
@@ -387,17 +389,17 @@ pub(crate) fn products(own: &UserIndex, q: &crate::Query) -> Result<Vec<String>,
 
 /// Legacy manual paths may be symlink aliases of the registered path. Migrate
 /// these once by physical file, then remove only their factory ownership rows.
-fn migrate_aliases(db: &Connection, product: &str) -> Result<(), String> {
-    use std::path::PathBuf;
-    let mut aliases = std::collections::HashMap::<PathBuf, Vec<(String, i64)>>::new();
+fn migrate_aliases(db: &Connection, product: &str, paths: &mut AliasPaths) -> Result<(), String> {
+    paths.begin_publication();
+    let mut aliases = HashMap::<PathBuf, Vec<(String, i64)>>::new();
     let mut st = db
         .prepare("SELECT path,0 FROM items WHERE user=0 UNION SELECT path,1 FROM favorites UNION SELECT path,2 FROM not_favorites")
         .map_err(|e| e.to_string())?;
     let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(|e| e.to_string())?;
     for row in rows {
         let (path, kind) = row.map_err(|e| e.to_string())?;
-        let old = PathBuf::from(&path);
-        if let Ok(real) = old.canonicalize()
+        let old = Path::new(&path);
+        if let Some(real) = paths.canonicalize(old)
             && real != old
         {
             aliases.entry(real).or_default().push((path, kind));
@@ -414,7 +416,7 @@ fn migrate_aliases(db: &Connection, product: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     for row in rows {
         let (key, path, new) = row.map_err(|e| e.to_string())?;
-        let real = PathBuf::from(path).canonicalize().ok();
+        let real = paths.canonicalize(Path::new(&path));
         let Some(old) = real.as_ref().and_then(|p| aliases.get(p)) else { continue };
         for (alias, kind) in old {
             if *kind == 0 {
