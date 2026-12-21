@@ -256,3 +256,39 @@ fn asking_again_keeps_the_code_showing() {
     s.ask_code(soon);
     assert_eq!(s.code_showing(soon), Some(code.as_str()));
 }
+
+/// The project open on the Maschine+ (opened before the sync or during it) isn't replaced:
+/// its next save would put back what it replaced, over the desktop's.
+#[test]
+fn the_project_open_on_the_maschine_isnt_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (f, token) = paired(dir.path());
+    let tape = dir.path().join("Native Instruments/Maschine 3/Projects/Tape.mxprj");
+    std::fs::create_dir_all(tape.parent().unwrap()).unwrap();
+    std::fs::write(&tape, b"on the Maschine+").unwrap();
+    f.sync().lock().unwrap().set_open(Some("Native Instruments/Maschine 3/Projects/Tape.mxprj".into()));
+    let put = |path: &str| format!("PUT /_deckard/files/{path} HTTP/1.1\r\nAuthorization: Bearer {token}");
+    let (status, why) = ask(f.port(), &put("Native%20Instruments/Maschine%203/Projects/Tape.mxprj"), b"from the desktop");
+    assert_eq!(status, 409, "{why}");
+    assert_eq!(std::fs::read(&tape).unwrap(), b"on the Maschine+");
+    assert_eq!(std::fs::read_dir(tape.parent().unwrap()).unwrap().count(), 1, "nothing left beside it");
+    assert_eq!(ask(f.port(), &put("Native%20Instruments/Maschine%203/Projects/Other.mxprj"), b"x").0, 201);
+}
+
+/// While a desktop sends or fetches files, the controller says so; looking doesn't count,
+/// and a pairing code comes first.
+#[test]
+fn a_desktop_sending_shows_it_is_syncing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (f, token) = paired(dir.path());
+    let auth = format!("Authorization: Bearer {token}");
+    ask(f.port(), &format!("GET /_deckard/list/DECKARD HTTP/1.1\r\n{auth}"), b"");
+    assert_eq!(f.sync().lock().unwrap().notice(Instant::now()), None, "only looking");
+    ask(f.port(), &format!("PUT /_deckard/files/DECKARD/a.wav HTTP/1.1\r\n{auth}"), b"RIFF");
+    let now = Instant::now();
+    let mut s = f.sync().lock().unwrap();
+    assert_eq!(s.notice(now).as_deref(), Some("Syncing with Studio Mac"));
+    assert_eq!(s.notice(now + Duration::from_secs(6)), None, "a while after the last file");
+    let code = s.ask_code(now).unwrap();
+    assert_eq!(s.notice(now), Some(format!("Pairing code {code}")));
+}

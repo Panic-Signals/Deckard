@@ -220,6 +220,23 @@ fn a_card_reader_takes_many_files_at_once() {
     assert_eq!(std::fs::read(root.path().join("DECKARD/From Desktop/w/39.wav")).unwrap(), b"RIFF39");
 }
 
+/// A project open on the Maschine+ isn't sent: it says so, and it's sent next time.
+#[test]
+fn a_project_open_on_the_maschine_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let mut f = FileServer::with(root.path().to_path_buf(), vec![0]);
+    f.set(true);
+    let address = format!("127.0.0.1:{}", f.port());
+    let code = f.sync().lock().unwrap().ask_code(Instant::now()).unwrap();
+    let wifi = Wifi::new(&address, &pair(&address, &code, "Studio Mac").unwrap());
+    f.sync().lock().unwrap().set_open(Some("Projects/Tape.mxprj".into()));
+    let here = tempfile::tempdir().unwrap();
+    let tape = here.path().join("Tape.mxprj");
+    std::fs::write(&tape, b"from the desktop").unwrap();
+    let e = wifi.send(&tape, "Projects/Tape.mxprj", 1_700_000_000, &Tally::default()).unwrap_err();
+    assert_eq!(e, format!("Tape.mxprj: {}", super::card::OPEN));
+}
+
 /// A Maschine+ that announces itself but whose server is off (FILES off, nothing paired)
 /// doesn't answer: asking it for a code says to turn on FILES.
 #[test]
