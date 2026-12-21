@@ -13,7 +13,8 @@
 //!   GET  /_deckard/folders/<folder>  its subfolders' names: `{folders: [name]}`
 //!   GET  /_deckard/space          `{free, total}` bytes on the card
 //!   GET  /_deckard/files/<path>   a file
-//!   PUT  /_deckard/files/<path>   a file sent (folders made; `X-Deckard-Modified` its time)
+//!   PUT  /_deckard/files/<path>   a file sent (folders made; `X-Deckard-Modified` its time);
+//!                                 409 for the project open here, which isn't replaced
 //!   POST /_deckard/rescan         look for libraries added to the card
 //!   GET  /_deckard/settings       the Maschine+'s settings (src/unit_settings.rs)
 //!   PUT  /_deckard/settings       change them
@@ -31,6 +32,8 @@ const CODE_LIFE: Duration = Duration::from_secs(120);
 /// The wrong codes taken, one code after another, before pairing waits for [`WAIT`].
 const TRIES: u8 = 5;
 const WAIT: Duration = Duration::from_secs(15 * 60);
+/// How long the controller says it's syncing after a desktop's last file.
+const SYNCING_FOR: Duration = Duration::from_secs(5);
 
 /// A desktop paired with this Maschine+.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +62,9 @@ pub(crate) struct SyncState {
     /// The settings as they are, and what desktops asked to change.
     settings: Now,
     asks: Vec<Ask>,
+    /// The desktop sending or fetching files: its name, files under way, and when the last
+    /// one ended.
+    syncing: Option<(String, usize, Instant)>,
 }
 
 impl SyncState {
@@ -149,6 +155,47 @@ impl SyncState {
     /// The project open here, as a path on the card.
     pub(crate) fn set_open(&mut self, path: Option<String>) {
         self.open = path;
+    }
+
+    /// Whether `name` (a path on the card) is the project open here.
+    fn is_open(&self, name: Option<String>) -> bool {
+        name.is_some() && name == self.open
+    }
+
+    /// What the controller shows in the project's name's place: the pairing code, else that
+    /// a desktop is syncing.
+    pub(crate) fn notice(&self, now: Instant) -> Option<String> {
+        if let Some(code) = self.code_showing(now) {
+            return Some(format!("Pairing code {code}"));
+        }
+        let (name, under_way, ended) = self.syncing.as_ref()?;
+        (*under_way > 0 || now.saturating_duration_since(*ended) < SYNCING_FOR).then(|| format!("Syncing with {name}"))
+    }
+}
+
+/// A file being sent or fetched by the desktop with `token`: the controller says it's
+/// syncing until a while after.
+struct Syncing<'a>(&'a std::sync::Mutex<SyncState>);
+
+impl<'a> Syncing<'a> {
+    fn start(state: &'a std::sync::Mutex<SyncState>, token: &str) -> Syncing<'a> {
+        let mut st = state.lock().unwrap();
+        let name = st.paired.iter().find(|p| p.token == token).map_or_else(String::new, |p| p.name.clone());
+        let under_way = match st.syncing.take() {
+            Some((n, k, _)) if n == name => k,
+            _ => 0,
+        };
+        st.syncing = Some((name, under_way + 1, Instant::now()));
+        Syncing(state)
+    }
+}
+
+impl Drop for Syncing<'_> {
+    fn drop(&mut self) {
+        if let Some((_, under_way, ended)) = self.0.lock().unwrap().syncing.as_mut() {
+            *under_way = under_way.saturating_sub(1);
+            *ended = Instant::now();
+        }
     }
 }
 
@@ -294,6 +341,7 @@ pub(crate) fn handle(
             json(s, "200 OK", &serde_json::json!({ "folders": folders }))
         }
         ("GET" | "HEAD", r) if r.starts_with("files/") => {
+            let _syncing = (req.method == "GET").then(|| Syncing::start(state, req.token()));
             let Some(file) = root.resolve(&r["files".len()..]).filter(|p| p.is_file()) else {
                 return reply(s, "404 Not Found", "text/plain", b"not found");
             };
@@ -309,23 +357,36 @@ pub(crate) fn handle(
             let Some(file) = root.resolve(&r["files".len()..]).filter(|p| !root.is_root(p) && !path.ends_with('/')) else {
                 return reply(s, "404 Not Found", "text/plain", b"not found");
             };
+            let _syncing = Syncing::start(state, req.token());
             let modified = req.header("x-deckard-modified").and_then(|v| v.trim().parse::<u64>().ok());
-            match receive(&file, body, req.length, modified) {
-                Ok(()) => reply(s, "201 Created", "text/plain", b"saved"),
+            // (Asked as it's put in place too: it may have been opened while it came.)
+            let free = || !state.lock().unwrap().is_open(root.name(&file));
+            if !free() {
+                // (Read, so the desktop hears the answer rather than a closed connection.)
+                io::copy(&mut body.take(req.length), &mut io::sink())?;
+                return reply(s, "409 Conflict", "text/plain", b"open on the Maschine+");
+            }
+            match receive(&file, body, req.length, modified, free) {
+                Ok(true) => reply(s, "201 Created", "text/plain", b"saved"),
+                Ok(false) => reply(s, "409 Conflict", "text/plain", b"open on the Maschine+"),
                 Err(e) => reply(s, "500 Internal Server Error", "text/plain", e.to_string().as_bytes()),
             }
         }
-        ("POST", "batch") => match crate::sync_batch::receive(root, body, req.length) {
-            Ok(failed) => json(s, "200 OK", &serde_json::json!({ "failed": failed })),
-            Err(e) => reply(s, "400 Bad Request", "text/plain", e.to_string().as_bytes()),
-        },
+        ("POST", "batch") => {
+            let _syncing = Syncing::start(state, req.token());
+            match crate::sync_batch::receive(root, body, req.length) {
+                Ok(failed) => json(s, "200 OK", &serde_json::json!({ "failed": failed })),
+                Err(e) => reply(s, "400 Bad Request", "text/plain", e.to_string().as_bytes()),
+            }
+        }
         _ => reply(s, "404 Not Found", "text/plain", b"not found"),
     }
 }
 
 /// A file `length` bytes long from `body` into `file` (its folders made), through a
-/// `.part` beside it, its modified time `modified` (seconds) if given.
-fn receive(file: &Path, body: &mut impl BufRead, length: u64, modified: Option<u64>) -> io::Result<()> {
+/// `.part` beside it, its modified time `modified` (seconds) if given. False: not put in
+/// place, since `free` said no once it had come.
+fn receive(file: &Path, body: &mut impl BufRead, length: u64, modified: Option<u64>, free: impl Fn() -> bool) -> io::Result<bool> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -342,9 +403,12 @@ fn receive(file: &Path, body: &mut impl BufRead, length: u64, modified: Option<u
             f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(t))?;
         }
         f.sync_all()?;
-        std::fs::rename(&part, file)
+        if !free() {
+            return Ok(false);
+        }
+        std::fs::rename(&part, file).map(|()| true)
     })();
-    if done.is_err() {
+    if !matches!(done, Ok(true)) {
         let _ = std::fs::remove_file(&part);
     }
     done
@@ -402,8 +466,9 @@ impl crate::App {
         }
     }
 
-    /// The pairing code to show on the controller, while a desktop waits for it.
-    pub(crate) fn pairing_notice(&self) -> Option<String> {
-        self.file_server.sync().lock().unwrap().code_showing(Instant::now()).map(|c| format!("Pairing code {c}"))
+    /// What to show on the controller for the sync: the pairing code while a desktop waits
+    /// for it, else that a desktop is syncing.
+    pub(crate) fn sync_notice(&self) -> Option<String> {
+        self.file_server.sync().lock().unwrap().notice(Instant::now())
     }
 }

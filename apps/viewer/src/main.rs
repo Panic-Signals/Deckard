@@ -7363,7 +7363,7 @@ impl App {
         v.jam_share = self.jam_share_view();
         v.ni = self.wifi.ni.view();
         v.folders = self.folders.view();
-        v.notice = self.pairing_notice().or_else(|| self.notice.at(std::time::Instant::now()).map(str::to_string));
+        v.notice = self.sync_notice().or_else(|| self.notice.at(std::time::Instant::now()).map(str::to_string));
         v.cpu_load = layout::cpu_for_controller(self.cpu_load, self.output.as_ref().is_some_and(|o| o.is_ok()));
         v.master_meter = self.master_meter;
         v.cue_meter = self.cue_meter;

@@ -285,6 +285,10 @@ fn patient(lost: Duration) -> ureq::Agent {
 /// What a Maschine+ that doesn't know this computer's token answers.
 pub(crate) const UNKNOWN: &str = "the Maschine+ doesn't know this computer: pair again";
 
+/// Why a project wasn't sent: it's open on the Maschine+ (replaced, its next save there
+/// would put back what was replaced).
+pub(crate) const OPEN: &str = "it's open on the Maschine+, so it's sent at the next sync, once it's closed there";
+
 pub(super) fn failed(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(401) => UNKNOWN.into(),
@@ -437,6 +441,7 @@ impl Wifi {
         match (sent, body.inner.failed) {
             (Ok(_), _) => Ok(()),
             (Err(_), _) if t.cancel.load(Ordering::Relaxed) => Err("cancelled".into()),
+            (Err(ureq::Error::StatusCode(409)), _) => Err(format!("{}: {OPEN}", path.rsplit('/').next().unwrap_or(path))),
             (Err(_), Some(why)) => Err(format!("{}: {why}", from.display())),
             (Err(e), None) => Err(failed(e)),
         }
