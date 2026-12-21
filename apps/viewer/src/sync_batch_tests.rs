@@ -32,7 +32,11 @@ fn post(port: u16, token: &str, body: &[u8]) -> (u16, String) {
 }
 
 fn every_file(dir: &std::path::Path) -> Vec<String> {
-    let mut out: Vec<String> = walk(dir).iter().map(|p| p.strip_prefix(dir).unwrap().to_string_lossy().into_owned()).collect();
+    // (By `/` on every system: Windows' own is `\\`.)
+    let mut out: Vec<String> = walk(dir)
+        .iter()
+        .map(|p| p.strip_prefix(dir).unwrap().components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
+        .collect();
     out.sort();
     out
 }
