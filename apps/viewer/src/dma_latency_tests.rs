@@ -50,3 +50,48 @@ fn settings_round_trip_low_latency_cpu_dma() {
     let parsed_default = crate::settings::Settings::parse("");
     assert!(!parsed_default.low_latency_cpu_dma);
 }
+
+#[test]
+fn manager_constructors_work() {
+    let m = DmaLatencyManager::new();
+    assert!(!m.is_enabled());
+    let m = DmaLatencyManager::default();
+    assert!(!m.is_enabled());
+}
+
+#[test]
+fn global_helpers_work() {
+    let _ = super::dma_latency::is_available();
+    let _ = super::dma_latency::is_enabled();
+    super::dma_latency::set_enabled(false).unwrap();
+}
+
+#[test]
+fn apply_saved_setting_false_is_noop() {
+    super::dma_latency::apply_saved_setting(false);
+}
+
+#[test]
+fn apply_saved_setting_true_reports_error_when_unavailable() {
+    if !super::dma_latency::is_available() {
+        super::dma_latency::apply_saved_setting(true);
+    }
+}
+
+#[test]
+fn apply_toggle_disable_is_safe() {
+    let mut settings = crate::settings::Settings::default();
+    settings.low_latency_cpu_dma = true;
+    super::dma_latency::apply_toggle(&mut settings, false).unwrap();
+    assert!(!settings.low_latency_cpu_dma);
+}
+
+#[test]
+fn apply_toggle_enable_reports_error_when_unavailable() {
+    let mut settings = crate::settings::Settings::default();
+    if !super::dma_latency::is_available() {
+        let err = super::dma_latency::apply_toggle(&mut settings, true).unwrap_err();
+        assert!(err.contains("CPU DMA latency:"));
+        assert!(!settings.low_latency_cpu_dma);
+    }
+}

@@ -87,18 +87,28 @@ pub fn is_enabled() -> bool {
     manager.is_enabled()
 }
 
+pub(crate) fn apply_saved_setting(enabled: bool) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    if !enabled {
+        return;
+    }
+    if let Err(err) = set_enabled(true) {
+        eprintln!("cpu_dma_latency: failed to enable: {err}");
+    }
+}
+
+pub(crate) fn apply_toggle(settings: &mut crate::settings::Settings, enable: bool) -> Result<(), String> {
+    set_enabled(enable).map_err(|err| format!("CPU DMA latency: {err}"))?;
+    settings.low_latency_cpu_dma = enable;
+    Ok(())
+}
+
 impl crate::App {
     /// Apply the saved DMA latency setting at startup.
     pub(crate) fn apply_dma_latency_setting(&self) {
-        if !cfg!(target_os = "linux") {
-            return;
-        }
-        if !self.settings.low_latency_cpu_dma {
-            return;
-        }
-        if let Err(err) = set_enabled(true) {
-            eprintln!("cpu_dma_latency: failed to enable: {err}");
-        }
+        apply_saved_setting(self.settings.low_latency_cpu_dma);
     }
 
     /// Audio-preferences row for the CPU DMA latency toggle.
@@ -120,13 +130,12 @@ impl crate::App {
         }
         ui.end_row();
         if enabled != self.settings.low_latency_cpu_dma {
-            match set_enabled(enabled) {
+            match apply_toggle(&mut self.settings, enabled) {
                 Ok(()) => {
-                    self.settings.low_latency_cpu_dma = enabled;
                     self.settings.save();
                 }
                 Err(err) => {
-                    self.error = Some(format!("CPU DMA latency: {err}"));
+                    self.error = Some(err);
                 }
             }
         }
