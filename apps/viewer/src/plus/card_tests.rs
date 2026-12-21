@@ -193,3 +193,12 @@ fn a_card_keeps_its_id() {
     assert_eq!((wifi.id(), reader.id()), (Ok(Some(id.clone())), Ok(Some(id.clone()))));
     assert_eq!(named(&reader), Ok(id));
 }
+
+/// A Maschine+ that announces itself but whose server is off (FILES off, nothing paired)
+/// doesn't answer: asking it for a code says to turn on FILES.
+#[test]
+fn a_maschine_not_answering_is_told_to_turn_on_files() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let e = ask_code(&format!("127.0.0.1:{port}")).unwrap_err();
+    assert_eq!(e, FILES_OFF);
+}
