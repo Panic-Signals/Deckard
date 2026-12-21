@@ -17,6 +17,7 @@
 
 use super::Engine;
 use super::dsp::exp_e;
+use crate::madd::Madd;
 
 /// Size of `TomFBMatrixCore` (the Glide it points to at +0x620 is kept separately).
 const SIZE: usize = 0x640;
@@ -80,7 +81,7 @@ fn tan_s(w: f32) -> f32 {
     let b = w * a;
     let a = a * b;
     let b = b * THIRD;
-    w + a.mul_add(TWO15, b)
+    w + a.madd(TWO15, b)
 }
 
 /// The same series as the NEON lanes compute it (no fused ops, 0.33333334).
@@ -98,13 +99,13 @@ fn tan_v(w: f32) -> f32 {
 /// · 86.5617 + 1200))`, `inv = 1/sr`: the value falls by half every `t`.
 #[inline]
 fn decay_coef(inv: f32, t: f32) -> f32 {
-    c01(exp_e(((inv * LN2N) / (t + EPS30)).mul_add(K865, 1200.0)))
+    c01(exp_e(((inv * LN2N) / (t + EPS30)).madd(K865, 1200.0)))
 }
 
 /// `E(x·9.965784 + 602.0529)`.
 #[inline]
 fn db(x: f32) -> f32 {
-    exp_e(x.mul_add(DB_K, DB_0))
+    exp_e(x.madd(DB_K, DB_0))
 }
 
 /// `FRECPE`: ARM `FPRecipEstimate` for `f32` (round to nearest, no flush-to-zero).
@@ -154,7 +155,7 @@ fn recps(a: f32, b: f32) -> f32 {
     if (a.is_infinite() && b == 0.0) || (a == 0.0 && b.is_infinite()) {
         return 2.0;
     }
-    (-a).mul_add(b, 2.0)
+    (-a).madd(b, 2.0)
 }
 
 /// `1/x` as the vector code computes it: estimate, then two Newton steps
@@ -200,7 +201,7 @@ fn log2_approx(x: f32) -> f32 {
 #[inline]
 fn shape(x: f64) -> f64 {
     let a = x + -0.5;
-    (-a).mul_add(a.abs(), a).mul_add(2.0, 0.5)
+    (-a).madd(a.abs(), a).madd(2.0, 0.5)
 }
 
 /// `MASCOMMON::SAMPLER::Glide`: the held notes, oldest first (at most 128), and the
@@ -325,7 +326,7 @@ impl Core {
         s.sf(0x2b0, 0.0);
         s.sf(0x2a8, 2.0);
         let g = s.f(0x2a4);
-        s.sf(0x2b4, 1.0 / g.mul_add(g + 2.0, 1.0));
+        s.sf(0x2b4, 1.0 / g.madd(g + 2.0, 1.0));
         s.sd(0x400, 0.0);
         s.sd(0x408, f64::from_bits(0x4000_cccc_c000_0000));
         s.sd(0x3b0, (LN8N / (s.d(0x3d8) * s.f(0x45c) as f64)).exp());
@@ -402,7 +403,7 @@ impl Core {
             let t = tan_s(inv * (fl * PI));
             self.sf(0x2a4, t);
             let k = t + self.f(0x2a8);
-            self.sf(0x2b4, 1.0 / t.mul_add(k, 1.0));
+            self.sf(0x2b4, 1.0 / t.madd(k, 1.0));
         }
         self.zero(0x290, 0x14);
         self.sf(0x2dc, inv);
@@ -429,12 +430,12 @@ impl Core {
         for o in DECAYS {
             self.sf(o + 0xc, inv);
             self.sf(o + 4, 0.0);
-            let k = c01(exp_e((s9 / (self.f(o) + EPS30)).mul_add(K865, 1200.0)));
+            let k = c01(exp_e((s9 / (self.f(o) + EPS30)).madd(K865, 1200.0)));
             self.sf(o + 8, k);
             if o == 0x344 && self.f(0x344) != c(0x3b03_126f) {
                 // The AM envelope always decays in 2 ms.
                 self.sf(0x344, c(0x3b03_126f));
-                self.sf(0x34c, c01(exp_e((s9 / c(0x3b03_126f)).mul_add(K865, 1200.0))));
+                self.sf(0x34c, c01(exp_e((s9 / c(0x3b03_126f)).madd(K865, 1200.0))));
             }
         }
         self.env_set_sample_rate(sr);
@@ -474,7 +475,7 @@ impl Core {
                 }
             } else {
                 self.sd(0x3b8, 0.0);
-                let x = (-d0).mul_add(d0, 1.0);
+                let x = (-d0).madd(d0, 1.0);
                 let x = 0.0 / (x * x) + E20;
                 self.sd(0x3e8, x);
                 let y = 1.0 / x;
@@ -601,40 +602,40 @@ impl Core {
         match idx {
             0 => {
                 // Glide: E(40v dB)·1000·0.001 s, 1e-4 at 0.
-                let g = if v <= 0.0 { c(0x38d1_b717) } else { (db(c01(v).mul_add(40.0, 0.0)) * 1000.0) * c(0x3a83_126f) };
+                let g = if v <= 0.0 { c(0x38d1_b717) } else { (db(c01(v).madd(40.0, 0.0)) * 1000.0) * c(0x3a83_126f) };
                 self.sf(0x5e0, g);
                 self.dirty();
             }
-            1 => self.sf(0xc8, c01(v).mul_add(36.0, -18.0)),
+            1 => self.sf(0xc8, c01(v).madd(36.0, -18.0)),
             2 => self.m[0xb4] = u8::from(v > 0.0),
             3 => self.set_decay(v),
             4 => {
-                self.sf(0x5c8, c01(v).mul_add(48.0, -24.0));
+                self.sf(0x5c8, c01(v).madd(48.0, -24.0));
                 self.dirty();
             }
             5 => {
-                self.sf(0x5dc, v.abs().mul_add(c(0xbf4c_cccd), c(0x3fe6_6666)) * v);
+                self.sf(0x5dc, v.abs().madd(c(0xbf4c_cccd), c(0x3fe6_6666)) * v);
                 self.dirty();
             }
             6 => {
                 let x = c01(v);
-                self.sf(0x5e8, exp_e(x.mul_add(5.0, -55.0).mul_add(DB_K, 1200.0)));
-                self.sf(0x5ec, x.mul_add(2.0, 0.0));
+                self.sf(0x5e8, exp_e(x.madd(5.0, -55.0).madd(DB_K, 1200.0)));
+                self.sf(0x5ec, x.madd(2.0, 0.0));
                 let y = c01(v / c(0x3e4c_cccd));
-                self.sf(0x5f0, y.mul_add(0.5, c(0x3e4c_cccd)));
-                self.sf(0x5f4, x.mul_add(15.0, 0.0));
+                self.sf(0x5f0, y.madd(0.5, c(0x3e4c_cccd)));
+                self.sf(0x5f4, x.madd(15.0, 0.0));
                 self.dirty();
             }
             7 => {
-                self.sf(0x5b8, c01(v).mul_add(24.0, -12.0));
+                self.sf(0x5b8, c01(v).madd(24.0, -12.0));
                 self.dirty();
             }
             8 => {
-                self.sf(0x5bc, c01(v).mul_add(30.0, 40.0) + -48.0);
+                self.sf(0x5bc, c01(v).madd(30.0, 40.0) + -48.0);
                 self.dirty();
             }
             9 => {
-                let x = c01(v).mul_add(90.0, 30.0) + -48.0;
+                let x = c01(v).madd(90.0, 30.0) + -48.0;
                 self.sfs(0x5c0, &[x, x + -5.0]);
                 self.dirty();
             }
@@ -657,7 +658,7 @@ impl Core {
     /// pitch sweep (x−5), oscillator level (0.74x), feedback level (0.74x−3) and
     /// tone body (max(x−28, 28)).
     fn set_decay(&mut self, v: f32) {
-        let x = c01(v).mul_add(25.0, 40.0);
+        let x = c01(v).madd(25.0, 40.0);
         let b = x * c(0x3f3d_70a4);
         let m = x + -28.0;
         let m = if m < 28.0 { 28.0 } else { m };
@@ -684,16 +685,16 @@ impl Core {
         self.sf(0xc4, t);
         if !legato {
             let am = c01(am);
-            let v = c01(vel).mul_add(3.0, 7.0) * 4.0;
+            let v = c01(vel).madd(3.0, 7.0) * 4.0;
             let imp = c01(self.f(0x98));
-            self.sf(0xb8, (v + -2.0).mul_add(imp, 2.0));
+            self.sf(0xb8, (v + -2.0).madd(imp, 2.0));
             self.sf(0x114, 0.25);
             self.zero(0x130, 0x10);
             self.zero(0x190, 0x50);
             for o in DECAYS {
                 self.sf(o + 4, 1.0);
             }
-            let s9 = am.mul_add(c(0x458f_c000), 400.0);
+            let s9 = am.madd(c(0x458f_c000), 400.0);
             self.env_note_on(vel);
             let a = self.f(0xcc);
             self.sf(0xd0, if a > vel { a } else { vel });
@@ -779,7 +780,7 @@ impl Core {
             self.sd(E + 0x48, (LN8N / (d8 * d0)).exp());
         } else {
             self.sd(E + 0x48, 0.0);
-            let d1 = (-d1).mul_add(d1, 1.0);
+            let d1 = (-d1).madd(d1, 1.0);
             let x = (d0 + d0) / (d1 * d1) + E20;
             self.sd(E + 0x78, x);
             self.sd(E + 0x88, 1.0 / x);
@@ -795,7 +796,7 @@ impl Core {
         self.zero(E + 8, 0x10);
         self.env_advance();
         let k = self.f(E + 0xb8);
-        self.sf(E + 0xbc, k.mul_add(vel * vel, 1.0 - k));
+        self.sf(E + 0xbc, k.madd(vel * vel, 1.0 - k));
     }
 
     /// `FreeEnvelope::advanceStage()`: idle → attack → decay → release → idle.
@@ -856,7 +857,7 @@ impl Core {
         let bi2 = bi * bi;
         let (k, m) = if d5 <= 0.0 { (a, a_inv) } else { (bi2, b2) };
         let d4 = m + 1.0;
-        let y = (-(x + d4)).mul_add(k, k);
+        let y = (-(x + d4)).madd(k, k);
         d4 + d4 / y
     }
 
@@ -893,7 +894,7 @@ impl Core {
                         x = shape(x);
                     }
                     let s = self.f(E + 0xa8) as f64;
-                    (1.0 - s).mul_add(1.0 - x, s) as f32
+                    (1.0 - s).madd(1.0 - x, s) as f32
                 }
                 _ => {
                     let y = ph + -MIN4;
@@ -955,11 +956,11 @@ impl Core {
             }
             // The note in semitones (tune + note − 60) and its frequency.
             let s11 = self.f(0xc4) + self.w(0x62c) as i32 as f32;
-            let hz = exp_e(s11.mul_add(5.0, PITCH0));
+            let hz = exp_e(s11.madd(5.0, PITCH0));
             // The pitch-sweep decay (lane +0x52c) and the bend envelope.
             let e1 = self.decay(0x2e0, Some(self.f(0x52c)));
             let s8 = s11 + c(0x4243_999a);
-            let t2 = db(s8.mul_add(-0.75, 44.0));
+            let t2 = db(s8.madd(-0.75, 44.0));
             let lim = self.f(0x470);
             let e2 = clampf(self.decay(0x2f4, Some(t2)), -lim, lim);
             let shape2 = self.f(0x474);
@@ -967,17 +968,17 @@ impl Core {
             let glide = self.f(0x540);
             let mut s14 = s8;
             if glide > 0.0 {
-                let x = exp_e((LN2N / (glide * self.f(0x634))).mul_add(K865, 1200.0));
+                let x = exp_e((LN2N / (glide * self.f(0x634))).madd(K865, 1200.0));
                 let x = if x < 0.0 { 0.0 } else { x };
                 let k = if x > 1.0 { 0.0 } else { 1.0 - x };
                 let p = self.f(0xbc);
-                s14 = (s8 - p).mul_add(k, p);
+                s14 = (s8 - p).madd(k, p);
                 self.sf(0xbc, s14);
             }
             let bend_amt = (1.0 - e1) * self.f(0x528);
-            let s15 = e2 * (e2.abs() * -0.25).mul_add(shape2, 1.0);
-            let x = self.f(0xb8).mul_add(s15, bend_amt + s14);
-            let s13 = exp_e(x.mul_add(5.0, PITCH0));
+            let s15 = e2 * (e2.abs() * -0.25).madd(shape2, 1.0);
+            let x = self.f(0xb8).madd(s15, bend_amt + s14);
+            let s13 = exp_e(x.madd(5.0, PITCH0));
             self.sf(0x118, s13);
             self.sf(0x11c, clampf(s13 * self.f(0x120), -1.0, 1.0));
             let vel = self.f(0x628);
@@ -1003,18 +1004,18 @@ impl Core {
             let n = (h + s5 as f64) as i32;
             let x = ((s5 - n as f32) + (s5 - n as f32)) * PI;
             let x2 = x * x;
-            let y = x2.mul_add(c(0xb2cd_4ca8), c(0x3638_b94f));
-            let y = y.mul_add(x2, c(0xb950_0c03));
-            let y = y.mul_add(x2, c(0x3c08_8885));
-            let y = y.mul_add(x2, c(0xbe2a_aac1));
-            let y = y.mul_add(x2, 1.0);
+            let y = x2.madd(c(0xb2cd_4ca8), c(0x3638_b94f));
+            let y = y.madd(x2, c(0xb950_0c03));
+            let y = y.madd(x2, c(0x3c08_8885));
+            let y = y.madd(x2, c(0xbe2a_aac1));
+            let y = y.madd(x2, 1.0);
             let sine = x * y;
             let k = e7 * 2000.0;
             let k = if k > 1.0 { 1.0 } else { k };
             let k = if k < 0.0 { 0.0 } else { k };
-            let k = (self.f(0x554) + -1.0).mul_add(k, 1.0);
+            let k = (self.f(0x554) + -1.0).madd(k, 1.0);
             let sine = clampf(sine * k, -1.0, 1.0);
-            let sine = sine * (-sine.abs()).mul_add(e4, e4 + 1.0);
+            let sine = sine * (-sine.abs()).madd(e4, e4 + 1.0);
             let mut tom = (amp + s3) * sine;
             self.sf(0x49c, self.f(0x498));
             self.sf(0x494, tom);
@@ -1057,7 +1058,7 @@ impl Core {
             // semitones (d = FM·k_i) as its feedback (+0x240) goes from −2 to 2.
             let fm = self.f(0x510);
             let e6 = self.decay(0x344, None);
-            let amk = c01(e6.mul_add(-4.0, c(0x3f99_999a))) * self.f(0x514);
+            let amk = c01(e6.madd(-4.0, c(0x3f99_999a))) * self.f(0x514);
             let mut osc = [0.0f32; 4];
             for i in 0..4 {
                 let d = FMK[i] * fm;
@@ -1121,9 +1122,9 @@ impl Core {
             // The fractal voice: lane 0, soft-clipped, crossfaded with its filter by Color.
             let lim = self.f(0x480);
             let x = clampf(0.5 * osc[0], -lim, lim);
-            let x = x * (x.abs() * -0.25).mul_add(self.f(0x484), 1.0);
+            let x = x * (x.abs() * -0.25).madd(self.f(0x484), 1.0);
             let color = c01(self.f(0x544));
-            let x = (x - s1n[0]).mul_add(color, s1n[0]);
+            let x = (x - s1n[0]).madd(color, s1n[0]);
             // The feedback matrix: each lane gets the sum of the others.
             let sum = (s1n[0] + s1n[1]) + (s1n[2] + s1n[3]);
             for (i, s) in s1n.iter().enumerate() {
@@ -1147,9 +1148,9 @@ impl Core {
             let a = 1.0 - mix;
             let a = a * (2.0 - a);
             let b = mix * (2.0 - mix);
-            let y = a.mul_add(tom, frac * b);
+            let y = a.madd(tom, frac * b);
             let z = self.f(0x2c0);
-            let y = (-self.f(0x2d0)).mul_add(z, y);
+            let y = (-self.f(0x2d0)).madd(z, y);
             let s1 = self.f(0x2cc) * y;
             self.sf(0x2c8, s1 - z);
             self.sf(0x2c0, s1);
@@ -1157,7 +1158,7 @@ impl Core {
             // The noise burst (LCG) through a band-pass at the pitch + 40 semitones.
             let seed = self.w(0xe8).wrapping_mul(1_103_515_245).wrapping_add(12345);
             self.sw(0xe8, seed);
-            let nf = exp_e(((s8 + 40.0) + bend_amt).mul_add(5.0, PITCH0));
+            let nf = exp_e(((s8 + 40.0) + bend_amt).madd(5.0, PITCH0));
             let (g, k, hh) = if self.f(0x2ac) == nf {
                 (self.f(0x2a4), self.f(0x2a8), self.f(0x2b4))
             } else {
@@ -1166,7 +1167,7 @@ impl Core {
                 let g = tan_s(self.f(0x2bc) * (f * PI));
                 self.sf(0x2a4, g);
                 let k = self.f(0x2a8);
-                let hh = 1.0 / g.mul_add(k + g, 1.0);
+                let hh = 1.0 / g.madd(k + g, 1.0);
                 self.sf(0x2b4, hh);
                 (g, k, hh)
             };
@@ -1174,16 +1175,16 @@ impl Core {
             let z1 = self.f(0x290);
             let z2 = self.f(0x294);
             let a = z1 + z1;
-            let b = z2.mul_add(2.0, g * a);
-            let gk = g.mul_add(k, g * g);
-            let b = a.mul_add(k, b);
-            let b = nz.mul_add(gk, b);
+            let b = z2.madd(2.0, g * a);
+            let gk = g.madd(k, g * g);
+            let b = a.madd(k, b);
+            let b = nz.madd(gk, b);
             let hp = nz - hh * b;
             self.sf(0x298, hp);
-            let n1 = g.mul_add(hp, z1);
+            let n1 = g.madd(hp, z1);
             let bp = z1 + n1;
             self.sf(0x29c, bp);
-            let n2 = g.mul_add(bp, z2);
+            let n2 = g.madd(bp, z2);
             self.sf(0x2a0, z2 + n2);
             self.sf(0x290, n1);
             self.sf(0x294, n2);
@@ -1205,7 +1206,7 @@ impl Core {
                     }
                 }
             };
-            let out = ((bp * e3) * nlev).mul_add(vel, out);
+            let out = ((bp * e3) * nlev).madd(vel, out);
             let v = (out * c(0x3ea7_963a)) * gain;
             *ol = v;
             *or = v;
@@ -1217,7 +1218,7 @@ impl Core {
 #[inline]
 fn shape32(x: f32) -> f32 {
     let a = x + -0.5;
-    (-a).mul_add(a.abs(), a).mul_add(2.0, 0.5)
+    (-a).madd(a.abs(), a).madd(2.0, 0.5)
 }
 
 /// Tom's Fractal engine (`TomProcessor` mode 1).
@@ -1268,7 +1269,7 @@ impl Engine for Fractal {
         // (1 − |s|·v)³ for s < 0.
         let s = shared[6];
         let x = if s < 0.0 { vel } else { 1.0 - vel };
-        let y = (-x).mul_add(s.abs(), 1.0);
+        let y = (-x).madd(s.abs(), 1.0);
         self.c.note_on(y * (y * y), note);
     }
 

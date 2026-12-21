@@ -12,6 +12,7 @@
 //! `+0x10` pointer), [`Coef`] a 0x90-byte coefficient/state block at
 //! `data + 0x20 + g·0x90`, [`Voice`] the 0x1c-byte voice record. One voice.
 
+use crate::madd::Madd;
 /// Four lanes, as Maschine's `v4f`.
 pub(in super::super) type V4 = [f32; 4];
 
@@ -39,12 +40,12 @@ fn sub(a: V4, b: V4) -> V4 {
 /// `fmla`: `acc + a·b`, fused.
 #[inline]
 fn fma(acc: V4, a: V4, b: V4) -> V4 {
-    std::array::from_fn(|i| a[i].mul_add(b[i], acc[i]))
+    std::array::from_fn(|i| a[i].madd(b[i], acc[i]))
 }
 /// `fmls`: `acc − a·b`, fused.
 #[inline]
 fn fms(acc: V4, a: V4, b: V4) -> V4 {
-    std::array::from_fn(|i| (-a[i]).mul_add(b[i], acc[i]))
+    std::array::from_fn(|i| (-a[i]).madd(b[i], acc[i]))
 }
 #[inline]
 fn vmin(a: V4, b: V4) -> V4 {
@@ -132,7 +133,7 @@ pub(in super::super) fn frecps(a: f32, b: f32) -> f32 {
     if (a.is_infinite() && b == 0.0) || (a == 0.0 && b.is_infinite()) {
         return 2.0;
     }
-    (-a).mul_add(b, 2.0)
+    (-a).madd(b, 2.0)
 }
 
 /// `1/d` the way Maschine's vector code takes it: an estimate refined twice.
@@ -414,9 +415,9 @@ impl ModalSynth {
             return;
         }
         let f = x - i as f32;
-        let p = f.mul_add(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
-        let p = p.mul_add(f, f32::from_bits(0x3f31_6873));
-        let p = p.mul_add(f, 1.0);
+        let p = f.madd(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
+        let p = p.madd(f, f32::from_bits(0x3f31_6873));
+        let p = p.madd(f, 1.0);
         let inv = 1.0 / (p * f32::from_bits(0x3f80_0000u32.wrapping_add((i as u32) << 23)));
         let k = splat(f32::from_bits(0x3a35_b52e));
         let n = self.voice.groups as usize;

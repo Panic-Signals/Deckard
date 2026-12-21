@@ -8,7 +8,7 @@
 //! Nothing here is from NI's controller scripts.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -33,6 +33,139 @@ pub mod widget;
 pub use screen::{FONTS, PICTURE_ALPHA, Picture};
 pub use sources::SHIPPED;
 
+/// How the last save under a typed name went (the naming page, FILE ▸ SAVE AS and SAVE
+/// COPY on the displays).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NamingView {
+    /// The name asked for is a project already there: replace it?
+    pub taken: String,
+    /// Counts the saves made: the page closes when it goes up.
+    pub saved: u32,
+    /// Why the last one wasn't saved.
+    pub error: String,
+}
+
+/// A Wi-Fi network around (Settings ▸ WI-FI).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    /// 0–100.
+    pub signal: u8,
+    /// It needs a password.
+    pub secure: bool,
+    /// Connected to it now.
+    pub in_use: bool,
+    /// Joined before: it connects without the password.
+    pub saved: bool,
+}
+
+/// Wi-Fi, where DECKARD sets it (the Maschine+).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WifiView {
+    /// There is Wi-Fi to set here.
+    pub available: bool,
+    /// A search or a connection is under way.
+    pub busy: bool,
+    pub networks: Vec<WifiNetwork>,
+    /// How it is ("Connected to Home (192.168.1.23)", "Searching…").
+    pub status: String,
+    /// The Maschine+ is a hotspot, its network named `hotspot_name`, joined with
+    /// `hotspot_password`.
+    pub hotspot: bool,
+    pub hotspot_name: String,
+    pub hotspot_password: String,
+    /// The Maschine+'s address on the network it's on (or its hotspot's).
+    pub address: String,
+    /// SSH can be switched here; it's on; root's password (empty: none kept yet), also
+    /// while it's off.
+    pub ssh_available: bool,
+    pub ssh: bool,
+    pub ssh_password: String,
+    /// The file server can be switched here; it's on, answering on `files_port`.
+    pub files_available: bool,
+    pub files: bool,
+    pub files_port: u16,
+    /// The file pages' password (empty: none kept yet), also while they're off.
+    pub files_password: String,
+    /// The desktops paired for sync (their names).
+    pub paired: Vec<String>,
+}
+
+/// The Jam's page, shared with a tablet or phone (Settings ▸ VIRTUAL JAM).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct JamShareView {
+    pub on: bool,
+    /// Where the page is ("192.168.1.82:8787"), and the code it asks for when it's typed.
+    pub address: String,
+    pub code: String,
+    /// How many are on it.
+    pub connected: usize,
+    /// What's wrong, if something is.
+    pub note: String,
+    /// The QR code that joins it, its quiet zone included: a row of '1' (black) and '0'
+    /// each. Empty: no address to join at.
+    pub qr: std::sync::Arc<Vec<String>>,
+}
+
+/// Native Instruments' plug-ins on the Maschine+, activated for the drive with the owner's
+/// account (Settings ▸ NI ACCOUNT).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NiView {
+    /// They're activated here (elsewhere, Native Access does it).
+    pub available: bool,
+    pub busy: bool,
+    pub status: String,
+    /// Signed in as (empty: not signed in).
+    pub account: String,
+    /// The code to approve, and where (empty: none waits); the same address, the code in
+    /// it, as a QR code ([`JamShareView::qr`]).
+    pub code: String,
+    pub address: String,
+    pub qr: std::sync::Arc<Vec<String>>,
+    /// Activated since DECKARD started: the plug-ins find it once it starts again.
+    pub restart: bool,
+    pub products: Vec<NiProduct>,
+}
+
+/// An installed product and how it is ("Activated").
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NiProduct {
+    pub title: String,
+    pub tag: String,
+}
+
+/// What Settings ▸ NI ACCOUNT asks for: signing in and activating, signing out, stopping
+/// what it does, or DECKARD started again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NiAsk {
+    SignIn,
+    SignOut,
+    Cancel,
+    Restart,
+}
+
+/// FILE ▸ FOLDERS: one folder's folders and projects, under the top one (the SD card
+/// on the Maschine+, the home folder elsewhere).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FolderView {
+    /// The top folder's name, as shown ("SD card").
+    pub root: String,
+    /// The folder shown, under the top one ("old songs/2019"; empty at the top).
+    pub path: String,
+    /// It's the top one: nothing further up.
+    pub top: bool,
+    /// Its folders, then its projects (without ".mxprj").
+    pub entries: Vec<FolderEntry>,
+    /// The folder just come back up from, to be chosen again.
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FolderEntry {
+    pub name: String,
+    pub folder: bool,
+}
+
 /// The app's question about unsaved changes (before New, Open, Revert or Quit).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AskView {
@@ -55,6 +188,9 @@ pub struct View {
     pub master_volume: f64,
     /// The master level in dB (−∞ silent).
     pub master_db: f64,
+    /// The audio thread's load (0..1, whole percents) for the CPU meter; `None` with no
+    /// audio out.
+    pub cpu_load: Option<f32>,
     pub playing: bool,
     pub recording: bool,
     pub looping: bool,
@@ -103,6 +239,17 @@ pub struct View {
     pub recent: Vec<String>,
     /// The question about unsaved changes that waits for its answer, if one does.
     pub ask: Option<AskView>,
+    /// The project has a file: SAVE saves it there (else it's named first).
+    pub project_file: bool,
+    pub wifi: WifiView,
+    pub jam_share: JamShareView,
+    pub ni: NiView,
+    pub naming: NamingView,
+    /// FILE ▸ FOLDERS.
+    pub folders: FolderView,
+    /// A message for a few seconds, shown in the info bar in the name's place (a
+    /// project's plug-ins that aren't available).
+    pub notice: Option<String>,
     /// What the Settings page (SETTINGS) shows.
     pub settings: SettingsView,
     /// Lock's snapshots and settings.
@@ -430,9 +577,19 @@ pub struct SettingsView {
     pub midi_outputs: Vec<(String, bool)>,
     /// The lines beside AUDIO's knobs: the device's status, its latencies.
     pub audio_status: Vec<String>,
+    /// The interfaces DEVICE chooses among, in its order.
+    pub audio_devices: Vec<AudioDevice>,
     /// Link joined, and the other applications in its session.
     pub link: bool,
     pub link_peers: u64,
+}
+
+/// An audio interface, and how many channels it has each way.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioDevice {
+    pub name: String,
+    pub ins: usize,
+    pub outs: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1001,6 +1158,50 @@ pub enum Action {
     /// The answer to [`View::ask`]: `save` (then go on), `discard` (go on without
     /// saving) or `cancel`.
     Ask(&'static str),
+    /// Save the project under the name typed on the naming page ([`Surface::take_name`]),
+    /// in the user folder's Projects: as a copy, or as its file; `replace`: over a
+    /// project of that name.
+    SaveNamed {
+        copy: bool,
+        replace: bool,
+    },
+    /// FILE ▸ FOLDERS shown: read the folder again.
+    FolderLook,
+    /// FILE ▸ FOLDERS: open entry `n` (from 0, as [`FolderView::entries`]): into a
+    /// folder, or load a project.
+    FolderOpen(usize),
+    /// FILE ▸ FOLDERS: back up a folder.
+    FolderUp,
+    /// Unpair every desktop paired for sync (Settings ▸ WI-FI, SHIFT + HOTSPOT).
+    SyncForget,
+    /// Search for Wi-Fi networks.
+    WifiScan,
+    /// List the Wi-Fi networks seen last, without a search (opening the tab: a search lets
+    /// the Wi-Fi move to another access point, and get another address there).
+    WifiLook,
+    /// Join the network the page chose ([`Surface::take_wifi`]: its name, and the
+    /// password typed, if one was).
+    WifiConnect,
+    /// Leave the network it's on, until one is joined again (or the next start).
+    WifiDisconnect,
+    /// Turn the Maschine+'s hotspot on or off.
+    WifiHotspot(bool),
+    /// SSH on (with the password the page typed, if one was: [`Surface::take_ssh_password`];
+    /// else the one kept) or off.
+    Ssh(bool),
+    /// The file server on (with the password the page typed, if one was:
+    /// [`Surface::take_files_password`]) or off.
+    Files(bool),
+    /// Share the Jam's page with a tablet or phone, or stop.
+    JamShare(bool),
+    /// Settings ▸ NI ACCOUNT.
+    Ni(NiAsk),
+    /// Name one of DECKARD's input (or output) channels, from 0 (In 1 L), as the page
+    /// typed it ([`Surface::take_channel_name`]; empty: its own name again).
+    ChannelName {
+        input: bool,
+        channel: usize,
+    },
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),
@@ -1100,6 +1301,13 @@ pub enum Action {
         pads: u16,
         knob: usize,
         inc: f64,
+    },
+    /// The focused sound's notes starting in any step marked in `pads` (bit 0 the first
+    /// pad's; pad `n` the step at `from + n × length`, `length` long) become the selection.
+    SelectSteps {
+        from: i64,
+        length: i64,
+        pads: u16,
     },
     /// Touch Auto-write: Control knob `.0` (0..8) is held, Auto-write on, so its value
     /// is written as modulation where the song is (as often as the pages tick).
@@ -1352,6 +1560,19 @@ pub(crate) struct Shared {
     pub shown_pin: Option<(String, String)>,
     /// The Jam script's focused OSO page, as `deckard.oso` last published it.
     pub oso: Option<OsoPage>,
+    /// The name typed for [`Action::SaveNamed`], until the app takes it.
+    pub name: Option<String>,
+    /// The network and password for [`Action::WifiConnect`], until the app takes them.
+    pub wifi: Option<(String, Option<String>)>,
+    /// Root's password for [`Action::Ssh`], until the app takes it.
+    pub ssh_password: Option<String>,
+    /// The file pages' password for [`Action::Files`], until the app takes it.
+    pub files_password: Option<String>,
+    /// The name for [`Action::ChannelName`], until the app takes it.
+    pub channel_name: Option<String>,
+    /// What the scripts keep across a reload (`deckard.remember`, `deckard.recall`): a
+    /// new theme reloads them, and a page stays as it was.
+    pub memo: Rc<RefCell<HashMap<String, String>>>,
 }
 
 impl Shared {
@@ -1394,6 +1615,8 @@ pub struct Surface {
     /// reloads and saved in preferences.
     pinned: BTreeSet<String>,
     shown_pin: Option<(String, String)>,
+    /// [`Shared::memo`], kept here across reloads.
+    memo: Rc<RefCell<HashMap<String, String>>>,
     /// How often [`outputs`](Surface::outputs) draws the screens.
     pace: screen_pace::ScreenPace,
 }
@@ -1429,6 +1652,7 @@ impl Surface {
             external_picture_revision: std::cell::Cell::new(0),
             pinned: BTreeSet::new(),
             shown_pin: None,
+            memo: Rc::default(),
             pace: Default::default(),
         };
         s.load();
@@ -1505,6 +1729,31 @@ impl Surface {
     }
 
     /// The page shown.
+    /// The name typed for the last [`Action::SaveNamed`] (once).
+    pub fn take_name(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().name.take())
+    }
+
+    /// The name for the last [`Action::ChannelName`] (once).
+    pub fn take_channel_name(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().channel_name.take())
+    }
+
+    /// The password for the last [`Action::Ssh`] (once).
+    pub fn take_ssh_password(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().ssh_password.take())
+    }
+
+    /// The password typed for the last [`Action::Files`] (once).
+    pub fn take_files_password(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().files_password.take())
+    }
+
+    /// The network (and password) for the last [`Action::WifiConnect`] (once).
+    pub fn take_wifi(&self) -> Option<(String, Option<String>)> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().wifi.take())
+    }
+
     pub fn page(&self) -> String {
         self.run.as_ref().map_or(FIRST_PAGE.to_string(), |r| r.shared.borrow().page.clone())
     }
@@ -1521,7 +1770,15 @@ impl Surface {
             self.shown_pin = sh.shown_pin.clone();
         }
         let page = self.run.as_ref().map_or(FIRST_PAGE.to_string(), |r| r.shared.borrow().page.clone());
-        match start(&self.sources, page, &self.theme, lcd::look(&self.lcd_mode), self.pinned.clone(), self.shown_pin.clone()) {
+        match start(
+            &self.sources,
+            page,
+            &self.theme,
+            lcd::look(&self.lcd_mode),
+            self.pinned.clone(),
+            self.shown_pin.clone(),
+            self.memo.clone(),
+        ) {
             Ok(run) => {
                 run.lua.set_app_data(self.pictures.clone());
                 let mapping_error = run.lua.app_data_ref::<MappingErrors>().and_then(|e| e.0.first().cloned());
@@ -1713,7 +1970,8 @@ impl Surface {
         // (A question about unsaved changes shows over the page until it's answered.)
         let page = {
             let sh = run.shared.borrow();
-            if sh.view.ask.is_some() { "ask".to_string() } else { sh.page.clone() }
+            // (Saving a new project from the question names it first, over the question.)
+            if sh.view.ask.is_some() && sh.page != "name" { "ask".to_string() } else { sh.page.clone() }
         };
         let mut out = Vec::new();
         match page_table(&run.lua, &page) {
@@ -2078,6 +2336,12 @@ impl Surface {
                     self.set_error(e);
                 }
             }
+            if let Ok(g) = run.lua.named_registry_value::<Table>("deckard.global")
+                && let Ok(Some(f)) = g.get::<Option<Function>>("after_draw")
+                && let Err(e) = f.call::<()>((ud.clone(), theme.clone()))
+            {
+                self.set_error(e);
+            }
             self.filter_drawn.set(widget::filter_drawn());
             ud.take::<screen::Picture>()
         })();
@@ -2233,6 +2497,7 @@ fn start(
     look: lcd::Look,
     pinned: BTreeSet<String>,
     shown_pin: Option<(String, String)>,
+    memo: Rc<RefCell<HashMap<String, String>>>,
 ) -> mlua::Result<Run> {
     // No file, process or OS access: the scripts only get the `deckard` API.
     let lua = Lua::new_with(StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH, LuaOptions::default())?;
@@ -2249,6 +2514,12 @@ fn start(
         pinned,
         shown_pin,
         oso: None,
+        name: None,
+        wifi: None,
+        ssh_password: None,
+        files_password: None,
+        channel_name: None,
+        memo,
     }));
     api::install(&lua, &shared)?;
     sources::install_require(&lua, sources.clone())?;
@@ -2320,19 +2591,31 @@ fn pad_setup(t: &Table) -> mlua::Result<PadSetup> {
 }
 
 #[cfg(test)]
+mod audio_page_tests;
+#[cfg(test)]
 mod browse_gesture_tests;
 #[cfg(test)]
 mod chain_strip_tests;
 #[cfg(test)]
 mod chord_tests;
 #[cfg(test)]
+mod cpu_meter_tests;
+#[cfg(test)]
 mod device_tests;
+#[cfg(test)]
+mod folders_page_tests;
+#[cfg(test)]
+mod jam_share_page_tests;
 #[cfg(test)]
 mod jam_tests;
 #[cfg(test)]
 mod launchpad_tests;
 #[cfg(test)]
 mod mikro_tests;
+#[cfg(test)]
+mod naming_tests;
+#[cfg(test)]
+mod ni_page_tests;
 #[cfg(test)]
 mod pad_pictures_tests;
 #[cfg(test)]
@@ -2342,9 +2625,15 @@ mod sampling_tests;
 #[cfg(test)]
 mod screen_pace_tests;
 #[cfg(test)]
+mod settings_page_tests;
+#[cfg(test)]
+mod step_velocity_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod wifi_page_tests;
 
 #[cfg(test)]
 mod sources_tests;

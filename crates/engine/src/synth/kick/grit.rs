@@ -9,6 +9,7 @@ use super::simd::recip;
 use super::smooth::Smooth;
 use super::sub::{exp2_poly, tan_approx};
 use crate::fx::exp_e;
+use crate::madd::Madd;
 use std::f32::consts::PI;
 
 /// `-ln 2` (`0xbf317215`).
@@ -42,7 +43,7 @@ impl Pd {
     }
     fn coef_for(inv: f32, time: f32) -> f32 {
         let x = (inv * NEG_LN2) / (time + f32::from_bits(0x0da2_4260));
-        let e = exp_e(x.mul_add(f32::from_bits(0x42ad_1f97), 1200.0));
+        let e = exp_e(x.madd(f32::from_bits(0x42ad_1f97), 1200.0));
         clamp(e, 0.0, 1.0)
     }
     fn set_sr(&mut self, inv: f32) {
@@ -135,14 +136,14 @@ impl OnePole {
     }
     #[inline]
     fn lp(&mut self, x: f32) -> f32 {
-        let v = self.a * (-self.b).mul_add(self.z, x);
+        let v = self.a * (-self.b).madd(self.z, x);
         let y = self.g * (self.z + v);
         self.z = v;
         y
     }
     #[inline]
     fn hp(&mut self, x: f32) -> f32 {
-        let v = self.a * (-self.b).mul_add(self.z, x);
+        let v = self.a * (-self.b).madd(self.z, x);
         let y = v - self.z;
         self.z = v;
         y
@@ -219,10 +220,10 @@ impl Biquad {
         let bw = if self.bw < 0.1 { 0.1 } else { self.bw };
         let h = if bw > 10.0 { 5.0 } else { bw * 0.5 };
         let b = exp2_poly(h);
-        let k = b.mul_add(b, -1.0) / (a * b);
+        let k = b.madd(b, -1.0) / (a * b);
         let k = clamp(k, 0.01, 100.0);
         self.k = k;
-        self.kk = a.mul_add(a, -1.0) * k;
+        self.kk = a.madd(a, -1.0) * k;
         let gk = self.g * k;
         self.gk = gk;
         let p = self.g2 + 1.0;
@@ -241,8 +242,8 @@ impl Biquad {
         let s = self.g * (x - self.x2);
         self.x2 = self.x1;
         self.x1 = x;
-        let s = (-self.a1).mul_add(self.y1, s);
-        let s = (-self.a2).mul_add(self.y2, s);
+        let s = (-self.a1).madd(self.y1, s);
+        let s = (-self.a2).madd(self.y2, s);
         let y = self.a0 * s;
         self.y2 = self.y1;
         self.y1 = y;
@@ -275,7 +276,7 @@ impl Svf {
         self.hz = f;
         let g = tan_approx(self.inv * (f * PI));
         self.g = g;
-        self.d = 1.0 / g.mul_add(self.k + g, 1.0);
+        self.d = 1.0 / g.madd(self.k + g, 1.0);
     }
     fn update(&mut self, hz: f32) {
         if self.hz != hz {
@@ -286,13 +287,13 @@ impl Svf {
     fn process(&mut self, x: f32) -> f32 {
         let (g, k, z1, z2) = (self.g, self.k, self.z1, self.z2);
         let a = z1 + z1;
-        let b = z2.mul_add(2.0, g * a);
-        let gg = g.mul_add(k, g * g);
-        let c = a.mul_add(k, b);
-        let h = x - self.d * x.mul_add(gg, c);
-        let bp = g.mul_add(h, z1);
+        let b = z2.madd(2.0, g * a);
+        let gg = g.madd(k, g * g);
+        let c = a.madd(k, b);
+        let h = x - self.d * x.madd(gg, c);
+        let bp = g.madd(h, z1);
         let s = z1 + bp;
-        let lp = g.mul_add(s, z2);
+        let lp = g.madd(s, z2);
         self.z1 = bp;
         self.z2 = lp;
         z2 + lp
@@ -415,7 +416,7 @@ impl Delay2 {
         let a = self.buf[self.r2 as usize];
         self.r2 = (self.r2 + 1) & MASK;
         let b = self.buf[self.r1 as usize];
-        (a - b).mul_add(self.frac, b)
+        (a - b).madd(self.frac, b)
     }
     #[inline]
     fn write(&mut self, x: f32) {
@@ -720,7 +721,7 @@ impl Grit {
         self.bq4.bw = 2.5;
         let a4 = exp2_poly(self.bq4.gain * f32::from_bits(0x3daa_aa7e));
         self.bq4.k = clamp(f32::from_bits(0x4095_084b) / (a4 * f32::from_bits(0x4018_3958)), 0.01, 100.0);
-        self.bq4.kk = a4.mul_add(a4, -1.0) * self.bq4.k;
+        self.bq4.kk = a4.madd(a4, -1.0) * self.bq4.k;
         self.bq5.bw = 3.0;
         self.bq5.gain = 8.0;
         self.bq5.k = f32::from_bits(0x3fc7_7e84);
@@ -825,9 +826,9 @@ impl Grit {
 
     /// `setParamTune(v)` (0x1018f2230).
     fn set_tune(&mut self, v: f32) {
-        let st = clamp(v, 0.0, 1.0).mul_add(24.0, 19.0) + self.note;
+        let st = clamp(v, 0.0, 1.0).madd(24.0, 19.0) + self.note;
         self.st = st;
-        let hz = exp_e(st.mul_add(5.0, PITCH));
+        let hz = exp_e(st.madd(5.0, PITCH));
         self.hz = hz;
         let t = &mut self.sm.target;
         t[ST] = st;
@@ -836,10 +837,10 @@ impl Grit {
         t[PERIOD] = inv;
         t[PITCH_ST] = st;
         let k = clamp((st + -23.0) / 14.0, 0.0, 1.0);
-        t[CLICK] = k.mul_add(f32::from_bits(0x3ecc_cccc), f32::from_bits(0x3f19_999a)) * (inv * 3000.0);
+        t[CLICK] = k.madd(f32::from_bits(0x3ecc_cccc), f32::from_bits(0x3f19_999a)) * (inv * 3000.0);
         let r = 31.0 - st;
         let r = if r < 0.0 { 0.0 } else { r };
-        t[SH_ST] = r.mul_add(f32::from_bits(0x3f4c_cccd), 71.0);
+        t[SH_ST] = r.madd(f32::from_bits(0x3f4c_cccd), 71.0);
         t[SVF_HZ] = hz * 7.0;
         t[COMB_T] = 1.0 / (hz * f32::from_bits(0x4189_9581));
         self.decay_targets();
@@ -848,11 +849,11 @@ impl Grit {
 
     /// The targets set from Decay (and the pitch).
     fn decay_targets(&mut self) {
-        let d = clamp(self.raw[1], 0.0, 1.0).mul_add(33.0, 32.0);
+        let d = clamp(self.raw[1], 0.0, 1.0).madd(33.0, 32.0);
         let t = &mut self.sm.target;
-        t[DECAY_T] = exp_e(d.mul_add(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)));
-        let x = (self.st + -30.0).mul_add(f32::from_bits(0xbe99_999a), d + -4.0);
-        t[B_REL] = exp_e(x.mul_add(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)));
+        t[DECAY_T] = exp_e(d.madd(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)));
+        let x = (self.st + -30.0).madd(f32::from_bits(0xbe99_999a), d + -4.0);
+        t[B_REL] = exp_e(x.madd(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)));
     }
 
     /// The targets set from Bend (and the pitch, grind).
@@ -860,16 +861,16 @@ impl Grit {
         let b = clamp(self.raw[2], 0.0, 1.0);
         let k = clamp((self.st + -25.0) / 10.0, 0.0, 1.0);
         let t = &mut self.sm.target;
-        t[PD_AMT] = (1.0 - k).mul_add(15.0, b.mul_add(-6.0, 40.0));
-        t[PD_T] = ((b.mul_add(f32::from_bits(0x3f66_6666), f32::from_bits(0x3dcc_cccd)) * f32::from_bits(0x3d23_d70a)) * 50.0) / self.hz;
-        t[PD_LIM] = k.mul_add(-20.0, 50.0);
-        t[EQ_GAIN] = b.mul_add(6.0, 8.0);
+        t[PD_AMT] = (1.0 - k).madd(15.0, b.madd(-6.0, 40.0));
+        t[PD_T] = ((b.madd(f32::from_bits(0x3f66_6666), f32::from_bits(0x3dcc_cccd)) * f32::from_bits(0x3d23_d70a)) * 50.0) / self.hz;
+        t[PD_LIM] = k.madd(-20.0, 50.0);
+        t[EQ_GAIN] = b.madd(6.0, 8.0);
         self.grind_mod();
     }
 
     fn grind_mod(&mut self) {
-        let g = clamp(self.raw[5], 0.0, 1.0).mul_add(25.0, 80.0);
-        let b = clamp(self.raw[2], 0.0, 1.0).mul_add(f32::from_bits(0x3e99_999a), f32::from_bits(0x3f33_3333));
+        let g = clamp(self.raw[5], 0.0, 1.0).madd(25.0, 80.0);
+        let b = clamp(self.raw[2], 0.0, 1.0).madd(f32::from_bits(0x3e99_999a), f32::from_bits(0x3f33_3333));
         self.sm.target[LP_MOD] = g * b;
         self.sm.touch();
     }
@@ -889,8 +890,8 @@ impl Grit {
             }
             2 => self.bend_targets(),
             3 => {
-                self.sm.target[IMPACT] = v.mul_add(v, v) * f32::from_bits(0x3f99_999a);
-                self.sm.target[IMPACT_C] = clamp(v, 0.0, 1.0).mul_add(f32::from_bits(0x3f66_6666), f32::from_bits(0x3dcc_cccd));
+                self.sm.target[IMPACT] = v.madd(v, v) * f32::from_bits(0x3f99_999a);
+                self.sm.target[IMPACT_C] = clamp(v, 0.0, 1.0).madd(f32::from_bits(0x3f66_6666), f32::from_bits(0x3dcc_cccd));
                 self.sm.touch();
             }
             4 => {
@@ -905,11 +906,11 @@ impl Grit {
                 // setParamAeroGrind (0x1018f2588).
                 let t = &mut self.sm.target;
                 t[GRIND4] = clamp(v * 4.0, 0.0, 1.0);
-                let s = clamp(v.abs().mul_add(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3e4c_cccc)) * v, 0.0, 1.0);
-                t[GRIND_MIX] = s.mul_add(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3e4c_cccd));
-                t[GRIND_DB] = clamp(v, 0.0, 1.0).mul_add(-12.0, 12.0);
+                let s = clamp(v.abs().madd(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3e4c_cccc)) * v, 0.0, 1.0);
+                t[GRIND_MIX] = s.madd(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3e4c_cccd));
+                t[GRIND_DB] = clamp(v, 0.0, 1.0).madd(-12.0, 12.0);
                 let a = clamp(v / f32::from_bits(0x3f19_999a), 0.0, 1.0);
-                t[AERO_HZ] = exp_e(a.mul_add(70.0, 65.0).mul_add(5.0, PITCH));
+                t[AERO_HZ] = exp_e(a.madd(70.0, 65.0).madd(5.0, PITCH));
                 self.grind_mod();
             }
             _ => {
@@ -1041,7 +1042,7 @@ impl Grit {
         self.env_a.set_decay(((c[DECAY_T] * 35.0) * c[PERIOD]) * f32::from_bits(0x3fe6_6666));
         self.env_b.set_release(c[B_REL]);
         let v = clamp(c[DECAY_T] * f32::from_bits(0x3e66_6666), -self.clip_c, self.clip_c);
-        let v = v * (v.abs() * -0.25).mul_add(self.k_c, 1.0);
+        let v = v * (v.abs() * -0.25).madd(self.k_c, 1.0);
         self.env_c.set_decay(v);
         self.env_d.set_decay(c[DECAY_T] * f32::from_bits(0x3fe1_47ae));
         self.env_d.set_attack(c[DECAY_T] * f32::from_bits(0x3db4_3958));
@@ -1074,7 +1075,7 @@ impl Grit {
         self.pd[1].set_time(c[PERIOD] * f32::from_bits(0x3e19_999a));
         self.comb1.set_delay(c[COMB_T]);
         self.comb2.set_delay(c[COMB_T]);
-        let rate = exp_e((c[PITCH_ST] + c[SH_ST]).mul_add(5.0, PITCH));
+        let rate = exp_e((c[PITCH_ST] + c[SH_ST]).madd(5.0, PITCH));
         self.sh1.rate = rate;
         self.sh1.inc = rate * self.sh1.inv;
         self.sh2.rate = rate;
@@ -1092,7 +1093,7 @@ impl Grit {
         let lim = m + m;
         let p = clamp(p, -lim, lim);
         let p = p * ((p.abs() * -0.25) / m + 1.0);
-        let hz = exp_e((c[PITCH_ST] + p).mul_add(5.0, PITCH));
+        let hz = exp_e((c[PITCH_ST] + p).madd(5.0, PITCH));
         let inc = clamp(hz * self.inv, -1.0, 1.0);
         // The phase, folded to a triangle, then a sine of it.
         let t = self.phase + inc + 10.0;
@@ -1106,11 +1107,11 @@ impl Grit {
         let n = (h + s1 as f64) as i32;
         let x = ((s1 - n as f32) + (s1 - n as f32)) * PI;
         let x2 = x * x;
-        let q = x2.mul_add(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
-        let q = q.mul_add(x2, f32::from_bits(0xb950_0c03));
-        let q = q.mul_add(x2, f32::from_bits(0x3c08_8885));
-        let q = q.mul_add(x2, f32::from_bits(0xbe2a_aac1));
-        let q = q.mul_add(x2, 1.0);
+        let q = x2.madd(f32::from_bits(0xb2cd_4ca8), f32::from_bits(0x3638_b94f));
+        let q = q.madd(x2, f32::from_bits(0xb950_0c03));
+        let q = q.madd(x2, f32::from_bits(0x3c08_8885));
+        let q = q.madd(x2, f32::from_bits(0xbe2a_aac1));
+        let q = q.madd(x2, 1.0);
         let sine = x * q;
         // Envelopes (and with Gate on, the hold-gates).
         let a_out = self.lvl_a * self.env_a.process();
@@ -1135,9 +1136,9 @@ impl Grit {
         let click = clamp(v[1] * 1000.0, -self.clip_b, self.clip_b);
         let pd1 = self.pd[1].tick();
         let pd2 = self.pd[2].tick();
-        let shaped_a = body * (body.abs() * -0.25).mul_add(self.k_a, 1.0);
+        let shaped_a = body * (body.abs() * -0.25).madd(self.k_a, 1.0);
         let x3 = v[3];
-        let shaped_b = click * (click.abs() * -0.25).mul_add(self.k_b, 1.0);
+        let shaped_b = click * (click.abs() * -0.25).madd(self.k_b, 1.0);
         let d1 = self.dl[0].push(pd2);
         let s1 = v[1] * (pd1 * 4.0);
         let d2 = self.dl[1].push(d1);
@@ -1146,50 +1147,50 @@ impl Grit {
         let m = if m < d2 { d2 } else { m };
         let hh = d3 * 0.5;
         let m = if m < hh { hh } else { m };
-        let s0 = shaped_b.mul_add(m, s1) * (c[IMPACT] * self.vel);
+        let s0 = shaped_b.madd(m, s1) * (c[IMPACT] * self.vel);
         let lp1 = self.op1.lp(shaped_a * 1.5);
         let lp2 = self.op2.lp(s0 + lp1);
         let y1 = self.bq1.process(lp2);
-        let s15 = self.bq1.kk.mul_add(y1, lp2);
+        let s15 = self.bq1.kk.madd(y1, lp2);
         let y2 = self.bq2.process(s15);
         // Aero: the SVF, combs and sample-and-holds on the bank's fourth lane.
         let svf = self.svf1.process(x3);
         let fbk = self.env_d.process() * f32::from_bits(0x3f4c_cccd);
         let fbk = if fbk > f32::from_bits(0x3f7f_f972) { f32::from_bits(0x3f7f_f972) } else { fbk };
         let y = self.comb1.read();
-        self.comb1.write(fbk.mul_add(y, x3));
+        self.comb1.write(fbk.madd(y, x3));
         let mix1 = clamp(c[GRIND_MIX], 0.0, 1.0);
-        let s2 = ((x3 + y) * 0.5 - x3).mul_add(mix1, x3);
+        let s2 = ((x3 + y) * 0.5 - x3).madd(mix1, x3);
         let held = self.sh1.tick(s2);
         let s5 = c[GRIND_MIX] * c[GRIND4];
-        let s2 = (held - s2).mul_add(mix1, s2);
+        let s2 = (held - s2).madd(mix1, s2);
         let y = self.comb2.read();
-        self.comb2.write(fbk.mul_add(y, s2));
+        self.comb2.write(fbk.madd(y, s2));
         let mix2 = clamp(s5, 0.0, 1.0);
-        let s1 = ((s2 + y) * 0.5 - s2).mul_add(mix2, s2);
+        let s1 = ((s2 + y) * 0.5 - s2).madd(mix2, s2);
         let held = self.sh2.tick(s1);
         let s4 = svf * f32::from_bits(0x3f33_3333);
-        let s0 = (held - s1).mul_add(mix1, s1);
+        let s0 = (held - s1).madd(mix1, s1);
         let s0 = s4 + self.op3.hp(s0);
         let y3 = self.bq3.process(s0);
         let e = self.lvl_e * self.pd[3].tick();
         self.e_out = e;
         let lp = self.op4.lp(e);
         let x = (c[ST] + 12.0) + lp * c[LP_MOD];
-        let f = exp_e(x.mul_add(5.0, PITCH));
+        let f = exp_e(x.madd(5.0, PITCH));
         let f = if f > 18000.0 { 18000.0 } else { f };
         self.op5.update(f);
-        let lp = self.op5.lp(self.bq3.kk.mul_add(y3, s0));
+        let lp = self.op5.lp(self.bq3.kk.madd(y3, s0));
         let y4 = self.bq4.process(lp);
-        let att = exp_e((c[GRIND_DB] * f32::from_bits(0xbeb3_3333)).mul_add(f32::from_bits(0x411f_73da), 1200.0));
-        let s0 = self.bq4.kk.mul_add(y4, lp) * att;
+        let att = exp_e((c[GRIND_DB] * f32::from_bits(0xbeb3_3333)).madd(f32::from_bits(0x411f_73da), 1200.0));
+        let s0 = self.bq4.kk.madd(y4, lp) * att;
         let sv = self.svf2.process(s0);
         let s0 = c[CLICK] * (c[AERO] * sv);
         let y5 = self.bq5.process(s0);
         let og = self.out_gate.tick();
         let ct = if gate { (((c_out * g1) * 0.1) * c[IMPACT_C]) * v[0] } else { ((c_out * 0.1) * c[IMPACT_C]) * v[0] };
-        let body = self.bq2.kk.mul_add(y2, s15);
-        let aero = self.bq5.kk.mul_add(y5, s0);
+        let body = self.bq2.kk.madd(y2, s15);
+        let aero = self.bq5.kk.madd(y5, s0);
         (((ct + body) + aero) * f32::from_bits(0x3e54_ee7c)) * og
     }
 }

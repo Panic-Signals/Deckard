@@ -1,0 +1,5 @@
+# The unit's internal storage (eMMC: NI's system, Maschine and its content) is not
+# DECKARD's: its block devices are root's only, and NI's automount (automount.rules,
+# which this file sorts after) leaves it alone. DECKARD reads the "ni" partition through
+# ni.mount, read-only. The SD card reports type "SD" and is unaffected.
+SUBSYSTEM=="block", KERNEL=="mmcblk*", ATTRS{type}=="MMC", GROUP="root", MODE="0600", RUN=""

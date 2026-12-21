@@ -209,3 +209,11 @@ fn the_mk3_asks_about_unsaved_changes_and_takes_the_answer() {
     assert!(h.state().confirm.is_none());
     assert!(h.state().path.is_none() && !h.state().dirty(), "an untitled new project");
 }
+
+#[test]
+fn the_controller_sees_the_load_in_whole_percent_and_none_without_audio() {
+    use crate::layout::cpu_for_controller;
+    assert_eq!(cpu_for_controller(0.2349, true), Some(0.23));
+    assert_eq!(cpu_for_controller(0.236, true), Some(0.24));
+    assert_eq!(cpu_for_controller(0.5, false), None, "no audio out");
+}

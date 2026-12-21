@@ -382,6 +382,18 @@ impl Library {
         }
     }
 
+    /// List the projects under `dirs` that came there since (or changed): copied in while
+    /// DECKARD runs. Those listed as they are aren't read again.
+    pub fn look_for_projects(&mut self, dirs: &[std::path::PathBuf]) {
+        let mut files = Vec::new();
+        dirs.iter().for_each(|d| user::walk(d, &mut files, 0, false));
+        for path in files {
+            if Kind::of_file(&path) == Some(Kind::Project) && !self.own.is_current(&path) {
+                self.add_saved(&path);
+            }
+        }
+    }
+
     /// Put `item` in DECKARD's index as it is.
     pub fn add_entry(&mut self, item: Item) {
         if self.own.add_entry(&item, 0).is_ok() {

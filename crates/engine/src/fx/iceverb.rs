@@ -8,6 +8,7 @@
 //! the output can match bit for bit.
 
 use super::{Effect, exp_e, param};
+use crate::madd::Madd;
 
 /// Delay-line length and index mask (+0x44 / +0x48).
 const LEN: usize = 16384;
@@ -176,16 +177,16 @@ impl Core {
     /// `processEventInSize`: the loop length factor and the delay unit (samples).
     fn ev_size(&mut self) {
         let s = self.size;
-        self.tgt[LOOP] = (s * (2.0 - s)).mul_add(98.0, 12.0);
-        let k = s.mul_add(f32::from_bits(0x3f66_6666), f32::from_bits(0x3dcc_cccd)); // 0.9, 0.1
+        self.tgt[LOOP] = (s * (2.0 - s)).madd(98.0, 12.0);
+        let k = s.madd(f32::from_bits(0x3f66_6666), f32::from_bits(0x3dcc_cccd)); // 0.9, 0.1
         self.tgt[UNIT] = (k * self.sr) * f32::from_bits(0x3a83_126f); // 0.001
         self.changed = true;
     }
 
     /// `processEventInColor`: band-pass frequency, and the input gain (it reads the pitch).
     fn ev_color(&mut self) {
-        self.pitch = self.color.mul_add(90.0, 30.0);
-        let mut f = exp_e(self.pitch.mul_add(5.0, f32::from_bits(0x44ac_bc36))); // 1381.8816
+        self.pitch = self.color.madd(90.0, 30.0);
+        let mut f = exp_e(self.pitch.madd(5.0, f32::from_bits(0x44ac_bc36))); // 1381.8816
         if f < self.f_lo {
             f = self.f_lo;
         }
@@ -200,8 +201,8 @@ impl Core {
     /// `processEventInIce`: band-pass damping, loop feedback and the input gain.
     fn ev_ice(&mut self) {
         let i = self.ice;
-        self.tgt[DAMP] = 1.0 - i.mul_add(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3dcc_cccd));
-        self.tgt[FEEDBACK] = (i * (2.0 - i)).mul_add(f32::from_bits(0x3f28_f5c3), f32::from_bits(0x3e4c_cccd));
+        self.tgt[DAMP] = 1.0 - i.madd(f32::from_bits(0x3f4c_cccd), f32::from_bits(0x3dcc_cccd));
+        self.tgt[FEEDBACK] = (i * (2.0 - i)).madd(f32::from_bits(0x3f28_f5c3), f32::from_bits(0x3e4c_cccd));
         self.in_gain();
         self.changed = true;
     }
@@ -220,7 +221,7 @@ impl Core {
         let i = round_away(p + -0.5);
         let fr = p - i as f32;
         let (a, b) = (gain(i as usize), gain(i as usize + 1));
-        self.tgt[IN_GAIN] = boost * (b - a).mul_add(fr, a);
+        self.tgt[IN_GAIN] = boost * (b - a).madd(fr, a);
     }
 
     /// `processEventInMix`: dry falls over the upper half, wet (+3 dB) rises over the lower.
@@ -268,17 +269,17 @@ impl Core {
         let f = f32::from_bits;
         let w = self.cur[OMEGA];
         let w2 = w * w;
-        let mut s = w2.mul_add(f(0xb2cd_4ca8), f(0x3638_b797));
-        s = w2.mul_add(s, f(0xb950_0c03));
-        s = w2.mul_add(s, f(0x3c08_8885));
-        s = w2.mul_add(s, f(0xbe2a_aac1));
-        s = w2.mul_add(s, 1.0);
+        let mut s = w2.madd(f(0xb2cd_4ca8), f(0x3638_b797));
+        s = w2.madd(s, f(0xb950_0c03));
+        s = w2.madd(s, f(0x3c08_8885));
+        s = w2.madd(s, f(0xbe2a_aac1));
+        s = w2.madd(s, 1.0);
         let sin = w * s;
-        let mut c = w2.mul_add(f(0xb48b_dad9), f(0x37cf_b5a1));
-        c = w2.mul_add(c, f(0xbab6_09bd));
-        c = w2.mul_add(c, f(0x3d2a_aa99));
-        c = w2.mul_add(c, f(0xbeff_f5e8));
-        let cos = w2.mul_add(c, 1.0);
+        let mut c = w2.madd(f(0xb48b_dad9), f(0x37cf_b5a1));
+        c = w2.madd(c, f(0xbab6_09bd));
+        c = w2.madd(c, f(0x3d2a_aa99));
+        c = w2.madd(c, f(0xbeff_f5e8));
+        let cos = w2.madd(c, 1.0);
         let alpha = self.cur[DAMP] * sin;
         let a = 1.0 / (alpha + 1.0);
         self.c = [alpha * a, -alpha * a, (cos + cos) * a, -(1.0 - alpha) * a];
@@ -294,8 +295,8 @@ impl Core {
 
     /// One 0.5-gain all-pass on line `k`: returns its output and reads the next `z[k]`.
     fn allpass(&mut self, k: usize, w: u32, x: f32) -> f32 {
-        let y = x.mul_add(0.5, self.z[k]) + DC;
-        self.bufs[k][w as usize] = y.mul_add(-0.5, x);
+        let y = x.madd(0.5, self.z[k]) + DC;
+        self.bufs[k][w as usize] = y.madd(-0.5, x);
         self.z[k] = self.read(k, w, AP_LEN[k] * self.cur[UNIT]);
         y
     }
@@ -318,8 +319,8 @@ impl Core {
         // Two cascaded band-passes on the mono sum.
         let x = (xl + xr) * self.cur[IN_GAIN];
         let [c0, c1, c2, c3] = self.c;
-        let y1 = c3.mul_add(self.y1_2, c2.mul_add(self.y1_1, c0.mul_add(x, c1 * self.x2))) + DC;
-        let y2 = c3.mul_add(self.y2_2, c2.mul_add(self.y2_1, c0.mul_add(y1, c1 * self.u2))) + DC;
+        let y1 = c3.madd(self.y1_2, c2.madd(self.y1_1, c0.madd(x, c1 * self.x2))) + DC;
+        let y2 = c3.madd(self.y2_2, c2.madd(self.y2_1, c0.madd(y1, c1 * self.u2))) + DC;
         (self.x2, self.y1_2, self.u2, self.y2_2) = (self.x1, self.y1_1, self.u1, self.y2_1);
         (self.x1, self.y1_1, self.u1, self.y2_1) = (x, y1, y1, y2);
 
@@ -328,7 +329,7 @@ impl Core {
         self.widx = w;
         let o1 = self.allpass(0, w, y2);
         let o2 = self.allpass(1, w, o1);
-        let o3 = self.allpass(2, w, self.z[6].mul_add(self.cur[FEEDBACK], o2));
+        let o3 = self.allpass(2, w, self.z[6].madd(self.cur[FEEDBACK], o2));
         let o4 = self.allpass(3, w, o3);
         let o5 = self.allpass(4, w, o4);
         let o6 = self.allpass(5, w, o5);
@@ -337,7 +338,7 @@ impl Core {
 
         let (dry, wet) = (self.cur[DRY], self.cur[WET]);
         let r = (self.z[6] * wet) * f32::from_bits(0x3f99_999a); // 1.2
-        (xl.mul_add(dry, o5 * wet), xr.mul_add(dry, r))
+        (xl.madd(dry, o5 * wet), xr.madd(dry, r))
     }
 }
 

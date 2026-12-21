@@ -26,6 +26,7 @@ local pads = require("lib.pads")
 local util = require("lib.util")
 local editor = require("lib.pattern_editor")
 local notes = require("lib.notes")
+local quick_edit = require("lib.quick_edit")
 
 local page = {}
 
@@ -41,12 +42,15 @@ local in_detent = false
 local detent_turn = 0
 local top_pitch = nil
 local held = {}
+local edited = {}
 
 -- Held this long (seconds), a pad shows the Step Mod page (Maschine's 8 timer ticks);
--- when each pad held went down; whether the Step Mod page is up.
+-- when each pad held went down; whether the Step Mod page is up, and where to go back.
 local MOD_HOLD = 0.4
 local held_at = {}
 local modding = false
+local mod_back = nil
+local VEL_STEP = 5
 
 -- Keyboard mode's pitch lanes on the right screen.
 local KEY_ROWS, KEY_ROW = 24, 8
@@ -127,8 +131,13 @@ function page.following()
 end
 
 function page.shown()
-  knob_page, probability, held, held_at, modding = 1, false, {}, {}, false
+  knob_page, probability, held, held_at, edited, modding, mod_back = 1, false, {}, {}, {}, false, nil
   in_detent, detent_turn = false, 0
+  if quick_edit.clear_step_velocity then quick_edit.clear_step_velocity() end
+end
+
+function page.has_held()
+  return next(held) ~= nil
 end
 
 function page.button(name, down)
@@ -164,7 +173,37 @@ function page.button(name, down)
   return notes.wheel_button(name, down)
 end
 
-page.wheel = notes.wheel
+local function step_vel_label(list)
+  if #list == 1 then return "STEP " .. (segment * 16 + list[1]) .. " VELOCITY" end
+  return "STEPS VELOCITY"
+end
+
+function page.wheel(steps)
+  if next(held) ~= nil then
+    if steps == 0 then return true end
+    local s = deckard.state()
+    sync(s)
+    local list = {}
+    for n in pairs(held) do
+      if step_time(s, n) < range_width(s) then list[#list + 1] = n end
+    end
+    table.sort(list)
+    if #list == 0 then return true end
+    for _, n in ipairs(list) do
+      if not has_note(s, n) then
+        local vel = s.fixed_velocity and s.velocity or util.clamp(math.floor((held[n] or 0.8) * 128), 0, 127)
+        deckard.step(first_step(s) + step_time(s, n), step(s), vel)
+      end
+      edited[n] = true
+    end
+    local delta = steps * (deckard.held("SHIFT") and 1 or VEL_STEP)
+    deckard.select_steps(first_step(s) + 16 * segment * step(s), step(s), list)
+    deckard.events("velocity_by", delta)
+    if quick_edit.step_velocity then quick_edit.step_velocity(step_vel_label(list), true) end
+    return true
+  end
+  return notes.wheel(steps)
+end
 
 local function pitch_top(s)
   return top_pitch or editor.pitch_top(s, KEY_ROWS)
@@ -200,6 +239,7 @@ local function set_view(s, from, width, seg_w)
 end
 
 function page.knob(n, amount)
+  if quick_edit.clear_step_velocity then quick_edit.clear_step_velocity() end
   local s = deckard.state()
   if n == 5 then
     if amount == 0 then return true end
@@ -317,6 +357,7 @@ function page.tick()
     sync(s)
     if deckard.now() - t >= MOD_HOLD and step_time(s, n) < range_width(s) then
       modding = true
+      mod_back = deckard.page()
       show_mod_step(s)
       deckard.show_page("step_mod")
       return true
@@ -326,6 +367,7 @@ end
 
 -- The Step Mod page's knob `n`: the steps held's modulation.
 function page.mod_knob(n, amount)
+  if quick_edit.clear_step_velocity then quick_edit.clear_step_velocity() end
   local s = deckard.state()
   sync(s)
   local pads = {}
@@ -336,6 +378,7 @@ end
 
 function page.pad(n, velocity)
   if deckard.held("SHIFT") then return true end
+  if next(held) == nil and quick_edit.clear_step_velocity then quick_edit.clear_step_velocity() end
   held[n] = velocity
   held_at[n] = deckard.now()
   if modding then show_mod_step(deckard.state()) end
@@ -344,18 +387,22 @@ end
 
 function page.pad_off(n)
   local s = deckard.state()
-  local v = held[n]
-  held[n], held_at[n] = nil, nil
-  -- (Let go on the Step Mod page: no step; the last let go, back to the Step page.)
+  local v, was_edited = held[n], edited[n]
+  held[n], held_at[n], edited[n] = nil, nil, nil
+  if next(held) == nil and quick_edit.step_velocity_release then
+    quick_edit.step_velocity_release()
+  end
+  -- (Let go on the Step Mod page: no step; the last let go, back to the previous page.)
   if modding then
     show_mod_step(s)
     if next(held) == nil then
       modding = false
-      deckard.show_page("step")
+      deckard.show_page(mod_back or "step")
+      mod_back = nil
     end
     return true
   end
-  if not v or deckard.held("SHIFT") then return true end
+  if not v or was_edited or deckard.held("SHIFT") then return true end
   sync(s)
   local t = step_time(s, n)
   if t >= range_width(s) then return true end

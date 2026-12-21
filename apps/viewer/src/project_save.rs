@@ -12,11 +12,13 @@ pub(crate) struct Saving {
     backed_up: bool,
     /// The save that failed, until its dialog is answered.
     pub(crate) failed: Option<Failed>,
+    /// How the last save under a name typed on the controller went.
+    pub(crate) named: deckard_surface::NamingView,
 }
 
 pub(crate) struct Failed {
     path: PathBuf,
-    error: String,
+    pub(crate) error: String,
     /// It was Save a Copy.
     copy: bool,
     /// Windows seems to keep DECKARD out of the folder.

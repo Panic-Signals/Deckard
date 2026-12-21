@@ -205,7 +205,7 @@ function global.button(name, down)
   elseif name == "FILE" then
     -- (The File page, or back from it and its Save page.)
     local page = deckard.page()
-    if page == "file" or page == "save" then back.go() else back.over("file") end
+    if page == "file" or page == "save" or page == "folders" then back.go() else back.over("file") end
   elseif name == "VARIATION" and not shift then
     -- (The focused sound's Groove page it was left on, Variation the first time, on
     -- the Control page.)
@@ -508,7 +508,7 @@ function global.leds()
   else
     deckard.led("NOTE_REPEAT", s.note_repeat.active and "dim" or "off")
   end
-  deckard.led("FILE", lit(page == "file" or page == "save"))
+  deckard.led("FILE", lit(page == "file" or page == "save" or page == "folders"))
   deckard.led("SETTINGS", lit(page == "settings"))
   deckard.led("VARIATION", lit(deckard.held("VARIATION")))
   -- (Bright on Extended Lock; dim while a snapshot waits to be recalled.)
@@ -640,6 +640,10 @@ function global.leds()
       deckard.led(name, sound.palette, deckard.pad_held(i) or chosen or loop_on or false, flash)
     end
   end
+end
+
+function global.after_draw(screen, theme)
+  if quick_edit.draw_overlay then quick_edit.draw_overlay(screen, theme) end
 end
 
 return global

@@ -111,6 +111,12 @@ fn pad_row(l: &Live) -> Option<crate::midi_monitor::Pad> {
         _ => None,
     }
 }
+
+/// The Maschine+'s own displays (framebuffers).
+#[cfg(target_os = "linux")]
+#[path = "mk3_fb.rs"]
+mod fb;
+
 #[derive(Default)]
 struct Shared {
     events: Vec<Event>,
@@ -661,9 +667,16 @@ fn run_displays(shared: &Mutex<Shared>, wake: &std::sync::Condvar) {
                 continue;
             }
         }
+        // Over USB as NI's Maschine draws them, on the Maschine+ too: a frame is one
+        // transfer of only what changed (its framebuffers sent whole rows, out of step).
         let mut d = match Displays::open() {
             Ok(d) => d,
             Err(e) => {
+                // The Maschine+'s own Linux, when USB can't have them: its framebuffers.
+                #[cfg(target_os = "linux")]
+                if let Ok(fb) = deckard_mk3::framebuffer::Framebuffers::open() {
+                    return fb::run(fb, shared, wake);
+                }
                 let holding = crate::ni_agent::holding(&e);
                 let mut s = shared.lock().unwrap();
                 s.display_status = e;

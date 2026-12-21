@@ -1,0 +1,14 @@
+# The unit's own NI products (eMMC partition "ni": factory libraries, NI's Linux
+# plug-ins), read-only. noload: no journal replay, so nothing is ever written to it.
+# nofail: the stick boots without it.
+[Unit]
+Description=The Maschine+'s own NI content, read-only
+
+[Mount]
+What=/dev/disk/by-label/ni
+Where=/ni
+Type=ext4
+Options=ro,noload,nodev,nosuid,nofail
+
+[Install]
+WantedBy=local-fs.target

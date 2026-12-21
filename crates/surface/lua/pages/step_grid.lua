@@ -24,6 +24,7 @@ local util = require("lib.util")
 local editor = require("lib.pattern_editor")
 local pitch_rows = require("lib.pitch_rows")
 local notes = require("lib.notes")
+local quick_edit = require("lib.quick_edit")
 
 local page = {}
 
@@ -150,6 +151,7 @@ end
 
 function page.shown()
   pressed, down = {}, {}
+  if quick_edit.clear_step_velocity then quick_edit.clear_step_velocity() end
 end
 
 function page.tick()
@@ -172,6 +174,7 @@ function page.button(name, is_down)
     elseif pressed[n] then
       if not pressed[n].held then place(s, pressed[n].at) end
       pressed[n] = nil
+      if next(pressed) == nil and quick_edit.step_velocity_release then quick_edit.step_velocity_release() end
     end
     return true
   end
@@ -186,7 +189,23 @@ function page.button(name, is_down)
   return notes.wheel_button(name, is_down)
 end
 
-page.wheel = notes.wheel
+local VEL_STEP = 5
+
+function page.wheel(steps)
+  if next(pressed) ~= nil then
+    if steps == 0 then return true end
+    hold_pressed()
+    local list = {}
+    for n in pairs(pressed) do list[#list + 1] = n end
+    table.sort(list)
+    local delta = steps * (deckard.held("SHIFT") and 1 or VEL_STEP)
+    deckard.events("velocity_by", delta)
+    local label = #list == 1 and ("STEP " .. (offset * STEPS + list[1]) .. " VELOCITY") or "STEPS VELOCITY"
+    if quick_edit.step_velocity then quick_edit.step_velocity(label, true) end
+    return true
+  end
+  return notes.wheel(steps)
+end
 
 -- Keep `v` within lo..hi, stepped by `steps`; `set` takes a changed value.
 local function change(v, steps, lo, hi, set)
@@ -219,6 +238,7 @@ local function keys_knob(s, n, amount)
 end
 
 function page.knob(n, amount)
+  if quick_edit.clear_step_velocity then quick_edit.clear_step_velocity() end
   local s = deckard.state()
   if n <= 4 then
     if n == 3 and s.fixed_velocity then

@@ -439,9 +439,13 @@ fn panel_page(ui: &Ui, id: egui::Id) -> usize {
 fn page_stepper(ui: &mut Ui, painter: &Painter, center: Pos2, names: &[String], id: egui::Id) -> usize {
     let n = names.len().max(1);
     let cur = panel_page(ui, id).min(n - 1);
-    let name_r = Rect::from_center_size(center, Vec2::new(150.0, 20.0));
-    painter.text(center, Align2::CENTER_CENTER, names.get(cur).map_or("", String::as_str), font(12.0), white(220));
-    for (dir, x) in [(-1i64, name_r.left()), (1, name_r.right())] {
+    let label = names.get(cur).map_or("", String::as_str);
+    let label_width = painter.layout_no_wrap(label.to_string(), font(12.0), white(220)).size().x;
+    let group_width = 14.0 + 5.0 + label_width + 5.0 + 14.0;
+    let group_left = center.x - group_width / 2.0;
+    let name_r = Rect::from_min_size(Pos2::new(group_left + 14.0 + 5.0, center.y - 10.0), Vec2::new(label_width, 20.0));
+    painter.text(name_r.left_center(), Align2::LEFT_CENTER, label, font(12.0), white(220));
+    for (dir, x) in [(-1i64, name_r.left() - 5.0 - 7.0), (1, name_r.right() + 5.0 + 7.0)] {
         let b = Rect::from_center_size(Pos2::new(x, center.y), Vec2::new(14.0, 18.0));
         let next = cur as i64 + dir;
         let ok = (0..n as i64).contains(&next);
@@ -652,7 +656,7 @@ fn panel(
                     if panel_page(ui, pid) != cur {
                         ui.data_mut(|d| d.insert_temp(pid, cur));
                     }
-                    let page = page_stepper(ui, painter, Pos2::new(body.right() - 100.0, body.top() + 18.0), &names, pid);
+                    let page = page_stepper(ui, painter, Pos2::new(body.right() - 60.0, body.top() + 18.0), &names, pid);
                     if page != cur {
                         acts.push(Act::PluginPageOf(key.0, i, page));
                     }

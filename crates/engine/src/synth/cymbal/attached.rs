@@ -20,6 +20,7 @@
 use super::memo::{K, MemoEnvelope};
 use super::res;
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 /// `f32` 2π as Maschine writes it (`0x40c90fdb`).
 const TAU: f32 = f32::from_bits(0x40c9_0fdb);
@@ -106,7 +107,7 @@ impl NoiseGen {
         let x2 = x * x;
         let x3 = x * x2;
         let x5 = x2 * x3;
-        x + x5.mul_add(f32::from_bits(0x3e08_8886), x3 * f32::from_bits(0x3eaa_aaaa))
+        x + x5.madd(f32::from_bits(0x3e08_8886), x3 * f32::from_bits(0x3eaa_aaaa))
     }
 
     /// `setSampleRate(sr)` (0x1ce4ed0); rates outside 1..500000 are ignored.
@@ -231,7 +232,7 @@ impl Svf {
     fn coef(&mut self) {
         let (g, k) = (self.g, self.k);
         let num = k * ((g + 2.0) * (2.0 - g));
-        let d = g.mul_add(k, 2.0) - g;
+        let d = g.madd(k, 2.0) - g;
         self.c = num / (d + d);
     }
 
@@ -269,14 +270,14 @@ impl Svf {
     fn tick(&mut self, x: f32) -> f32 {
         let inp = (x + self.prev) * 0.25;
         self.prev = x;
-        let v = inp - self.c.mul_add(self.s1, self.s2);
-        let s1 = self.g.mul_add(v, self.s1);
-        let s2 = self.g.mul_add(s1, self.s2);
+        let v = inp - self.c.madd(self.s1, self.s2);
+        let s1 = self.g.madd(v, self.s1);
+        let s2 = self.g.madd(s1, self.s2);
         let lp = self.s2 + s2;
         let bp = s1 + s1;
         self.lp = lp;
         self.bp = bp;
-        self.hp = x - bp.mul_add(self.c, lp);
+        self.hp = x - bp.madd(self.c, lp);
         self.s1 = s1;
         self.s2 = s2;
         lp
@@ -331,7 +332,7 @@ impl OnePole {
 
     #[inline]
     fn tick(&mut self, x: f32) -> f32 {
-        let y = self.c.mul_add(self.h, self.y);
+        let y = self.c.madd(self.h, self.y);
         let h = x - y;
         self.out_y = y;
         self.out_h = h;
@@ -638,8 +639,8 @@ impl AttachedBodies {
         let range = if range < min { min } else { range };
         let mut x = (x - lo) / range;
         let (b1, b2) = (self.vel_bend1, self.vel_bend2);
-        x *= (-x.abs()).mul_add(b1, b1 + 1.0);
-        x *= (-x.abs()).mul_add(b2, b2 + 1.0);
+        x *= (-x.abs()).madd(b1, b1 + 1.0);
+        x *= (-x.abs()).madd(b2, b2 + 1.0);
         let x = if x < 0.0 { 0.0 } else { x };
         if x > 1.0 { 1.0 } else { x }
     }
@@ -689,7 +690,7 @@ impl AttachedBodies {
 
     /// A release multiplier `1 − E((60 − p)·K + 1200)·inv` (0 when that is ≥ 1).
     fn release_mul(p: f32, inv: f64) -> f64 {
-        let d = f64::from(exp_e((60.0 - p).mul_add(K, 1200.0))) * inv;
+        let d = f64::from(exp_e((60.0 - p).madd(K, 1200.0))) * inv;
         if d < 1.0 { 1.0 - d } else { 0.0 }
     }
 
@@ -723,7 +724,7 @@ impl AttachedBodies {
         self.mod_rotate = v;
         let s = &mut self.sampler;
         s.rotate = v;
-        let r = exp_e((s.base_pitch + v).mul_add(5.0, 1200.0));
+        let r = exp_e((s.base_pitch + v).madd(5.0, 1200.0));
         s.ratio = r;
         s.inc = r * s.inv_sr;
     }
@@ -752,10 +753,10 @@ impl AttachedBodies {
         self.mod_attack = v;
         let p = self.noise_attack + v;
         self.env_noise.attack = p;
-        self.env_noise.attack_step = f64::from(exp_e((60.0 - p).mul_add(K, 1200.0))) * self.env_noise.inv_sr;
+        self.env_noise.attack_step = f64::from(exp_e((60.0 - p).madd(K, 1200.0))) * self.env_noise.inv_sr;
         let p = self.sample_attack + v;
         self.env_sample.attack = p;
-        self.env_sample.attack_step = f64::from(exp_e((60.0 - p).mul_add(K, 1200.0))) * self.env_sample.inv_sr;
+        self.env_sample.attack_step = f64::from(exp_e((60.0 - p).madd(K, 1200.0))) * self.env_sample.inv_sr;
     }
 
     /// The Ride's amplitude modulation (head of 0x1dd43b0): 1 until `am_start` samples
@@ -781,18 +782,18 @@ impl AttachedBodies {
             self.am_random
         };
         self.am_phase = ph;
-        self.am_step = (self.am_jitter.mul_add(r, 1.0) * self.am_rate) * self.inv_sr;
+        self.am_step = (self.am_jitter.madd(r, 1.0) * self.am_rate) * self.inv_sr;
         let t = ph + 0.25;
         let half = if t < 0.0 { -0.5 } else { 0.5 };
         let n = ((half + f64::from(t)) as i32) as f32;
-        let tri = ((t - n) * (t - n).abs().mul_add(-16.0, 8.0) + 1.0) * 0.5;
-        let shape = ((0.5 - ph) - tri).mul_add(self.am_shape, tri);
-        let depth = (r.abs() + -1.0).mul_add(self.am_random_depth, 1.0);
+        let tri = ((t - n) * (t - n).abs().madd(-16.0, 8.0) + 1.0) * 0.5;
+        let shape = ((0.5 - ph) - tri).madd(self.am_shape, tri);
+        let depth = (r.abs() + -1.0).madd(self.am_random_depth, 1.0);
         let s = depth * shape;
         let s = s * s;
         let a = if amt < 0.0 { 0.0 } else { amt };
         let a = if a > 1.0 { 1.0 } else { a };
-        (s + -1.0).mul_add(a, 1.0)
+        (s + -1.0).madd(a, 1.0)
     }
 
     /// `processSample()` (Crash 0x1da4018, Ride 0x1dd43b0): one output sample.
@@ -824,16 +825,16 @@ impl AttachedBodies {
             }
             _ => (0.0, 0.0),
         };
-        let np = s.inc.mul_add(res::WAV_RATE, pos);
+        let np = s.inc.madd(res::WAV_RATE, pos);
         let len = s.len as f32;
         s.pos = np - if np < len { 0.0 } else { len };
         let env_b = self.env_sample.process();
         // Envelope C sweeps the crispel cutoff (not when it is or falls idle).
         let c = self.env_freq.process();
         if self.env_freq.state != 0 {
-            let lo = self.mod_freq.mul_add(1.5, self.freq_base);
-            let p = ((self.mod_freq + self.freq_top) - lo).mul_add(c, lo);
-            let f = exp_e(p.mul_add(5.0, CRISPEL_PITCH));
+            let lo = self.mod_freq.madd(1.5, self.freq_base);
+            let p = ((self.mod_freq + self.freq_top) - lo).madd(c, lo);
+            let f = exp_e(p.madd(5.0, CRISPEL_PITCH));
             self.svf[0].set_freq(f);
             self.svf[1].set_freq(f);
         }
@@ -844,7 +845,7 @@ impl AttachedBodies {
             let d = self.env_res.process();
             let d = if d < 0.0 { 0.0 } else { d };
             let d = if d > 1.0 { 1.0 } else { d };
-            let r = (self.res_top - self.res_base).mul_add(d, self.res_base);
+            let r = (self.res_top - self.res_base).madd(d, self.res_base);
             let r = (r * f32::from_bits(0x3f3d_70a4)) * (2.0 - r);
             (self.env_res.state != 0).then_some(r)
         };
@@ -852,9 +853,9 @@ impl AttachedBodies {
             self.svf[0].set_res(r);
             self.svf[1].set_res(r);
         }
-        let lerp = (b - a).mul_add(pos - k as f32, a);
+        let lerp = (b - a).madd(pos - k as f32, a);
         let w = ((self.noise.gain * rnd) * env_a) * self.noise_gain;
-        let mut x = (lerp * env_b).mul_add(self.sample_gain, w);
+        let mut x = (lerp * env_b).madd(self.sample_gain, w);
         if self.am {
             x *= am;
         }

@@ -142,6 +142,8 @@ pub struct View<S: ViewServer> {
     degraded_ip: Option<String>,
     /// Why the live view degrades (mDNS down), if it does. A failed start uses `error`.
     notice: Option<String>,
+    /// The QR code made last, as rows, and the address it's for.
+    qr: std::cell::RefCell<(String, std::sync::Arc<Vec<String>>)>,
 }
 
 /// A closed view is the default: the menu opens the window, not the airwaves.
@@ -154,7 +156,7 @@ impl<S: ViewServer> Default for View<S> {
 impl<S: ViewServer> View<S> {
     /// A view that serves nothing yet.
     pub fn closed() -> Self {
-        View { server: None, error: None, mdns: None, degraded_ip: None, notice: None }
+        View { server: None, error: None, mdns: None, degraded_ip: None, notice: None, qr: Default::default() }
     }
 
     /// Serve: bind an ephemeral LAN port with a fresh session. Starting a live view
@@ -237,8 +239,12 @@ impl<S: ViewServer> View<S> {
     }
 
     /// What the panel shows and the QR encodes: the mDNS name while registered,
-    /// the LAN IP when the name was refused. `None` only when neither exists.
-    fn advertised_host(&self) -> Option<String> {
+    /// the LAN IP when the name was refused, or chosen (`by_ip`: the name doesn't open on
+    /// every network). `None` only when neither exists.
+    pub(crate) fn advertised_host(&self, by_ip: bool) -> Option<String> {
+        if by_ip && let Some(ip) = lan_ip() {
+            return Some(ip);
+        }
         if self.mdns.is_some() { Some("deckard.local".to_string()) } else { self.degraded_ip.clone() }
     }
 
@@ -266,6 +272,18 @@ impl<S: ViewServer> View<S> {
     /// together, so an ephemeral port buries the icon on every restart. When the fixed port is
     /// busy the view still serves — the saved address is what pays for it, and `notice` says so.
     pub fn start_at(&mut self, port: Option<u16>) -> io::Result<u16> {
+        let bound = self.start_unnamed(port)?;
+        // Both notices matter and the port one is the worse news: it outranks an mDNS degradation.
+        let fell_back = self.notice.take();
+        self.advertise(bound);
+        if fell_back.is_some() {
+            self.notice = fell_back;
+        }
+        Ok(bound)
+    }
+
+    /// [`Self::start_at`] without announcing it as `deckard.local`.
+    pub fn start_unnamed(&mut self, port: Option<u16>) -> io::Result<u16> {
         self.stop();
         self.error = None;
         self.notice = None;
@@ -295,18 +313,29 @@ impl<S: ViewServer> View<S> {
             }
         };
         self.server = Some((server, bound));
-        self.advertise(bound);
-        // Both notices matter and the port one is the worse news: it outranks an mDNS degradation.
-        if fell_back.is_some() {
-            self.notice = fell_back;
-        }
+        self.notice = fell_back;
         Ok(bound)
     }
 
-    /// The URL the tablet opens: the mDNS name, the bound port, the session token.
-    pub fn url(&self) -> Option<String> {
+    /// The URL the tablet opens: the mDNS name (or the LAN IP, `by_ip`), the bound port, the
+    /// session token.
+    pub fn url(&self, by_ip: bool) -> Option<String> {
+        self.url_at(&self.advertised_host(by_ip)?)
+    }
+
+    /// The same, at `host`.
+    pub(crate) fn url_at(&self, host: &str) -> Option<String> {
         let (server, port) = self.server.as_ref()?;
-        Some(format!("http://{}:{port}/?t={}", self.advertised_host()?, server.token()?))
+        Some(format!("http://{host}:{port}/?t={}", server.token()?))
+    }
+
+    /// [`qr_rows`] for `url`, made once per address.
+    pub(crate) fn qr(&self, url: &str) -> std::sync::Arc<Vec<String>> {
+        let mut made = self.qr.borrow_mut();
+        if made.0 != url {
+            *made = (url.to_string(), std::sync::Arc::new(qr_rows(url).unwrap_or_default()));
+        }
+        made.1.clone()
     }
 }
 
@@ -614,6 +643,7 @@ pub fn window(
     jam_port: &mut u16,
     mk3_port: &mut u16,
     panel: &mut Panel,
+    by_ip: &mut bool,
 ) -> bool {
     let mut changed = false;
     egui::Window::new("Tablet View").open(open).resizable(true).collapsible(false).default_width(430.0).show(ctx, |ui| {
@@ -677,7 +707,8 @@ pub fn window(
         if live && (connected == 0 || pair_more) {
             ui.add_space(6.0);
             ui.separator();
-            pairing_block(ctx, ui, link, jam, mk3);
+            changed |= address_choice(ui, by_ip);
+            pairing_block(ctx, ui, link, jam, mk3, *by_ip);
         }
         if live && connected > 0 {
             if ui.link(if pair_more { "Hide the codes" } else { "Show the codes again" }).clicked() {
@@ -718,8 +749,8 @@ pub fn window(
         egui::CollapsingHeader::new("Advanced").default_open(false).show(ui, |ui| {
             ui.label(egui::RichText::new("Each panel is its own little server, so each has its own number.").small().weak());
             for (label, number, default, url) in [
-                ("Jam", jam_port, crate::settings::DEFAULT_TABLET_PORT, jam.url()),
-                ("MK3", mk3_port, crate::settings::DEFAULT_TABLET_MK3_PORT, mk3.url()),
+                ("Jam", jam_port, crate::settings::DEFAULT_TABLET_PORT, jam.url(*by_ip)),
+                ("MK3", mk3_port, crate::settings::DEFAULT_TABLET_MK3_PORT, mk3.url(*by_ip)),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
@@ -796,17 +827,18 @@ fn pairing_block(
     link: &mut Link,
     jam: &mut View<crate::jam_server::Server>,
     mk3: &mut View<crate::mk3_server::Server>,
+    by_ip: bool,
 ) {
     match (jam.is_live(), mk3.is_live()) {
         (true, true) => {
             ui.label(egui::RichText::new("Add each tablet to the panel it should show").small().weak());
             ui.columns(2, |columns| {
-                one_door(ctx, &mut columns[0], "Jam", jam.url(), jam.code());
-                one_door(ctx, &mut columns[1], "MK3", mk3.url(), mk3.code());
+                one_door(ctx, &mut columns[0], "Jam", jam.url(by_ip), jam.code());
+                one_door(ctx, &mut columns[1], "MK3", mk3.url(by_ip), mk3.code());
             });
             // And the one-tablet-two-panels page, for whoever would rather have both on one screen.
             if let Some(linked) = link.ensure(jam, mk3) {
-                if let Some(host) = jam.advertised_host() {
+                if let Some(host) = jam.advertised_host(by_ip) {
                     if let (Some(own), Some(sib)) = (jam.port(), mk3.port()) {
                         let url = both_url(&host, own, sib, &linked);
                         ui.separator();
@@ -818,10 +850,24 @@ fn pairing_block(
                 }
             }
         }
-        (true, false) => one_door(ctx, ui, "Jam", jam.url(), jam.code()),
-        (false, true) => one_door(ctx, ui, "MK3", mk3.url(), mk3.code()),
+        (true, false) => one_door(ctx, ui, "Jam", jam.url(by_ip), jam.code()),
+        (false, true) => one_door(ctx, ui, "MK3", mk3.url(by_ip), mk3.code()),
         (false, false) => {}
     }
+}
+
+/// How the address is given: this computer's name on the network or its number. Whether it
+/// changed.
+fn address_choice(ui: &mut egui::Ui, by_ip: &mut bool) -> bool {
+    let Some(ip) = lan_ip() else { return false };
+    let before = *by_ip;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Address").small().weak());
+        ui.radio_value(by_ip, false, "Name (deckard.local)");
+        ui.radio_value(by_ip, true, format!("IP address ({ip})"));
+    });
+    ui.label(egui::RichText::new("If the page doesn't open by name, use the IP address.").small().weak());
+    *by_ip != before
 }
 
 /// One panel's door: the grid for a camera, the address for a tablet without one, and the code
@@ -882,6 +928,13 @@ pub(crate) fn qr_image(url: &str) -> Option<egui::ColorImage> {
     Some(egui::ColorImage { size: [side, side], source_size: egui::Vec2::splat(side as f32), pixels })
 }
 
+/// [`qr_image`] as rows of '1' (black) and '0', for the controller's display.
+pub(crate) fn qr_rows(url: &str) -> Option<Vec<String>> {
+    let image = qr_image(url)?;
+    let row = |r: &[egui::Color32]| r.iter().map(|p| if *p == egui::Color32::BLACK { '1' } else { '0' }).collect();
+    Some(image.pixels.chunks(image.size[0]).map(row).collect())
+}
+
 /// The service type both panels advertise under: one type, one instance per panel
 /// (`Jam`, `MK3`), so each view registers and withdraws alone.
 const SERVICE_TYPE: &str = "_deckard._tcp.local.";
@@ -907,7 +960,7 @@ fn register_service(label: &str, port: u16) -> mdns_sd::Result<MdnsAd> {
 
 /// The machine's LAN address, without sending a packet: connecting a UDP socket only binds
 /// the route, and TEST-NET-1 is unroutable on purpose. `None` off-LAN or unrouted.
-fn lan_ip() -> Option<String> {
+pub(crate) fn lan_ip() -> Option<String> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
     socket.local_addr().ok().map(|a| a.ip().to_string()).filter(|ip| !ip.starts_with("127."))

@@ -18,7 +18,12 @@ impl App {
         let outputs = self.outputs.get_or_insert_with(|| devices::output_devices_of(wanted)).clone();
         let inputs = self.inputs.get_or_insert_with(|| devices::input_devices_of(wanted)).clone();
         let device = self.settings.output_device_in_use().or_else(deckard_engine::output::default_output).unwrap_or_default();
-        let input = self.settings.input_device_in_use().or_else(crate::recorder::default_input).unwrap_or_default();
+        let input = self
+            .settings
+            .input_device_in_use()
+            .and_then(|d| devices::input_with(&d, &inputs))
+            .or_else(crate::recorder::default_input)
+            .unwrap_or_default();
         let count = |list: &[(String, usize)], d: &str| list.iter().find(|(n, _)| n == d).map_or(0, |(_, c)| *c);
         // The interface's own name for a channel where it has one (BUGS #9), else its number.
         let mut names = |d: &str, input: bool, n: usize| {
@@ -55,6 +60,37 @@ impl App {
         names.clone()
     }
 
+    /// The name the controller typed for one of DECKARD's input (or output) channels.
+    pub(crate) fn channel_name_from_controller(&mut self, input: bool, channel: usize) {
+        let name = self.surface.take_channel_name().unwrap_or_default();
+        self.channel_name_typed(input, channel, name);
+    }
+
+    /// Name a channel (from 0, In 1 L), as Preferences ▸ Audio ▸ Routing's Alias does
+    /// (empty: its own name again); saved.
+    pub(crate) fn channel_name_typed(&mut self, input: bool, channel: usize, name: String) {
+        let aliases = if input { &mut self.settings.input_aliases } else { &mut self.settings.output_aliases };
+        let Some(alias) = aliases.get_mut(channel) else { return };
+        *alias = name.trim().chars().take(32).collect();
+        self.settings.save();
+    }
+
+    /// Settings ▸ AUDIO's CV: output `channel` (from 0, Out 1 L) carries control voltage
+    /// or audio, as Preferences ▸ Audio ▸ Routing's CV only; not while the project's
+    /// master or cue plays on it.
+    pub(crate) fn cv_toggle(&mut self, channel: usize) {
+        let Some(&marked) = self.settings.output_cv_only.get(channel) else { return };
+        let may = self.doc.as_ref().is_some_and(|d| self.settings.may_mark_cv_only(d.borrow().project(), channel));
+        if !marked && !may {
+            self.status = "The master or cue plays on this output: it can't be CV".into();
+            return;
+        }
+        self.settings.output_cv_only[channel] = !marked;
+        if let Some(Ok(out)) = &self.output {
+            out.set_routing(&self.settings.output_routing, self.settings.cv_mask());
+        }
+    }
+
     /// A change from the Audio tab, into the settings (saved); the output opens again
     /// with it if it was open.
     pub fn audio_edit(&mut self, e: AudioEdit) {
@@ -67,9 +103,14 @@ impl App {
                 }
             }
             AudioEdit::Device(d) => {
+                // (The interface: its inputs come with it.)
                 if Some(&d) != self.settings.output_device.as_ref() {
+                    self.recorder.release_input();
                     self.settings.set_output_device(Some(d));
                     restart = true;
+                } else {
+                    // (Played through for now; now it's chosen.)
+                    self.settings.chosen_output = None;
                 }
             }
             AudioEdit::Buffer(n) => {

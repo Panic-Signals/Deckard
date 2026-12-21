@@ -1,6 +1,7 @@
 //! Small kernels shared by the modal-drum sub-cores: the `ExpTable` with explicit
 //! (index, fraction) lookups, and `NI::DSP::UTIL::MemoEnvelope`.
 
+use crate::madd::Madd;
 use std::sync::OnceLock;
 
 /// `NI::AB::ExpTable` (docs/fx-eq.md §2.1): `(val, slope)`, `val[i] = 2^(i/60 − 20)`.
@@ -24,7 +25,7 @@ fn table() -> &'static [(f32, f32); 2401] {
 #[inline]
 pub(super) fn et(i: usize, frac: f32) -> f32 {
     let (v, s) = table()[i];
-    s.mul_add(frac, v)
+    s.madd(frac, v)
 }
 
 /// `E(x)` as `exp_e` (re-exported for the sub-cores).
@@ -36,13 +37,13 @@ pub(super) fn e(x: f32) -> f32 {
 /// The pitch-unit lookup `E((60 − x)·9.965784 + 1200)` (a rate in Hz for x semitones).
 #[inline]
 pub(super) fn e_rate(x: f32) -> f32 {
-    e((60.0 - x).mul_add(9.965_784, 1200.0))
+    e((60.0 - x).madd(9.965_784, 1200.0))
 }
 
 /// The time lookup `E(x·9.965784 + 602.0529)` (seconds).
 #[inline]
 pub(super) fn e_time(x: f32) -> f32 {
-    e(x.mul_add(9.965_784, 602.052_9))
+    e(x.madd(9.965_784, 602.052_9))
 }
 
 /// The velocity curve with two bends and no crossfade (`MainOscAttack`,
@@ -55,8 +56,8 @@ pub(super) fn vcurve2(v: f32, lo: f32, hi: f32, k1: f32, k2: f32) -> f32 {
     let d = hi - lo;
     let d = if d < 1e-7 { 1e-7 } else { d };
     let y = (x - lo) / d;
-    let y = y * (-y.abs()).mul_add(k1, k1 + 1.0);
-    let y = y * (-y.abs()).mul_add(k2, k2 + 1.0);
+    let y = y * (-y.abs()).madd(k1, k1 + 1.0);
+    let y = y * (-y.abs()).madd(k2, k2 + 1.0);
     super::clamp01(y)
 }
 
@@ -130,7 +131,7 @@ impl MemoEnv {
                 let w = if w < 1e-12 { 1e-12 } else { w };
                 let x = p - th;
                 let x = if x > w + w { w + w } else { x };
-                p = x.mul_add((x * -0.25) / w + 1.0, th);
+                p = x.madd((x * -0.25) / w + 1.0, th);
             }
         }
         self.peak_f = p;

@@ -18,6 +18,7 @@
 //! engine takes over at the next note-on (spec §2). It is one mono-timbral voice: a
 //! note-on retriggers the core.
 
+use crate::madd::Madd;
 mod airy;
 mod breaker;
 mod clap;
@@ -266,7 +267,7 @@ impl Snare {
             // Classic/Clap: 1 − |s|·(s < 0 ? v : 1 − v), cubed (s: Velocity).
             let s = self.shared[11];
             let w = if s < 0.0 { vel } else { 1.0 - vel };
-            let x = (-w).mul_add(s.abs(), 1.0);
+            let x = (-w).madd(s.abs(), 1.0);
             x * (x * x)
         } else {
             vel

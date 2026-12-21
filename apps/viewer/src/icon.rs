@@ -340,7 +340,7 @@ mod platform {
     pub fn apply(_style: super::Style) {}
 }
 
-fn png_bytes(px: &[[u8; 4]], size: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn png_bytes(px: &[[u8; 4]], size: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, size as u32, size as u32);
     enc.set_color(png::ColorType::Rgba);
