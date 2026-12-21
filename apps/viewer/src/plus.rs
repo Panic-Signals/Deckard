@@ -72,6 +72,8 @@ pub(crate) enum Answer {
     Hello(find::Found),
     /// It shows a pairing code.
     CodeShown,
+    /// It shows none, and why.
+    NoCode(String),
     Paired(store::Unit),
     /// The desktop's side and the card's, looked at.
     Looked(Box<Look>),
@@ -250,6 +252,10 @@ impl crate::App {
                     self.plus.typed.push(f);
                 }
                 Answer::CodeShown => self.plus.message.clear(),
+                Answer::NoCode(e) => {
+                    self.plus.pairing = None;
+                    self.plus.message = e;
+                }
                 Answer::Paired(u) => {
                     let s = self.plus.store();
                     s.units.retain(|x| x.address != u.address);

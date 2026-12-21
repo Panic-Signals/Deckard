@@ -74,6 +74,15 @@ fn resized(meta: &mut deckard_model::new_sampler::ZoneMeta, old_len: usize, new_
 /// The stem lane the bass is on ([`deckard_model::new_sampler::LANE_NAMES`]).
 const BASS_LANE: usize = 2;
 
+mod debug_console;
+#[cfg(test)]
+mod debug_console_tests;
+mod debug_flags;
+#[cfg(test)]
+mod debug_flags_tests;
+mod debug_log;
+#[cfg(test)]
+mod debug_log_tests;
 mod drag_out;
 mod drop_pos;
 mod drum_ui;
@@ -192,6 +201,9 @@ mod loop_cursor;
 #[cfg(test)]
 mod loop_cursor_tests;
 mod loops;
+mod lua_highlight;
+#[cfg(test)]
+mod lua_highlight_tests;
 #[cfg(test)]
 mod macro_surface_tests;
 #[cfg(test)]
@@ -294,6 +306,9 @@ mod print_tests;
 mod project_list;
 #[cfg(test)]
 mod project_list_tests;
+mod project_loading;
+#[cfg(test)]
+mod project_loading_tests;
 mod project_name;
 #[cfg(test)]
 mod project_name_tests;
@@ -325,6 +340,12 @@ mod scale_lock_tests;
 mod scene_tempo_tests;
 #[cfg(test)]
 mod scope_lock_tests;
+mod script_files;
+#[cfg(test)]
+mod script_files_tests;
+mod script_workshop;
+#[cfg(test)]
+mod script_workshop_tests;
 mod scrolling_sampler;
 mod secret;
 mod serve_pairing;
@@ -459,6 +480,7 @@ fn main() {
     std::panic::set_hook(Box::new(move |info| {
         panic_log::record(info);
         report(info);
+        debug_log::flush();
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The plug-in scanner's helper process (see settings::Catalog::rescan).
@@ -550,6 +572,8 @@ fn main() {
         args.windows(2).filter(|w| ["--press", "--pad", "--hold"].contains(&w[0].as_str())).map(|w| (w[0].clone(), w[1].clone())).collect();
     let width = if scripts.is_some() { 1500.0 + layout::CONTROLLER_WIDTH } else { 1500.0 };
     let app_icon = settings::Settings::load().app_icon;
+    // From here on what is written to stderr is also kept (the debug console, deckard.log).
+    debug_log::start();
     let vsync = std::env::var_os("DECKARD_VSYNC").is_some();
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     wgpu_options.surface.present_mode = if vsync { eframe::wgpu::PresentMode::AutoVsync } else { eframe::wgpu::PresentMode::AutoNoVsync };
@@ -2211,7 +2235,8 @@ impl App {
             self.midi_input_groups = doc.borrow().project().groups.len();
             // Stop leaves instruments playable. Replace the live engine before the
             // first audition, even when the new document hasn't been edited.
-            if played {
+            // (An open behind the loading terminal does it as a step of its own.)
+            if !project_loading::stepping() && played {
                 self.start_idle_engine(&doc);
             }
             self.doc = Some(doc);
@@ -2812,7 +2837,7 @@ impl App {
         if self.dirty() {
             self.confirm = Some(Pending::Open(path));
         } else {
-            self.open_replacing(&path);
+            self.begin_opening(path);
         }
     }
 
@@ -2850,7 +2875,7 @@ impl App {
         match then {
             Pending::New => self.new_project(),
             // Changes were saved or discarded: open without asking again.
-            Pending::Open(p) => self.open_replacing(&p),
+            Pending::Open(p) => self.begin_opening(p),
             Pending::Revert => {
                 if let Some(p) = self.doc.as_ref().and_then(|d| d.borrow().path().map(Path::to_path_buf)) {
                     self.open(&p);
@@ -2980,6 +3005,8 @@ impl App {
             }
             C::SessionRecord => self.toggle_session_record(),
             C::SessionRecorderWindow => self.session_window_open = !self.session_window_open,
+            C::DebugConsole => self.toggle_debug_console(),
+            C::ScriptWorkshop => self.toggle_script_workshop(),
             C::MaschinePlus => self.plus.open = true,
             C::ShowController => self.show_controller = !self.show_controller,
             C::ShowMk3Panel(place) => {
@@ -3904,6 +3931,10 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new("Plug-ins:").weak()).wrap());
                 ui.selectable_value(&mut tab, 0, "Manager");
                 ui.selectable_value(&mut tab, 1, "Location");
+                if self.settings.debug_mode {
+                    ui.separator();
+                    ui.selectable_value(&mut tab, debug_console::TAB, "Debug");
+                }
             });
             ui.separator();
             // Past the window's height the tab scrolls (a short screen). The Plug-in Manager's
@@ -3922,6 +3953,9 @@ impl App {
                 self.audio_preferences(ui);
             } else if tab == 7 {
                 self.general_preferences(ui);
+                self.debug_mode_preference(ui);
+            } else if tab == debug_console::TAB {
+                self.debug_preferences(ui);
             } else if tab == 3 {
                 if !self.midi_prefs_shown {
                     self.refresh_midi_ports();
@@ -15773,6 +15807,7 @@ impl App {
         }
 
         layout::header(self, ui);
+        self.debug_frame(ui);
         if let Some(spin) = repaint_log::alarm() {
             ui.colored_label(egui::Color32::LIGHT_RED, spin);
         }
@@ -16014,6 +16049,7 @@ impl App {
             }
         }
         project_save::show(self, ctx);
+        self.script_workshop_window(ctx);
         if self.save_dialog.is_some() {
             layout::save_dialog::show(self, ctx);
         }

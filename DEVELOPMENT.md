@@ -351,6 +351,13 @@ deckard --goodbye OUT.png               # draw the standby picture (closing leav
   the session backup, the controller scripts folder and the stem model.
   - Point `$DECKARD_SETTINGS` at a scratch folder for screenshots and experiments, so
     the real recent list and session aren't touched.
+- **The log:** what the app, its crates and hosted plug-ins write to stderr is also kept
+  in `deckard.log` in the settings folder (2 MB, the run before in `deckard.log.1`), with
+  the window's status line and errors. Debug mode (Preferences ▸ General) shows it in a
+  console along the bottom of the window. `DECKARD_NO_LOG_CAPTURE=1` leaves stderr alone.
+- **Feature flags:** declared in `apps/viewer/src/debug_flags.rs` (`FLAGS`), asked for
+  with `debug_flags::on("name")`, switched in Preferences ▸ Debug (debug mode), and kept
+  in `settings.txt` as `flag.<name> = true`.
 - **`DECKARD_MENU_DUMP=1`** prints the macOS menu bar as installed.
 
 The screenshots in `docs/screenshots/` were made this way: with `--view`, `--group`,

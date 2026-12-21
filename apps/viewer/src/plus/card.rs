@@ -347,9 +347,18 @@ pub(crate) fn hello(address: &str, token: Option<&str>) -> Result<serde_json::Va
     Ok(v)
 }
 
+/// What a Maschine+ that's found but doesn't answer is told: its server runs only while
+/// FILES is on or a computer is paired with it.
+pub(crate) const FILES_OFF: &str =
+    "The Maschine+ isn't answering. On it, press SETTINGS, then WI-FI, and turn on FILES. Then press Pair again.";
+
 /// Ask the Maschine+ at `address` to show a pairing code.
 pub(crate) fn ask_code(address: &str) -> Result<(), String> {
-    agent().post(format!("http://{address}/_deckard/pair")).send_empty().map(|_| ()).map_err(failed)
+    match agent().post(format!("http://{address}/_deckard/pair")).send_empty() {
+        Ok(_) => Ok(()),
+        Err(e @ ureq::Error::StatusCode(_)) => Err(failed(e)),
+        Err(_) => Err(FILES_OFF.into()),
+    }
 }
 
 /// The code shown, with this computer's `name`: the token to keep.

@@ -219,3 +219,12 @@ fn a_card_reader_takes_many_files_at_once() {
     assert_eq!(list["DECKARD/From Desktop/w/7.wav"].modified, 1_700_000_007);
     assert_eq!(std::fs::read(root.path().join("DECKARD/From Desktop/w/39.wav")).unwrap(), b"RIFF39");
 }
+
+/// A Maschine+ that announces itself but whose server is off (FILES off, nothing paired)
+/// doesn't answer: asking it for a code says to turn on FILES.
+#[test]
+fn a_maschine_not_answering_is_told_to_turn_on_files() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let e = ask_code(&format!("127.0.0.1:{port}")).unwrap_err();
+    assert_eq!(e, FILES_OFF);
+}
