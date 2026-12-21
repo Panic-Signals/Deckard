@@ -151,6 +151,8 @@ pub struct Settings {
     /// every sound plays live as in Maschine)
     /// (Preferences > Audio).
     pub render_ahead_ms: u32,
+    /// Keep `/dev/cpu_dma_latency` at 0us while DECKARD runs to prevent deep CPU sleep.
+    pub low_latency_cpu_dma: bool,
     /// The MK3 displays' backlight, 0..=100 (Maschine's Hardware settings > Display).
     pub display_brightness: u8,
     /// DECKARD drives a Maschine JAM plugged in (Preferences > MIDI).
@@ -535,6 +537,7 @@ impl Default for Settings {
             multicore: true,
             exact_timing: true,
             render_ahead_ms: 0,
+            low_latency_cpu_dma: false,
             display_brightness: 100,
             jam_enabled: true,
             jam_keyboard_layout: 1,
@@ -925,6 +928,7 @@ impl Settings {
                         s.render_ahead_ms = n.min(200);
                     }
                 }
+                "low_latency_cpu_dma" => s.low_latency_cpu_dma = v == "true",
                 "buffer_frames" => {
                     if let Ok(n) = v.parse::<u32>()
                         && deckard_engine::output::BUFFER_SIZES.contains(&n)
@@ -1138,8 +1142,14 @@ impl Settings {
             out += "sound_midi_default = none\n";
         }
         out += &format!(
-            "buffer_frames = {}\nmulticore = {}\nexact_timing = {}\nrender_ahead_ms = {}\ndisplay_brightness = {}\npad_sensitivity = {}\n",
-            self.buffer_frames, self.multicore, self.exact_timing, self.render_ahead_ms, self.display_brightness, self.pad_sensitivity
+            "buffer_frames = {}\nmulticore = {}\nexact_timing = {}\nrender_ahead_ms = {}\nlow_latency_cpu_dma = {}\ndisplay_brightness = {}\npad_sensitivity = {}\n",
+            self.buffer_frames,
+            self.multicore,
+            self.exact_timing,
+            self.render_ahead_ms,
+            self.low_latency_cpu_dma,
+            self.display_brightness,
+            self.pad_sensitivity
         );
         out += &format!("jam_enabled = {}\n", self.jam_enabled);
         out += &format!(

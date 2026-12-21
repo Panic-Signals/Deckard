@@ -1,0 +1,3 @@
+# Give the logged-in user write access to /dev/cpu_dma_latency so Deckard can
+# disable deep CPU C-states while audio is running (Preferences > General).
+DEVPATH=="/devices/virtual/misc/cpu_dma_latency", GROUP="audio", MODE="0660", TAG+="uaccess"
