@@ -12,6 +12,7 @@ mod browser_rows;
 mod catalog_index;
 mod catalog_merge;
 pub use browser_rows::{BrowserResults, BrowserRows};
+mod native_alias_paths;
 mod native_index;
 mod native_scan;
 mod native_tag_sources;

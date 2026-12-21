@@ -1034,9 +1034,15 @@ fn undo_after_opening_a_project_brings_the_last_one_back() {
         deckard_library::Item { kind: Kind::Project, name: name.into(), path, ..Default::default() }
     };
     let (two, three) = (project("Two.mxprj", 2), project("Three.mxprj", 3));
+    // (An open runs as steps behind its terminal: to their end, as the frames would.)
+    let opened = |app: &mut App| {
+        app.boot_to_end();
+        app.boot = None;
+    };
     let mut app = App::default();
     app.new_project();
     app.load_item(&two, None).unwrap();
+    opened(&mut app);
     // An edit of its own, saved.
     app.doc.as_ref().unwrap().borrow_mut().add_group().unwrap();
     app.doc.as_ref().unwrap().borrow_mut().save_as(&two.path).unwrap();
@@ -1044,6 +1050,7 @@ fn undo_after_opening_a_project_brings_the_last_one_back() {
     let undo_steps = app.doc.as_ref().unwrap().borrow().undo_labels().len();
 
     app.load_item(&three, None).unwrap();
+    opened(&mut app);
     assert_eq!((groups(&app), app.path.clone()), (3, Some(three.path.clone())));
     let offered = |app: &App| {
         crate::menu::menus(app)
@@ -1064,6 +1071,7 @@ fn undo_after_opening_a_project_brings_the_last_one_back() {
     app.load_item(&three, None).unwrap();
     let then = app.confirm.take().expect("asks about the unsaved changes");
     app.proceed(&ctx, then);
+    opened(&mut app);
     assert_eq!(app.path, Some(three.path.clone()));
     app.surface_edit("undo");
     assert_eq!((app.path.clone(), groups(&app)), (Some(two.path.clone()), 2));
@@ -1073,6 +1081,7 @@ fn undo_after_opening_a_project_brings_the_last_one_back() {
     app.load_item(&three, None).unwrap();
     let then = app.confirm.take().unwrap();
     app.proceed(&ctx, then);
+    opened(&mut app);
     app.doc.as_ref().unwrap().borrow_mut().add_group().unwrap();
     app.run_command(&ctx, crate::menu::Command::Undo(1));
     assert_eq!((app.path.clone(), groups(&app)), (Some(three.path.clone()), 3), "the new project's edit");

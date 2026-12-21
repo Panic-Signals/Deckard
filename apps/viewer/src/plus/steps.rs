@@ -304,7 +304,10 @@ impl crate::App {
                     if self.unit_row(ui, &f.name, &format!("On your network at {}", f.address), Some(("Pair", !busy))) {
                         let address = f.address.clone();
                         self.plus.pairing = Some((address.clone(), f.name.clone(), String::new()));
-                        self.plus.ask(move || card::ask_code(&address).map_or_else(Answer::Failed, |()| Answer::CodeShown));
+                        self.plus.ask(move || card::ask_code(&address).map_or_else(Answer::NoCode, |()| Answer::CodeShown));
+                    }
+                    if self.plus.pairing.is_none() {
+                        draw::note(ui, "To pair, turn on FILES on the Maschine+ first: press SETTINGS, then WI-FI, then FILES.");
                     }
                 }
             }

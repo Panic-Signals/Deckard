@@ -341,6 +341,183 @@ fn legacy_alias_favorite_migrates_and_does_not_leave_a_stale_row_after_move() {
     assert_eq!(lib.query(&Query::default()).items.len(), 1);
     assert!(lib.query(&Query::default()).items[0].favorite);
 }
+#[cfg(unix)]
+fn shared_manual_folder(dir: &Path) -> (Library, DiscoveryReport, Root) {
+    let shared = dir.join("Shared");
+    std::fs::create_dir(&shared).unwrap();
+    let shared_hit = shared.join("Shared hit.wav");
+    // One mono, signed 16-bit PCM frame at 44.1 kHz.
+    std::fs::write(&shared_hit, b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data\x02\0\0\0\0\x40")
+        .unwrap();
+    let manual = Root { path: shared.clone(), factory: true, product: Some("Shared".into()) };
+    let mut discovery = DiscoveryReport { complete_sources: vec!["fixture".into()], ..Default::default() };
+    for (product, name) in [("First", "First hit.wav"), ("Second", "Second hit.wav")] {
+        let root = dir.join(product);
+        std::fs::create_dir(&root).unwrap();
+        native_one_shot(&root.join(name));
+        std::os::unix::fs::symlink(&root, shared.join(product)).unwrap();
+        discovery.installations.push(Installation::registered("fixture", product, Some(root), None));
+    }
+
+    let mut lib = Library::new(None, &dir.join("db")).unwrap();
+    scan(&mut lib, DiscoveryReport::default(), vec![manual.clone()]);
+    assert_eq!(lib.query(&Query::default()).items.len(), 3);
+    for path in [shared.join("First/First hit.wav"), shared.join("Second/Second hit.wav"), shared_hit] {
+        lib.set_favorite(&path, true);
+    }
+    (lib, discovery, manual)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_manual_folder_keeps_its_samples_and_migrates_both_libraries() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let shared_hit = manual.path.join("Shared hit.wav");
+    scan(&mut lib, discovery, vec![manual]);
+
+    let r = lib.query(&Query::default());
+    assert_eq!(r.items.len(), 3);
+    for (name, path, native) in [
+        ("First hit", t.path().join("First/First hit.wav"), true),
+        ("Second hit", t.path().join("Second/Second hit.wav"), true),
+        ("Shared hit", shared_hit, false),
+    ] {
+        let item = r.items.iter().find(|i| i.name == name).unwrap();
+        assert_eq!(item.path, path);
+        assert_eq!(item.native_key.is_some(), native);
+        assert!(item.favorite);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_folder_with_a_native_hard_link_twin() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let second = t.path().join("Second/Second hit.wav");
+    let twin = t.path().join("First/Twin.wav");
+    std::fs::hard_link(&second, &twin).unwrap();
+    scan(&mut lib, discovery, vec![manual]);
+    let second = native_sample(&mut lib, &second);
+    let twin = native_sample(&mut lib, &twin);
+    assert_ne!(second.native_key, twin.native_key);
+    assert!(second.favorite);
+    assert!(!twin.favorite);
+}
+
+#[cfg(unix)]
+#[test]
+fn favorite_uses_the_link_target_at_each_native_publication() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let a = t.path().join("First/Moving A.wav");
+    let b = t.path().join("Second/Moving B.wav");
+    native_one_shot(&a);
+    native_one_shot(&b);
+    let alias = manual.path.join("Moving.wav");
+    let routes = t.path().join("Routes");
+    std::fs::create_dir(&routes).unwrap();
+    let target = routes.join("Target");
+    std::os::unix::fs::symlink("../First/Moving A.wav", &target).unwrap();
+    std::os::unix::fs::symlink("../Routes/Target", &alias).unwrap();
+    lib.set_favorite(&alias, true);
+
+    let routes_dir = std::fs::File::open(&routes).unwrap();
+    let modified = routes_dir.metadata().unwrap().modified().unwrap();
+    let first = discovery.installations[0].id.clone();
+    let second = discovery.installations[1].id.clone();
+    lib.begin_scan(ScanRequest { generation: 2, discovery: discovery.clone(), manual: vec![manual.clone()] }).unwrap();
+    await_two_file_publication(&mut lib, &first);
+    assert!(native_sample(&mut lib, &a).favorite);
+
+    // The Preferences folder is untouched, and the changed directory keeps its old mtime.
+    let replacement = routes.join("Replacement");
+    std::os::unix::fs::symlink("../Second/Moving B.wav", &replacement).unwrap();
+    std::fs::rename(replacement, target).unwrap();
+    routes_dir.set_modified(modified).unwrap();
+    assert_eq!(routes_dir.metadata().unwrap().modified().unwrap(), modified);
+    await_two_file_publication(&mut lib, &second);
+    let at_publication = native_sample(&mut lib, &b).favorite;
+    assert!((0..1000).any(|_| lib.scan_step(64).unwrap().finished));
+    scan(&mut lib, discovery, vec![manual]);
+    assert_eq!([at_publication, native_sample(&mut lib, &b).favorite], [true, true], "favorite at publication and after a full rescan");
+}
+
+#[cfg(unix)]
+fn await_two_file_publication(lib: &mut Library, product: &str) {
+    assert!((0..1000).any(|_| {
+        let progress = lib.scan_step(1).unwrap();
+        assert!(!progress.finished);
+        progress.product_status.get(product).is_some_and(|status| status == "Indexed (2 files)")
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_alias_restored_between_libraries_keeps_its_native_favorite() {
+    restored_alias_keeps_native_favorite(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_retargeted_alias_restored_between_libraries_keeps_its_native_favorite() {
+    restored_alias_keeps_native_favorite(true);
+}
+
+#[cfg(unix)]
+fn restored_alias_keeps_native_favorite(redirected: bool) {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let link = manual.path.join("Second");
+    let hidden = t.path().join("Offline link");
+    std::fs::rename(&link, &hidden).unwrap();
+    if redirected {
+        let mirror = t.path().join("Mirror");
+        std::fs::create_dir(&mirror).unwrap();
+        std::fs::copy(t.path().join("Second/Second hit.wav"), mirror.join("Second hit.wav")).unwrap();
+        std::os::unix::fs::symlink(mirror, &link).unwrap();
+    }
+    let first = &discovery.installations[0].id;
+    lib.begin_scan(ScanRequest { generation: 2, discovery: discovery.clone(), manual: vec![manual.clone()] }).unwrap();
+    assert!((0..1000).any(|_| {
+        let progress = lib.scan_step(1).unwrap();
+        progress.product_status.get(first).is_some_and(|status| status == "Indexed (1 files)")
+    }));
+    std::fs::rename(hidden, link).unwrap();
+    assert!((0..1000).any(|_| lib.scan_step(2).unwrap().finished));
+
+    let path = t.path().join("Second/Second hit.wav");
+    let after_restore = native_sample(&mut lib, &path).favorite;
+    scan(&mut lib, discovery.clone(), vec![manual.clone()]);
+    let item = native_sample(&mut lib, &path);
+    assert_eq!([after_restore, item.favorite], [true, true], "favorite after restore and after a full rescan");
+    lib.set_favorite_item(&item, false);
+    scan(&mut lib, discovery, vec![manual]);
+    assert!(!native_sample(&mut lib, &path).favorite);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_separate_hard_link_does_not_transfer_a_favorite() {
+    let t = tempfile::tempdir().unwrap();
+    let (mut lib, discovery, manual) = shared_manual_folder(t.path());
+    let path = t.path().join("Second/Second hit.wav");
+    let mirror = t.path().join("Mirror");
+    std::fs::create_dir(&mirror).unwrap();
+    std::fs::hard_link(&path, mirror.join("Second hit.wav")).unwrap();
+    let link = manual.path.join("Second");
+    std::fs::rename(&link, t.path().join("Offline link")).unwrap();
+    std::os::unix::fs::symlink(mirror, link).unwrap();
+    scan(&mut lib, discovery, vec![manual]);
+    assert!(!native_sample(&mut lib, &path).favorite);
+}
+
+#[cfg(unix)]
+fn native_sample(lib: &mut Library, path: &Path) -> Item {
+    lib.query(&Query::default()).items.into_iter().find(|item| item.path == path && item.native_key.is_some()).unwrap()
+}
+
 #[test]
 fn optional_maschine_uuid_survives_native_enrichment() {
     let t = tempfile::tempdir().unwrap();

@@ -210,3 +210,12 @@ fn a_project_open_on_the_maschine_waits() {
     let e = wifi.send(&tape, "Projects/Tape.mxprj", 1_700_000_000, &Tally::default()).unwrap_err();
     assert_eq!(e, format!("Tape.mxprj: {}", super::card::OPEN));
 }
+
+/// A Maschine+ that announces itself but whose server is off (FILES off, nothing paired)
+/// doesn't answer: asking it for a code says to turn on FILES.
+#[test]
+fn a_maschine_not_answering_is_told_to_turn_on_files() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let e = ask_code(&format!("127.0.0.1:{port}")).unwrap_err();
+    assert_eq!(e, FILES_OFF);
+}

@@ -18,6 +18,9 @@ use deckard_mk3::leds::Leds;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 
 mod api;
+mod console;
+#[cfg(test)]
+mod console_tests;
 pub mod device;
 pub mod lcd;
 mod leds;
@@ -30,7 +33,7 @@ mod sources_watch;
 pub mod theme_file;
 pub mod widget;
 
-pub use screen::{FONTS, PICTURE_ALPHA, Picture};
+pub use screen::{FONTS, HEIGHT as SCREEN_HEIGHT, PICTURE_ALPHA, Picture, WIDTH as SCREEN_WIDTH};
 pub use sources::SHIPPED;
 
 /// How the last save under a typed name went (the naming page, FILE ▸ SAVE AS and SAVE
