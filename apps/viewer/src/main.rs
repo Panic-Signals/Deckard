@@ -294,6 +294,9 @@ mod print_tests;
 mod project_list;
 #[cfg(test)]
 mod project_list_tests;
+mod project_loading;
+#[cfg(test)]
+mod project_loading_tests;
 mod project_name;
 #[cfg(test)]
 mod project_name_tests;
@@ -2211,7 +2214,8 @@ impl App {
             self.midi_input_groups = doc.borrow().project().groups.len();
             // Stop leaves instruments playable. Replace the live engine before the
             // first audition, even when the new document hasn't been edited.
-            if played {
+            // (An open behind the loading terminal does it as a step of its own.)
+            if !project_loading::stepping() && played {
                 self.start_idle_engine(&doc);
             }
             self.doc = Some(doc);
@@ -2812,7 +2816,7 @@ impl App {
         if self.dirty() {
             self.confirm = Some(Pending::Open(path));
         } else {
-            self.open_replacing(&path);
+            self.begin_opening(path);
         }
     }
 
@@ -2850,7 +2854,7 @@ impl App {
         match then {
             Pending::New => self.new_project(),
             // Changes were saved or discarded: open without asking again.
-            Pending::Open(p) => self.open_replacing(&p),
+            Pending::Open(p) => self.begin_opening(p),
             Pending::Revert => {
                 if let Some(p) = self.doc.as_ref().and_then(|d| d.borrow().path().map(Path::to_path_buf)) {
                     self.open(&p);
