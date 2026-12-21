@@ -39,6 +39,8 @@ this in depth. In the app, **Help ▸ DECKARD Manual** opens it.
 - **Optional: a Maschine MK3, or a Maschine+ in controller mode.** DECKARD drives its
   pads, buttons, knobs, lights and both screens directly. Maschine+ support hasn't been
   tested on the hardware yet.
+- **Or a Maschine+ on its own:** a USB drive with DECKARD starts it on the Maschine+
+  itself, without a computer ([DECKARD on the Maschine+](docs/maschine-plus.md)).
 - **Optional: a Novation Launchpad Pro MK3**, connected over USB.
 - **Optional: Maschine and its libraries.** Maschine projects use samples, kits and
   expansions from NI's libraries. DECKARD finds the ones you have installed and plays
@@ -589,6 +591,8 @@ tests it kept their settings when it re-saved the project.
     offers to build yabridge from its source instead (**Build yabridge**, after
     **Install build tools…**). When a plug-in doesn't show up or its window doesn't
     answer, see [Windows plug-ins on Linux: troubleshooting](docs/windows-plugins-troubleshooting.md).
+    The Linux plug-ins that come with a Maschine+ aren't supported on a computer:
+    DECKARD can only activate them on the Maschine+ itself.
   - **Windows:** `Common Files\VST3` (system-wide and per user), `VstPlugins`,
     `Steinberg\VstPlugins`, `Native Instruments\VSTPlugins 64 bit` and
     `Common Files\VST2`.

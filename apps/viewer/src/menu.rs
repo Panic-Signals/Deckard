@@ -92,6 +92,7 @@ pub enum Command {
     DebugConsole,
     /// The script workshop's window (in debug mode).
     ScriptWorkshop,
+    MaschinePlus,
 }
 
 /// ⌘ + `key` (+ Shift).
@@ -210,6 +211,7 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         cmd("Export MIDI…", Command::ExportMidi).enabled(has),
         cmd(if app.session.active() { "Stop Session Recording" } else { "Record Session to File…" }, Command::SessionRecord),
         Item::Separator,
+        cmd("Sync with Maschine+…", Command::MaschinePlus),
         cmd("Preferences…", Command::Preferences).key(Key::Comma, false),
         Item::Separator,
         cmd("Quit", Command::Quit).key(Key::Q, false),

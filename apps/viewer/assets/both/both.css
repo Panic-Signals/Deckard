@@ -27,8 +27,9 @@ input {
 }
 #both {
   display: flex;
-  height: 100vh;
-  width: 100vw;
+  /* Of the body, not the window: touch.js sizes it to what is visible while zoomed. */
+  height: 100%;
+  width: 100%;
 }
 #both[hidden] {
   display: none;

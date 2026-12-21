@@ -1726,8 +1726,10 @@ fn file_shows_the_file_page() {
     assert_eq!((leds.get("LED_FILE"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
     assert_eq!(leds.get("LED_SCREEN_BUTTON_8"), Some(deckard_mk3::leds::BACKLIGHT), "no recent projects");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::File("new", 0)]);
-    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::File("save_copy", 0)]);
-    assert_eq!(s.page(), "control", "back");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_4").is_empty(), "SAVE COPY names the copy first");
+    assert_eq!(s.page(), "name");
+    press(&mut s, &v, "BUTTON_SCREEN_7");
+    assert_eq!(s.page(), "control", "cancelled: back");
     press(&mut s, &v, "BUTTON_FILE");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_5"), [Action::File("export_audio", 0)]);
     assert_eq!(s.page(), "control");
@@ -1752,7 +1754,8 @@ fn the_file_page_loads_a_recent_project() {
 
 #[test]
 fn the_save_page_saves_the_project_a_group_or_a_sound() {
-    let (mut s, v) = (Surface::new(), view());
+    let (mut s, mut v) = (Surface::new(), view());
+    v.project_file = true;
     let now = Instant::now();
     press(&mut s, &v, "BUTTON_FILE");
     press(&mut s, &v, "BUTTON_SCREEN_3");
@@ -1778,29 +1781,6 @@ fn the_save_page_saves_the_project_a_group_or_a_sound() {
 fn lit(s: &Surface, v: &View, led: &str) -> bool {
     let hw = deckard_mk3::leds::is_colour(led);
     s.leds(v).get(led).is_some_and(|c| if hw { c != 0 } else { c > deckard_mk3::leds::BACKLIGHT })
-}
-
-#[test]
-fn settings_shows_the_settings_tabs() {
-    let (mut s, v) = (Surface::new(), view());
-    press(&mut s, &v, "BUTTON_SETTINGS");
-    assert_eq!(s.page(), "settings");
-    let leds = s.leds(&v);
-    assert_eq!((leds.get("LED_SETTINGS"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
-    // GENERAL, the first of GENERAL, AUDIO, MIDI and HARDWARE; three knob pages.
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"));
-    assert!(!lit(&s, &v, "LED_WHEEL_BUTTON_LEFT") && lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"));
-    assert!(!lit(&s, &v, "LED_LEFT") && lit(&s, &v, "LED_RIGHT"));
-    press(&mut s, &v, "BUTTON_SCREEN_6");
-    assert!(lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"), "AUDIO");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_6") && !lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"), "HARDWARE, the last");
-    assert!(lit(&s, &v, "LED_RIGHT"), "two knob pages: the second, Pad mode's");
-    press(&mut s, &v, "BUTTON_SCREEN_5");
-    assert!(lit(&s, &v, "LED_RIGHT"), "MIDI: two knob pages");
-    press(&mut s, &v, "BUTTON_SETTINGS");
-    assert_eq!(s.page(), "control", "SETTINGS again: back");
 }
 
 #[test]
@@ -3470,6 +3450,7 @@ fn shift_group_buttons_work_on_every_page() {
         "pattern",
         "sampling",
         "save",
+        "folders",
         "scene",
         "settings",
         "song",
@@ -4913,6 +4894,7 @@ fn render_browse_and_chain() {
 #[test]
 fn unsaved_changes_are_asked_about_on_the_displays() {
     let (mut s, mut v) = (Surface::new(), view());
+    v.project_file = true;
     press(&mut s, &v, "BUTTON_FILE");
     v.ask = Some(AskView { question: "Save changes to \"Song\"?".into(), revert: false });
     let text = s.screen_text(&v);

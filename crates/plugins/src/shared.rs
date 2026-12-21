@@ -52,6 +52,10 @@ pub struct SharedPlugin {
     plugin: Mutex<Plugin>,
     /// Its name when made, readable while the instance is busy (for diagnostics).
     name: Box<str>,
+    /// Its maker, as its id has it.
+    vendor: Box<str>,
+    /// Whether it has gone silent, as an effect.
+    quiet: crate::quiet::Quiet,
     native: bool,
     /// A VST3 (not an Audio Unit or one of DECKARD's own).
     vst3: bool,
@@ -110,6 +114,8 @@ impl Plugin {
             native,
             vst3,
             name: self.name.as_str().into(),
+            vendor: self.id.vendor.as_str().into(),
+            quiet: Default::default(),
             cid,
             native_scope,
             plugin: Mutex::new(self),
@@ -310,6 +316,16 @@ impl SharedPlugin {
     /// The plug-in's name as it was made, without taking the instance.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Its maker, as the project names it, without taking the instance.
+    pub fn vendor(&self) -> &str {
+        &self.vendor
+    }
+
+    /// Whether it has gone silent, as an effect: the audio thread keeps it up.
+    pub fn quiet(&self) -> &crate::quiet::Quiet {
+        &self.quiet
     }
 
     /// The plug-in's class id, without taking the instance.

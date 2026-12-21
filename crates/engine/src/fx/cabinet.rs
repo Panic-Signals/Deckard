@@ -16,6 +16,7 @@
 //! (non-integer ratio) type, and the ×2/×½ types come from the Saturator's Tape (spec §4).
 
 use super::{Effect, param};
+use crate::madd::Madd;
 use std::sync::OnceLock;
 
 /// An `f32` constant as Maschine stores it.
@@ -451,11 +452,11 @@ impl Src {
         for i in 0..taps {
             let idx = taps - 1 - i;
             let di = i as f64;
-            let t = di.mul_add(da, base);
-            let a = if t >= 0.0 { t } else { -di.mul_add(da, base) };
+            let t = di.madd(da, base);
+            let a = if t >= 0.0 { t } else { -di.madd(da, base) };
             let q = a / db;
             let seg0 = q as u32;
-            let rm = (-(seg0 as f64)).mul_add(db, a);
+            let rm = (-(seg0 as f64)).madd(db, a);
             let (down, d16) = if rm != 0.0 { (0, rm) } else { ((t < 0.0) as u32, db) };
             let dist = if t >= 0.0 { db - rm } else { d16 };
             let seg = seg0 - down;
@@ -470,7 +471,7 @@ impl Src {
                 let mut v = 0f32;
                 if seg < half {
                     for j in (m..=K_ORDER).rev() {
-                        v = KERNEL[seg as usize][j].mul_add(binom(j, m), v * u0);
+                        v = KERNEL[seg as usize][j].madd(binom(j, m), v * u0);
                     }
                     for _ in 0..m {
                         v *= s28;
@@ -480,7 +481,7 @@ impl Src {
                 let mut v = 0f32;
                 if hseg < half {
                     for j in (m..=K_ORDER).rev() {
-                        v = KERNEL[hseg as usize][j].mul_add(binom(j, m), s30 * v);
+                        v = KERNEL[hseg as usize][j].madd(binom(j, m), s30 * v);
                     }
                     for _ in 0..m {
                         v *= s31;
@@ -504,7 +505,7 @@ impl Src {
     /// How many outputs `n` more inputs make (`Cabinet::processAudio`): rounded up.
     fn outputs_for(&self, n: usize) -> usize {
         let num = (n as i64 - self.pending as i64 + 1) as f64 * self.out as f64 - self.phase as f64;
-        let den = (self.step as f32).mul_add(self.out, self.rem) as f64;
+        let den = (self.step as f32).madd(self.out, self.rem) as f64;
         (num / den).ceil().max(0.0) as usize
     }
 
@@ -596,10 +597,10 @@ fn src_coefs() -> [f32; 16] {
         let a = t as f64 * pi;
         let s = a.sin();
         let u = ((t + t) * c(0x3d80_0000)) as f64;
-        let b = (-u).mul_add(u, 1.0).sqrt() * 8.0;
+        let b = (-u).madd(u, 1.0).sqrt() * 8.0;
         let i0 = if b >= 3.75 {
             let y = 3.75 / b;
-            let mut p = y.mul_add(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
+            let mut p = y.madd(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
             for k in [
                 0x3f9a_fce6_f0e5_5ae3u64,
                 0xbf95_1227_1efd_c716,
@@ -609,17 +610,17 @@ fn src_coefs() -> [f32; 16] {
                 0x3f8b_35a5_ff2d_9d1c,
                 0x3fd9_8845_3365_de00,
             ] {
-                p = y.mul_add(p, f64::from_bits(k));
+                p = y.madd(p, f64::from_bits(k));
             }
             b.exp() / b.sqrt() * p
         } else {
             let y = b / 3.75;
             let y = y * y;
-            let mut p = y.mul_add(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_4988_e5fd));
+            let mut p = y.madd(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_4988_e5fd));
             for k in [0x3fd1_05b4_74e7_32aau64, 0x3ff3_4ed8_3fc7_962c, 0x4008_b833_b894_30a4, 0x400c_1ffe_e624_8ca7] {
-                p = y.mul_add(p, f64::from_bits(k));
+                p = y.madd(p, f64::from_bits(k));
             }
-            y.mul_add(p, 1.0)
+            y.madd(p, 1.0)
         };
         *o = ((s / a) * i0 / f64::from_bits(0x407a_b906_bec5_d25f)) as f32;
     }
@@ -729,7 +730,7 @@ impl Air {
         let w1 = c(0x40c9_0e56) / sr; // 2π/sr
         let mut ramp = Ramp::ms20(sr);
         // `setParameter(3, 1/3)` (fixed): the size, 1/3·0.03 + 0.005 = 0.015 s.
-        ramp.tgt = [0.0, 1.0, 0.0, 1.0, THIRD.mul_add(c(0x3cf5_c290), c(0x3ba3_d70a)), 0.0, 0.0, 0.0];
+        ramp.tgt = [0.0, 1.0, 0.0, 1.0, THIRD.madd(c(0x3cf5_c290), c(0x3ba3_d70a)), 0.0, 0.0, 0.0];
         ramp.cur = ramp.tgt;
         let mut air = Air {
             sr,
@@ -795,7 +796,7 @@ impl Air {
         self.w = w.wrapping_sub(1) & m;
         self.a[self.w] = self.s2[1];
         self.b[self.w] = self.s2[3];
-        (sa.mul_add(self.ramp.cur[0], l), sb.mul_add(self.ramp.cur[2], r))
+        (sa.madd(self.ramp.cur[0], l), sb.madd(self.ramp.cur[2], r))
     }
 }
 
@@ -953,7 +954,7 @@ impl Cabinet {
                     fade.step();
                     let [nl, nr] = n.process(x);
                     let [g_old, g_new] = fade.cur;
-                    (wl.mul_add(g_old, nl * g_new), wr.mul_add(g_old, nr * g_new))
+                    (wl.madd(g_old, nl * g_new), wr.madd(g_old, nr * g_new))
                 }
                 None => (wl, wr),
             };
@@ -1017,8 +1018,8 @@ impl Cabinet {
             let (wl, wr) = self.air.process(l[i], r[i]);
             self.mix.step();
             let [wet, dry_g] = self.mix.cur;
-            l[i] = wl.mul_add(wet, dry[0][i] * dry_g);
-            r[i] = wr.mul_add(wet, dry[1][i] * dry_g);
+            l[i] = wl.madd(wet, dry[0][i] * dry_g);
+            r[i] = wr.madd(wet, dry[1][i] * dry_g);
         }
     }
 }

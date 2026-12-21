@@ -11,6 +11,7 @@
 //! can match bit for bit.
 
 use super::{Effect, param};
+use crate::madd::Madd;
 
 /// One NEON vector: the four lines of a group.
 type V = [f32; 4];
@@ -214,8 +215,8 @@ fn exp2_s(x: f32) -> f32 {
     let r = x.round_ties_even();
     let n = if r < 2147483648.0 && r > -2147483648.0 { r as i32 } else { i32::MIN };
     let f = x - n as f32;
-    let p = f.mul_add(EXP_A, EXP_B);
-    let p = p.mul_add(f, 1.0);
+    let p = f.madd(EXP_A, EXP_B);
+    let p = p.madd(f, 1.0);
     p * f32::from_bits(((n << 23) as u32).wrapping_add(0x3f80_0000))
 }
 
@@ -242,8 +243,8 @@ fn frecpe(x: f32) -> f32 {
 /// `1/x` as the kernel computes it: `frecpe`, then two fused `frecps` Newton steps.
 fn recip(x: f32) -> f32 {
     let e = frecpe(x);
-    let e = e * (-x).mul_add(e, 2.0);
-    (-x).mul_add(e, 2.0) * e
+    let e = e * (-x).madd(e, 2.0);
+    (-x).madd(e, 2.0) * e
 }
 
 /// A group's two shelves (one vector per field; `FDN28Reverb` +0x1d0 + 0xa0·group).
@@ -450,7 +451,7 @@ impl Reverb {
                         d = p.delay[g][j];
                     }
                 }
-                let m = ((depth + d) * sr).mul_add(LEN_K, 1.0) + 3.0;
+                let m = ((depth + d) * sr).madd(LEN_K, 1.0) + 3.0;
                 let len = (rnd(m + 1.0) + 0x13) & !0xf;
                 lines.max[j] = m;
                 lines.len[j] = len;
@@ -508,7 +509,7 @@ impl Reverb {
 
     /// The output tone filter: a first-order shelf at 800 Hz / 2 kHz, flat at `color` 0.5.
     fn tone(&mut self) {
-        let c = self.color.mul_add(2.0, -1.0);
+        let c = self.color.madd(2.0, -1.0);
         let up = c >= 0.0;
         let (hz, k): (f32, f32) = if up { (2000.0, 8.0) } else { (800.0, 12.0) };
         let g = exp2_s(c * k * DB_K);
@@ -520,7 +521,7 @@ impl Reverb {
         let x2 = x * x;
         let x3 = x * x2;
         let x5 = x2 * x3;
-        let t = x + x5.mul_add(TAN_5, x3 * TAN_3S);
+        let t = x + x5.madd(TAN_5, x3 * TAN_3S);
         self.tone_c = [t + -1.0, 1.0 / (t + 1.0), 0.0, 0.0];
         self.tone_d = [if up { -1.0 } else { 1.0 }, if up { 1.0 } else { t }, g * g + -1.0, 0.0];
     }
@@ -529,7 +530,7 @@ impl Reverb {
     /// `8.18·exp(1.155 + 1.906·(1 − Low))` Hz at Low 0, flat at Low 1.
     fn low_coefs(&mut self) {
         let u = 1.0 - self.low;
-        let hz = u.mul_add(LOW_B, LOW_A).exp() * NOTE0_HZ;
+        let hz = u.madd(LOW_B, LOW_A).exp() * NOTE0_HZ;
         let db = u * -5.0;
         let p = self.preset;
         let hz_step = p.low_hz_spread * hz * STEP27;
@@ -556,7 +557,7 @@ impl Reverb {
         let u = 1.0 - self.high;
         let hz_k = p.high_hz_spread * -0.5;
         let db_k = p.high_db_spread + p.high_db_spread;
-        let db = (u * u).mul_add(p.high_db_range, p.high_db);
+        let db = (u * u).madd(p.high_db_range, p.high_db);
         let hz_step = p.high_hz * hz_k * STEP27;
         let db_step = db * db_k * STEP27;
         let mut hz_v = LANE_N.map(|n| p.high_hz + n * hz_step);
@@ -578,10 +579,10 @@ impl Reverb {
     /// `u = s·(1.3 − 0.3|s|)`, the Householder term, and the wet gain.
     fn size_coefs(&mut self) {
         let s = self.size;
-        let u = s * s.abs().mul_add(-0.3, 1.3);
+        let u = s * s.abs().madd(-0.3, 1.3);
         let u = u * (2.0 - u);
         let p = self.preset;
-        self.feedback = u.mul_add(p.fb_range, p.fb_min);
+        self.feedback = u.madd(p.fb_range, p.fb_min);
         self.house = self.feedback * p.house * HOUSE_K;
         self.freeze_gains();
     }
@@ -595,7 +596,7 @@ impl Reverb {
         let n = rnd(v + -0.5);
         let f = v - n as f32;
         let i = (n + 1).max(0) as usize;
-        let comp = COMP[i].mul_add(1.0 - f, COMP[i + 1] * f);
+        let comp = COMP[i].madd(1.0 - f, COMP[i + 1] * f);
         self.wet_gain = self.trim * comp * self.preset.wet * WET_K;
         self.gain_t[3] = self.wet_mix * self.wet_gain;
     }
@@ -616,7 +617,7 @@ impl Reverb {
         let r = &mut self.in_pan;
         let target = [if 0.0 > self.pan { 1.0 } else { 1.0 - self.pan }, if self.pan > 0.0 { 1.0 } else { self.pan + 1.0 }];
         for (i, t) in target.into_iter().enumerate() {
-            let s = r.prog[i].mul_add(r.delta[i], r.start[i]);
+            let s = r.prog[i].madd(r.delta[i], r.start[i]);
             r.start[i] = s;
             r.delta[i] = t - s;
             r.prog[i] = 0.0;
@@ -637,9 +638,9 @@ impl Reverb {
             let tl = l * (4.0 - l) * 0.25;
             let tr = r * (4.0 - r) * 0.25;
             for (ramp, t) in [(&mut self.mat_l, tl), (&mut self.mat_r, tr)] {
-                let mut s = ramp.prog[j].mul_add(ramp.delta[j], ramp.start[j]);
+                let mut s = ramp.prog[j].madd(ramp.delta[j], ramp.start[j]);
                 if sr_init {
-                    s = 0.0f32.mul_add(t - s, s);
+                    s = 0.0f32.madd(t - s, s);
                 }
                 ramp.start[j] = s;
                 ramp.delta[j] = t - s;

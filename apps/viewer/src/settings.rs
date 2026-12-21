@@ -26,9 +26,6 @@ pub struct Settings {
     pub dirs: Vec<PathBuf>,
     /// Plug-ins switched off in the Manager ([`key`]).
     pub disabled: BTreeSet<String>,
-    /// The audio interface recorded from with Source Ext. Stereo / Ext. Mono
-    /// (Preferences > Audio); `None`: the system's default input.
-    pub input_device: Option<String>,
     /// Preferences > Audio > Routing > Input: the interface channel each of Maschine's
     /// 32 input channels (In 1 L … In 16 R) reads, or not connected (then it isn't
     /// offered anywhere).
@@ -38,6 +35,9 @@ pub struct Settings {
     pub input_levels: [f64; 2],
     /// The output device (Preferences > Audio); `None`: the system's default output.
     pub output_device: Option<String>,
+    /// The device chosen, while DECKARD plays through another for now (the Maschine+, by what's
+    /// plugged in): this one is saved.
+    pub chosen_output: Option<Option<String>>,
     /// Routing > Output: the interface channel each of the 32 output channels (Out 1 L
     /// … Out 16 R) plays on, or not connected (then it isn't offered anywhere).
     pub output_routing: Vec<Option<usize>>,
@@ -53,7 +53,8 @@ pub struct Settings {
     pub routings: BTreeMap<(String, String), Routing>,
     /// The audio system asked for (Preferences > Audio; what's in use is
     /// [`deckard_engine::devices::driver`]), and the ASIO driver, which serves input and
-    /// output together. `input_device` and `output_device` are the system driver's.
+    /// output together. `output_device` is the system driver's: the interface, whose inputs
+    /// are DECKARD's too (one interface, as Maschine has it).
     pub audio_driver: AudioDriver,
     pub asio_device: Option<String>,
     /// The Sampler pages show the focused zone's waveform (Maschine doesn't).
@@ -116,6 +117,8 @@ pub struct Settings {
     /// What the tablet shows: the Tablet View window's one choice, kept between sessions so the
     /// daily path is Start, not Start-and-choose-again.
     pub tablet_panel: crate::tablet_view::Panel,
+    /// The tablet view's address is this computer's IP address, not `deckard.local`.
+    pub tablet_by_ip: bool,
     /// Preferences ▸ Library: folders of sound packs listed under Factory.
     pub library_folders: Vec<PathBuf>,
     pub ni_wine_prefixes: Vec<PathBuf>,
@@ -177,6 +180,10 @@ pub struct Settings {
     /// The MK3's Pad mode page shows each pad's sample or signal in its tile
     /// (Preferences > Hardware).
     pub pad_pictures: bool,
+    /// The Maschine+'s file server (Settings ▸ WI-FI ▸ FILES) on: on again at the start.
+    pub file_server: bool,
+    /// The desktops paired with this Maschine+ for sync (src/sync_server.rs).
+    pub paired_desktops: Vec<crate::sync_server::Paired>,
     /// DECKARD drives a Maschine Mikro MK2 plugged in (Preferences > MIDI).
     pub mikro_mk2_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
@@ -506,14 +513,15 @@ impl Default for Settings {
             tablet_port: DEFAULT_TABLET_PORT,
             tablet_port_mk3: DEFAULT_TABLET_MK3_PORT,
             tablet_panel: crate::tablet_view::Panel::default(),
+            tablet_by_ip: false,
             scan_on_start: false,
             bridge_windows: true,
             dirs: Vec::new(),
             disabled: BTreeSet::new(),
-            input_device: None,
             input_routing: default_routing(),
             input_levels: [0.75; 2],
             output_device: None,
+            chosen_output: None,
             output_routing: default_routing(),
             input_aliases: vec![String::new(); CHANNELS],
             output_aliases: vec![String::new(); CHANNELS],
@@ -553,6 +561,8 @@ impl Default for Settings {
             show_overlay: true,
             mikro_enabled: true,
             pad_pictures: true,
+            file_server: false,
+            paired_desktops: Vec::new(),
             mikro_mk2_enabled: true,
             pad_sensitivity: 50,
             metronome_volume: 100,
@@ -621,6 +631,26 @@ pub fn key(e: &Entry) -> String {
 
 fn file(name: &str) -> Option<PathBuf> {
     Some(crate::menu::settings_dir()?.join(name))
+}
+
+/// Write `text` to `f` so a power cut can't leave it empty or half written (the
+/// Maschine+ can be switched off at any time): a new file beside it, flushed to the
+/// disk, then put in its place.
+pub(crate) fn write_safely(f: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut new = f.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut out = std::fs::File::create(&new)?;
+    out.write_all(text.as_bytes())?;
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&new, f)?;
+    // (The rename itself, on the disk.)
+    if let Some(dir) = f.parent().and_then(|d| std::fs::File::open(d).ok()) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 impl Settings {
@@ -704,8 +734,10 @@ impl Settings {
                         saw_tablet_port_mk3 = true;
                     }
                 }
+                "tablet_by_ip" => s.tablet_by_ip = v == "true",
                 "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
-                "input_device" => s.input_device = Some(v.to_string()),
+                // (Settings from before named the inputs' device apart: the interface's are used.)
+                "input_device" => {}
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
                 "input_level_2" => s.input_levels[1] = v.parse().unwrap_or(0.75),
                 "output_device" => s.output_device = Some(v.to_string()),
@@ -934,6 +966,12 @@ impl Settings {
                 }
                 "mikro_enabled" => s.mikro_enabled = v != "false",
                 "pad_pictures" => s.pad_pictures = v != "false",
+                "file_server" => s.file_server = v == "true",
+                "paired_desktop" => {
+                    if let Some((token, name)) = v.split_once(' ') {
+                        s.paired_desktops.push(crate::sync_server::Paired { name: name.to_string(), token: token.to_string() });
+                    }
+                }
                 "mikro_mk2_enabled" => s.mikro_mk2_enabled = v != "false",
                 "render_ahead_ms" => {
                     if let Ok(n) = v.parse::<u32>() {
@@ -977,18 +1015,27 @@ impl Settings {
         s
     }
 
-    /// Pick the input device: its own routing comes back (the one left is kept).
-    pub fn set_input_device(&mut self, device: Option<String>) {
-        self.keep_routing("in");
-        self.input_device = device;
-        self.load_routing("in");
-    }
-
-    /// Pick the output device, as [`Settings::set_input_device`].
+    /// Pick the interface (its inputs and outputs): its own routing comes back (the
+    /// one left is kept).
     pub fn set_output_device(&mut self, device: Option<String>) {
+        self.keep_routing("in");
         self.keep_routing("out");
         self.output_device = device;
+        self.chosen_output = None;
+        self.load_routing("in");
         self.load_routing("out");
+    }
+
+    /// Play through `device` for now, as [`Settings::set_output_device`], the one chosen kept.
+    pub fn use_output_device(&mut self, device: Option<String>) {
+        let chosen = self.output_chosen().map(str::to_string);
+        self.set_output_device(device);
+        self.chosen_output = Some(chosen);
+    }
+
+    /// The output device chosen (it may play through another for now).
+    pub fn output_chosen(&self) -> Option<&str> {
+        self.chosen_output.as_ref().unwrap_or(&self.output_device).as_deref()
     }
 
     /// Ask for another audio system: its devices' routings come back.
@@ -1000,7 +1047,7 @@ impl Settings {
         self.load_routing("out");
     }
 
-    /// Pick the ASIO driver, as [`Settings::set_input_device`].
+    /// Pick the ASIO driver, as [`Settings::set_output_device`].
     pub fn set_asio_device(&mut self, device: Option<String>) {
         self.keep_routing("in");
         self.keep_routing("out");
@@ -1009,12 +1056,10 @@ impl Settings {
         self.load_routing("out");
     }
 
-    /// The input device of the driver in use (it can differ from the one asked for).
+    /// The input device of the driver in use (it can differ from the one asked for):
+    /// the interface.
     pub fn input_device_in_use(&self) -> Option<String> {
-        match deckard_engine::devices::driver() {
-            AudioDriver::Asio => self.asio_device.clone(),
-            AudioDriver::System => self.input_device.clone(),
-        }
+        self.output_device_in_use()
     }
 
     /// The output device of the driver in use.
@@ -1028,7 +1073,6 @@ impl Settings {
     fn device_key(&self, side: &str) -> (String, String) {
         let d = match self.audio_driver {
             AudioDriver::Asio => &self.asio_device,
-            AudioDriver::System if side == "in" => &self.input_device,
             AudioDriver::System => &self.output_device,
         };
         (side.to_string(), d.clone().unwrap_or_default())
@@ -1060,7 +1104,9 @@ impl Settings {
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(f, out);
+        if let Err(e) = write_safely(&f, &out) {
+            eprintln!("settings: {}: {e}", f.display());
+        }
     }
 
     /// The settings as saved: lines of `key = value`.
@@ -1142,6 +1188,9 @@ impl Settings {
             out += &format!("tablet_port = {}\n", self.tablet_port);
             out += &format!("tablet_port_mk3 = {}\n", self.tablet_port_mk3);
         }
+        if self.tablet_by_ip {
+            out += "tablet_by_ip = true\n";
+        }
         if self.tablet_panel != crate::tablet_view::Panel::default() {
             out += &format!("tablet_panel = {}\n", self.tablet_panel.key());
         }
@@ -1168,6 +1217,12 @@ impl Settings {
         }
         out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
         out += &format!("pad_pictures = {}\n", self.pad_pictures);
+        if self.file_server {
+            out += "file_server = true\n";
+        }
+        for p in &self.paired_desktops {
+            out += &format!("paired_desktop = {} {}\n", p.token, p.name.replace('\n', " "));
+        }
         out += &format!("mikro_mk2_enabled = {}\n", self.mikro_mk2_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("audition = {}\n", self.audition);
@@ -1280,10 +1335,7 @@ impl Settings {
             "link = {}\nlink_start_stop = {}\nmidi_sync = {sync}\nclock_send_offset_ms = {}\nclock_receive_offset_ms = {}\n",
             self.link, self.link_start_stop, self.clock_send_offset_ms, self.clock_receive_offset_ms
         );
-        if let Some(d) = &self.input_device {
-            out += &format!("input_device = {d}\n");
-        }
-        if let Some(d) = &self.output_device {
+        if let Some(d) = self.output_chosen() {
             out += &format!("output_device = {d}\n");
         }
         if self.audio_driver == AudioDriver::Asio {
@@ -1353,6 +1405,14 @@ impl Catalog {
 
     pub fn scanning(&self) -> bool {
         self.scanning.is_some()
+    }
+
+    /// A scan that just found `entries`, not taken up yet (tests).
+    #[cfg(test)]
+    pub(crate) fn scanned(entries: Vec<Entry>) -> Catalog {
+        let (tx, rx) = channel();
+        tx.send(ScanMsg::Done(entries, Vec::new(), 0)).unwrap();
+        Catalog { scanning: Some(rx), ..Catalog::default() }
     }
 
     /// Scan again, in the background. A VST3 already scanned is kept when its binary
@@ -1594,7 +1654,6 @@ mod routing_tests {
         s.output_routing[0] = None;
         s.set_output_device(Some("A".into()));
         assert_eq!((s.output_routing[2], s.output_aliases[2].as_str()), (Some(4), "Monitors"), "A's own");
-        s.set_input_device(Some("Mic box".into()));
         s.input_aliases[1] = "Vocal".into();
         let back = Settings::parse(&s.to_text());
         assert_eq!(back.output_device.as_deref(), Some("A"), "the last device picked");
@@ -1746,7 +1805,6 @@ mod routing_tests {
     #[test]
     fn old_input_routes_are_kept() {
         let s = Settings::parse("input_device = Box\ninput_route = 3:none\n");
-        assert_eq!(s.input_device.as_deref(), Some("Box"));
         assert_eq!(s.input_routing[..5], [Some(0), Some(1), Some(2), None, Some(4)]);
         assert_eq!(s.output_routing, default_routing());
     }

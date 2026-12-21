@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 use super::samples;
+use crate::madd::Madd;
 
 /// Taps of the interpolation kernel (`InterpolCoefficients`, quality 2: 8) and the
 /// degree of its pieces (5).
@@ -93,11 +94,11 @@ impl Generic {
         let mut b = vec![vec![0f32; len]; M as usize + 1];
         let half = N >> 1;
         for i in 0..taps {
-            let t = (i as f64).mul_add(step, off);
+            let t = (i as f64).madd(step, off);
             let at = if t >= 0.0 { t } else { -t };
             let q = at / width;
             let mut k = q as u32;
-            let mut r = (-(k as f64)).mul_add(width, at);
+            let mut r = (-(k as f64)).madd(width, at);
             // A whole-number position on the negative side counts one piece lower.
             let w0 = r == 0.0 && t < 0.0;
             let r16 = if r != 0.0 { r } else { width };
@@ -116,7 +117,7 @@ impl Generic {
                 let mut s9 = 0f32;
                 if half > k {
                     for j in (m..=M).rev() {
-                        s9 = piece(k as usize, j).mul_add(binom(j, m) as f32, s9 * s29);
+                        s9 = piece(k as usize, j).madd(binom(j, m) as f32, s9 * s29);
                     }
                     for _ in 0..m {
                         s9 *= s28;
@@ -126,7 +127,7 @@ impl Generic {
                 let mut s8 = 0f32;
                 if half > k2 {
                     for j in (m..=M).rev() {
-                        s8 = piece(k2 as usize, j).mul_add(binom(j, m) as f32, s30 * s8);
+                        s8 = piece(k2 as usize, j).madd(binom(j, m) as f32, s30 * s8);
                     }
                     for _ in 0..m {
                         s8 *= s31;
@@ -250,7 +251,7 @@ fn convert(input: &[f32], src: f32, dst: f32) -> (Box<[f32]>, usize) {
     // generic converter stands in **[not exact]**.
     let mut c = Generic::new(src, dst);
     let num = ((input.len() as u32 + 1 - c.need) as i32 as f64) * c.den as f64 - c.frac as f64;
-    let n = (num / (c.cnt as f32).mul_add(c.den, c.rem) as f64).ceil() as u32 as usize;
+    let n = (num / (c.cnt as f32).madd(c.den, c.rem) as f64).ceil() as u32 as usize;
     let mut out = vec![0f32; n];
     c.convert(input, &mut out);
     (out.into(), n)
@@ -275,12 +276,12 @@ fn intrat_taps(r: u32, sign: f32, start: f32) -> Vec<f32> {
             let a = x as f64 * pi;
             let s = a.sin();
             let u = ((x + x) * 0.0625) as f64;
-            let b = (-u).mul_add(u, 1.0).sqrt() * 8.0;
+            let b = (-u).madd(u, 1.0).sqrt() * 8.0;
             // I0(b), Abramowitz & Stegun 9.8.1/9.8.2 (`fmadd` Horner).
             let i0 = if b >= 3.75 {
                 let y = 3.75 / b;
                 let e = b.exp() / b.sqrt();
-                let mut p = y.mul_add(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
+                let mut p = y.madd(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
                 for c in [
                     0x3f9a_fce6_f0e5_5ae3u64,
                     0xbf95_1227_1efd_c716,
@@ -290,17 +291,17 @@ fn intrat_taps(r: u32, sign: f32, start: f32) -> Vec<f32> {
                     0x3f8b_35a5_ff2d_9d1c,
                     0x3fd9_8845_3365_de00,
                 ] {
-                    p = y.mul_add(p, f64::from_bits(c));
+                    p = y.madd(p, f64::from_bits(c));
                 }
                 e * p
             } else {
                 let y = b / 3.75;
                 let y = y * y;
-                let mut p = y.mul_add(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_8849_e5fd));
+                let mut p = y.madd(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_8849_e5fd));
                 for c in [0x3fd1_05b4_74e7_32aau64, 0x3ff3_4ed8_3fc7_962c, 0x4008_b833_b894_30a4, 0x400c_1ffe_e624_8ca7] {
-                    p = y.mul_add(p, f64::from_bits(c));
+                    p = y.madd(p, f64::from_bits(c));
                 }
-                y.mul_add(p, 1.0)
+                y.madd(p, 1.0)
             };
             t.push(((s / a) * i0 / f64::from_bits(0x407a_b906_bec5_d25f)) as f32);
         }

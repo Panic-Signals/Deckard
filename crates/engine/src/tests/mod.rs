@@ -5,6 +5,8 @@ use deckard_model::{Group, Note, Pattern, Sampler, Scene, Section, Sound, Zone};
 mod audio_loops;
 mod aux_sends;
 mod cv;
+#[cfg(feature = "output")]
+mod devices_names;
 mod effects;
 mod expression;
 mod extra_outs;

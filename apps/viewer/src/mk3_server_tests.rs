@@ -716,6 +716,10 @@ fn the_served_pages_refuse_zoom_and_ask_for_the_screen() {
         assert!(html.contains("/manifest.webmanifest"), "the page can be installed without chrome");
         assert!(html.contains("apple-mobile-web-app-capable"), "iOS launches it without chrome");
     }
+    // A zoom that gets in anyway can't be pinched out: the page moves to what is visible.
+    let touch = include_str!("../assets/touch.js");
+    assert!(touch.contains("view.offsetLeft") && touch.contains("view.offsetTop"), "the page follows a zoomed view");
+    assert!(!include_str!("../assets/both/both.css").contains("100vh"), "the frames size to the page, which follows");
     for css in [include_str!("../assets/mk3/mk3.css"), include_str!("../assets/jam/jam.css"), include_str!("../assets/both/both.css")] {
         // Scoped to the `html, body` rule: a bare `contains("touch-action: none")` was already
         // satisfied by `#surface`, so it would have stayed green with the stage back on the

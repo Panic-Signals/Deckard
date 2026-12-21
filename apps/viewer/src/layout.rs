@@ -198,7 +198,7 @@ pub(crate) const PALETTE: [[u8; 3]; 17] = [
 ];
 
 /// The window's writing at strength `a`: white on the ordinary window.
-fn white(a: u8) -> Color32 {
+pub(crate) fn white(a: u8) -> Color32 {
     let i = ink();
     Color32::from_rgba_unmultiplied(i.r(), i.g(), i.b(), a)
 }
@@ -2274,6 +2274,12 @@ fn triangle(p: &Painter, c: Pos2, r: f32, color: Color32) {
 pub(crate) fn cpu_load(prev: (u64, u64), now: (u64, u64)) -> Option<f32> {
     let audio = now.1.saturating_sub(prev.1);
     (audio > 0).then(|| (now.0.saturating_sub(prev.0) as f32 / audio as f32).min(1.0))
+}
+
+/// The load the controller's info bar shows: whole percents (its screens redraw only for
+/// a change it shows), `None` with no audio out.
+pub(crate) fn cpu_for_controller(load: f32, audio: bool) -> Option<f32> {
+    audio.then(|| (load * 100.0).round() / 100.0)
 }
 
 /// The id under which the header keeps where it drew `name` (tests find it there).
@@ -5750,7 +5756,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 continue;
             }
             let sound = group.sounds.get(r);
-            let has = sound.is_some_and(|s| s.has_own_name() || !s.instrument.is_empty());
+            let has = sound.is_some_and(|s| s.in_use());
             let name = sound.map_or("", |s| s.name.as_str());
             let color = if app.settings.group_sound_auto_color {
                 Some(sound_colors::auto_color(r))
@@ -6346,7 +6352,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
         }
         let rr = Rect::from_min_size(Pos2::new(col.left(), y), Vec2::new(COLUMN, ROW));
         let sound = group.sounds.get(r);
-        let has = sound.is_some_and(|s| s.has_own_name() || !s.instrument.is_empty());
+        let has = sound.is_some_and(|s| s.in_use());
         let name = sound.map_or("", |s| s.name.as_str());
         let color =
             if app.settings.group_sound_auto_color { Some(sound_colors::auto_color(r)) } else { has.then(|| sound_color(p, app.group, r)) };

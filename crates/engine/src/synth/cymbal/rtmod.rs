@@ -16,6 +16,7 @@
 
 #![allow(dead_code)]
 
+use crate::madd::Madd;
 /// One line of a macro table (`sModulationValues`, 12 bytes): (flag, lo, hi).
 pub(super) type Line = [f32; 3];
 /// One line of the velocity table (`sVelocityValues`, 16 bytes): (flag, curve, lo, hi).
@@ -50,7 +51,7 @@ fn clamp01(x: f32) -> f32 {
 /// `lo + x·(hi − lo)`, fused.
 #[inline]
 fn lerp(lo: f32, hi: f32, x: f32) -> f32 {
-    (hi - lo).mul_add(x, lo)
+    (hi - lo).madd(x, lo)
 }
 
 /// Maschine's curve tail `a = 1 − x; a += 1 − a; x = a + (x − a)` (constant-folded
@@ -94,12 +95,12 @@ impl RtMod {
         let d = hi - lo;
         let d = if d < c(0x33d6_bf95) { c(0x33d6_bf95) } else { d };
         let x = (v - lo) / d;
-        let x = x * (-x.abs()).mul_add(shape, shape + 1.0);
+        let x = x * (-x.abs()).madd(shape, shape + 1.0);
         let a = 1.0 - x;
         let m = if mix + mix > 1.0 { 1.0 } else { mix + mix };
-        let a = (1.0 - a).mul_add(m, a);
-        let k = mix.mul_add(2.0, -m);
-        clamp01((x - a).mul_add(k, a))
+        let a = (1.0 - a).madd(m, a);
+        let k = mix.madd(2.0, -m);
+        clamp01((x - a).madd(k, a))
     }
 
     /// Velocity line `t` at curve value `w`.
@@ -133,14 +134,14 @@ impl RtMod {
         self.put(0x20, clamp01(t2));
         self.put(0x24, t);
         let a = if t > 0.5 { 1.0 } else { t2 };
-        let a = a * a.abs().mul_add(c(0xbecc_cccd), c(0x3fb3_3333));
+        let a = a * a.abs().madd(c(0xbecc_cccd), c(0x3fb3_3333));
         let a = clamp01(fold(a));
-        self.put(0x28, a.mul_add(c(0xbe0d_4f16), c(0x3e0d_4f16)));
+        self.put(0x28, a.madd(c(0xbe0d_4f16), c(0x3e0d_4f16)));
         let k = t.abs();
-        let p = fold((-c(0x3e4c_cccd)).mul_add(k, c(0x3f99_999a)) * t);
-        let q = fold(1.0f32.mul_add(k, 0.0) * t);
-        self.put(0x34, clamp01(q).mul_add(c(0x40ad_708f), c(0xc05a_e11e)));
-        self.put(0x3c, clamp01(p).mul_add(c(0x3d03_1401), c(0xbd5d_2bf5)));
+        let p = fold((-c(0x3e4c_cccd)).madd(k, c(0x3f99_999a)) * t);
+        let q = fold(1.0f32.madd(k, 0.0) * t);
+        self.put(0x34, clamp01(q).madd(c(0x40ad_708f), c(0xc05a_e11e)));
+        self.put(0x3c, clamp01(p).madd(c(0x3d03_1401), c(0xbd5d_2bf5)));
         let w = self.curve(1);
         self.out[7] = ((self.mx(0, 7, t) + self.v(7, w)) + self.m(1, 7)) + self.m(2, 7);
         self.out[8] = ((self.v(8, w) + self.m(0, 8)) + self.m(1, 8)) + self.m(2, 8);
@@ -154,9 +155,9 @@ impl RtMod {
         let d = clamp01(v);
         self.values[2] = d;
         self.put(0x0c, d);
-        let a = d * d.abs().mul_add(c(0xbecc_cccd), c(0x3fb3_3333));
+        let a = d * d.abs().madd(c(0xbecc_cccd), c(0x3fb3_3333));
         let a = clamp01(fold(a));
-        self.put(0x38, a.mul_add(c(0xbe9b_a7fc), c(0x3f01_06bc)));
+        self.put(0x38, a.madd(c(0xbe9b_a7fc), c(0x3f01_06bc)));
         let w = self.curve(1);
         self.out[0] = self.mx(1, 0, d) + self.v(0, w);
         self.out[1] = self.m(1, 1) + self.v(1, w);
@@ -171,11 +172,11 @@ impl RtMod {
     pub fn crash_density(&mut self, v: f32) {
         let d = clamp01(v);
         self.values[3] = d;
-        let a = d * d.abs().mul_add(c(0xbf4c_cccd), c(0x3fe6_6666));
+        let a = d * d.abs().madd(c(0xbf4c_cccd), c(0x3fe6_6666));
         self.put(0x10, clamp01(fold(a)));
         let e = clamp01(self.values[3]);
         let e = clamp01(fold(e * (2.0 - e.abs())));
-        self.put(0x2c, e.mul_add(c(0x3f67_6d80), c(0x3dc4_93fe)));
+        self.put(0x2c, e.madd(c(0x3f67_6d80), c(0x3dc4_93fe)));
         let w2 = self.curve(2);
         self.out[2] = (self.m(3, 2) + self.v(2, w2)) + self.m(2, 2);
         let w = self.curve(1);
@@ -196,7 +197,7 @@ impl RtMod {
         self.put(0x14, a);
         let e = clamp01(self.values[4]);
         let e = clamp01(fold(e * (2.0 - e.abs())));
-        self.put(0x40, e.mul_add(c(0xbedc_28f6), c(0xbe75_c209)));
+        self.put(0x40, e.madd(c(0xbedc_28f6), c(0xbe75_c209)));
         let w2 = self.curve(2);
         self.out[2] = (self.mx(3, 2, a) + self.v(2, w2)) + self.m(2, 2);
         self.out[6] = self.m(3, 6);
@@ -230,12 +231,12 @@ impl RtMod {
     pub fn ride_tune(&mut self, v: f32) {
         let t = clamp01(v);
         self.values[1] = t;
-        let a = clamp01(fold(t * t.abs().mul_add(c(0x3ecc_cccd), c(0x3f19_999a))));
+        let a = clamp01(fold(t * t.abs().madd(c(0x3ecc_cccd), c(0x3f19_999a))));
         self.put(0x08, a);
         self.put(0x20, self.values[1]);
         let e = clamp01(self.values[1]);
         let e = clamp01(fold(e * (2.0 - e.abs())));
-        self.put(0x34, e.mul_add(c(0x419e_6666), c(0x3ecc_cd10)));
+        self.put(0x34, e.madd(c(0x419e_6666), c(0x3ecc_cd10)));
         let w3 = self.curve(3);
         self.out[2] = (self.mx(0, 2, a) + self.v(2, w3)) + self.m(4, 2);
         self.out[3] = (self.v(3, w3) + self.m(0, 3)) + self.m(4, 3);
@@ -283,7 +284,7 @@ impl RtMod {
         self.put(0x14, b);
         let x = clamp01(self.values[4]);
         let x = clamp01(fold(x * (x.abs() + 0.0)));
-        self.put(0x28, x.mul_add(c(0x3f4b_c686), 0.0));
+        self.put(0x28, x.madd(c(0x3f4b_c686), 0.0));
         let w3 = self.curve(3);
         self.out[8] = (((self.v(8, w3) + self.m(0, 8)) + self.m(1, 8)) + self.m(2, 8)) + self.mx(3, 8, b);
     }

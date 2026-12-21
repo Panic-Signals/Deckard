@@ -13,6 +13,18 @@ use crate::App;
 /// second while playing, and the screens took ~38 of them.
 pub(crate) const SCREEN_GAP: Duration = Duration::from_millis(20);
 
+/// The gap for screens shown through framebuffers (`framebuffers`, the Maschine+'s own:
+/// written in about a millisecond, so every frame of the appliance's 16 ms loop can draw
+/// them), else [`SCREEN_GAP`].
+pub(crate) fn screen_gap(framebuffers: bool) -> Duration {
+    if framebuffers { Duration::from_millis(10) } else { SCREEN_GAP }
+}
+
+/// Whether the screens are the Maschine+'s framebuffers (NI's display driver is loaded).
+pub(crate) fn framebuffer_screens() -> bool {
+    cfg!(target_os = "linux") && std::path::Path::new("/sys/module/ni_mh1071_display").exists()
+}
+
 impl App {
     /// This frame's view for the controller layer: the MK3's scripts hold this copy, and
     /// the JAM's take it from `frame_surface_view`.

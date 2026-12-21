@@ -138,6 +138,7 @@ pub fn header(app: &mut App, ui: &mut Ui) {
                         acts.push(Act::Save);
                     }
                 }
+                app.plus_header_button(ui);
                 // (Before the update button, which only shows where there's room for it.)
                 let end = ui.cursor().left();
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("header-left-end"), end));
