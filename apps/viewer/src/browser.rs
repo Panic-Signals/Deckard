@@ -182,6 +182,16 @@ impl Browser {
         let (progress_tx, progress_rx) = mpsc::channel();
         self.scan_progress = Some(progress_rx);
         let repaint = self.repaint.clone();
+        let progress = {
+            let repaint = repaint.clone();
+            move |report| {
+                if progress_tx.send(report).is_ok()
+                    && let Some(ctx) = &repaint
+                {
+                    ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
+                }
+            }
+        };
         let reply = move |answer| {
             tx.send(answer)?;
             if let Some(ctx) = &repaint {
@@ -221,7 +231,7 @@ impl Browser {
                     }
                 };
                 lib.set_reader(nks_item);
-                let catalogs = catalog_worker::Catalogs::start(lib, notify, progress_tx, visibility);
+                let catalogs = catalog_worker::Catalogs::start(lib, notify, progress, visibility);
                 let mut filters = BrowserFilters::default();
                 let snapshot = |ctx, retry| {
                     #[cfg(test)]
