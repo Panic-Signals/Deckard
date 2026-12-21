@@ -56,6 +56,16 @@ impl Reader<'_> {
         Ok(Mp::Map(out))
     }
 
+    /// Read a map header, leaving the cursor at the first key.
+    pub fn map_len(&mut self) -> Result<usize, String> {
+        match self.take(1)?[0] {
+            t @ 0x80..=0x8f => Ok((t & 0x0f) as usize),
+            0xde => Ok(self.number(2)? as usize),
+            0xdf => Ok(self.number(4)? as usize),
+            _ => Err("expected a MessagePack map".into()),
+        }
+    }
+
     pub fn value(&mut self, depth: u8) -> Result<Mp, String> {
         if depth > 8 {
             return Err("the preset's plug-in id is nested too deeply".into());

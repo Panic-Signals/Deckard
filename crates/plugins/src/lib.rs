@@ -13,6 +13,7 @@ pub mod editor;
 pub mod kontakt;
 pub mod module;
 pub mod native;
+mod ni_effect_state;
 pub mod nks;
 mod reaktor_factory;
 #[cfg(windows)]
@@ -379,6 +380,10 @@ impl Plugin {
             return r;
         }
         let state = state::unwrap_chunk(chunk, self.id.format)?;
+        let state = match &self.kind {
+            Kind::Vst3(plugin) => ni_effect_state::translate(&self.id, &state, || plugin.read_state()).unwrap_or(state),
+            _ => state,
+        };
         let r = self.set_state(&state);
         each!(mut self, p => p.chunk = chunk.to_vec());
         self.chunk_fp.store(held::fingerprint(chunk), Ordering::Relaxed);
