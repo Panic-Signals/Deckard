@@ -15,7 +15,7 @@ fn unique_scene_copies_only_shared_patterns_and_keeps_other_slots_and_sections()
     let other = d.duplicate_scene(0).unwrap();
     d.assign_pattern(other, 2, None).unwrap();
     let third = d.add_scene().unwrap();
-    let later = d.add_pattern_in_slot(0, 0, 5, "Later").unwrap();
+    let later = d.add_pattern_in_slot(0, 0, 5, "Pattern 1 (1)").unwrap();
     d.assign_pattern(third, 0, Some(later)).unwrap();
     d.assign_pattern(third, 1, Some(0)).unwrap();
     for s in [0, other, third, 0] {
@@ -45,6 +45,9 @@ fn unique_scene_copies_only_shared_patterns_and_keeps_other_slots_and_sections()
     let p = reopened.project();
     assert_eq!(p.scenes[0].patterns, [(0, 2), (1, 1), (2, 0)]);
     assert_eq!(p.scenes[1..], before.scenes[1..]);
+    assert_eq!(p.groups[0].patterns[2].name, "Pattern 1 (2)");
+    assert_eq!(p.groups[1].patterns[1].name, "Pattern 1 (1)");
+    assert_eq!(p.groups[0].patterns[0].name, "Pattern 1");
     assert_eq!(p.sections, before.sections);
     for (g, copy) in [(0, 2), (1, 1)] {
         assert_eq!(p.groups[g].patterns[copy].notes[0].pitch, 72);

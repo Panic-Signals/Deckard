@@ -854,7 +854,10 @@ impl Document {
                 let from = patterns[p].slot;
                 let to = patterns.last().ok_or("no such pattern")?.slot + 1;
                 let audio = patterns[p].audio.clone();
+                let names: Vec<_> = patterns.iter().map(|pat| pat.name.clone()).collect();
+                let name = copy_name(&patterns[p].name, &names);
                 let copy = d.copy_pattern(g, from, to)?;
+                d.rename(Target::Pattern(g, copy), &name)?;
                 d.set_length_auto(g, copy, d.length_is_auto(g, p));
                 // The take belongs to the sound, but the cue and offset belong to the pattern.
                 for cue in audio {

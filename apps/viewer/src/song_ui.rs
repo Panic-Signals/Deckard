@@ -48,9 +48,9 @@ impl App {
                 self.settle_active_grow();
                 let result = doc.borrow_mut().make_scene_unique(s);
                 result.map(|_| {
-                    // A right-click doesn't select the tab. Never leave the editor
-                    // on the previous scene's pattern, even if its group is absent.
-                    self.focus_scene(s);
+                    // Select as a tab click would. While another scene plays, the
+                    // queued launch keeps Follow from taking the editor back to it.
+                    self.launch_scene(s);
                     if self.scene_pattern(self.group).is_none() {
                         let first = doc.borrow().project().scenes[s].patterns.first().copied();
                         if let Some((g, _)) = first {

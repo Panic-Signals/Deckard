@@ -3739,20 +3739,8 @@ fn metronome(painter: &egui::Painter, c: Pos2, col: egui::Color32) {
 }
 
 fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &mut Vec<Act>) {
-    let id = ui.id().with(("rename-scene", s));
-    let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| p.scenes[s].name.clone());
-    ui.horizontal(|ui| {
-        ui.label("Name");
-        let r = ui.text_edit_singleline(&mut name);
-        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            acts.push(Act::RenameScene(s, name.clone()));
-            ui.data_mut(|d| d.remove::<String>(id));
-            ui.close();
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(id, name));
+    song_menus::scene_header(ui, p, s, acts);
     ui.separator();
-    item(ui, "Unique", p.shared_scene_patterns(s).next().is_some(), || Act::Song(song_menus::SongAct::UniqueScene(s)), acts);
     // Scene Tempo: on, from the song's tempo; the scene's own from then on.
     let tempo = p.scenes[s].tempo;
     let mut on = tempo.is_some();
@@ -3779,8 +3767,14 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         });
     }
     ui.separator();
-    item(ui, "Duplicate", true, || Act::DuplicateScene(s), acts);
-    item(ui, "Insert empty scene after", true, || Act::InsertScene(s + 1), acts);
+    if ui.button("Duplicate").clicked() {
+        acts.push(Act::DuplicateScene(s));
+        ui.close();
+    }
+    if ui.button("Insert empty scene after").clicked() {
+        acts.push(Act::InsertScene(s + 1));
+        ui.close();
+    }
     ui.separator();
     let last = p.scenes.len() <= 1;
     if ui

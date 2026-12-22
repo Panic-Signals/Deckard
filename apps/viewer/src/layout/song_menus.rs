@@ -73,6 +73,23 @@ fn scenes_menu(
     }
 }
 
+/// The name and Unique action at the top of the Ideas scene menu.
+pub(super) fn scene_header(ui: &mut Ui, p: &Project, s: usize, acts: &mut Vec<Act>) {
+    let id = ui.id().with(("rename-scene", s));
+    let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| p.scenes[s].name.clone());
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        let r = ui.text_edit_singleline(&mut name);
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            acts.push(Act::RenameScene(s, name.clone()));
+            ui.data_mut(|d| d.remove::<String>(id));
+            ui.close();
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, name));
+    item(ui, "Unique", p.shared_scene_patterns(s).next().is_some(), || Act::Song(SongAct::UniqueScene(s)), acts);
+}
+
 /// A section header's menu (docs/context-menus.md §5), then DECKARD's own Length and
 /// Move items.
 pub fn section_menu(ui: &mut Ui, app: &App, p: &Project, i: usize, acts: &mut Vec<Act>) {
