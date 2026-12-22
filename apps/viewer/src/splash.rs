@@ -12,12 +12,12 @@ pub const DISCORD_URL: &str = "https://discord.gg/SGSpFaUnNh";
 /// The window's size.
 const SIZE: Vec2 = Vec2::new(760.0, 480.0);
 
-const FG: Color32 = Color32::from_rgb(0x4f, 0xe0, 0xcf);
-const DIM: Color32 = Color32::from_rgb(0x1f, 0x7a, 0x70);
+pub(crate) const FG: Color32 = Color32::from_rgb(0x4f, 0xe0, 0xcf);
+pub(crate) const DIM: Color32 = Color32::from_rgb(0x1f, 0x7a, 0x70);
 const BG: Color32 = Color32::from_rgb(0x01, 0x17, 0x16);
 
 /// The column the results start at, counted from the label's first letter.
-const RESULT_COLUMN: usize = 45;
+pub(crate) const RESULT_COLUMN: usize = 45;
 /// The bar's width in blocks.
 const BAR_WIDTH: usize = 40;
 
@@ -125,31 +125,7 @@ fn paint(ui: &mut egui::Ui, rect: Rect, boot: &Boot) {
     // The log: as many of the newest lines as fit.
     let log_bottom = inner.bottom() - 130.0;
     let fit = (((log_bottom - y) / line_h).floor() as usize).max(1);
-    let cursor_on = boot.started.elapsed().as_secs_f32().fract() < 0.5;
-    let char_w = painter.layout_no_wrap("0".into(), mono.clone(), FG).size().x;
-    for line in boot.log.iter().skip(boot.log.len().saturating_sub(fit)) {
-        let x = inner.left();
-        glow_text(&painter, Pos2::new(x, y), Align2::LEFT_TOP, ">", &mono, DIM);
-        let label = format!("{} ", line.label);
-        glow_text(&painter, Pos2::new(x + 2.0 * char_w, y), Align2::LEFT_TOP, &label, &mono, FG);
-        let dots = RESULT_COLUMN.saturating_sub(label.chars().count() + 1).max(3);
-        let dots_x = x + (2 + label.chars().count()) as f32 * char_w;
-        glow_text(&painter, Pos2::new(dots_x, y), Align2::LEFT_TOP, &".".repeat(dots), &mono, DIM);
-        let result_x = dots_x + (dots + 1) as f32 * char_w;
-        match &line.outcome {
-            None => {
-                if cursor_on {
-                    glow_text(&painter, Pos2::new(result_x, y), Align2::LEFT_TOP, "█", &mono, FG);
-                }
-            }
-            Some(o) => {
-                let (text, color) = result(o);
-                let room = ((inner.right() - result_x) / char_w).max(0.0) as usize;
-                glow_text(&painter, Pos2::new(result_x, y), Align2::LEFT_TOP, &clip(&text, room), &mono, color);
-            }
-        }
-        y += line_h;
-    }
+    log_lines(&painter, inner, y, boot, fit, RESULT_COLUMN);
 
     // The bar, under what is running.
     let y = log_bottom + 8.0;
@@ -205,6 +181,39 @@ fn paint(ui: &mut egui::Ui, rect: Rect, boot: &Boot) {
 }
 
 /// A step's result as shown, and its colour: what was found bright, what wasn't dim.
+
+/// The newest `fit` lines of the log from `y` down, between `inner`'s sides: each step's
+/// label, dots to `column`, then its outcome (a blinking block while it runs).
+pub(crate) fn log_lines(painter: &Painter, inner: Rect, mut y: f32, boot: &Boot, fit: usize, column: usize) {
+    let mono = FontId::monospace(12.0);
+    let line_h = 16.0;
+    let cursor_on = boot.started.elapsed().as_secs_f32().fract() < 0.5;
+    let char_w = painter.layout_no_wrap("0".into(), mono.clone(), FG).size().x;
+    for line in boot.log.iter().skip(boot.log.len().saturating_sub(fit)) {
+        let x = inner.left();
+        glow_text(painter, Pos2::new(x, y), Align2::LEFT_TOP, ">", &mono, DIM);
+        let label = format!("{} ", line.label);
+        glow_text(painter, Pos2::new(x + 2.0 * char_w, y), Align2::LEFT_TOP, &label, &mono, FG);
+        let dots = column.saturating_sub(label.chars().count() + 1).max(3);
+        let dots_x = x + (2 + label.chars().count()) as f32 * char_w;
+        glow_text(painter, Pos2::new(dots_x, y), Align2::LEFT_TOP, &".".repeat(dots), &mono, DIM);
+        let result_x = dots_x + (dots + 1) as f32 * char_w;
+        match &line.outcome {
+            None => {
+                if cursor_on {
+                    glow_text(painter, Pos2::new(result_x, y), Align2::LEFT_TOP, "█", &mono, FG);
+                }
+            }
+            Some(o) => {
+                let (text, color) = result(o);
+                let room = ((inner.right() - result_x) / char_w).max(0.0) as usize;
+                glow_text(painter, Pos2::new(result_x, y), Align2::LEFT_TOP, &clip(&text, room), &mono, color);
+            }
+        }
+        y += line_h;
+    }
+}
+
 fn result(o: &Outcome) -> (String, Color32) {
     match o {
         Outcome::Ok => ("OK".into(), FG),
@@ -216,7 +225,7 @@ fn result(o: &Outcome) -> (String, Color32) {
 }
 
 /// `text` cut to `n` characters, an ellipsis at the end if it was longer.
-fn clip(text: &str, n: usize) -> String {
+pub(crate) fn clip(text: &str, n: usize) -> String {
     if text.chars().count() <= n {
         text.into()
     } else {
@@ -228,7 +237,7 @@ fn clip(text: &str, n: usize) -> String {
 
 /// The background: lighter in the middle, black at the edges (an elliptical gradient,
 /// as a mesh).
-fn vignette(painter: &Painter, rect: Rect) {
+pub(crate) fn vignette(painter: &Painter, rect: Rect) {
     let (nx, ny) = (32, 20);
     let centre = mix(BG, FG, 0.06);
     let color = |u: f32, v: f32| {
@@ -267,7 +276,7 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 const GLOW: [(f32, f32); 2] = [(0.07, 0.2), (0.18, 0.07)];
 
 /// `text` with a soft glow: faint copies around it, the sharp text on top.
-fn glow_text(painter: &Painter, pos: Pos2, align: Align2, text: &str, font: &FontId, color: Color32) {
+pub(crate) fn glow_text(painter: &Painter, pos: Pos2, align: Align2, text: &str, font: &FontId, color: Color32) {
     let galley = painter.layout_no_wrap(text.into(), font.clone(), color);
     let at = align.anchor_size(pos, galley.size()).min;
     glow_galley(painter, at, galley, font);

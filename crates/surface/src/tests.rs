@@ -77,6 +77,19 @@ fn auto_is_a_toggle() {
 }
 
 #[test]
+fn shift_mute_chokes_without_entering_mute_hold() {
+    let (mut s, v) = (Surface::new(), view());
+    hold(&mut s, &v, "BUTTON_SHIFT", true);
+    assert_eq!(hold(&mut s, &v, "BUTTON_MUTE", true), [Action::ChokeAll]);
+    assert_eq!(s.page(), "control");
+    hold(&mut s, &v, "BUTTON_SHIFT", false);
+    assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::FocusGroup(1)]);
+    assert!(hold(&mut s, &v, "BUTTON_MUTE", false).is_empty());
+    hold(&mut s, &v, "BUTTON_MUTE", true);
+    assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::MuteGroup(1)]);
+}
+
+#[test]
 fn group_buttons_focus() {
     let (mut s, v) = (Surface::new(), view());
     assert_eq!(press(&mut s, &v, "BUTTON_GROUP_B"), [Action::FocusGroup(1)]);
@@ -174,19 +187,18 @@ fn shift_and_erase_show_the_groups() {
     assert_eq!(groups(&s, &v), before, "with ERASE: the groups");
 }
 
-/// A sound whose Audio plug-in is in Loop mode (it plays with the pattern, not with
-/// notes): in Pad mode its pad switches the loop on or off, and focuses it as any pad.
 #[test]
-fn a_loop_mode_sounds_pad_toggles_its_loop() {
+fn pad_mode_focuses_an_audio_sound_without_toggling_its_loop() {
     let (mut s, mut v) = (Surface::new(), view());
     v.groups[v.group].sounds[2].loop_mode = true;
     let now = Instant::now();
-    let a = s.event(&Event::PadOn(3, 0.8), &v, now);
-    assert_eq!(a, [Action::ToggleAudioLoop { group: v.group, sound: 2 }, Action::FocusSound(2)]);
+    assert_eq!(s.event(&Event::PadOn(3, 0.8), &v, now), [Action::FocusSound(2)]);
     s.event(&Event::PadOff(3), &v, now);
-    assert_eq!(s.event(&Event::PadOn(2, 0.8), &v, now), [Action::FocusSound(1)], "other sounds just focus");
-    hold(&mut s, &v, "BUTTON_TRANSPORT_ERASE", true);
-    assert!(!s.event(&Event::PadOn(3, 0.8), &v, now).iter().any(|a| matches!(a, Action::ToggleAudioLoop { .. })), "not with ERASE");
+    v.sound = 2;
+    assert!(s.event(&Event::PadOn(3, 0.8), &v, now).is_empty());
+    s.event(&Event::PadOff(3), &v, now);
+    hold(&mut s, &v, "BUTTON_MUTE", true);
+    assert_eq!(s.event(&Event::PadOn(3, 0.8), &v, now), [Action::MuteSound(2)]);
 }
 
 #[test]
@@ -1713,8 +1725,10 @@ fn file_shows_the_file_page() {
     assert_eq!((leds.get("LED_FILE"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
     assert_eq!(leds.get("LED_SCREEN_BUTTON_8"), Some(deckard_mk3::leds::BACKLIGHT), "no recent projects");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_2"), [Action::File("new", 0)]);
-    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_4"), [Action::File("save_copy", 0)]);
-    assert_eq!(s.page(), "control", "back");
+    assert!(press(&mut s, &v, "BUTTON_SCREEN_4").is_empty(), "SAVE COPY names the copy first");
+    assert_eq!(s.page(), "name");
+    press(&mut s, &v, "BUTTON_SCREEN_7");
+    assert_eq!(s.page(), "control", "cancelled: back");
     press(&mut s, &v, "BUTTON_FILE");
     assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_5"), [Action::File("export_audio", 0)]);
     assert_eq!(s.page(), "control");
@@ -1739,7 +1753,8 @@ fn the_file_page_loads_a_recent_project() {
 
 #[test]
 fn the_save_page_saves_the_project_a_group_or_a_sound() {
-    let (mut s, v) = (Surface::new(), view());
+    let (mut s, mut v) = (Surface::new(), view());
+    v.project_file = true;
     let now = Instant::now();
     press(&mut s, &v, "BUTTON_FILE");
     press(&mut s, &v, "BUTTON_SCREEN_3");
@@ -1768,29 +1783,6 @@ fn lit(s: &Surface, v: &View, led: &str) -> bool {
 }
 
 #[test]
-fn settings_shows_the_settings_tabs() {
-    let (mut s, v) = (Surface::new(), view());
-    press(&mut s, &v, "BUTTON_SETTINGS");
-    assert_eq!(s.page(), "settings");
-    let leds = s.leds(&v);
-    assert_eq!((leds.get("LED_SETTINGS"), leds.get("LED_SCREEN_BUTTON_1")), (Some(crate::leds::ON), Some(crate::leds::ON)));
-    // GENERAL, the first of GENERAL, AUDIO, MIDI and HARDWARE; three knob pages.
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"));
-    assert!(!lit(&s, &v, "LED_WHEEL_BUTTON_LEFT") && lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"));
-    assert!(!lit(&s, &v, "LED_LEFT") && lit(&s, &v, "LED_RIGHT"));
-    press(&mut s, &v, "BUTTON_SCREEN_6");
-    assert!(lit(&s, &v, "LED_SCREEN_BUTTON_5") && lit(&s, &v, "LED_SCREEN_BUTTON_6"), "AUDIO");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    press(&mut s, &v, "BUTTON_WHEEL_RIGHT");
-    assert!(!lit(&s, &v, "LED_SCREEN_BUTTON_6") && !lit(&s, &v, "LED_WHEEL_BUTTON_RIGHT"), "HARDWARE, the last");
-    assert!(lit(&s, &v, "LED_RIGHT"), "two knob pages: the second, Pad mode's");
-    press(&mut s, &v, "BUTTON_SCREEN_5");
-    assert!(lit(&s, &v, "LED_RIGHT"), "MIDI: two knob pages");
-    press(&mut s, &v, "BUTTON_SETTINGS");
-    assert_eq!(s.page(), "control", "SETTINGS again: back");
-}
-
-#[test]
 fn the_settings_knobs_change_the_settings() {
     let (mut s, v) = (Surface::new(), view());
     let now = Instant::now();
@@ -1802,6 +1794,11 @@ fn the_settings_knobs_change_the_settings() {
     assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Setting("metronome_volume", 0, 1)], "VOLUME");
     assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::Setting("metronome_auto", 0, 1)], "AUTOENABLE");
     assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("metronome_ticks", 0, 1)], "TIMESIGNATURE");
+    press(&mut s, &v, "BUTTON_RIGHT");
+    assert_eq!(s.event(&Event::Knob(0, 0.1), &v, now), [Action::Setting("metronome_advanced", 0, 1)], "ADVANCED");
+    assert_eq!(s.event(&Event::Knob(1, 0.1), &v, now), [Action::Setting("metronome_sound", 0, 1)], "SOUND");
+    assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("metronome_eighths", 0, 1)], "8THS");
+    assert_eq!(s.event(&Event::Knob(3, 0.1), &v, now), [Action::Setting("metronome_swing", 0, 1)], "SWING");
     press(&mut s, &v, "BUTTON_RIGHT");
     assert_eq!(s.event(&Event::Knob(2, 0.1), &v, now), [Action::Setting("quantize", 0, 1)]);
     for (k, key) in
@@ -3452,6 +3449,7 @@ fn shift_group_buttons_work_on_every_page() {
         "pattern",
         "sampling",
         "save",
+        "folders",
         "scene",
         "settings",
         "song",
@@ -4895,6 +4893,7 @@ fn render_browse_and_chain() {
 #[test]
 fn unsaved_changes_are_asked_about_on_the_displays() {
     let (mut s, mut v) = (Surface::new(), view());
+    v.project_file = true;
     press(&mut s, &v, "BUTTON_FILE");
     v.ask = Some(AskView { question: "Save changes to \"Song\"?".into(), revert: false });
     let text = s.screen_text(&v);

@@ -302,6 +302,16 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         }};
     }
     request!("play", () => Action::Play);
+    request!("folder_look", () => Action::FolderLook);
+    request!("sync_forget", () => Action::SyncForget);
+    request!("folder_open", (n: usize) => Action::FolderOpen(index(n, "folder_open(n)")?));
+    request!("jam_share", (on: bool) => Action::JamShare(on));
+    request!("ni_sign_in", () => Action::Ni(crate::NiAsk::SignIn));
+    request!("ni_sign_out", () => Action::Ni(crate::NiAsk::SignOut));
+    request!("ni_cancel", () => Action::Ni(crate::NiAsk::Cancel));
+    request!("wifi_disconnect", () => Action::WifiDisconnect);
+    request!("ni_restart", () => Action::Ni(crate::NiAsk::Restart));
+    request!("folder_up", () => Action::FolderUp);
     request!("stop", () => Action::Stop);
     request!("record", (on: bool, count_in: Option<bool>) => Action::Record { on, count_in: count_in.unwrap_or(false) });
     request!("restart", () => Action::Restart);
@@ -499,9 +509,104 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "wifi_scan",
+            lua.create_function(move |_, ()| {
+                act(&sh, Action::WifiScan);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "wifi_look",
+            lua.create_function(move |_, ()| {
+                act(&sh, Action::WifiLook);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "remember",
+            lua.create_function(move |_, (key, value): (String, Option<String>)| {
+                let memo = sh.borrow().memo.clone();
+                match value {
+                    Some(v) => memo.borrow_mut().insert(key, v),
+                    None => memo.borrow_mut().remove(&key),
+                };
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set("recall", lua.create_function(move |_, key: String| Ok(sh.borrow().memo.borrow().get(&key).cloned()))?)?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "channel_name",
+            lua.create_function(move |_, (input, channel, name): (bool, usize, String)| {
+                if channel < 1 {
+                    return Err(mlua::Error::runtime("channel_name(input, channel, name): channel from 1"));
+                }
+                sh.borrow_mut().channel_name = Some(name);
+                act(&sh, Action::ChannelName { input, channel: channel - 1 });
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "ssh",
+            lua.create_function(move |_, (on, password): (bool, Option<String>)| {
+                sh.borrow_mut().ssh_password = password;
+                act(&sh, Action::Ssh(on));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "wifi_hotspot",
+            lua.create_function(move |_, on: bool| {
+                act(&sh, Action::WifiHotspot(on));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "wifi_connect",
+            lua.create_function(move |_, (ssid, password): (String, Option<String>)| {
+                sh.borrow_mut().wifi = Some((ssid, password));
+                act(&sh, Action::WifiConnect);
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "save_named",
+            lua.create_function(move |_, (name, copy, replace): (String, bool, bool)| {
+                sh.borrow_mut().name = Some(name);
+                act(&sh, Action::SaveNamed { copy, replace });
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "setting",
             lua.create_function(move |_, (name, step, index): (String, i64, Option<usize>)| {
-                const NAMES: [&str; 36] = [
+                const NAMES: [&str; 43] = [
                     "count_in",
                     "numerator",
                     "denominator",
@@ -527,6 +632,10 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "touch_auto_write",
                     "pad_pictures",
                     "metronome_ticks",
+                    "metronome_sound",
+                    "metronome_eighths",
+                    "metronome_swing",
+                    "metronome_advanced",
                     "reload_last",
                     "auto_backup",
                     "duplicate",
@@ -538,6 +647,9 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     "jam_iso_layout",
                     "jam_iso_type",
                     "jam_iso_dir",
+                    "theme",
+                    "device_at",
+                    "out_cv",
                 ];
                 let Some(&name) = NAMES.iter().find(|n| **n == name) else {
                     return Err(mlua::Error::runtime(format!("no setting \"{name}\" ({})", NAMES.join(", "))));
@@ -554,6 +666,17 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         )?;
     }
     request!("show_plugins", (on: bool) => Action::ModulesVisible(on));
+    {
+        let sh = shared.clone();
+        d.set(
+            "files",
+            lua.create_function(move |_, (on, password): (bool, Option<String>)| {
+                sh.borrow_mut().files_password = password;
+                act(&sh, Action::Files(on));
+                Ok(())
+            })?,
+        )?;
+    }
     {
         let sh = shared.clone();
         d.set(
@@ -670,6 +793,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("browse_patterns", (on: bool) => Action::Browse(Browse::Patterns(on)));
     request!("song_view", (on: bool) => Action::SongView(on));
     request!("mixer_view", (on: bool) => Action::MixerView(on));
+    request!("preferences", (on: bool) => Action::Preferences(on));
     request!("move_section", (next: bool) => Action::SectionMove(next));
     request!("section_scene", (next: bool) => Action::SectionScene(next));
     request!("section_length", (ticks: i64) => Action::SectionLength(ticks.max(1)));
@@ -967,11 +1091,12 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     d.set(
         "events",
         lua.create_function(move |_, (what, n): (String, Option<i64>)| {
-            const WHAT: [&str; 26] = [
+            const WHAT: [&str; 27] = [
                 "nudge",
                 "nudge_fine",
                 "pitch",
                 "velocity",
+                "velocity_by",
                 "length",
                 "length_fine",
                 "probability",
@@ -1002,7 +1127,8 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
             let n = match what {
                 // (Sounds count from 1, as the pages count.)
                 "select_sound" => index(usize::try_from(n).unwrap_or(0), "a sound")? as i64,
-                "transpose" | "transpose_scale" | "select_pitch" | "erase_pitch" | "clear_all" | "velocity_to" | "probability_to" => n,
+                "transpose" | "transpose_scale" | "select_pitch" | "erase_pitch" | "clear_all" | "velocity_by" | "velocity_to"
+                | "probability_to" => n,
                 _ => n.signum(),
             };
             act(&sh, Action::Events(what, n));
@@ -1047,6 +1173,15 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime(format!("no knob {knob} (1-8)")));
             }
             act(&sh, Action::StepMod { from, length: length.max(1), pads, knob: knob - 1, inc });
+            Ok(())
+        })?,
+    )?;
+    let sh = shared.clone();
+    d.set(
+        "select_steps",
+        lua.create_function(move |_, (from, length, held): (i64, i64, Vec<usize>)| {
+            let pads = held.iter().filter(|p| (1..=16).contains(*p)).fold(0u16, |m, p| m | 1 << (p - 1));
+            act(&sh, Action::SelectSteps { from, length: length.max(1), pads });
             Ok(())
         })?,
     )?;
@@ -1383,6 +1518,8 @@ const STATE_PARTS: &[&str] = &[
     "note_repeat",
     "groups",
     "control",
+    "jam_share",
+    "ni",
 ];
 
 /// The parts of a group's table made only when a script reads them.
@@ -1400,6 +1537,55 @@ fn state(lua: &Lua, v: &Rc<View>) -> mlua::Result<Table> {
 /// `deckard.state()`'s values (not its parts) from `v`, written over what `t` had.
 fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     t.raw_set("project", v.project.as_str())?;
+    t.raw_set("project_file", v.project_file)?;
+    let wifi = lua.create_table()?;
+    wifi.set("available", v.wifi.available)?;
+    wifi.set("busy", v.wifi.busy)?;
+    wifi.set("status", v.wifi.status.as_str())?;
+    wifi.set("hotspot", v.wifi.hotspot)?;
+    wifi.set("hotspot_name", v.wifi.hotspot_name.as_str())?;
+    wifi.set("hotspot_password", v.wifi.hotspot_password.as_str())?;
+    wifi.set("address", v.wifi.address.as_str())?;
+    wifi.set("ssh_available", v.wifi.ssh_available)?;
+    wifi.set("ssh", v.wifi.ssh)?;
+    wifi.set("ssh_password", v.wifi.ssh_password.as_str())?;
+    wifi.set("files_available", v.wifi.files_available)?;
+    wifi.set("files", v.wifi.files)?;
+    wifi.set("files_port", v.wifi.files_port)?;
+    wifi.set("files_password", v.wifi.files_password.as_str())?;
+    wifi.set("paired", lua.create_sequence_from(v.wifi.paired.iter().map(String::as_str))?)?;
+    let nets = lua.create_table()?;
+    for n in &v.wifi.networks {
+        let nt = lua.create_table()?;
+        nt.set("ssid", n.ssid.as_str())?;
+        nt.set("signal", n.signal)?;
+        nt.set("secure", n.secure)?;
+        nt.set("in_use", n.in_use)?;
+        nt.set("saved", n.saved)?;
+        nets.push(nt)?;
+    }
+    wifi.set("networks", nets)?;
+    t.raw_set("wifi", wifi)?;
+    let folders = lua.create_table()?;
+    folders.set("root", v.folders.root.as_str())?;
+    folders.set("path", v.folders.path.as_str())?;
+    folders.set("top", v.folders.top)?;
+    folders.set("from", v.folders.from.as_deref())?;
+    let entries = lua.create_table()?;
+    for e in &v.folders.entries {
+        let et = lua.create_table()?;
+        et.set("name", e.name.as_str())?;
+        et.set("folder", e.folder)?;
+        entries.push(et)?;
+    }
+    folders.set("entries", entries)?;
+    t.raw_set("folders", folders)?;
+    t.raw_set("notice", v.notice.as_deref())?;
+    let naming = lua.create_table()?;
+    naming.set("taken", v.naming.taken.as_str())?;
+    naming.set("saved", v.naming.saved)?;
+    naming.set("error", v.naming.error.as_str())?;
+    t.raw_set("naming", naming)?;
     match &v.ask {
         Some(a) => {
             let at = lua.create_table()?;
@@ -1455,6 +1641,7 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
     t.raw_set("volume", v.master_volume)?;
     t.raw_set("volume_db", v.master_db)?;
     t.raw_set("master_meter", lua.create_sequence_from([db(v.master_meter.0), db(v.master_meter.1)])?)?;
+    t.raw_set("cpu", v.cpu_load)?;
     t.raw_set("cue_meter", lua.create_sequence_from([db(v.cue_meter.0), db(v.cue_meter.1)])?)?;
     t.raw_set("cue_level", v.cue_level)?;
     let inputs = lua.create_table()?;
@@ -1510,6 +1697,36 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
 fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
     let rgb = |c: [u8; 3]| lua.create_sequence_from(c);
     let t = match part {
+        "ni" => {
+            let n = lua.create_table()?;
+            n.set("available", v.ni.available)?;
+            n.set("busy", v.ni.busy)?;
+            n.set("restart", v.ni.restart)?;
+            n.set("status", v.ni.status.as_str())?;
+            n.set("account", v.ni.account.as_str())?;
+            n.set("code", v.ni.code.as_str())?;
+            n.set("address", v.ni.address.as_str())?;
+            n.set("qr", lua.create_sequence_from(v.ni.qr.iter().map(String::as_str))?)?;
+            let products = lua.create_table()?;
+            for p in &v.ni.products {
+                let t = lua.create_table()?;
+                t.set("title", p.title.as_str())?;
+                t.set("tag", p.tag.as_str())?;
+                products.push(t)?;
+            }
+            n.set("products", products)?;
+            n
+        }
+        "jam_share" => {
+            let j = lua.create_table()?;
+            j.set("on", v.jam_share.on)?;
+            j.set("address", v.jam_share.address.as_str())?;
+            j.set("code", v.jam_share.code.as_str())?;
+            j.set("connected", v.jam_share.connected)?;
+            j.set("note", v.jam_share.note.as_str())?;
+            j.set("qr", lua.create_sequence_from(v.jam_share.qr.iter().map(String::as_str))?)?;
+            j
+        }
         "scenes" => {
             let scenes = lua.create_table()?;
             for (i, sc) in v.scenes.iter().enumerate() {
@@ -1622,6 +1839,15 @@ fn state_part(lua: &Lua, v: &Rc<View>, part: &str) -> mlua::Result<Value> {
                 settings.set(key, list)?;
             }
             settings.set("audio_status", lua.create_sequence_from(v.settings.audio_status.iter().map(String::as_str))?)?;
+            let devices = lua.create_table()?;
+            for d in &v.settings.audio_devices {
+                let t = lua.create_table()?;
+                t.set("name", d.name.as_str())?;
+                t.set("ins", d.ins)?;
+                t.set("outs", d.outs)?;
+                devices.push(t)?;
+            }
+            settings.set("audio_devices", devices)?;
             settings.set("link", v.settings.link)?;
             settings.set("link_peers", v.settings.link_peers)?;
             settings
@@ -2102,6 +2328,13 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         grid,
         recent,
         ask,
+        project_file,
+        naming,
+        folders,
+        notice,
+        wifi,
+        jam_share,
+        ni,
         settings,
         lock,
         lfos,
@@ -2135,6 +2368,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         groups,
         pad_pictures: _,
         master_meter: _,
+        cpu_load: _,
         cue_meter: _,
         input_meters: _,
         position: _,
@@ -2174,6 +2408,11 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         || *follow != new.follow
         || *grid != new.grid
         || *ask != new.ask
+        || *project_file != new.project_file
+        || *naming != new.naming
+        || *folders != new.folders
+        || *notice != new.notice
+        || *wifi != new.wifi
         || *lfo_focus != new.lfo_focus
         || *numerator != new.numerator
         || *denominator != new.denominator
@@ -2203,6 +2442,8 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         (*notes != new.notes || *pattern_start != new.pattern_start || *pattern_length != new.pattern_length, bit("notes")),
         (*browser != new.browser, bit("browser") | bit("browser_window")),
         (*recent != new.recent, bit("recent")),
+        (*jam_share != new.jam_share, bit("jam_share")),
+        (*ni != new.ni, bit("ni")),
         (*settings != new.settings, bit("settings")),
         (*lock != new.lock, bit("lock")),
         (*sampling != new.sampling, bit("sampling")),
@@ -2325,6 +2566,9 @@ fn patch_state_in_place(lua: &Lua, t: &Table, old: &Rc<View>, new: &Rc<View>, st
     }
     if old.master_meter != new.master_meter {
         patch_meter_pair(t, "master_meter", new.master_meter)?;
+    }
+    if old.cpu_load != new.cpu_load {
+        t.raw_set("cpu", new.cpu_load)?;
     }
     if old.cue_meter != new.cue_meter {
         patch_meter_pair(t, "cue_meter", new.cue_meter)?;

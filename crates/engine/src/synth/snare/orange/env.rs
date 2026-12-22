@@ -5,6 +5,7 @@
 //! (`E` = `NI::AB::ExpTable`, i.e. `10^((60 − t)/20) / sr` per sample), a hold is
 //! `(E(h·9.965784 + 602.0529) − 0.001)·sr` samples (`10^(h/20)` ms − 1 ms).
 
+use crate::madd::Madd;
 use crate::fx::exp_e;
 
 /// `t · 9.965784` (20·log10 → table units), as Maschine writes it.
@@ -18,7 +19,7 @@ pub(crate) const FLOOR: f64 = 9.999_999_747_378_752e-5;
 
 /// `E((60 − t)·9.965784 + 1200)`: a rate per second.
 pub(crate) fn rate(t: f32) -> f32 {
-    exp_e((60.0 - t).mul_add(DB, 1200.0))
+    exp_e((60.0 - t).madd(DB, 1200.0))
 }
 
 /// `1 − E(..)/sr`, or 0 when that is ≤ 0: a release multiplier.
@@ -29,7 +30,7 @@ pub(crate) fn release_mul(inv_sr: f64, t: f32) -> f64 {
 
 /// `(E(h·9.965784 + 602.05) − 0.001)·sr`: a hold length in samples.
 pub(crate) fn hold_len(sr: f32, h: f32) -> f64 {
-    f64::from((exp_e(h.mul_add(DB, HOLD0)) + MS) * sr)
+    f64::from((exp_e(h.madd(DB, HOLD0)) + MS) * sr)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -123,7 +124,7 @@ impl Env {
             let room = (1.0 - top).max(f32::from_bits(0x2b8c_bccc));
             let x = (l - top).min(room + room);
             let k = (x * -0.25) / room + 1.0;
-            l = x.mul_add(k, top);
+            l = x.madd(k, top);
         }
         self.set_level(l);
         let level = self.level;

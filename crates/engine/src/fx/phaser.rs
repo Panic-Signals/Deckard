@@ -10,6 +10,7 @@
 //! uses doubles, no fused multiply-adds), so the output can match bit for bit.
 
 use super::{Effect, param};
+use crate::madd::Madd;
 use std::sync::OnceLock;
 
 /// An `f32` constant as Maschine stores it.
@@ -138,7 +139,7 @@ impl Lfo {
         let pos = self.speed * (n - 1) as f32;
         let i = round(pos + -0.5).max(0).min(n - 2);
         let f = pos - i as f32;
-        let s = (1.0 - f).mul_add(Lfo::ratio(i as usize), f * Lfo::ratio(i as usize + 1));
+        let s = (1.0 - f).madd(Lfo::ratio(i as usize), f * Lfo::ratio(i as usize + 1));
         1.0 / (s + s)
     }
 

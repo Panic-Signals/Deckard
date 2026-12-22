@@ -95,11 +95,12 @@ pub(crate) struct ItemLoad {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    fn fixture() -> (App, tempfile::TempDir, Item) {
+    /// A project of two groups, and a group file to load (`Replacement Kit`).
+    pub(crate) fn fixture() -> (App, tempfile::TempDir, Item) {
         let dir = tempfile::tempdir().unwrap();
         let mut source = Document::new_project().unwrap();
         source.rename(deckard_doc::Target::Group(0), "Replacement Kit").unwrap();

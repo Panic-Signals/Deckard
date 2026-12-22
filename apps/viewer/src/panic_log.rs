@@ -89,7 +89,7 @@ fn payload_text<'a>(info: &'a PanicHookInfo<'_>) -> Option<&'a str> {
     }
 }
 
-fn utc_timestamp(now: SystemTime) -> String {
+pub(crate) fn utc_timestamp(now: SystemTime) -> String {
     let dur = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = dur.as_secs();
     let millis = dur.subsec_millis();

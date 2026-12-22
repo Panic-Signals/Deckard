@@ -29,7 +29,7 @@ struct Observation {
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
-struct Stamp {
+pub(super) struct Stamp {
     directory: bool,
     len: u64,
     modified: SystemTime,
@@ -39,7 +39,7 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn new(meta: &Metadata) -> io::Result<Self> {
+    pub(super) fn new(meta: &Metadata) -> io::Result<Self> {
         Ok(Self {
             directory: meta.is_dir(),
             len: meta.len(),

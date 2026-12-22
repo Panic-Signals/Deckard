@@ -271,6 +271,8 @@ function browse.button(name, down)
       if to >= 1 and to <= #KINDS then
         popup = nil
         preview = nil
+        -- (FILE ▸ PROJECTS turned USER on for your own; the other kinds start with all.)
+        if b.kind == PROJECTS and b.user then deckard.browse_user(false) end
         deckard.browse_kind(to)
       end
     elseif not shift and n == 4 then

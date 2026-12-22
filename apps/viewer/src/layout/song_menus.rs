@@ -18,6 +18,8 @@ pub enum SongAct {
     InsertSection(usize, usize),
     /// Section ▸ Insert as Clips: the patterns of scene `.1` as clips over section `.0`.
     InsertAsClips(usize, usize),
+    /// Ideas ▸ Clear keeps the scene and its patterns, removing only their links.
+    ClearScene(usize),
     /// Section ▸ Clear (Select ▸ None): the section plays no scene.
     ClearSection(usize),
     /// Give the scene independent copies of its patterns in place.
@@ -87,7 +89,7 @@ pub fn section_menu(ui: &mut Ui, app: &App, p: &Project, i: usize, acts: &mut Ve
     let song = |a: SongAct| move || Act::Song(a);
     item(ui, "Create", true, song(SongAct::CreateSection(i)), acts);
     ui.menu_button("Select", |ui| {
-        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+        menu_scroll(ui, |ui| {
             if ui.selectable_label(scene.is_none(), "None").clicked() {
                 acts.push(Act::Song(SongAct::ClearSection(i)));
                 ui.close();
@@ -96,12 +98,10 @@ pub fn section_menu(ui: &mut Ui, app: &App, p: &Project, i: usize, acts: &mut Ve
         });
     });
     ui.menu_button("Insert", |ui| {
-        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
-            scenes_menu(ui, "insert", p, None, |_| true, |s| Act::Song(SongAct::InsertSection(i, s)), acts)
-        });
+        menu_scroll(ui, |ui| scenes_menu(ui, "insert", p, None, |_| true, |s| Act::Song(SongAct::InsertSection(i, s)), acts));
     });
     ui.menu_button("Insert as Clips", |ui| {
-        menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+        menu_scroll(ui, |ui| {
             let plays = |s: usize| !p.scenes[s].patterns.is_empty();
             scenes_menu(ui, "insert", p, None, plays, |s| Act::Song(SongAct::InsertAsClips(i, s)), acts);
         });
@@ -238,7 +238,7 @@ fn lane_menu(ui: &mut Ui, app: &App, p: &Project, g: usize, tick: i64, acts: &mu
     let scene = section_at(p, tick as f64).and_then(|i| p.sections[i].scene).filter(|&s| s < p.scenes.len());
     ui.add_enabled_ui(scene.is_some(), |ui| {
         ui.menu_button("Pattern", |ui| {
-            menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+            menu_scroll(ui, |ui| {
                 let Some(s) = scene else { return };
                 let playing = p.scenes[s].patterns.iter().find(|(pg, _)| *pg == g).map(|x| x.1);
                 item(ui, "Create", true, || Act::NewPattern(s, g), acts);
@@ -257,7 +257,7 @@ fn lane_menu(ui: &mut Ui, app: &App, p: &Project, g: usize, tick: i64, acts: &mu
     });
     ui.add_enabled_ui(!grp.patterns.is_empty(), |ui| {
         ui.menu_button("Insert as Clip", |ui| {
-            menu_scroll(ui, app.settings.small_screen_workarounds, |ui| {
+            menu_scroll(ui, |ui| {
                 for (pi, pat) in grp.patterns.iter().enumerate() {
                     item(ui, &pat.name, true, || Act::Song(SongAct::InsertClip(g, pi, tick)), acts);
                 }

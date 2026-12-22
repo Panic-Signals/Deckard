@@ -591,7 +591,10 @@ fn serve_http(stream: TcpStream) {
         Some("/both.js") => ("200 OK", "application/javascript; charset=utf-8", BOTH_JS.as_bytes().to_vec()),
         Some("/touch.js") => ("200 OK", "application/javascript; charset=utf-8", TOUCH_JS.as_bytes().to_vec()),
         Some("/manifest.webmanifest") => ("200 OK", "application/manifest+json", MANIFEST.as_bytes().to_vec()),
-        _ => ("404 Not Found", "text/plain; charset=utf-8", b"not found".to_vec()),
+        path => match path.and_then(crate::web_icon::png) {
+            Some(png) => ("200 OK", "image/png", png),
+            None => ("404 Not Found", "text/plain; charset=utf-8", b"not found".to_vec()),
+        },
     };
     // `no-store`: the tablet holds these sheets across reloads, and a stale one looks exactly like a
     // bug in the page, so every asset is re-fetched instead of revalidated.

@@ -55,21 +55,28 @@ addEventListener(
   { passive: false }
 );
 
-// A pinch that survives a reload shrinks the visible area without firing `resize`, so the page
-// would keep its old fit and draw past the edge. Re-fit whenever the visible area changes — and
-// follow it when it is *panned*, not just zoomed: the fit sizes the surface inside the layout
-// viewport, which a zoom can leave showing a corner of the page rather than the panel.
+// A zoom that gets in all the same (an accessibility setting, a pinch before the page was ready)
+// can't be pinched back out, as the gestures are refused above, and a reload keeps it. So it is
+// made harmless: while zoomed, the page is laid out in what is visible, where it is visible, and
+// the panel fills the screen at any zoom. The transform carries the fixed join card and status
+// line along. Unzoomed (an on-screen keyboard changes the visible area too), nothing is moved.
 let visibleFrame = 0;
 let lastWidth = 0;
 let lastHeight = 0;
 
 function followVisibleArea() {
   const view = window.visualViewport;
-  if (!view) return;
-  // Only a change in size needs a re-fit. The offsets are deliberately not acted on: these pages
-  // are `overflow: hidden`, so nothing can scroll to them, and re-issuing a scroll that cannot take
-  // would fight the pan on every event. The fit below sizes the surface to the visible area, which
-  // is the part that can be helped; a pan of a refused gesture is not.
+  const style = document.body.style;
+  if (view.scale > 1.01) {
+    style.position = "fixed";
+    style.left = style.top = "0";
+    style.width = view.width + "px";
+    style.height = view.height + "px";
+    style.transform = "translate(" + view.offsetLeft + "px," + view.offsetTop + "px)";
+  } else {
+    for (const name of ["position", "left", "top", "width", "height", "transform"]) style[name] = "";
+  }
+  // The panels fit themselves to the visible area's size: a zoom changes it without a `resize`.
   if (view.width !== lastWidth || view.height !== lastHeight) {
     lastWidth = view.width;
     lastHeight = view.height;
@@ -90,6 +97,7 @@ if (window.visualViewport) {
   lastHeight = window.visualViewport.height;
   window.visualViewport.addEventListener("resize", scheduleVisibleArea);
   window.visualViewport.addEventListener("scroll", scheduleVisibleArea);
+  followVisibleArea();
 }
 
 // iOS/iPadOS is excluded on purpose. In Safari's fullscreen, "drag down to exit" is a system
@@ -118,4 +126,40 @@ function ask() {
   }
 }
 addEventListener("pointerup", ask, { once: true, capture: true });
+
+// 3. The way out of the toolbars on iOS, said once. Nothing a page does there removes them, and
+// nobody guesses Add to Home Screen — so a browser tab on an iPad or iPhone gets one line naming
+// it. Not in a launch from the home screen (there is nothing left to remove), not in a frame (the
+// /both page's top document says it for its panels), and not again once it has been closed.
+const HINT_KEY = "deckard-home-hint";
+
+function homeScreenHint() {
+  if (!appleTouch()) return;
+  if (window.top !== window.self) return;
+  if (navigator.standalone || (window.matchMedia && matchMedia("(display-mode: standalone)").matches)) return;
+  try {
+    if (localStorage.getItem(HINT_KEY)) return;
+  } catch {
+    // guard: blocked storage only means the line shows on each visit
+  }
+  const hint = document.createElement("button");
+  hint.type = "button";
+  hint.textContent = "For full screen: Share \u2192 Add to Home Screen  \u2715";
+  hint.setAttribute("aria-label", "For full screen: Share, then Add to Home Screen. Tap to close.");
+  hint.style.cssText =
+    "position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom, 0px) + 10px);" +
+    "z-index:20;max-width:92vw;padding:8px 14px;border:1px solid #3a3a3a;border-radius:999px;" +
+    "background:rgba(16,16,16,0.92);color:#d8d8d8;font:13px/1.2 -apple-system,system-ui,sans-serif;" +
+    "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation;";
+  hint.addEventListener("click", function () {
+    hint.remove();
+    try {
+      localStorage.setItem(HINT_KEY, "1");
+    } catch {
+      // guard: see above
+    }
+  });
+  document.body.appendChild(hint);
+}
+homeScreenHint();
 })();

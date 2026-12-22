@@ -119,7 +119,7 @@ impl RenderPool {
             let h = std::thread::Builder::new()
                 .name(format!("DECKARD render {}", w + 1))
                 .spawn(move || {
-                    rt::promote(period_frames, sample_rate);
+                    promote_current(period_frames, sample_rate);
                     // Joined once the workgroup is known (tried once).
                     let (mut joined, mut tried) = (None, false);
                     let mut seen = 0u64;
@@ -238,8 +238,10 @@ impl Drop for RenderPool {
 }
 
 /// Give the calling thread real-time (time-constraint) scheduling for blocks of
-/// `period_frames` at `sample_rate`, as the render workers have.
+/// `period_frames` at `sample_rate`, as the render workers have, and denormals off
+/// ([`crate::denormals`]).
 pub fn promote_current(period_frames: u32, sample_rate: u32) {
+    crate::denormals::flush_to_zero();
     rt::promote(period_frames, sample_rate);
 }
 
@@ -498,7 +500,11 @@ mod rt {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+#[path = "rt_linux.rs"]
+mod rt;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod rt {
     pub fn promote(_frames: u32, _rate: u32) {}
     pub fn audio_workgroup() -> usize {

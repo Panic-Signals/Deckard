@@ -33,7 +33,7 @@ fn tribe_is_added_from_the_menu() {
     h.run_steps(2);
     h.get_by_label("Internal ⏵").click();
     h.run_steps(2);
-    h.get_by_label("Tribe").click();
+    crate::tests::click_in_menu(&mut h, "Tribe");
     h.run_steps(3);
     let doc = h.state().doc.clone().unwrap();
     let d = doc.borrow();
