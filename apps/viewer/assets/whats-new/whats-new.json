@@ -3,6 +3,49 @@
  "images": "https://panicsignals.tv/whats-new/",
  "releases": [
   {
+   "version": "0.12.0",
+   "date": "2026-12-22",
+   "pages": [
+    {
+     "title": "DECKARD on the Maschine+",
+     "body": "A Maschine+ can run DECKARD by itself, started from a USB stick, with its pads, screens and audio. Nothing on the Maschine+ itself changes: take the stick out and it starts its own system as before. The manual's Maschine+ chapter says how to make the stick.",
+     "beyond": true
+    },
+    {
+     "title": "Sync with your computer",
+     "body": "Pair the Maschine+ with DECKARD on your computer over Wi-Fi, and a sync sends your projects, sounds, samples, libraries and plug-ins across, and brings back projects you made on the Maschine+. Choose whether it goes to the Maschine+'s SD card, its USB stick, or an SD card in your computer. The first sync of a large library can take hours.",
+     "image": "maschine-plus-sync.png",
+     "beyond": true
+    },
+    {
+     "title": "Vinyl Emulation",
+     "body": "A new built-in effect that makes anything sound like a record: hiss, crackle, dust, rumble, ageing and drive, with a dry/wet control.",
+     "beyond": true
+    },
+    {
+     "title": "A new Ride cymbal",
+     "body": "Cymbal ▸ Ride is rebuilt, with a crisp stick attack, a wash that builds as you play a groove, and Impact, Tail, Character, Edge, Bell and Tune controls that all do something."
+    },
+    {
+     "title": "More from a scene in Ideas",
+     "body": "Right-click a scene to give it one of 16 colors, to Clear its patterns in one undo step, or to Append to Song at the end of the arrangement."
+    },
+    {
+     "title": "Your own metronome",
+     "body": "Right-click the metronome to choose its sound, add quieter off-beats with their own swing, and set its volume."
+    },
+    {
+     "title": "See what's loading",
+     "body": "Opening a project shows what's loading, the project and then each plug-in, with a progress bar, instead of a frozen window. Debug mode, in the General preferences, shows DECKARD's log along the bottom of the window.",
+     "beyond": true
+    },
+    {
+     "title": "And more",
+     "body": "Shift+Space records, and Ctrl+Shift+Space records with a count-in. Launching and opening the Browser are faster when your libraries haven't changed. On Windows, Kontakt 7 snapshots load without hanging, and DECKARD goes back to your ASIO driver after sleep. On the MK3, BROWSER and SETTINGS open the Browser and Preferences, and turning the 4-D encoder while holding steps sets their velocity."
+    }
+   ]
+  },
+  {
    "version": "0.11.0",
    "date": "2026-12-13",
    "pages": [

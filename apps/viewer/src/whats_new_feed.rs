@@ -25,6 +25,7 @@ pub const BUNDLED_IMAGES: &[(&str, &[u8])] = &[
     ("ideas-grid.png", include_bytes!("../assets/whats-new/ideas-grid.png")),
     ("ideas.png", include_bytes!("../assets/whats-new/ideas.png")),
     ("lfo-glow.png", include_bytes!("../assets/whats-new/lfo-glow.png")),
+    ("maschine-plus-sync.png", include_bytes!("../assets/whats-new/maschine-plus-sync.png")),
     ("mixer-large-meters.png", include_bytes!("../assets/whats-new/mixer-large-meters.png")),
     ("mk3-euclidean.png", include_bytes!("../assets/whats-new/mk3-euclidean.png")),
     ("mk3-levels.png", include_bytes!("../assets/whats-new/mk3-levels.png")),
