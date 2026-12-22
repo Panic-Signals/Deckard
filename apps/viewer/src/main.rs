@@ -50,6 +50,9 @@ mod controller;
 #[cfg(test)]
 mod controller_quality_tests;
 mod controller_timing;
+mod dma_latency;
+#[cfg(test)]
+mod dma_latency_tests;
 #[cfg(test)]
 mod scrolling_sampler_tests;
 /// A zone's meta after an edit took its sample from `old_len` frames to `new_len`:
@@ -3833,6 +3836,7 @@ impl App {
             ui.checkbox(&mut self.settings.small_screen_workarounds, "Small Screen Workarounds")
                 .on_hover_text("Layout fixes for a short window. Plug-in and instrument menus scroll either way.");
             ui.end_row();
+            self.dma_latency_preference(ui);
             ui.label("Stems");
             ui.vertical(|ui| {
                 ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(
