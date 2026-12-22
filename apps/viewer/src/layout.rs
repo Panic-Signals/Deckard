@@ -3115,6 +3115,7 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         });
     }
     ui.separator();
+    item(ui, "Append to Song", true, || Act::AddSection(s), acts);
     item(ui, "Clear", !p.scenes[s].patterns.is_empty(), || Act::Song(song_menus::SongAct::ClearScene(s)), acts);
     item(ui, "Duplicate", true, || Act::DuplicateScene(s), acts);
     item(ui, "Insert empty scene after", true, || Act::InsertScene(s + 1), acts);
