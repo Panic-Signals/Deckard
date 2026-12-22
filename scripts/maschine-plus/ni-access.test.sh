@@ -57,6 +57,10 @@ check "the service runs from the Maschine+'s own system, not the drive's, as DEC
 check "it writes to a copy of the product list and DECKARD's folder only" \
     'grep -qx "mount --bind $R/run/deckard-ni/registry $R/ni/registry" "$tmp/calls" && [ -f "$R/run/deckard-ni/registry/Raum.yaml" ] \
         && grep -qx "env $tmp/home/ni $R/run/deckard-ni/tmp/ mas-x86_64 $R/run/deckard-ni/system/usr/lib/gconv" "$tmp/calls"'
+check "NI's catalogue of products has somewhere to go, kept in DECKARD's folder" \
+    '[ -d "$tmp/home/ni/service-center" ] && [ -d "$R/usr/share/Native Instruments/Service Center" ] \
+        && grep -qx "mount --bind $tmp/home/ni/service-center $R/usr/share/Native Instruments/Service Center" "$tmp/calls" \
+        && grep -q "^chown -R deckard:deckard .* $tmp/home/ni\$" "$tmp/calls"'
 check "the SD card is read-only to it" 'grep -qx "mount -o remount,bind,ro $R/run/media/mmcblk0p1" "$tmp/calls"'
 
 setup
