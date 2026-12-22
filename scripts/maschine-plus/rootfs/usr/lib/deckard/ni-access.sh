@@ -3,13 +3,16 @@
 # it is on the Maschine+'s own system: nothing of it is on the drive. By
 # deckard-ni-access.service, as root for the mounts (seen by this service alone), then as
 # DECKARD's user. The Maschine+'s storage and the SD card are read-only to it; its sign-in
-# is kept in DECKARD's folder, and the licences go where ni-licences.sh mounts the drive's.
+# and NI's catalogue of products are kept in DECKARD's folder, and the licences go where
+# ni-licences.sh mounts the drive's.
 # DECKARD_ROOT, DECKARD_HOME: other places for / and DECKARD's folder (tests).
 set -eu
 root="${DECKARD_ROOT:-}"
 home="${DECKARD_HOME:-/data/deckard}/ni"
 run="$root/run/deckard-ni"
 card="$root/run/media/mmcblk0p1"
+# (NI's catalogue of products, which the service fetches and must keep to know them by.)
+catalogue="$root/usr/share/Native Instruments/Service Center"
 
 # The Maschine+'s own system: "rootfs" on the disk that has "ni" (the drive has one too).
 ni="$(readlink -f "$root/dev/disk/by-label/ni")"
@@ -19,11 +22,12 @@ for part in "${ni%p*}"p*; do
 done
 [ -n "$system" ] || { echo "the Maschine+'s own system wasn't found" >&2; exit 1; }
 
-mkdir -p "$run/system" "$run/registry" "$run/tmp" "$home"
+mkdir -p "$run/system" "$run/registry" "$run/tmp" "$home/service-center" "$catalogue"
 mount -t ext4 -o ro,noload,nosuid,nodev "$system" "$run/system"
 # (A copy of the list of installed products: the service writes to it.)
 cp -R "$root/ni/registry/." "$run/registry"
 mount --bind "$run/registry" "$root/ni/registry"
+mount --bind "$home/service-center" "$catalogue"
 if mountpoint -q "$card"; then
     mount --bind "$card" "$card"
     mount -o remount,bind,ro "$card"
