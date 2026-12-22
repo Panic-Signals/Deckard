@@ -30,6 +30,9 @@ mod screen;
 mod screen_pace;
 mod sources;
 mod sources_watch;
+pub mod system_theme;
+#[cfg(test)]
+mod system_theme_tests;
 pub mod theme_file;
 pub mod widget;
 
@@ -1602,6 +1605,8 @@ pub struct Surface {
     error: RefCell<Option<String>>,
     epoch: Instant,
     checked: Option<Instant>,
+    /// The desktop colours' generation the System theme last loaded with.
+    system_seen: u64,
     /// The last picture sent, and how many were sent.
     picture: Option<Vec<[u8; 4]>>,
     last_ops: Option<([u8; 3], Vec<screen::DrawOp>)>,
@@ -1645,6 +1650,7 @@ impl Surface {
             error: RefCell::new(None),
             epoch: Instant::now(),
             checked: None,
+            system_seen: system_theme::generation(),
             picture: None,
             last_ops: None,
             pictures_changed: std::cell::Cell::new(false),
@@ -1911,6 +1917,12 @@ impl Surface {
             return false;
         }
         self.checked = Some(now);
+        // The System theme follows the desktop: new colours there load it again.
+        let generation = system_theme::generation();
+        if std::mem::replace(&mut self.system_seen, generation) != generation && self.theme == "system" {
+            self.sources.changed_lately();
+            return self.load();
+        }
         self.sources.changed_lately() && self.load()
     }
 
@@ -2426,6 +2438,17 @@ pub(crate) fn plug_picture_ink(theme: &str, field: [u8; 3], text: [u8; 3]) -> [u
     if light > 1400 { [0, 0, 0] } else { [255, 255, 255] }
 }
 
+/// The desktop's colours as `themes/system.lua` reads them: `mode` and each colour
+/// by name as `{r, g, b}`.
+fn system_table(lua: &Lua, p: &system_theme::Palette) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("mode", if p.dark { "dark" } else { "light" })?;
+    for (name, rgb) in &p.colors {
+        t.set(name.as_str(), rgb_table(lua, *rgb)?)?;
+    }
+    Ok(t)
+}
+
 /// `{r, g, b}` as a Lua array (1-based), which `themes/lcd.lua` mixes.
 fn rgb_table(lua: &Lua, c: [u8; 3]) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -2528,6 +2551,10 @@ fn start(
     // themes/lcd.lua reads these. Other themes ignore them.
     lua.globals().set("LCD_PAPER", rgb_table(&lua, look.paper)?)?;
     lua.globals().set("LCD_INK", rgb_table(&lua, look.ink)?)?;
+    // themes/system.lua reads this: the desktop's colours, or nil.
+    if let Some(p) = system_theme::current() {
+        lua.globals().set("SYSTEM", system_table(&lua, &p)?)?;
+    }
     let global: Table = sources::run(&lua, sources, "global.lua")?;
     lua.set_named_registry_value("deckard.global", global)?;
     let theme = load_theme(&lua, sources, theme, 0)?;

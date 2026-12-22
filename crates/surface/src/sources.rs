@@ -90,6 +90,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("themes/palenight.lua", include_str!("../lua/themes/palenight.lua")),
     ("themes/palenight_blue_green.lua", include_str!("../lua/themes/palenight_blue_green.lua")),
     ("themes/solarized_dark.lua", include_str!("../lua/themes/solarized_dark.lua")),
+    ("themes/system.lua", include_str!("../lua/themes/system.lua")),
     ("mappings/arturia/pigments.lua", include_str!("../lua/mappings/arturia/pigments.lua")),
     ("mappings/native-instruments/massive-x.lua", include_str!("../lua/mappings/native-instruments/massive-x.lua")),
     ("mappings/builtin/eq.lua", include_str!("../lua/mappings/builtin/eq.lua")),

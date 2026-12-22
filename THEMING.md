@@ -20,6 +20,15 @@ Maschine keeps the ordinary dark window. LCD, Palenight and Solarized Dark resty
 - **Palenight:** deep blue-grey with lavender text and purple and cyan accents. Its
   chosen buttons have an animated orange-and-cyan border. A new install starts with it.
 - **Solarized Dark:** Ethan Schoonover's Solarized palette.
+- **System (Linux):** takes its colours from your desktop and follows it while
+  DECKARD runs. On Omarchy it reads the current theme's
+  `~/.local/state/omarchy/current/theme/colors.toml`; anywhere else it asks the
+  desktop for light or dark and its accent colour (the `org.freedesktop.appearance`
+  settings that GNOME, KDE and most desktops share). Switch your desktop theme and
+  the controller and the window change within a second or two. With nothing to read
+  (macOS, Windows, or a desktop that shares neither) it looks like Maschine. A theme
+  of your own can build on it with `base = "system"`; its Lua sees the desktop's
+  colours in the `SYSTEM` table.
 
 Pick one in **Preferences ▸ Hardware ▸ Controller theme**. The window's own menu on
 that page is **Desktop theme**.

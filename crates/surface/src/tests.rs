@@ -761,8 +761,15 @@ fn a_users_theme_is_listed() {
 /// The hand-written themes plus the palettes the editor ships, in the order the
 /// combo lists them.
 fn shipped_themes() -> Vec<String> {
-    let mut names =
-        vec!["deep".into(), "lcd".into(), "maschine".into(), "palenight".into(), "palenight_blue_green".into(), "solarized_dark".into()];
+    let mut names = vec![
+        "deep".into(),
+        "lcd".into(),
+        "maschine".into(),
+        "palenight".into(),
+        "palenight_blue_green".into(),
+        "solarized_dark".into(),
+        "system".into(),
+    ];
     names.extend(crate::theme_file::stock().iter().map(|t| t.id.to_string()));
     names.sort();
     names
