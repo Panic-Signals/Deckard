@@ -317,6 +317,22 @@ fn open_scene_menu(h: &mut Harness<'static, App>) {
 }
 
 #[test]
+fn scene_menu_resets_the_scene_color() {
+    let mut h = harness();
+    // Keep the initial color out of the undo step for a rapid second color pick.
+    let doc = h.state().doc.clone().unwrap();
+    doc.borrow_mut().transaction("Setup", |d| d.set_color(&[Target::Scene(0)], Color::Palette(7))).unwrap();
+    assert_eq!(project(h.state()).scenes[0].color, Color::Palette(7));
+    open_scene_menu(&mut h);
+    h.get_by_label("Color ⏵").hover();
+    h.run_steps(5);
+    press(&mut h, "Default");
+    assert_eq!(project(h.state()).scenes[0].color, Color::Default);
+    h.state_mut().undo();
+    assert_eq!(project(h.state()).scenes[0].color, Color::Palette(7));
+}
+
+#[test]
 fn scene_menu_appends_after_existing_sections() {
     let mut h = harness();
     song(h.state_mut(), SongAct::AppendSection);
