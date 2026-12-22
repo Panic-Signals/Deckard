@@ -123,8 +123,8 @@ Pads 1–16 correspond to Sounds 1–16 in the focused Group.
 | Strike | Play sound at recorded velocity (12-bit pressure → velocity curve) |
 | Strike + hold | Sustain; aftertouch pressure sent as channel pressure |
 | FIXED VEL | Force velocity to 100 regardless of strike pressure |
-| Pad LED color | Group palette color (`grp.palette`), full brightness while struck, `dim` otherwise |
-| Pad LED on empty Sound | White `dim` |
+| Pad LED color | Sound color, bright when selected, dimmest when muted, flashing on a hit |
+| Empty Sound | Stays dark. A strike selects the slot unless Focus is Pinned. |
 
 ### Keyboard Mode
 
@@ -481,8 +481,8 @@ SELECT + Pad: focus that Sound without playing it.
 | 12 | PASTE | Paste (`edit("paste")`) |
 | 13 | SEMI − | Transpose recorded events −1 semitone |
 | 14 | SEMI + | Transpose recorded events +1 semitone |
-| 15 | OCT − | Transpose recorded events −1 octave (−12 st) |
-| 16 | OCT + | Transpose recorded events +1 octave (+12 st) |
+| 15 | OCT − | In Keyboard mode, lower the live octave. Otherwise transpose recorded events down an octave. |
+| 16 | OCT + | In Keyboard mode, raise the live octave. Otherwise transpose recorded events up an octave. |
 
 ---
 

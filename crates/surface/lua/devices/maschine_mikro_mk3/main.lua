@@ -19,6 +19,7 @@ local screen = require("screen")
 local M = {}
 
 local WHITE = 16
+local IDLE = 1  -- palette shade between muted ("dim", 0) and selected ("on", 2)
 local TAP_RESET = 2.0
 local POPUP_DURATION = 1.5
 local taps = {}
@@ -1073,6 +1074,9 @@ function M.pad(col, row, down)
       deckard.events("transpose", -1); st.popup("SEMITONE -1")
     elseif pad == 14 then
       deckard.events("transpose", 1); st.popup("SEMITONE +1")
+    elseif st.mode == "keyboard" and (pad == 15 or pad == 16) then
+      st.octave = st.clamp(st.octave + (pad == 15 and -1 or 1), -3, 3)
+      st.popup(string.format("OCTAVE: %+d", st.octave))
     elseif pad == 15 then
       deckard.events("transpose", -12); st.popup("OCTAVE -1")
     elseif pad == 16 then
@@ -1094,13 +1098,13 @@ function M.pad(col, row, down)
     end
   end
 
-  -- Base mode pad handling (empty pads in Pad mode must not become selected)
+  -- On Trigger follows empty slots too, ready to load the next Sound.
   if st.mode == "pad" then
     if not st.sixteen_vel then
       local grp = s.groups and s.groups[s.group]
       local snd = grp and grp.sounds and grp.sounds[pad]
       -- (Unless the pads' Focus mode is Pinned: the app's, its Pad view's On Focus.)
-      if snd and snd.used and not s.focus_pinned then
+      if snd and not s.focus_pinned then
         deckard.focus_sound(pad)
       end
     end
@@ -1459,7 +1463,7 @@ function M.leds()
           end
         else
           local chosen = sound.selected or i == s.sound
-          local shade = (held or sound.playing) and "flash" or (chosen and "on" or "dim")
+          local shade = (held or sound.playing) and "flash" or (sound.muted and "dim") or (chosen and "on" or IDLE)
           deckard.pad_led(i, sound.palette or WHITE, shade)
         end
       end
