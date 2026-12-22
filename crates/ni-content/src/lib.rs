@@ -1,5 +1,6 @@
 //! Read-only discovery of installed Native Access content. No host, GUI, or database dependency.
 mod catalog;
+pub mod folders;
 pub mod macos;
 pub mod paths;
 mod preset_databases;

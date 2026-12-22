@@ -25,6 +25,7 @@ fn metadata_refresh_preserves_the_prepared_catalog_until_the_preset_moves() {
     let owner = install.product_id.clone();
     crate::native_index::catalog(&lib.own.db, &deckard_ni_content::DiscoveryReport { installations: vec![install], ..Default::default() })
         .unwrap();
+    let mut aliases = Default::default();
     let mut item = crate::Item {
         kind: Kind::Instrument,
         name: "Preset".into(),
@@ -34,16 +35,16 @@ fn metadata_refresh_preserves_the_prepared_catalog_until_the_preset_moves() {
         ..Default::default()
     };
     crate::native_index::stage(&lib.own.db, &owner, "old fingerprint", &item).unwrap();
-    assert_eq!(crate::native_index::publish(&lib.own.db, &owner).unwrap(), (true, false));
+    assert_eq!(crate::native_index::publish(&lib.own.db, &owner, &mut aliases).unwrap(), (true, false));
     lib.prepare_browser_catalogs().unwrap();
 
     crate::native_index::stage(&lib.own.db, &owner, "same metadata", &item).unwrap();
-    assert_eq!(crate::native_index::publish(&lib.own.db, &owner).unwrap(), (false, false));
+    assert_eq!(crate::native_index::publish(&lib.own.db, &owner, &mut aliases).unwrap(), (false, false));
     assert!(lib.browser_catalogs_current());
 
     item.author = "Updated author".into();
     crate::native_index::stage(&lib.own.db, &owner, "new fingerprint", &item).unwrap();
-    assert_eq!(crate::native_index::publish(&lib.own.db, &owner).unwrap(), (true, false));
+    assert_eq!(crate::native_index::publish(&lib.own.db, &owner, &mut aliases).unwrap(), (true, false));
     drop(lib);
     let lib = Library::new(None, &path).unwrap();
     let context = BrowserContext { kind: Kind::Instrument, user: false };
@@ -51,7 +52,7 @@ fn metadata_refresh_preserves_the_prepared_catalog_until_the_preset_moves() {
 
     item.path = dir.path().join("moved.nksf");
     crate::native_index::stage(&lib.own.db, &owner, "moved fingerprint", &item).unwrap();
-    assert_eq!(crate::native_index::publish(&lib.own.db, &owner).unwrap(), (true, true));
+    assert_eq!(crate::native_index::publish(&lib.own.db, &owner, &mut aliases).unwrap(), (true, true));
     assert!(lib.usable_browser_catalog(context).is_none());
 }
 
@@ -291,4 +292,17 @@ fn pending_directory_names_can_contain_non_utf8_bytes() {
     drop(lib);
     let reopened = Library::new(Some(ni), &index).unwrap();
     assert!(reopened.browser_catalogs_current());
+}
+
+/// The index is rebuilt from the files, so a commit needn't wait for the drive: on a slow
+/// USB stick (the Maschine+), each did, and scanning held up everything else written to it.
+#[test]
+fn commits_dont_wait_for_the_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::new(None, &dir.path().join("library.db3")).unwrap();
+    let reader = lib.browser_catalog_reader().unwrap();
+    for db in [&lib.own.db, &reader.own.db] {
+        let level: i64 = db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(level, 1, "NORMAL");
+    }
 }

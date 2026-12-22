@@ -14,6 +14,7 @@
 
 use super::env::FreeEnv;
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 /// `processAudioImpl` keeps the oscillator increments, filter and decay coefficients from
 /// the last "fresh" block (template flag D) unless it is smoothing (flag C); these three
@@ -117,7 +118,7 @@ pub(super) fn tan3(w: f32) -> f32 {
     let w2 = w * w;
     let w3 = w * w2;
     let w5 = w2 * w3;
-    w + w5.mul_add(f32::from_bits(0x3e08_8886), w3 * f32::from_bits(0x3eaa_aaaa))
+    w + w5.madd(f32::from_bits(0x3e08_8886), w3 * f32::from_bits(0x3eaa_aaaa))
 }
 
 pub(super) const PI: f32 = f32::from_bits(0x4049_0fdb);
@@ -131,7 +132,7 @@ impl Svf {
         self.f = f;
         let g = tan3(self.inv * (f * PI));
         self.g = g;
-        self.h = 1.0 / g.mul_add(self.k + g, 1.0);
+        self.h = 1.0 / g.madd(self.k + g, 1.0);
     }
 
     /// One sample: returns (high-pass, band-pass).
@@ -139,14 +140,14 @@ impl Svf {
         let (g, k) = (self.g, self.k);
         let g2 = g * g;
         let a = self.ic1 + self.ic1;
-        let s6 = self.ic2.mul_add(2.0, g * a);
-        let s2 = g.mul_add(k, g2);
-        let s4 = a.mul_add(k, s6);
-        let s2 = x.mul_add(s2, s4);
+        let s6 = self.ic2.madd(2.0, g * a);
+        let s2 = g.madd(k, g2);
+        let s4 = a.madd(k, s6);
+        let s2 = x.madd(s2, s4);
         let hp = x - self.h * s2;
-        let v1 = g.mul_add(hp, self.ic1);
+        let v1 = g.madd(hp, self.ic1);
         let bp = self.ic1 + v1;
-        let v2 = g.mul_add(bp, self.ic2);
+        let v2 = g.madd(bp, self.ic2);
         self.ic1 = v1;
         self.ic2 = v2;
         (hp, bp)
@@ -169,9 +170,9 @@ pub(super) fn pow2_cubic(x: f32) -> f32 {
     let r = x.round_ties_even();
     let i = if r < 2147483648.0 && r > -2147483648.0 { r as i32 } else { i32::MIN };
     let f = x - i as f32;
-    let p = f.mul_add(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
-    let p = p.mul_add(f, f32::from_bits(0x3f31_6873));
-    let p = p.mul_add(f, 1.0);
+    let p = f.madd(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
+    let p = p.madd(f, f32::from_bits(0x3f31_6873));
+    let p = p.madd(f, 1.0);
     let e = f32::from_bits((0x3f80_0000i32.wrapping_add(i.wrapping_shl(23))) as u32);
     let v = p * e;
     let m = f32::from_bits(0x3f7f_ff58);
@@ -313,15 +314,15 @@ impl Core606 {
         self.p[i] = v;
         match i {
             0 => {
-                let t = clamp01(v).mul_add(48.0, -24.0) + (self.note as f32 + -60.0);
+                let t = clamp01(v).madd(48.0, -24.0) + (self.note as f32 + -60.0);
                 let t = if t < -24.0 { -24.0 } else { t };
                 let t = if t > 24.0 { 24.0 } else { t };
                 self.tune_st = t;
-                self.tgt[0] = exp_e((t + 70.0).mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+                self.tgt[0] = exp_e((t + 70.0).madd(5.0, f32::from_bits(0x44ac_bc36)));
                 self.start_smooth();
             }
             1 => {
-                self.tgt[3] = clamp01(v).mul_add(40.0, 25.0);
+                self.tgt[3] = clamp01(v).madd(40.0, 25.0);
                 self.start_smooth();
             }
             2 => {
@@ -329,12 +330,12 @@ impl Core606 {
                 self.start_smooth();
             }
             3 => {
-                let db = clamp01(v).mul_add(24.0, -6.0);
+                let db = clamp01(v).madd(24.0, -6.0);
                 let a = clamp01((db + -2.0) / 13.0);
-                let o = a.mul_add(10.0, 0.0) - db;
+                let o = a.madd(10.0, 0.0) - db;
                 const K: f32 = f32::from_bits(0x411f_73da); // 9.965784
-                self.tgt[4] = exp_e(db.mul_add(K, 1200.0));
-                self.tgt[5] = exp_e(o.mul_add(K, 1200.0));
+                self.tgt[4] = exp_e(db.madd(K, 1200.0));
+                self.tgt[5] = exp_e(o.madd(K, 1200.0));
                 self.start_smooth();
             }
             4 => self.silver_next = v > 0.0,
@@ -345,8 +346,8 @@ impl Core606 {
             6 => {
                 let mut r = ((v * 30.0) as i32).wrapping_mul(0x07d3_adeb).wrapping_add(0x12aa_0131);
                 for x in &mut self.rnd {
-                    let s = (r as f32).mul_add(f32::from_bits(0x2f80_000d), 0.5);
-                    *x = s.mul_add(f32::from_bits(0x3e99_999a), f32::from_bits(0x3dcc_cccd));
+                    let s = (r as f32).madd(f32::from_bits(0x2f80_000d), 0.5);
+                    *x = s.madd(f32::from_bits(0x3e99_999a), f32::from_bits(0x3dcc_cccd));
                     r = r.wrapping_mul(0x07d3_adeb).wrapping_add(0x12aa_0131);
                 }
             }
@@ -362,10 +363,10 @@ impl Core606 {
     }
 
     fn set_color(&mut self, v: f32) {
-        let c = clamp01(v).mul_add(50.0, 82.0) + (self.note as i32 - 60) as f32;
+        let c = clamp01(v).madd(50.0, 82.0) + (self.note as i32 - 60) as f32;
         let c = if c < 82.0 { 82.0 } else { c };
         let c = if c > 132.0 { 132.0 } else { c };
-        let f = exp_e(c.mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+        let f = exp_e(c.madd(5.0, f32::from_bits(0x44ac_bc36)));
         self.tgt[1] = f;
         self.tgt[2] = f * f32::from_bits(0x3f59_999a);
     }
@@ -381,12 +382,12 @@ impl Core606 {
             return;
         }
         self.note = note;
-        let t = clamp01(self.p[0]).mul_add(48.0, -24.0);
+        let t = clamp01(self.p[0]).madd(48.0, -24.0);
         let t = (note as f32 + -60.0) + t;
         let t = if t < -24.0 { -24.0 } else { t };
         let t = if t > 24.0 { 24.0 } else { t };
         self.tune_st = t;
-        self.tgt[0] = exp_e((t + 70.0).mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+        self.tgt[0] = exp_e((t + 70.0).madd(5.0, f32::from_bits(0x44ac_bc36)));
         self.set_color(self.p[2]);
         self.silver = self.silver_next;
         self.cur = self.tgt;
@@ -535,7 +536,7 @@ impl Core606 {
         // Envelope follower and normalisation.
         let d = bp.abs() - self.fol;
         let c = if d > 0.0 { self.fol_att } else { self.fol_rel };
-        self.fol = d.mul_add(c, self.fol);
+        self.fol = d.madd(c, self.fol);
         let e = self.fol;
         let e = if e < f32::from_bits(0x3c23_d70a) { f32::from_bits(0x3c23_d70a) } else { e };
         let q = bp / e;
@@ -555,7 +556,7 @@ impl Core606 {
         let mx = if old < new { new } else { old };
         let sum = old + new;
         let m = clamp01(self.xf_mix);
-        let lv = (sum - mx).mul_add(m, mx);
+        let lv = (sum - mx).madd(m, mx);
         let lv = if lv < 0.0 { 0.0 } else { lv };
         self.level = lv;
         let mut fade = 1.0;
@@ -567,7 +568,7 @@ impl Core606 {
                 self.fade_len
             };
             self.fade_n = n;
-            let f = (n as f32).mul_add(-self.fade_inv, 1.0);
+            let f = (n as f32).madd(-self.fade_inv, 1.0);
             fade = f * (f * f);
         }
         let x = q * (lv * fade);
@@ -645,7 +646,7 @@ impl Core606 {
                 *di = a - b;
             }
             let sum = ((((d[0] + d[1]) + d[2]) + d[3]) + d[4]) + d[5];
-            let y = self.lp_a * (-self.lp_b).mul_add(self.lp_s, sum);
+            let y = self.lp_a * (-self.lp_b).madd(self.lp_s, sum);
             let out = self.lp_g * (self.lp_s + y);
             self.lp_out = out;
             self.lp_s = y;
@@ -660,7 +661,7 @@ impl Core606 {
         let a = 1.0 - x;
         let a = a * (2.0 - a);
         let b = (x * (2.0 - x)) * n;
-        a.mul_add(osc, b)
+        a.madd(osc, b)
     }
 
     /// The Circuit source: the clocked counter chain.
@@ -670,7 +671,7 @@ impl Core606 {
         let mut acc = inc + self.clk;
         self.clk = acc;
         if acc > 1.0 {
-            let a = clamp01(self.cur[7]).mul_add(f32::from_bits(0x3f21_47af), f32::from_bits(0x3f11_eb85));
+            let a = clamp01(self.cur[7]).madd(f32::from_bits(0x3f21_47af), f32::from_bits(0x3f11_eb85));
             let mut c = self.cnt;
             let mut f0 = self.flags[0];
             let wrap = |x: f32| -> f32 {
@@ -678,11 +679,11 @@ impl Core606 {
                 x - ((h + x as f64) as i32) as f32
             };
             loop {
-                c[0] = a.mul_add(c[0], self.rnd[0]);
+                c[0] = a.madd(c[0], self.rnd[0]);
                 if f0 {
                     let mut lvl = 1;
                     loop {
-                        c[lvl] = wrap(a.mul_add(c[lvl], self.rnd[lvl]));
+                        c[lvl] = wrap(a.madd(c[lvl], self.rnd[lvl]));
                         self.cnt[lvl] = c[lvl];
                         if lvl == 5 || !self.flags[lvl] {
                             break;
@@ -713,8 +714,8 @@ impl Core606 {
     /// `1 ms·10^(dB/20)` with velocity adding ±1.5 dB.
     fn update_decay(&mut self) {
         let v = (self.vel + -0.5) + (self.vel + -0.5);
-        let db = v.mul_add(1.5, self.cur[3]);
-        let t = exp_e(db.mul_add(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)));
+        let db = v.madd(1.5, self.cur[3]);
+        let t = exp_e(db.madd(f32::from_bits(0x411f_73da), f32::from_bits(0x4416_8363)));
         let t1 = t.min(f32::from_bits(0x3cf5_c28f)); // fminnm with 0.03
         self.env1.set_decay(t1);
         self.env2.set_decay(t);

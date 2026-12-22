@@ -5,6 +5,7 @@
 
 use super::compressor::e;
 use super::{Effect, param};
+use crate::madd::Madd;
 
 mod gain_table;
 mod tape;
@@ -174,7 +175,7 @@ impl Classic {
         let ms = self.sr * c(0x3a83_126f);
         // 1 − 2^(n / (sr·0.001·m − 1)), or 1 − 2^n when the denominator is below 1.
         let coef = |m: u32, n: u32| {
-            let d = ms.mul_add(c(m), -1.0);
+            let d = ms.madd(c(m), -1.0);
             let x = if 1.0 > d { c(n) } else { c(n) / d };
             1.0 - x.exp2()
         };
@@ -197,16 +198,16 @@ impl Classic {
     fn set_input(&mut self, v: f32) {
         self.raw[0] = v;
         let q = (1.0 - v) * (1.0 - v);
-        let g = (q * q - q).mul_add(v, q);
+        let g = (q * q - q).madd(v, q);
         self.cmp = v;
-        self.ramp.tgt[S_CG] = g.mul_add(c(0x3edf_6b7f), c(0x3f10_4a41));
+        self.ramp.tgt[S_CG] = g.madd(c(0x3edf_6b7f), c(0x3f10_4a41));
         self.ramp.dirty = true;
     }
 
     /// The Contour share: `d/4 + contour·((0.9 − 0.15·slope) − d/4)`.
     fn shape(&self) -> f32 {
         let q = self.drive * 0.25;
-        (self.slope.mul_add(c(0xbe19_999a), c(0x3f66_6666)) - q).mul_add(self.contour, q)
+        (self.slope.madd(c(0xbe19_999a), c(0x3f66_6666)) - q).madd(self.contour, q)
     }
 
     /// `processEventInDrv`: Drive.
@@ -219,7 +220,7 @@ impl Classic {
         let x = self.shape();
         let t = &mut self.ramp.tgt;
         t[S_D] = d;
-        t[S_Y] = self.slope.mul_add(c(0xbe47_ae14), c(0x3f26_6666));
+        t[S_Y] = self.slope.madd(c(0xbe47_ae14), c(0x3f26_6666));
         t[S_X] = x;
         t[S_Z] = if z > 1.0 { 1.0 } else { z };
         self.ramp.dirty = true;
@@ -249,7 +250,7 @@ impl Classic {
             let (al, ar) = (l.abs(), r.abs());
             let p = if al < ar { ar } else { al };
             let d = p - self.env;
-            self.env = if d > 0.0 { p } else { d.mul_add(self.c_env, self.env) };
+            self.env = if d > 0.0 { p } else { d.madd(self.c_env, self.env) };
             let mut x = self.env + c(0x337f_fff3);
             if x > 1.0 {
                 x = 1.0;
@@ -260,8 +261,8 @@ impl Classic {
             let i = ((f as i32) + row * 128).clamp(0, 6527) as usize;
             let t0 = c(gain_table::GAIN[i]);
             let t1 = c(gain_table::GAIN[i + 1]);
-            let g = (t1 - t0).mul_add(xi - (f as i32) as f32, t0) / x;
-            self.gsm = (g - self.gsm).mul_add(self.c_gain, self.gsm);
+            let g = (t1 - t0).madd(xi - (f as i32) as f32, t0) / x;
+            self.gsm = (g - self.gsm).madd(self.c_gain, self.gsm);
             let s = cur[S_CG] * self.gsm;
             l *= s;
             r *= s;
@@ -271,17 +272,17 @@ impl Classic {
         let (al, ar) = (l.abs(), r.abs());
         let p = (if al < ar { ar } else { al }) - self.env2;
         let k = if p > 0.0 { self.c_up } else { self.c_down };
-        self.env2 = (p + c(0x2edb_e6ff)).mul_add(k, self.env2);
+        self.env2 = (p + c(0x2edb_e6ff)).madd(k, self.env2);
         let m = if self.env2 > 1.0 { 1.0 } else { self.env2 };
-        let a = cur[S_D] * (1.0 - m).mul_add(cur[S_X], m);
+        let a = cur[S_D] * (1.0 - m).madd(cur[S_X], m);
         let b = cur[S_Y] * a;
 
         // Split into a low band (one-pole) and the rest; drive each in dB.
         for (y, x) in self.lp.iter_mut().zip([l, r]) {
             *y = (*y + (x - *y * self.km1) * self.a0inv) * self.k;
         }
-        let ga = e((a * 60.0).mul_add(K_DB, 1200.0));
-        let gb = e((b * 60.0).mul_add(K_DB, 1200.0));
+        let ga = e((a * 60.0).madd(K_DB, 1200.0));
+        let gb = e((b * 60.0).madd(K_DB, 1200.0));
         let u = [(l - self.lp[0]) * gb, (r - self.lp[1]) * gb, self.lp[0] * ga, self.lp[1] * ga];
 
         // Drive-dependent output scale per band.
@@ -337,18 +338,8 @@ const TWO_PI: f32 = c(0x40c9_0f28); // 6.2831
 /// WarmTube's sine and cosine polynomials: `(sin w, cos w)`.
 fn sin_cos(w: f32) -> (f32, f32) {
     let x = w * w;
-    let s = x
-        .mul_add(c(0x32cd_4ca8), c(0x3638_b94f))
-        .mul_add(x, c(0xb950_0c03))
-        .mul_add(x, c(0x3c08_8885))
-        .mul_add(x, c(0xbe2a_aac1))
-        .mul_add(x, 1.0);
-    let co = x
-        .mul_add(c(0xb48b_dad9), c(0x37cf_b5a1))
-        .mul_add(x, c(0xbab6_09bd))
-        .mul_add(x, c(0x3d2a_aa99))
-        .mul_add(x, c(0xbeff_f5e8))
-        .mul_add(x, 1.0);
+    let s = x.madd(c(0x32cd_4ca8), c(0x3638_b94f)).madd(x, c(0xb950_0c03)).madd(x, c(0x3c08_8885)).madd(x, c(0xbe2a_aac1)).madd(x, 1.0);
+    let co = x.madd(c(0xb48b_dad9), c(0x37cf_b5a1)).madd(x, c(0xbab6_09bd)).madd(x, c(0x3d2a_aa99)).madd(x, c(0xbeff_f5e8)).madd(x, 1.0);
     (w * s, co)
 }
 
@@ -379,17 +370,17 @@ fn shelf(sr: f32, db: f32) -> Coefs {
     let (s, co) = sin_cos(omega(sr, 80.0));
     let a = exp10f(db * c(0x3ccc_cccd));
     let (am1, ap1) = (a + -1.0, a + 1.0);
-    let t = am1.mul_add(co, ap1);
+    let t = am1.madd(co, ap1);
     let sq = a.sqrt();
-    let inv = 1.0 / (sq + sq).mul_add(s, t);
-    let a1 = co.mul_add(ap1, am1) * -2.0;
+    let inv = 1.0 / (sq + sq).madd(s, t);
+    let a1 = co.madd(ap1, am1) * -2.0;
     let m2 = sq * -2.0;
-    let a2 = m2.mul_add(s, t);
-    let u = (-am1).mul_add(co, ap1);
-    let b0 = (sq + sq).mul_add(s, u) * a;
-    let v = (-ap1).mul_add(co, am1);
+    let a2 = m2.madd(s, t);
+    let u = (-am1).madd(co, ap1);
+    let b0 = (sq + sq).madd(s, u) * a;
+    let v = (-ap1).madd(co, am1);
     let b1 = (v + v) * a;
-    let b2 = (a * m2.mul_add(s, u)) * inv;
+    let b2 = (a * m2.madd(s, u)) * inv;
     [a1 * inv, a2 * inv, b0 * inv, b1 * inv, b2]
 }
 
@@ -597,20 +588,20 @@ impl Tube {
     fn set_param(&mut self, idx: u32, v: f32) {
         match idx {
             0 => {
-                let d = v.abs().mul_add(c(0xbea8_f5c3), c(0x3faa_3d71)) * v;
+                let d = v.abs().madd(c(0xbea8_f5c3), c(0x3faa_3d71)) * v;
                 self.drive = d;
-                let a = DB_STEP.powf(d.mul_add(36.0, -24.0));
+                let a = DB_STEP.powf(d.madd(36.0, -24.0));
                 let k = d * SECS_20MS;
                 let m = if a.abs() > 1.0 { 1.0 } else { a.abs() };
                 let q = m * (2.0 - m);
                 let e = if (k as f64) < 0.001 { c(0x3a83_126f) } else { k };
                 // The level the shaper gives a full-scale input: its inverse is the makeup.
-                let full = (a.abs().powf(e) - a).mul_add(q, a);
+                let full = (a.abs().powf(e) - a).madd(q, a);
                 let t = &mut self.ramp.tgt;
                 t[T_GAIN] = a;
                 t[T_EXP] = k;
                 t[T_MAKEUP] = if (full as f64) < 0.1 { 10.0 } else { 1.0 / full };
-                t[T_OUT] = (d * c(0xbee1_47ae)).mul_add(d, 1.0) * DB_STEP.powf(self.gain_db);
+                t[T_OUT] = (d * c(0xbee1_47ae)).madd(d, 1.0) * DB_STEP.powf(self.gain_db);
             }
             1 => self.ramp.tgt[T_CHARGE] = v,
             2 => {
@@ -627,14 +618,14 @@ impl Tube {
                 self.shelf = shelf(self.sr, self.bass_db);
             }
             5 => {
-                self.treble_hz = v.mul_add(5000.0, 9000.0);
+                self.treble_hz = v.madd(5000.0, 9000.0);
                 self.ramp.tgt[T_TREBLE] = self.treble_hz;
                 self.treble = lowpass(self.sr, self.treble_hz);
             }
             6 => {
                 self.gain_db = v;
                 let d = self.drive;
-                self.ramp.tgt[T_OUT] = DB_STEP.powf(v) * (d * c(0xbee1_47ae)).mul_add(d, 1.0);
+                self.ramp.tgt[T_OUT] = DB_STEP.powf(v) * (d * c(0xbee1_47ae)).madd(d, 1.0);
             }
             _ => return,
         }
@@ -672,11 +663,11 @@ impl Tube {
         for ch in 0..2 {
             let v = self.y[ch].abs() + c(0xbdcc_cccd);
             let v = if v < 0.0 { 0.0 } else { v };
-            self.env[ch] = (v * cur[T_CHARGE] - self.env[ch]).mul_add(self.c_env, self.env[ch]);
+            self.env[ch] = (v * cur[T_CHARGE] - self.env[ch]).madd(self.c_env, self.env[ch]);
             let e = self.env[ch];
             let e = if -2.0 > e { -2.0 } else { e };
             let e = if e > 2.0 { 2.0 } else { e };
-            let g = 1.0 - e * (-0.25f32).mul_add(e.abs(), 1.0);
+            let g = 1.0 - e * (-0.25f32).madd(e.abs(), 1.0);
             let g = if c(0x3dcc_cccd) > g { c(0x3dcc_cccd) } else { g };
             y[ch] = cur[T_MAKEUP] * self.ch[ch].process(x[ch] * g, cur[T_GAIN], k);
         }

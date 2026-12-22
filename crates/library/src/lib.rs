@@ -12,6 +12,7 @@ mod browser_rows;
 mod catalog_index;
 mod catalog_merge;
 pub use browser_rows::{BrowserResults, BrowserRows};
+mod native_alias_paths;
 mod native_index;
 mod native_scan;
 mod native_tag_sources;
@@ -379,6 +380,18 @@ impl Library {
         let before = self.own.db.total_changes();
         if self.own.add_file(path, &root).is_ok() && self.own.db.total_changes() != before {
             self.invalidate_browser(true);
+        }
+    }
+
+    /// List the projects under `dirs` that came there since (or changed): copied in while
+    /// DECKARD runs. Those listed as they are aren't read again.
+    pub fn look_for_projects(&mut self, dirs: &[std::path::PathBuf]) {
+        let mut files = Vec::new();
+        dirs.iter().for_each(|d| user::walk(d, &mut files, 0, false));
+        for path in files {
+            if Kind::of_file(&path) == Some(Kind::Project) && !self.own.is_current(&path) {
+                self.add_saved(&path);
+            }
         }
     }
 

@@ -16,6 +16,7 @@
 //! 0/1 are the first filter (L/R) and lanes 2/3 the second one, whose input is the first
 //! one's previous output. Constant names are Maschine's struct offsets.
 
+use crate::madd::Madd;
 /// An `f32` constant as Maschine stores it.
 const fn c(bits: u32) -> f32 {
     f32::from_bits(bits)
@@ -68,7 +69,7 @@ fn e(x: f32) -> f32 {
         0.0
     } else {
         let (v, s) = t[i as usize];
-        (x - i as f32).mul_add(s, v)
+        (x - i as f32).madd(s, v)
     }
 }
 
@@ -91,7 +92,7 @@ fn recip1(x: V4) -> V4 {
     {
         x.map(|x| {
             let r = frecpe(x);
-            r * (-r).mul_add(x, 2.0)
+            r * (-r).madd(x, 2.0)
         })
     }
 }
@@ -181,10 +182,10 @@ fn src_coefs() -> [f32; 16] {
         let a = t as f64 * pi;
         let s = a.sin();
         let u = ((t + t) * c(0x3d80_0000)) as f64;
-        let b = (-u).mul_add(u, 1.0).sqrt() * 8.0;
+        let b = (-u).madd(u, 1.0).sqrt() * 8.0;
         let i0 = if b >= 3.75 {
             let y = 3.75 / b;
-            let mut p = y.mul_add(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
+            let mut p = y.madd(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
             for k in [
                 0x3f9a_fce6_f0e5_5ae3u64,
                 0xbf95_1227_1efd_c716,
@@ -194,17 +195,17 @@ fn src_coefs() -> [f32; 16] {
                 0x3f8b_35a5_ff2d_9d1c,
                 0x3fd9_8845_3365_de00,
             ] {
-                p = y.mul_add(p, f64::from_bits(k));
+                p = y.madd(p, f64::from_bits(k));
             }
             b.exp() / b.sqrt() * p
         } else {
             let y = b / 3.75;
             let y = y * y;
-            let mut p = y.mul_add(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_4988_e5fd));
+            let mut p = y.madd(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_4988_e5fd));
             for k in [0x3fd1_05b4_74e7_32aau64, 0x3ff3_4ed8_3fc7_962c, 0x4008_b833_b894_30a4, 0x400c_1ffe_e624_8ca7] {
-                p = y.mul_add(p, f64::from_bits(k));
+                p = y.madd(p, f64::from_bits(k));
             }
-            y.mul_add(p, 1.0)
+            y.madd(p, 1.0)
         };
         *o = ((s / a) * i0 / f64::from_bits(0x407a_b906_bec5_d25f)) as f32;
     }
@@ -292,8 +293,8 @@ fn tone_coefs(t: f32, fs: f32) -> [V4; 4] {
     let dfs = fs as f64;
     let inv = 1.0 / dfs;
     let two_pi = f64::from_bits(0x4019_21fb_5444_2d18);
-    let fa = t.mul_add(10000.0, 10000.0) as f64;
-    let fb = t.mul_add(8000.0, 12000.0) as f64;
+    let fa = t.madd(10000.0, 10000.0) as f64;
+    let fb = t.madd(8000.0, 12000.0) as f64;
     let ta = (fa * two_pi * 0.5 * inv).tan();
     let tb = (fb * two_pi * 0.5 * inv).tan();
     let d2 = dfs + dfs;
@@ -307,13 +308,13 @@ fn tone_coefs(t: f32, fs: f32) -> [V4; 4] {
     let mut b1 = [0f32; 2];
     for i in 0..2 {
         let k = w[i] * twofs * q[i];
-        let den = w[i].mul_add(w[i], 4f32.mul_add(fs2, k));
+        let den = w[i].madd(w[i], 4f32.madd(fs2, k));
         let r = 1.0 / den;
         let ww = (w[i] + w[i]) * w[i];
         b0[i] = w[i] * w[i] * r;
         b1[i] = ww * r;
-        a1[i] = r * -((-8f32).mul_add(fs2, ww));
-        a2[i] = r * -(w[i].mul_add(w[i], 4f32.mul_add(fs2, -k)));
+        a1[i] = r * -((-8f32).madd(fs2, ww));
+        a2[i] = r * -(w[i].madd(w[i], 4f32.madd(fs2, -k)));
     }
     [pairs(a1[0], a1[1]), pairs(a2[0], a2[1]), pairs(b0[0], b0[1]), pairs(b1[0], b1[1])]
 }
@@ -495,12 +496,12 @@ impl Tape {
     /// Drive gain: `300·10^(48·v/20)` through the ExpTable.
     fn gain(v: f32) -> f32 {
         let x = v * 48.0;
-        e(x.mul_add(c(0x411f_73da), 1200.0)) * 300.0
+        e(x.madd(c(0x411f_73da), 1200.0)) * 300.0
     }
 
     /// Warmth gain: `10^((6·v − 3)/20)`.
     fn warmth(v: f32) -> f32 {
-        exp10f(v.mul_add(6.0, -3.0) * c(0x3d4c_cccd))
+        exp10f(v.madd(6.0, -3.0) * c(0x3d4c_cccd))
     }
 
     /// `onSetSampleRate(sr, 128)`.
@@ -540,18 +541,18 @@ impl Tape {
         let n = [twofs * w[0] * c(0x3fb5_0bf3), twosr * w[1] * 2.0];
         let q2 = [fs2, sr2];
         let s2 = 4.0 * fs2;
-        let den = [w[0].mul_add(w[0], 4f32.mul_add(q2[0], n[0])), w[1].mul_add(w[1], 4f32.mul_add(q2[1], n[1]))];
+        let den = [w[0].madd(w[0], 4f32.madd(q2[0], n[0])), w[1].madd(w[1], 4f32.madd(q2[1], n[1]))];
         let inv = [1.0 / den[0], 1.0 / den[1]];
         let b0a = s2 * inv[0];
         let v5 = [w[0] + w[0], w[1] + w[1]];
-        let v6 = [(-8f32).mul_add(q2[0], v5[0] * w[0]), (-8f32).mul_add(q2[1], v5[1] * w[1])];
+        let v6 = [(-8f32).madd(q2[0], v5[0] * w[0]), (-8f32).madd(q2[1], v5[1] * w[1])];
         let s5 = sr * v5[1];
         let s5 = s5 + s5;
-        let s1 = s5.mul_add(k778, den[1]) * inv[1];
+        let s1 = s5.madd(k778, den[1]) * inv[1];
         let v17 = [(q2[0] * -8.0) * inv[0], (v6[1] + 0.0) * inv[1]];
         let a1 = [inv[0] * -v6[0], inv[1] * -v6[1]];
-        let v3 = [w[0].mul_add(w[0], 4f32.mul_add(q2[0], -n[0])), w[1].mul_add(w[1], 4f32.mul_add(q2[1], -n[1]))];
-        let s0 = (-s5).mul_add(k778, v3[1]) * inv[1];
+        let v3 = [w[0].madd(w[0], 4f32.madd(q2[0], -n[0])), w[1].madd(w[1], 4f32.madd(q2[1], -n[1]))];
+        let s0 = (-s5).madd(k778, v3[1]) * inv[1];
         let a2 = [inv[0] * -v3[0], inv[1] * -v3[1]];
         self.c1430 = pairs(a1[0], a1[1]);
         self.c1440 = pairs(a2[0], a2[1]);
@@ -564,10 +565,10 @@ impl Tape {
         let w = (t * d2fs) as f32;
         let s2 = w * twofs;
         let k = s2 * c(0x3f0e_38e4);
-        let den = w.mul_add(w, 4f32.mul_add(fs2, k));
+        let den = w.madd(w, 4f32.madd(fs2, k));
         let w2 = (w + w) * w;
-        let s1 = (-8f32).mul_add(fs2, w2);
-        let s6 = w.mul_add(w, 4f32.mul_add(fs2, -k));
+        let s1 = (-8f32).madd(fs2, w2);
+        let s6 = w.madd(w, 4f32.madd(fs2, -k));
         let r = 1.0 / den;
         let b0 = w * w * r;
         self.c1700 = [-(s1 * r); 4];
@@ -580,14 +581,14 @@ impl Tape {
         // fs > 100 kHz a 2nd-order section.
         let (a1, a2, b0, b1, b2);
         if fs > 100000.0 {
-            let s4 = -((q2[0]).mul_add(-8.0, w2));
+            let s4 = -((q2[0]).madd(-8.0, w2));
             let s2 = s2 * 2.5;
-            let s6 = w.mul_add(w, fs2.mul_add(4.0, s2));
-            let s7 = w.mul_add(w, fs2.mul_add(4.0, -s2));
+            let s6 = w.madd(w, fs2.madd(4.0, s2));
+            let s7 = w.madd(w, fs2.madd(4.0, -s2));
             let s0 = fs * (w + w) * 2.5;
-            let s3 = s0.mul_add(k778, s6);
+            let s3 = s0.madd(k778, s6);
             let s1 = s1 + 0.0;
-            let s0 = (-s0).mul_add(k778, s7);
+            let s0 = (-s0).madd(k778, s7);
             let r = 1.0 / s6;
             b0 = s3 * r;
             b1 = s1 * r;
@@ -598,8 +599,8 @@ impl Tape {
             let t = (d9 * f64::from_bits(0x40ee_adfb_4c5d_390c)).tan();
             let s11 = 1.0 / fs;
             let s0 = ((d2fs * t) as f32) * 0.5;
-            let s1 = s0.mul_add(s11, 1.0);
-            let s0 = (-s0).mul_add(s11, 1.0);
+            let s1 = s0.madd(s11, 1.0);
+            let s0 = (-s0).madd(s11, 1.0);
             let s3 = 1.0 / s1;
             b0 = (s1 + c(0x403e_c9e2)) * s3;
             b1 = (s0 + c(0xc03e_c9e2)) * s3;
@@ -620,15 +621,15 @@ impl Tape {
         let td = (d9 * f64::from_bits(0x40c3_a28c_59d5_433b)).tan();
         let wd = (d2fs * td) as f32;
         let k = twofs * wd * 2.5;
-        let den_d = wd.mul_add(wd, fs2.mul_add(4.0, k));
-        let s1 = fs2.mul_add(4.0, -k);
+        let den_d = wd.madd(wd, fs2.madd(4.0, k));
+        let s1 = fs2.madd(4.0, -k);
         let r = [1.0 / wc, 1.0 / den_d];
         let b0 = [twofs * r[0], (wd * wd) * r[1]];
         let v2 = [fs * -2.0, (wd + wd) * wd];
-        let s4 = fs2.mul_add(-8.0, v2[1]);
+        let s4 = fs2.madd(-8.0, v2[1]);
         let b1 = [v2[0] * r[0], v2[1] * r[1]];
         let a1 = [r[0] * -wc, r[1] * -s4];
-        let a2 = -(wd.mul_add(wd, s1)) * r[1];
+        let a2 = -(wd.madd(wd, s1)) * r[1];
         self.c1a70 = pairs(a1[0], a1[1]);
         self.c1a80 = [0.0, 0.0, a2, a2];
         self.c1a90 = pairs(b0[0], b0[1]);
@@ -643,11 +644,11 @@ impl Tape {
         let isr = 1.0 / sr;
         let wf = (tf * d2sr) as f32;
         let hf = wf * 0.5;
-        let v3 = [2f32.mul_add(sr, -we), isr.mul_add(-hf, 1.0)];
-        let v2 = [2f32.mul_add(sr, we), isr.mul_add(hf, 1.0)];
+        let v3 = [2f32.madd(sr, -we), isr.madd(-hf, 1.0)];
+        let v2 = [2f32.madd(sr, we), isr.madd(hf, 1.0)];
         let k122 = c(0x3df9_e4d0);
-        let s1 = we.mul_add(k122, v2[0]);
-        let s0 = we.mul_add(k122, -v3[0]);
+        let s1 = we.madd(k122, v2[0]);
+        let s0 = we.madd(k122, -v3[0]);
         let r = [1.0 / v2[0], 1.0 / v2[1]];
         let k708 = c(0x3f35_3bef);
         self.c1d40 = pairs(v3[0] * r[0], v3[1] * r[1]);
@@ -657,9 +658,9 @@ impl Tape {
         // Warmth band (base rate, lanes 2/3): first-order low-pass at 27.5 Hz, ×27.18.
         let tg = (d10 * f64::from_bits(0x4065_9933_fc6a_96c1)).tan();
         let wg = (tg * d2sr) as f32;
-        let r = 1.0 / sr.mul_add(2.0, wg);
+        let r = 1.0 / sr.madd(2.0, wg);
         let g0 = wg * c(0x41d9_787d) * r;
-        let g1 = sr.mul_add(2.0, -wg) * r;
+        let g1 = sr.madd(2.0, -wg) * r;
         self.c1d70 = [0.0, 0.0, g1, g1];
         self.c1d80 = [0.0, 0.0, g0, g0];
 

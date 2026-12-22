@@ -716,6 +716,10 @@ fn the_served_pages_refuse_zoom_and_ask_for_the_screen() {
         assert!(html.contains("/manifest.webmanifest"), "the page can be installed without chrome");
         assert!(html.contains("apple-mobile-web-app-capable"), "iOS launches it without chrome");
     }
+    // A zoom that gets in anyway can't be pinched out: the page moves to what is visible.
+    let touch = include_str!("../assets/touch.js");
+    assert!(touch.contains("view.offsetLeft") && touch.contains("view.offsetTop"), "the page follows a zoomed view");
+    assert!(!include_str!("../assets/both/both.css").contains("100vh"), "the frames size to the page, which follows");
     for css in [include_str!("../assets/mk3/mk3.css"), include_str!("../assets/jam/jam.css"), include_str!("../assets/both/both.css")] {
         // Scoped to the `html, body` rule: a bare `contains("touch-action: none")` was already
         // satisfied by `#surface`, so it would have stayed green with the stage back on the
@@ -787,4 +791,16 @@ fn the_panel_faces_are_served() {
     assert!(head.starts_with("HTTP/1.1 200"), "GET /panel-font is 200: {head}");
     assert!(head.contains("font/ttf"), "the panel face is a font: {head}");
     assert_eq!(body, include_bytes!("../../../crates/surface/fonts/Roboto-Bold.ttf"), "the served panel face is the painter's Roboto Bold");
+}
+
+/// A page is added to the home screen from this port: the icon it names is here.
+#[test]
+fn the_home_screen_icon_is_served() {
+    let (_server, port) = Server::start(Some(0)).expect("the server binds");
+    let (head, body) = http_get(port, "/icon-180.png");
+    assert!(head.starts_with("HTTP/1.1 200"), "GET /icon-180.png is 200: {head}");
+    assert!(head.contains("image/png"), "the icon is a PNG: {head}");
+    assert!(body.starts_with(b"\x89PNG"), "a PNG");
+    let (head, _) = http_get(port, "/icon-64.png");
+    assert!(head.starts_with("HTTP/1.1 404"), "only the sizes the pages name: {head}");
 }
