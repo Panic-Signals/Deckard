@@ -48,9 +48,17 @@ pub struct UserIndex {
 const LEVEL: char = '\u{1f}';
 const TYPE: char = '\u{1e}';
 
+/// Commits that don't wait for the drive (in WAL, a power cut can lose the last few, never the
+/// index): it's rebuilt from the files, and on a slow USB stick (the Maschine+) each commit
+/// waiting held up everything else written to it.
+fn unhurried(db: &Connection) -> rusqlite::Result<()> {
+    db.pragma_update(None, "synchronous", "NORMAL")
+}
+
 impl UserIndex {
     pub(super) fn reopen(db: &Path) -> Result<Self, String> {
         let db = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
+        unhurried(&db).map_err(|e| e.to_string())?;
         Ok(Self { db, reader: None })
     }
 
@@ -64,6 +72,7 @@ impl UserIndex {
         if let Some(timeout) = busy_timeout {
             db.busy_timeout(timeout).map_err(err)?;
         }
+        unhurried(&db).map_err(err)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS items (path TEXT PRIMARY KEY, kind INTEGER NOT NULL, user INTEGER NOT NULL,
                 name TEXT NOT NULL, product TEXT, bank TEXT NOT NULL, types TEXT NOT NULL, characters TEXT NOT NULL,
@@ -210,6 +219,13 @@ impl UserIndex {
             item.types = sample_types(path, &root.path);
         }
         Ok(Some(item))
+    }
+
+    /// Whether `path` is listed as the file is now.
+    pub(crate) fn is_current(&self, path: &Path) -> bool {
+        self.db
+            .query_row("SELECT mtime FROM items WHERE path = ?1", [path_text(path)], |r| r.get::<_, i64>(0))
+            .is_ok_and(|at| at == mtime(path))
     }
 
     /// Put `item` in the index as it is.
@@ -404,7 +420,7 @@ fn sample_types(path: &Path, root: &Path) -> Vec<Vec<String>> {
 }
 
 /// The files under `dir` the index lists; NKS presets too when `presets`.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, presets: bool) {
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, presets: bool) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();

@@ -845,3 +845,25 @@ fn keyboard_restart_clears_parked_playhead_headless() {
     assert!(app.recording && app.parked.is_none());
     assert_eq!(app.count_in_next, 2);
 }
+
+/// File > New must replace the instruments available for audition before the first edit.
+#[test]
+fn new_project_replaces_audition_instruments() {
+    let mut app = App { settings: settings::Settings::default(), ..App::default() };
+    app.new_project();
+    let kick = deckard_doc::NewModule::Instrument { class: "Kick".into(), params: Vec::new() };
+    app.doc.as_ref().unwrap().borrow_mut().add_slot(0, 0, 0, &kick).unwrap();
+    app.ensure_engine();
+    let Some(Ok(out)) = &app.output else {
+        eprintln!("no audio output; skipping");
+        return;
+    };
+    let audition = |e: &mut Engine| {
+        e.note_hold(0, 0, 60, 100);
+        e.active_voices()
+    };
+    assert!(out.call(audition).unwrap() > 0, "the original kick plays");
+    app.new_project();
+    let out = app.output.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(out.call(audition), Some(0), "the empty sound still plays the old kick");
+}

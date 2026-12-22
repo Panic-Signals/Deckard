@@ -7,7 +7,7 @@ fn main() {
         cc::Build::new().file("src/seh.c").compile("deckard_seh");
     }
     println!("cargo:rerun-if-changed=src/entry_guard.cpp");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "linux")) {
         cc::Build::new().cpp(true).file("src/entry_guard.cpp").compile("deckard_entry_guard");
     }
 }

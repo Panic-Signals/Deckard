@@ -8,6 +8,7 @@
 //! changed, re-sends the shared parameters and starts the voice. The cores follow the
 //! arm64 code operation by operation so the output matches Maschine bit for bit.
 
+use crate::madd::Madd;
 mod c606;
 mod env;
 mod hybrid;
@@ -191,7 +192,7 @@ impl Hihat {
             // Velocity scaling: (1 − |V|·(V ≥ 0 ? 1 − v : v))³.
             let vs = s[6];
             let p = if vs < 0.0 { v } else { 1.0 - v };
-            let a = p.mul_add(-vs.abs(), 1.0);
+            let a = p.madd(-vs.abs(), 1.0);
             self.c606.note_on(a * (a * a), note);
         } else if self.active == MEMORY {
             let s = self.shared;
@@ -202,7 +203,7 @@ impl Hihat {
             self.mem.set_param(2, s[5]);
             let vs = s[6];
             let p = if vs < 0.0 { v } else { 1.0 - v };
-            let a = p.mul_add(-vs.abs(), 1.0);
+            let a = p.madd(-vs.abs(), 1.0);
             self.mem.note_on(a * (a * a), note);
         } else {
             let s = self.shared;

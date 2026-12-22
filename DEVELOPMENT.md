@@ -248,7 +248,8 @@ to the crate's and is shown in About DECKARD.
   held to the 70%, since a moved line counts as a new one; a maintainer adds the label
   after checking that nothing but the code's place changed, then re-runs the Patch
   coverage job if it had already failed.
-- **Release builds:** `release.yml` builds all three when a release is published,
+- **Release builds:** `release.yml` builds all three, and the Maschine+ drive image
+  ([Maschine+ image](#maschine-image)), when a release is published,
   versioned from the release's name (else its tag; a leading `v` is dropped), and
   attaches them to the release. It can also be run by hand with a version, which keeps
   the builds as workflow artifacts.
@@ -264,6 +265,47 @@ to the crate's and is shown in About DECKARD.
 - **Release notes:** start from [docs/release-notes-template.md](docs/release-notes-template.md):
   New and Enhanced Features, Bug Fixes, thanks to everyone who contributed, then
   first-time contributors.
+
+### Maschine+ image
+
+A Maschine+ with firmware 2.4.0, unlocked (Settings ▸ System ▸ Advanced), boots from a
+USB drive. `scripts/maschine-plus/` builds a drive image that starts DECKARD on the
+unit's pads, screens and audio, on top of NI's Maschine+ developer image (Maschine Plus
+Lab). Without the drive, the unit boots its own system as before.
+
+1. **DECKARD for the unit:** `scripts/maschine-plus/build-deckard.sh` builds it on Linux
+   x86-64 with glibc 2.35 or older (Ubuntu 22.04, as NativeOS has) into
+   `dist/maschine-plus/deckard`, linking libstdc++ in and setting the loader to `/lib`, as
+   NativeOS needs. Elsewhere, `build-linux-docker.sh` runs it in Docker (`… test <cargo
+   test args>` runs tests there).
+2. **The image:** `scripts/maschine-plus/build-image.sh dist/maschine-plus/deckard
+   [version]` (`mise run release:plus …`) downloads NI's image once
+   (`base-image.env` pins its address and SHA-256), adds DECKARD and `rootfs/`, and writes
+   `dist/deckard-<version>-maschine-plus.wic` with its `.wic.bmap` and `.wic.bz2`.
+   `check-image.sh` checks the result (it runs at the end of every build):
+   - DECKARD starts at boot as user `deckard` (`deckard.service`), with real-time
+     priority allowed; NI's demo and text console are masked.
+   - The unit's own NI content and plug-ins come from its internal storage, read-only, at
+     `/ni` (`ni.mount`). The rest of the internal storage is kept from DECKARD and from
+     NI's automount (`deckard-emmc.rules`).
+   - root is locked, and SSH, rpcbind and NI's MCP proxy are off. SSH comes on
+     in Settings ▸ WI-FI, with a password.
+   - Wi-Fi comes from `DECKARD/wifi.txt` on the SD card (`deckard-wifi.service`,
+     `rootfs/usr/lib/deckard/wifi.sh`, tested by `wifi.test.sh` in `mise run lint`).
+     It starts when NI's automount mounts the card.
+   Both need Linux and root (loop devices); on a Mac they run themselves in Docker
+   (`in-docker.sh`).
+3. **Writing a drive:** `sudo bmaptool copy <image>.wic.bz2 /dev/sdX` on Linux. On macOS,
+   `sudo scripts/maschine-plus/write-stick-macos.sh <image>.wic.bz2 diskN` (external
+   physical disks only; it asks first). With the `.wic.bmap` beside the image it writes
+   only the image's data, about 2.6 GB of 14.5, each part checked against the bmap
+   (`bmap-write.py`, tested by `bmap-write.test.sh`); `brew install lbzip2` unpacks on
+   every core. On a Mac, `build-image.sh` works in the Docker volume `deckard-plus-work`,
+   since a folder shared into Docker loses the image's empty space and its bmap would map
+   all of it.
+4. **Trying a build without a drive:** `scripts/maschine-plus/try-on-unit.sh
+   dist/maschine-plus/deckard [host]` runs it on the unit's stock system over SSH (Maschine Plus
+   Lab's SSH Access), with Maschine stopped, and gives the unit back on exit.
 
 Plug-ins are hosted on all three systems; see [Plug-ins](#plug-ins-cratesplugins) for
 what each one needs. Windows hosting is type-checked by CI but hasn't been tried with a
@@ -309,6 +351,13 @@ deckard --goodbye OUT.png               # draw the standby picture (closing leav
   the session backup, the controller scripts folder and the stem model.
   - Point `$DECKARD_SETTINGS` at a scratch folder for screenshots and experiments, so
     the real recent list and session aren't touched.
+- **The log:** what the app, its crates and hosted plug-ins write to stderr is also kept
+  in `deckard.log` in the settings folder (2 MB, the run before in `deckard.log.1`), with
+  the window's status line and errors. Debug mode (Preferences ▸ General) shows it in a
+  console along the bottom of the window. `DECKARD_NO_LOG_CAPTURE=1` leaves stderr alone.
+- **Feature flags:** declared in `apps/viewer/src/debug_flags.rs` (`FLAGS`), asked for
+  with `debug_flags::on("name")`, switched in Preferences ▸ Debug (debug mode), and kept
+  in `settings.txt` as `flag.<name> = true`.
 - **`DECKARD_MENU_DUMP=1`** prints the macOS menu bar as installed.
 
 The screenshots in `docs/screenshots/` were made this way: with `--view`, `--group`,

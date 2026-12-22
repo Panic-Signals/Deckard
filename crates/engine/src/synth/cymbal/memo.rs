@@ -7,6 +7,7 @@
 //! `ParallelNoise::processSample` and `CymbalBodyCore::processSample` run it.
 
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 /// `log2(10)·3`: semitones → exp-table steps, as Maschine writes it (`0x411f73da`).
 pub(super) const K: f32 = f32::from_bits(0x411f_73da);
@@ -61,11 +62,11 @@ impl MemoEnvelope {
         self.sr = sr;
         let inv = 1.0 / f64::from(sr);
         self.inv_sr = inv;
-        self.attack_step = inv * f64::from(exp_e((60.0 - self.attack).mul_add(K, 1200.0)));
-        let h = exp_e(self.hold.mul_add(K, f32::from_bits(0x4416_8363)));
+        self.attack_step = inv * f64::from(exp_e((60.0 - self.attack).madd(K, 1200.0)));
+        let h = exp_e(self.hold.madd(K, f32::from_bits(0x4416_8363)));
         self.hold_len = f64::from((h + -0.001) * sr);
-        self.decay_step = inv * f64::from(exp_e((60.0 - self.decay).mul_add(K, 1200.0)));
-        let r = inv * f64::from(exp_e((60.0 - self.release).mul_add(K, 1200.0)));
+        self.decay_step = inv * f64::from(exp_e((60.0 - self.decay).madd(K, 1200.0)));
+        let r = inv * f64::from(exp_e((60.0 - self.release).madd(K, 1200.0)));
         self.release_mul = if r < 1.0 { 1.0 - r } else { 0.0 };
     }
 
@@ -95,7 +96,7 @@ impl MemoEnvelope {
             if x > span + span {
                 x = span + span;
             }
-            v = x.mul_add((x * -0.25) / span + 1.0, room);
+            v = x.madd((x * -0.25) / span + 1.0, room);
         }
         self.start(v);
         let peak = self.peak;

@@ -8,6 +8,7 @@
 --   display 8         CANCEL
 
 local widgets = require("lib.widgets")
+local naming = require("pages.name")
 
 local ask = {}
 
@@ -23,7 +24,10 @@ function ask.button(name, down)
   end
   if not down then return true end
   local q = question()
-  if n == 5 and q and not q.revert then
+  if n == 5 and q and not q.revert and not deckard.state().project_file then
+    -- A new project is named first; once it's saved, the app goes on.
+    naming.open("as", deckard.page())
+  elseif n == 5 and q and not q.revert then
     deckard.ask("save")
   elseif n == 6 then
     deckard.ask("discard")

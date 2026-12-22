@@ -115,16 +115,22 @@ pub enum Command {
     Record(bool),
     /// Note Repeat / the Arp on (with its settings) or off.
     Repeat(Option<(deckard_model::Arp, crate::repeat::RepeatMode)>),
-    /// The metronome's volume (0..1), whether it clicks while recording, and the note
-    /// value it clicks on (0: the song's beats).
+    /// The metronome's volume (0..1), whether it clicks while recording, the note
+    /// value it clicks on (0: the song's beats), its sound, optional eighth-note
+    /// off-beats, and off-beat swing (50..=75).
     MetronomeSettings {
         volume: f32,
         auto: bool,
         ticks: u32,
+        sound: crate::metronome::Sound,
+        eighths: bool,
+        swing: i8,
     },
     /// Prehear a sample (`None` stops), at a gain.
     Prehear(Option<Arc<crate::sample::Sample>>, f32),
     Stop,
+    /// Let the engine go (a project left): none plays until the next.
+    Release,
     /// Something played live, and when it happened.
     Live(Instant, Live),
     SetTap(Option<Tap>),
@@ -463,11 +469,14 @@ pub(crate) fn apply(
             }
             None
         }
-        Command::MetronomeSettings { volume, auto, ticks } => {
+        Command::MetronomeSettings { volume, auto, ticks, sound, eighths, swing } => {
             if let Some(e) = engine.as_mut() {
                 e.set_metronome_volume(volume);
                 e.metronome_auto = auto;
                 e.metronome_ticks = ticks;
+                e.click.sound = sound;
+                e.click.eighths = eighths;
+                e.click.swing = swing.clamp(-100, 100);
             }
             None
         }
@@ -499,6 +508,15 @@ pub(crate) fn apply(
             }
             None
         }
+        Command::Release => engine.take().map(|mut old| {
+            // As a new engine's Play ends it: its players, plug-in notes, MIDI out and
+            // routes; freed off the audio thread.
+            old.halt_ahead();
+            old.release_plugins();
+            old.end_midi();
+            old.release_routes();
+            Command::Play(old)
+        }),
         Command::Live(at, event) => {
             if let Some(e) = engine.as_mut() {
                 // One block after it happened, at its sample (within this block).
@@ -680,13 +698,13 @@ impl Output {
             let mut applied = 0u64;
             // The master's level the monitor was last heard at.
             let mut monitor_gain = 1.0f32;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let mut promoted = false;
             move |out: &mut [f32], ahead: Duration| {
                 let started = Instant::now();
                 let frames = out.len() / channels;
                 // The audio thread is cpal's, so this is the first chance to raise it.
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 if !promoted {
                     promoted = true;
                     crate::pool::promote_current(frames as u32, rate);
@@ -1035,6 +1053,14 @@ impl Output {
         self.sender.has_engine()
     }
 
+    /// Let the engine go (a project left): none plays, and the audio thread does no
+    /// work for it, until the next [`Output::play`].
+    pub fn release(&self) {
+        if self.sender.send(Command::Release) {
+            self.sender.has_engine.store(false, Ordering::Release);
+        }
+    }
+
     /// Hand the playing engine an edit: `fresh`, built from `project` at the mode
     /// it plays. The timelines it may need are made here, for the mode playing and the
     /// one queued as last published (if playback moved on meanwhile, the engine says
@@ -1176,9 +1202,10 @@ impl Output {
     }
 
     /// The metronome's volume (0..1), whether it clicks while recording (AUTOENABLE),
-    /// and the note value it clicks on (TIMESIGNATURE; 0: the song's beats).
-    pub fn set_metronome_settings(&self, volume: f32, auto: bool, ticks: u32) {
-        self.sender.send(Command::MetronomeSettings { volume, auto, ticks });
+    /// the note value it clicks on (TIMESIGNATURE; 0: the song's beats), its sound,
+    /// optional eighth-note off-beats, and off-beat swing (-100..=100).
+    pub fn set_metronome_settings(&self, volume: f32, auto: bool, ticks: u32, sound: crate::metronome::Sound, eighths: bool, swing: i8) {
+        self.sender.send(Command::MetronomeSettings { volume, auto, ticks, sound, eighths, swing });
     }
 
     /// Click on the beats of what plays (or not).
@@ -1444,6 +1471,10 @@ impl Output {
         self.has_engine() && self.telemetry(|t| t.has_engine && !t.finished)
     }
 }
+
+#[cfg(test)]
+#[path = "output_release_tests.rs"]
+mod release_tests;
 
 #[cfg(test)]
 mod tests {

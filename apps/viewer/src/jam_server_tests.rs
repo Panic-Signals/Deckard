@@ -735,3 +735,14 @@ fn the_served_pages_offer_a_join_screen() {
         assert!(!script.contains("localStorage"), "the {name} code never persists past the tab");
     }
 }
+
+/// A page is added to the home screen from this port: the icon it names is here.
+#[test]
+fn the_home_screen_icon_is_served() {
+    let (server, port) = Server::start(None).expect("the server binds");
+    let (code, body) = fetch(port, "/icon-180.png");
+    assert_eq!(code, 200);
+    assert!(body.starts_with(b"\x89PNG"), "a PNG");
+    assert_eq!(fetch(port, "/icon-64.png").0, 404, "only the sizes the pages name");
+    drop(server);
+}

@@ -452,7 +452,7 @@ fn a_side_chain_plugin_shows_its_side_chain_page_on_sound_and_group() {
 }
 
 /// The Mixer's bottom strip: its "+" stays in view past a long chain, and adds to the
-/// sound shown even with the master's tab focused.
+/// focused sound.
 #[test]
 fn the_strips_plus_stays_in_view_and_adds_to_the_sound_shown() {
     use eframe::egui;
@@ -465,7 +465,7 @@ fn the_strips_plus_stays_in_view_and_adds_to_the_sound_shown() {
     h.state_mut().mixer = true;
     h.state_mut().group = 0;
     h.state_mut().sound = 0;
-    h.state_mut().chain_tab = crate::layout::ChainTab::Master;
+    h.state_mut().chain_tab = crate::layout::ChainTab::Sound;
     h.run_steps(3);
     let (add, area): (egui::Rect, egui::Rect) = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-add"))).expect("strip drawn");
     assert!(add.right() <= area.right() && add.left() >= area.left(), "{add:?} in {area:?}");
@@ -482,14 +482,14 @@ fn the_strips_plus_stays_in_view_and_adds_to_the_sound_shown() {
     h.run_steps(3);
     h.get_by_label("Internal ⏵").click();
     h.run_steps(3);
-    h.get_by_label("Compressor").click();
+    crate::tests::click_in_menu(&mut h, "Compressor");
     h.run_steps(3);
     assert_eq!(doc.borrow().project().groups[0].sounds[0].slots.len(), n + 1, "{}", h.state().status);
     assert_eq!(doc.borrow().project().master_slots.len(), masters);
 }
 
 /// The Mixer's bottom strip: right-click a panel's name ▸ Remove takes it out of the
-/// sound shown, even with the master's tab focused.
+/// focused master chain without changing the sound.
 #[test]
 fn right_clicking_a_panels_name_removes_it() {
     use eframe::egui;
@@ -499,10 +499,11 @@ fn right_clicking_a_panels_name_removes_it() {
     h.state_mut().mixer = true;
     (h.state_mut().group, h.state_mut().sound) = (0, 0);
     h.state_mut().chain_tab = ChainTab::Master;
+    doc.borrow_mut().add_slot_in(Chain::Master, 0, &deckard_doc::NewModule::Effect("EQ")).unwrap();
     h.run_steps(3);
     let masters = doc.borrow().project().master_slots.len();
     let panels: Vec<(usize, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-strip-panels"))).expect("strip drawn");
-    let r = panels.iter().find(|(i, _)| *i == 1).unwrap().1;
+    let r = panels.iter().find(|(i, _)| *i == 0).unwrap().1;
     let pos = egui::pos2(r.center().x, r.top() + 8.0);
     h.hover_at(pos);
     h.step();
@@ -515,8 +516,8 @@ fn right_clicking_a_panels_name_removes_it() {
     h.run_steps(3);
     let d = doc.borrow();
     let left: Vec<_> = d.project().groups[0].sounds[0].slots.iter().map(|x| x.module.as_str()).collect();
-    assert_eq!(left, ["Sampler", "Compressor"], "{}", h.state().status);
-    assert_eq!(d.project().master_slots.len(), masters);
+    assert_eq!(left, ["Sampler", "EQ", "Compressor"], "{}", h.state().status);
+    assert_eq!(d.project().master_slots.len(), masters - 1);
 }
 
 /// The chain list (outside the Mixer): right-click a row ▸ Change Effect swaps it in
@@ -547,7 +548,7 @@ fn right_clicking_a_chain_row_changes_its_effect() {
         h.run_steps(3);
         h.get_by_label("Internal ⏵").click();
         h.run_steps(3);
-        h.get_by_label("Compressor").click();
+        crate::tests::click_in_menu(&mut h, "Compressor");
         h.run_steps(3);
         let after = modules(&doc);
         assert_eq!(after.len(), before.len(), "{}", h.state().status);

@@ -71,11 +71,17 @@ pub(super) fn title_buttons(ui: &mut Ui, app: &App, col: Rect, acts: &mut Vec<Ac
     }
 }
 
+/// The sound list in both the pattern editor and Sampling auditions the row outside its mute box.
+pub(super) fn sound_row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, list: Rect, sound: usize, name: &str, acts: &mut Vec<Act>) {
+    super::row_input(ui, app, p, row, list, deckard_doc::Target::Sound(app.group, sound), name, Act::FocusSound(sound), acts);
+    audition_press(ui, app, p, row.with_max_x(super::mute_box(row).left() - 3.0).intersect(list), sound, acts);
+}
+
 /// With Audition on, pressing `rect` plays `sound` at its base key while it's held.
 /// (It only reads the pointer: a click or a drag there goes where it went before. A
 /// press on something over `rect`, a menu or a window, is that thing's; so is one in
 /// the box the sound's name is typed into.)
-pub(super) fn audition_press(ui: &Ui, app: &App, p: &Project, rect: Rect, sound: usize, acts: &mut Vec<Act>) {
+fn audition_press(ui: &Ui, app: &App, p: &Project, rect: Rect, sound: usize, acts: &mut Vec<Act>) {
     if !app.settings.audition || app.renaming == Some(deckard_doc::Target::Sound(app.group, sound)) {
         return;
     }

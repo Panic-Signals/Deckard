@@ -41,7 +41,7 @@ pub fn poly_draw(
     let id = ui.id().with(("poly", g, s, i));
     let tab = tabs(ui, painter, body, id.with("tab"), &POLY_TABS);
     if let Some(ed) = super::synth_editors::POLY_SYNTH.get(tab) {
-        editor::draw(ui, painter, body, ed, slot, (g, s, i), (0.0, 0.0, 0.0), color, acts);
+        editor::draw(ui, painter, body, ed, slot, Target::Module(g, s, i), (0.0, 0.0, 0.0), color, acts);
     }
 }
 
@@ -91,7 +91,7 @@ pub fn draw(
     let id = ui.id().with(("drum", g, s, i));
     if tabs(ui, painter, body, id.with("tab"), &TABS) == 1 {
         if let Some(ed) = modulation(&slot.module) {
-            editor::draw(ui, painter, body, ed, slot, (g, s, i), (0.0, 0.0, 0.0), color, acts);
+            editor::draw(ui, painter, body, ed, slot, Target::Module(g, s, i), (0.0, 0.0, 0.0), color, acts);
         }
         return;
     }

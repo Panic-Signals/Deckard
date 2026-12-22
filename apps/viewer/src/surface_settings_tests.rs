@@ -195,3 +195,62 @@ fn auto_backup_off_retires_the_old_backup_and_writes_none() {
     app.end_session();
     assert_eq!(std::fs::read(dir.join("session.mxprj")).unwrap(), before);
 }
+
+/// Advanced metronome toggle resets advanced options when turned off.
+#[test]
+fn metronome_advanced_toggle_resets_advanced_options() {
+    let mut app = crate::App::default();
+    app.settings.metronome_sound = "cowbell".to_string();
+    app.settings.metronome_eighths = true;
+    app.settings.metronome_swing = 40;
+    app.settings.metronome_advanced = true;
+    app.set_metronome_advanced(false);
+    assert!(!app.settings.metronome_advanced);
+    assert_eq!(app.settings.metronome_sound, "click");
+    assert!(!app.settings.metronome_eighths);
+    assert_eq!(app.settings.metronome_swing, 0);
+    app.set_metronome_advanced(true);
+    assert!(app.settings.metronome_advanced);
+}
+
+/// Metronome settings actions update persisted settings.
+#[test]
+fn metronome_setting_actions_update_settings() {
+    let mut app = crate::App::default();
+    app.set_metronome_volume(80);
+    app.set_metronome_sound("hihat".to_string());
+    app.set_metronome_eighths(true);
+    app.set_metronome_swing(25);
+    assert_eq!(app.settings.metronome_volume, 80);
+    assert_eq!(app.settings.metronome_sound, "hihat");
+    assert!(app.settings.metronome_eighths);
+    assert_eq!(app.settings.metronome_swing, 25);
+    // Invalid sound is ignored.
+    app.set_metronome_sound("nope".to_string());
+    assert_eq!(app.settings.metronome_sound, "hihat");
+    // Swing clamps.
+    app.set_metronome_swing(127);
+    assert_eq!(app.settings.metronome_swing, 100);
+    app.set_metronome_swing(-127);
+    assert_eq!(app.settings.metronome_swing, -100);
+}
+
+/// Metronome menu apply routes config actions.
+#[test]
+fn metronome_menu_apply_routes_actions() {
+    use crate::metronome_menu::{self, Config};
+    let mut app = crate::App::default();
+    metronome_menu::apply(Config::Volume(55), &mut app);
+    metronome_menu::apply(Config::Sound("clave".to_string()), &mut app);
+    metronome_menu::apply(Config::Eighths(true), &mut app);
+    metronome_menu::apply(Config::Swing(-30), &mut app);
+    metronome_menu::apply(Config::Advanced(false), &mut app);
+    app.metronome = false;
+    metronome_menu::apply(Config::Toggle, &mut app);
+    assert!(app.metronome);
+    assert_eq!(app.settings.metronome_volume, 55);
+    assert_eq!(app.settings.metronome_sound, "click");
+    assert!(!app.settings.metronome_eighths);
+    assert_eq!(app.settings.metronome_swing, 0);
+    assert!(!app.settings.metronome_advanced);
+}

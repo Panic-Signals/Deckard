@@ -103,7 +103,9 @@ fn failed_additive_replacement_keeps_complete_rows_until_the_source_recovers() {
     let (events, _jobs) = mpsc::channel();
     let events = Arc::new(events);
     let (progress, reports) = mpsc::channel();
-    let prep = start_preparation(Some(preparer), slot.clone(), Arc::downgrade(&events), progress);
+    let prep = start_preparation(Some(preparer), slot.clone(), Arc::downgrade(&events), move |report| {
+        let _ = progress.send(report);
+    });
     prep.send(Some(ScanProgress { finished: true, ..Default::default() })).unwrap();
     let report = reports.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert!(!report.issues.is_empty());
@@ -173,7 +175,14 @@ fn startup_serves_safe_reopened_rows_until_the_current_generation_publishes() {
     let (events, jobs) = mpsc::channel();
     let events = Arc::new(events);
     let (progress, _) = mpsc::channel();
-    let catalogs = Catalogs::start(lib, Arc::downgrade(&events), progress, Arc::default());
+    let catalogs = Catalogs::start(
+        lib,
+        Arc::downgrade(&events),
+        move |report| {
+            let _ = progress.send(report);
+        },
+        Arc::default(),
+    );
     let context = BrowserContext { kind: Kind::Instrument, user: false };
     let q = Query { kind: context.kind, ..Default::default() };
     let mut filters = super::super::BrowserFilters::default();
@@ -184,4 +193,114 @@ fn startup_serves_safe_reopened_rows_until_the_current_generation_publishes() {
     let current = catalogs.snapshot(context, true).unwrap();
     assert!(current.generation > previous.generation);
     assert_eq!(filters.project(&current, &q).results.items.len(), 2);
+}
+
+#[test]
+fn a_later_scan_error_reports_progress_committed_inside_the_throttle_interval() {
+    let scan = PausedScan::start(true);
+    scan.resume.send(()).unwrap();
+    let report = scan.reports.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(report.finished, "the error must bypass the progress throttle");
+    assert_eq!(report.generation, 1);
+    assert!(report.issues.iter().any(|issue| issue.contains("second root failed")));
+    assert_eq!(report.product_status.get(&scan.alpha).map(String::as_str), Some("No supported content"));
+    assert_ne!(report.product_status.get(&scan.beta).map(String::as_str), Some("No supported content"));
+}
+
+#[test]
+fn forgetting_a_root_finishes_the_scan_with_the_last_committed_progress() {
+    let scan = PausedScan::start(false);
+    let (done, completion) = mpsc::channel();
+    scan.catalogs.send.send(Request::Write(Job::Forget(scan.dir.path().join("Removed")), done)).unwrap();
+    scan.resume.send(()).unwrap();
+    completion.recv_timeout(Duration::from_secs(5)).unwrap();
+    let report = scan.reports.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(report.finished);
+    assert_eq!(report.generation, 1);
+    assert_eq!(report.product_status.get(&scan.alpha).map(String::as_str), Some("No supported content"));
+    let snapshot = scan.catalogs.snapshot(BrowserContext { kind: Kind::OneShot, user: true }, false).unwrap();
+    assert!(snapshot.catalog.project(&Default::default(), &Query { user: true, ..Default::default() }).results.items.is_empty());
+}
+
+#[test]
+fn replacing_a_parked_scan_reports_only_the_new_generations_progress() {
+    let scan = PausedScan::start(false);
+    scan.catalogs.scan(ScanRequest { generation: 2, discovery: Default::default(), manual: vec![] }, true);
+    scan.resume.send(()).unwrap();
+    let report = scan.reports.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(report.finished);
+    assert_eq!(report.generation, 2);
+    assert!(report.product_status.is_empty());
+    assert!(report.issues.is_empty());
+}
+
+struct PausedScan {
+    catalogs: Catalogs,
+    _jobs: Arc<mpsc::Sender<Job>>,
+    reports: mpsc::Receiver<ScanProgress>,
+    resume: mpsc::Sender<()>,
+    alpha: String,
+    beta: String,
+    dir: tempfile::TempDir,
+}
+
+impl PausedScan {
+    fn start(fail_second_root: bool) -> Self {
+        use deckard_ni_content::{DiscoveryReport, Installation};
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("index.db");
+        let mut lib = Library::new(None, &db_path).unwrap();
+        lib.add_entry(Item {
+            kind: Kind::OneShot,
+            user: true,
+            path: dir.path().join("Removed/old.wav"),
+            name: "Removed".into(),
+            ..Default::default()
+        });
+        let db = rusqlite::Connection::open(db_path).unwrap();
+        if fail_second_root {
+            db.execute_batch("CREATE TRIGGER fail_second BEFORE INSERT ON native_scan_status WHEN (SELECT count(*) FROM native_scan_status)>0 BEGIN SELECT raise(ABORT,'second root failed'); END;").unwrap();
+        }
+        let [alpha, beta] = ["Alpha", "Beta"].map(|name| {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            // Neither root can finish in its first scan step, irrespective of the machine's speed.
+            for i in 0..90 {
+                std::fs::write(path.join(format!("{i}.txt")), []).unwrap();
+            }
+            Installation::registered("fixture", name, Some(path), None)
+        });
+        let (alpha_id, beta_id) = (alpha.id.clone(), beta.id.clone());
+        let discovery =
+            DiscoveryReport { installations: vec![alpha, beta], complete_sources: vec!["fixture".into()], ..Default::default() };
+        let (jobs, _) = mpsc::channel();
+        let jobs = Arc::new(jobs);
+        let (publish, reports) = mpsc::channel();
+        let (committed, parked) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let now = Instant::now();
+        let paused = std::cell::Cell::new(false);
+        let catalogs = Catalogs::start_with_scan_clock(
+            lib,
+            Arc::downgrade(&jobs),
+            move |report| {
+                let _ = publish.send(report);
+            },
+            Arc::default(),
+            move || {
+                if !paused.get() && db.query_row("SELECT count(*) FROM native_scan_status", [], |row| row.get::<_, i64>(0)).unwrap() == 1 {
+                    paused.set(true);
+                    committed.send(()).unwrap();
+                    release.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                now
+            },
+        );
+        catalogs.scan(ScanRequest { generation: 1, discovery, manual: vec![] }, true);
+        let initial = reports.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!initial.finished);
+        assert_eq!(initial.product_status.get(&alpha_id).map(String::as_str), Some("Indexing…"));
+        parked.recv_timeout(Duration::from_secs(5)).unwrap();
+        Self { catalogs, _jobs: jobs, reports, resume, alpha: alpha_id, beta: beta_id, dir }
+    }
 }

@@ -8,6 +8,7 @@
 //! comb's output, levelled by Saturation and Wet Level. Released, only the tail is added.
 
 use super::{Ctx, Mode, Params};
+use crate::madd::Madd;
 use std::f64::consts::PI;
 
 /// `10^x` as Apple's libm computes it (Maschine's `__exp10`).
@@ -34,16 +35,16 @@ const NOTE0: f64 = f64::from_bits(0x4008_4039_7fa8_81bf);
 fn warp(w: f64) -> (f64, f64) {
     let w2 = w * w;
     let w3 = w * w2;
-    let g = w3.mul_add(f64::from_bits(0x3fd5_5555_5555_554f), w);
-    let g = (w2 * w3).mul_add(f64::from_bits(0x3fc1_1111_1111_1111), g);
+    let g = w3.madd(f64::from_bits(0x3fd5_5555_5555_554f), w);
+    let g = (w2 * w3).madd(f64::from_bits(0x3fc1_1111_1111_1111), g);
     (g, 1.0 / (g + 1.0))
 }
 
 /// A one-pole in trapezoidal form, state `s`: (high-pass, low-pass) of `x`.
 fn one_pole(s: &mut f64, x: f64, g: f64, gg: f64) -> (f64, f64) {
-    let v = x + gg * (-x).mul_add(g, *s * -2.0);
+    let v = x + gg * (-x).madd(g, *s * -2.0);
     let lp = (*s * 2.0) + g * v;
-    *s = v.mul_add(g, *s);
+    *s = v.madd(g, *s);
     (v, lp)
 }
 
@@ -444,7 +445,7 @@ impl Flanger {
                 }
             }
             5 => self.stereo.to((v.abs() + 0.0) * v),
-            6 => self.sat.to((f64::from(v.clamp(0.0, 1.0)).mul_add(24.0, -12.0)) as f32),
+            6 => self.sat.to((f64::from(v.clamp(0.0, 1.0)).madd(24.0, -12.0)) as f32),
             _ => self.wet.to(v + v),
         }
         self.land();
@@ -454,14 +455,14 @@ impl Flanger {
     /// and Wet Level follow.
     fn strip(&mut self) {
         let x = self.p[0];
-        self.pitch = f64::from(x.clamp(0.0, 1.0)).mul_add(125.0, 10.0) as f32;
-        let bent = (x.abs().mul_add(0.5, 0.5) * x).clamp(0.0, 1.0);
-        let tone = f64::from(bent).mul_add(95.0, 10.0) as f32;
-        let hz = f64::from(self.pitch).mul_add(TWELFTH, NOTE0).exp2() as f32;
-        let freq = f64::from(tone).mul_add(TWELFTH, NOTE0).exp2() as f32;
+        self.pitch = f64::from(x.clamp(0.0, 1.0)).madd(125.0, 10.0) as f32;
+        let bent = (x.abs().madd(0.5, 0.5) * x).clamp(0.0, 1.0);
+        let tone = f64::from(bent).madd(95.0, 10.0) as f32;
+        let hz = f64::from(self.pitch).madd(TWELFTH, NOTE0).exp2() as f32;
+        let freq = f64::from(tone).madd(TWELFTH, NOTE0).exp2() as f32;
         self.delay = 1.0 / hz;
         let t = ((self.pitch - 10.0) / 115.0).clamp(0.0, 1.0).max(0.0);
-        self.ratio.to(f64::from(t).mul_add(f64::from(0.199_999_93f32), f64::from(1.1f32)) as f32);
+        self.ratio.to(f64::from(t).madd(f64::from(0.199_999_93f32), f64::from(1.1f32)) as f32);
         self.target.to(self.delay);
         self.freq.to(freq);
         self.set_decay();
@@ -474,9 +475,9 @@ impl Flanger {
         let x = self.p[2];
         let lo = ((self.pitch - 20.0) / 110.0).clamp(0.0, 1.0);
         let hi = ((self.pitch - 10.0) / 120.0).clamp(0.0, 1.0);
-        let top = f64::from(hi).mul_add(-6.0, 3.0) as f32;
-        let floor = f64::from(lo).mul_add(-33.0, 53.0) as f32;
-        let db = f64::from(x.clamp(0.0, 1.0)).mul_add(f64::from(75.0 - floor), f64::from(floor)) as f32;
+        let top = f64::from(hi).madd(-6.0, 3.0) as f32;
+        let floor = f64::from(lo).madd(-33.0, 53.0) as f32;
+        let db = f64::from(x.clamp(0.0, 1.0)).madd(f64::from(75.0 - floor), f64::from(floor)) as f32;
         let ms = exp10(f64::from(top + db) * 0.05);
         let secs = (ms * f64::from_bits(0x3f50_624d_d2f1_a9fc)) as f32;
         self.decay.to((x / 0.2).clamp(0.0, 1.0) * secs);
@@ -526,14 +527,14 @@ impl Mode for Flanger {
         // The delay, smoothed at 20 Hz.
         let (v, out) = {
             let x = f64::from(target);
-            let v = x + self.lp_gg * (-x).mul_add(self.lp_g, self.lp * -2.0);
+            let v = x + self.lp_gg * (-x).madd(self.lp_g, self.lp * -2.0);
             (v, (self.lp * 2.0) + self.lp_g * v)
         };
-        self.lp = v.mul_add(self.lp_g, self.lp);
+        self.lp = v.madd(self.lp_g, self.lp);
         let delay = out as f32;
         self.tick = (self.tick + 1) & 3;
         if self.was.0 != delay || self.was.1 != stereo || self.force {
-            let right = delay * (f64::from(stereo).mul_add(f64::from(ratio + -1.0), 1.0) as f32);
+            let right = delay * (f64::from(stereo).madd(f64::from(ratio + -1.0), 1.0) as f32);
             self.comb.freq = freq;
             self.comb.tune();
             self.comb.delay(0, delay, self.sr);
@@ -554,7 +555,7 @@ impl Mode for Flanger {
         let y = self.comb.frame([f64::from(gate * l), f64::from(gate * r)]);
         let level = f64::from((exp10(f64::from(sat * 0.6) * 0.05) as f32) * 0.4);
         self.force = false;
-        (wet.mul_add((f64::from(y[0]) * level) as f32, l), wet.mul_add((f64::from(y[1]) * level) as f32, r))
+        (wet.madd((f64::from(y[0]) * level) as f32, l), wet.madd((f64::from(y[1]) * level) as f32, r))
     }
 }
 

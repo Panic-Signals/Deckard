@@ -88,6 +88,11 @@ pub enum Command {
     SessionRecord,
     /// View ▸ Session Recorder: show or hide the Recorder window.
     SessionRecorderWindow,
+    /// The debug console along the bottom of the window (in debug mode).
+    DebugConsole,
+    /// The script workshop's window (in debug mode).
+    ScriptWorkshop,
+    MaschinePlus,
 }
 
 /// ⌘ + `key` (+ Shift).
@@ -206,6 +211,7 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         cmd("Export MIDI…", Command::ExportMidi).enabled(has),
         cmd(if app.session.active() { "Stop Session Recording" } else { "Record Session to File…" }, Command::SessionRecord),
         Item::Separator,
+        cmd("Sync with Maschine+…", Command::MaschinePlus),
         cmd("Preferences…", Command::Preferences).key(Key::Comma, false),
         Item::Separator,
         cmd("Quit", Command::Quit).key(Key::Q, false),
@@ -244,7 +250,7 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         cmd("MIDI Change…", Command::MidiChange).enabled(notes || app.doc.is_some()),
     ];
 
-    let view = vec![
+    let mut view = vec![
         cmd("Ideas View", Command::SongView(false)).checked(!app.song_view),
         cmd("Song View", Command::SongView(true)).checked(app.song_view),
         Item::Separator,
@@ -264,6 +270,12 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         cmd("Follow Playback", Command::Follow).checked(app.follow),
         cmd("Full Screen", Command::FullScreen).key(Key::F, false),
     ];
+    // (Only in debug mode: Preferences ▸ General.)
+    if app.settings.debug_mode {
+        view.push(Item::Separator);
+        view.push(cmd("Debug Console", Command::DebugConsole).checked(app.debug_console_open()));
+        view.push(cmd("Script Workshop", Command::ScriptWorkshop).checked(app.script_workshop_open()));
+    }
 
     let scripts = app.scripts.is_some();
     let mut controller = vec![

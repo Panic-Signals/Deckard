@@ -1,0 +1,12 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- DECKARD on the Maschine+, for the desktop app's sync to find (the file server's
+     /_deckard/ requests; docs/superpowers/specs/2026-12-18-desktop-sync-design.md). -->
+<service-group>
+  <name replace-wildcards="yes">DECKARD on %h</name>
+  <service>
+    <type>_deckard._tcp</type>
+    <port>80</port>
+    <txt-record>path=/_deckard/</txt-record>
+  </service>
+</service-group>

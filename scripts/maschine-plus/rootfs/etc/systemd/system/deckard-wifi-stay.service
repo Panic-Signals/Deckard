@@ -1,0 +1,15 @@
+# Wi-Fi keeps to the access point it joined (wifi-stay.sh); at start the locks are let
+# go, before NetworkManager reads its connections, so a Maschine+ moved elsewhere finds
+# its network again.
+[Unit]
+Description=Let go of Wi-Fi access point locks
+DefaultDependencies=no
+Before=NetworkManager.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/deckard/wifi-stay.sh boot
+
+[Install]
+WantedBy=NetworkManager.service

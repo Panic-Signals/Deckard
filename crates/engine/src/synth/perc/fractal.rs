@@ -15,6 +15,7 @@ use super::dsp::{
     self, LN8_NEG, Mem, V4, clamp01, env, exp_table, exp2_v, log2_v, smooth8, splat, tan_scalar, tan_v, vabs, vadd, vmax, vmin, vmul,
     vrecip, vsub,
 };
+use crate::madd::Madd;
 
 /// Size of the object (it sits at +0xb80 of `PercProcessor`, the next core at +0x1280).
 const SIZE: usize = 0x700;
@@ -155,7 +156,7 @@ impl Fractal {
             m.set_f(NSVF + 0x20, 0.0);
             m.set_f(NSVF + 0x18, 2.0);
             let g = m.f(NSVF + 0x14);
-            m.set_f(NSVF + 0x24, 1.0 / g.mul_add(g + 2.0, 1.0));
+            m.set_f(NSVF + 0x24, 1.0 / g.madd(g + 2.0, 1.0));
         }
         // Waveshaper (positive: knee 0, limit 2·1.2, curve 0.8333, gain 1; negative:
         // knee 0, limit 2·0.8, curve 1.25, gain −1), clip ±2.4 with curve 0.8333.
@@ -244,17 +245,17 @@ impl Fractal {
         let ln = inv * f32::from_bits(0xbf31_7215);
         m.set_f(0x2ac, inv);
         m.set_f(0x2a4, 0.0);
-        let f = (ln / (m.f(PENV) + f32::from_bits(0x0da2_4260))).mul_add(f32::from_bits(0x42ad_1f97), 1200.0);
+        let f = (ln / (m.f(PENV) + f32::from_bits(0x0da2_4260))).madd(f32::from_bits(0x42ad_1f97), 1200.0);
         m.set_f(0x2a8, clamp01(t.at(f)));
         m.set_f(0x2c0, inv);
         m.set_u(0x2b8, 0);
         let a0 = m.f(AENV);
-        let f = (ln / (a0 + f32::from_bits(0x0da2_4260))).mul_add(f32::from_bits(0x42ad_1f97), 1200.0);
+        let f = (ln / (a0 + f32::from_bits(0x0da2_4260))).madd(f32::from_bits(0x42ad_1f97), 1200.0);
         m.set_f(0x2bc, clamp01(t.at(f)));
         let ms2 = f32::from_bits(0x3b03_126f); // 0.002
         if a0 != ms2 {
             m.set_f(AENV, ms2);
-            let f = (ln / ms2).mul_add(f32::from_bits(0x42ad_1f97), 1200.0);
+            let f = (ln / ms2).madd(f32::from_bits(0x42ad_1f97), 1200.0);
             m.set_f(0x2bc, clamp01(t.at(f)));
         }
         env::set_rate(m, ENV1, sr, LinLog);
@@ -283,7 +284,7 @@ impl Fractal {
             let g = tan_poly(inv * (f1 * std::f32::consts::PI));
             m.set_f(NSVF + 0x14, g);
             let k = m.f(NSVF + 0x18);
-            m.set_f(NSVF + 0x24, 1.0 / g.mul_add(g + k, 1.0));
+            m.set_f(NSVF + 0x24, 1.0 / g.madd(g + k, 1.0));
         }
         m.zero(NSVF, 0x14);
         // 10 Hz high-pass.
@@ -369,26 +370,26 @@ impl Fractal {
         match idx {
             0 => m.set_b8(TUNE_HOLD, (v > 0.0) as u8),
             1 => m.set_u(KEYTRACK, v as u32),
-            2 => m.set_f(TUNE, clamp01(v).mul_add(48.0, -24.0)),
-            3 => m.set_f(DECAY, clamp01(v).mul_add(30.0, 15.0)),
+            2 => m.set_f(TUNE, clamp01(v).madd(48.0, -24.0)),
+            3 => m.set_f(DECAY, clamp01(v).madd(30.0, 15.0)),
             4 => {
-                let v = (v.abs().mul_add(f32::from_bits(0xbf4c_cccd), f32::from_bits(0x3fe6_6666))) * v;
-                let x = clamp01(v).mul_add(-82.0, 72.0);
+                let v = (v.abs().madd(f32::from_bits(0xbf4c_cccd), f32::from_bits(0x3fe6_6666))) * v;
+                let x = clamp01(v).madd(-82.0, 72.0);
                 m.set_f(SMOOTH + 0x48, 1.0 / exp_table().hz(x));
                 smooth8::start(m, SMOOTH);
             }
-            5 => m.set_f(FREQ_AB, clamp01(v).mul_add(96.0, 24.0)),
-            6 => m.set_f(FREQ_AB + 4, clamp01(v).mul_add(96.0, 24.0)),
-            7 => m.set_f(FREQ_C, clamp01(v).mul_add(96.0, 24.0)),
+            5 => m.set_f(FREQ_AB, clamp01(v).madd(96.0, 24.0)),
+            6 => m.set_f(FREQ_AB + 4, clamp01(v).madd(96.0, 24.0)),
+            7 => m.set_f(FREQ_C, clamp01(v).madd(96.0, 24.0)),
             10 => {
                 let a = clamp01((v + f32::from_bits(0xbe99_999a)) / f32::from_bits(0x3f33_3333));
-                m.set_f(SMOOTH + 0x4c, a.mul_add(f32::from_bits(0x3f33_3333), 0.0));
+                m.set_f(SMOOTH + 0x4c, a.madd(f32::from_bits(0x3f33_3333), 0.0));
                 let c = clamp01(v);
-                m.set_f(SMOOTH + 0x40, 18.0f32.mul_add(c, -12.0));
-                m.set_f(SMOOTH + 0x44, (-12.0f32).mul_add(c, 12.0));
+                m.set_f(SMOOTH + 0x40, 18.0f32.madd(c, -12.0));
+                m.set_f(SMOOTH + 0x44, (-12.0f32).madd(c, 12.0));
                 m.set_f(SMOOTH + 0x50, clamp01(v / f32::from_bits(0x3f19_999a)));
                 let c = clamp01(v / f32::from_bits(0x3e4c_cccd));
-                m.set_f(SMOOTH + 0x54, c.mul_add(f32::from_bits(0xbc1b_a5e3), f32::from_bits(0x3c23_d70a)));
+                m.set_f(SMOOTH + 0x54, c.madd(f32::from_bits(0xbc1b_a5e3), f32::from_bits(0x3c23_d70a)));
                 smooth8::start(m, SMOOTH);
             }
             _ => {}
@@ -416,7 +417,7 @@ impl Fractal {
             let lanes = if harmonic {
                 [base + bc[0], base + bc[1]]
             } else {
-                [f32::from_bits(0x3f3a_e148).mul_add(base, bc[0]), f32::from_bits(0x3f8f_5c29).mul_add(base, bc[1])]
+                [f32::from_bits(0x3f3a_e148).madd(base, bc[0]), f32::from_bits(0x3f8f_5c29).madd(base, bc[1])]
             };
             m.set_f(PITCH + 4, lanes[0]);
             m.set_f(PITCH + 8, lanes[1]);
@@ -582,13 +583,13 @@ impl Fractal {
             tgt
         };
         // Pitch envelope: an exponential decay whose time follows the pitch.
-        let x = (-0.5f32).mul_add(cur[0], 34.0);
+        let x = (-0.5f32).madd(cur[0], 34.0);
         let a = t.db60(x);
         let fac = if m.f(PENV) != a {
             m.set_f(PENV, a);
             let s3 = m.f(0x2ac) * f32::from_bits(0xbf31_7215);
             let s2 = s3 / (a + f32::from_bits(0x0da2_4260));
-            let f = clamp01(t.at(s2.mul_add(f32::from_bits(0x42ad_1f97), 1200.0)));
+            let f = clamp01(t.at(s2.madd(f32::from_bits(0x42ad_1f97), 1200.0)));
             m.set_f(0x2a8, f);
             f
         } else {
@@ -648,7 +649,7 @@ impl Fractal {
         let mix = vmax(vmin(mix, one), splat(0.0));
         let bend = vadd(ld, vmul(mix, vsub(lu, ld)));
         let bend: V4 = vmul(inv12, bend).map(|x| exp2_v(x + c3));
-        let fa = clamp01(lv2.mul_add(-4.0, f32::from_bits(0x3f99_999a)));
+        let fa = clamp01(lv2.madd(-4.0, f32::from_bits(0x3f99_999a)));
         let amv = vmul([0.8, 0.0, 0.8, 0.9], splat(am * fa));
         m.set_q(0x270, amv);
         // The unclamped frequency times the bend.
@@ -710,7 +711,7 @@ impl Fractal {
             let g = tan_scalar(m.f(NSVF + 0x2c) * (f * std::f32::consts::PI));
             m.set_f(NSVF + 0x14, g);
             let k = m.f(NSVF + 0x18);
-            let d = 1.0 / g.mul_add(k + g, 1.0);
+            let d = 1.0 / g.madd(k + g, 1.0);
             m.set_f(NSVF + 0x24, d);
             (g, k, d)
         } else {
@@ -720,16 +721,16 @@ impl Fractal {
         let b0 = m.f(NSVF);
         let l0 = m.f(NSVF + 4);
         let b2 = b0 + b0;
-        let a = l0.mul_add(2.0, ng * b2);
-        let gg = ng.mul_add(nk, ng * ng);
-        let a = b2.mul_add(nk, a);
-        let a = nx.mul_add(gg, a);
+        let a = l0.madd(2.0, ng * b2);
+        let gg = ng.madd(nk, ng * ng);
+        let a = b2.madd(nk, a);
+        let a = nx.madd(gg, a);
         let nhp = nx - nd * a;
         m.set_f(NSVF + 8, nhp);
-        let nb = ng.mul_add(nhp, b0);
+        let nb = ng.madd(nhp, b0);
         let nbs = b0 + nb;
         m.set_f(NSVF + 0xc, nbs);
-        let nl = ng.mul_add(nbs, l0);
+        let nl = ng.madd(nbs, l0);
         m.set_f(NSVF + 0x10, l0 + nl);
         m.set_f(NSVF, nb);
         m.set_f(NSVF + 4, nl);
@@ -738,9 +739,9 @@ impl Fractal {
         let e1 = env::process(m, ENV1, LinLog);
         let gain = t.db(m.f(SMOOTH));
         let b0v = bsum[0];
-        let sc = (s12.abs() * -0.25).mul_add(s15, 1.0);
+        let sc = (s12.abs() * -0.25).madd(s15, 1.0);
         let sc = s12 * sc - b0v;
-        let mix = sc.mul_add(s13, b0v);
+        let mix = sc.madd(s13, b0v);
         let nz = vel * e1 * f32::from_bits(0x3e19_999a);
         let v = (mix + nbs * nz) * gain;
         let shaped = shape(m, v);
@@ -760,8 +761,8 @@ impl Fractal {
             let ph = ph - m.f(DECLICK + 0x24);
             m.set_f(DECLICK + 4, ph);
             let h = ph + -0.5;
-            let h = (-h).mul_add(h.abs(), h);
-            let w = h.mul_add(2.0, 0.5);
+            let h = (-h).madd(h.abs(), h);
+            let w = h.madd(2.0, 0.5);
             let base = m.f(DECLICK + 8);
             let x = (m.f(DECLICK + 0x1c) + base) * w;
             m.set_f(DECLICK + 8, base + m.f(DECLICK + 0x18));
@@ -770,7 +771,7 @@ impl Fractal {
         m.set_f(DECLICK + 0x10, o);
         // 10 Hz high-pass.
         let st = m.f(HPF);
-        let y = m.f(HPF + 0xc) * (-m.f(HPF + 0x10)).mul_add(st, o);
+        let y = m.f(HPF + 0xc) * (-m.f(HPF + 0x10)).madd(st, o);
         let out = y - st;
         m.set_f(HPF + 8, out);
         m.set_f(HPF, y);
@@ -805,7 +806,7 @@ fn pitch_decay(m: &Mem, a: f32) -> f32 {
     let x = clamp01((a + -24.0) / 96.0);
     let dcy = m.f(DECAY);
     let hi = dcy + 20.0;
-    (dcy - hi).mul_add(x, hi)
+    (dcy - hi).madd(x, hi)
 }
 
 /// Envelope times from `y`: env 2 release `y`, env 2 decay `min(y − 15, 24)`, env 1
@@ -839,8 +840,8 @@ fn shape(m: &Mem, v: f32) -> f32 {
     let d = x - knee;
     let l2 = lim + lim;
     let d = if l2 < d { l2 } else { d };
-    let p = (d * -0.25).mul_add(c, 1.0);
-    g * d.mul_add(p, knee)
+    let p = (d * -0.25).madd(c, 1.0);
+    g * d.madd(p, knee)
 }
 
 /// `tan` approximation with the scalar code's constants.

@@ -8,6 +8,7 @@
 //! so the output can match bit for bit.
 
 use super::{Effect, exp_e, param};
+use crate::madd::Madd;
 
 /// Delay-line length (the kernel masks indices with 0x3fff); seven lines.
 const LEN: usize = 16384;
@@ -202,8 +203,8 @@ fn sin_cos(x: f32) -> (f32, f32) {
 
 /// `processEventInColr` (§1.5): (band-pass frequency in Hz, input gain).
 fn color_targets(c: f32) -> (f32, f32) {
-    let k = c * c.abs().mul_add(f32::from_bits(0xbe99_999a), f32::from_bits(0x3fa6_6666));
-    let f = exp_e(k.mul_add(90.0, 30.0).mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+    let k = c * c.abs().madd(f32::from_bits(0xbe99_999a), f32::from_bits(0x3fa6_6666));
+    let f = exp_e(k.madd(90.0, 30.0).madd(5.0, f32::from_bits(0x44ac_bc36)));
     let base = f32::from_bits(0x4020_c41e); // 2.51197
     let g =
         if k > f32::from_bits(0x3f28_f5c3) { ((k + f32::from_bits(0xbf28_f5c3)) * f32::from_bits(0x3fbc_3c4b) + 1.0) * base } else { base };
@@ -214,15 +215,15 @@ fn color_targets(c: f32) -> (f32, f32) {
 fn smooth_targets(s: f32) -> (f32, f32) {
     let damp = s * P09;
     // Stored values are 0..1; the clamp only keeps other values inside the table.
-    let i = round_away(s.mul_add(127.0, -0.5)).clamp(-1, 127);
-    let fr = s.mul_add(127.0, -(i as f32));
+    let i = round_away(s.madd(127.0, -0.5)).clamp(-1, 127);
+    let fr = s.madd(127.0, -(i as f32));
     let (a, b) = (fbk_entry(i), fbk_entry(i + 1));
-    (damp, (b - a).mul_add(fr, a))
+    (damp, (b - a).madd(fr, a))
 }
 
 /// `processEventInSize`: samples per delay unit, sr·(0.1 + 0.9·v)/1000.
 fn size_target(v: f32, sr: f32) -> f32 {
-    v.mul_add(P09, f32::from_bits(0x3dcc_cccd)) * sr * f32::from_bits(0x3a83_126f)
+    v.madd(P09, f32::from_bits(0x3dcc_cccd)) * sr * f32::from_bits(0x3a83_126f)
 }
 
 /// `processEventInMix`: (dry, wet) gains.
@@ -443,25 +444,25 @@ impl Core {
         let at = |line: usize, i: i32| line * LEN + (i & MASK) as usize;
         let (v, r, b) = (&mut self.v, &mut self.r, &mut self.bufs);
 
-        v[0] = G1.mul_add(z[1], r[0]);
+        v[0] = G1.madd(z[1], r[0]);
         b[at(0, w)] = z[1] - v[0] * G1;
         r[0] = b[at(0, w - n[0])];
 
-        v[1] = v[0].mul_add(G2, r[1]);
+        v[1] = v[0].madd(G2, r[1]);
         b[at(1, w)] = v[0] - v[1] * G2;
         r[1] = b[at(1, w - n[1])];
 
         // The feedback tap r6 (from the previous sample) enters the third all-pass.
-        let in3 = self.fbk.mul_add(r[5], v[1]);
-        v[2] = in3.mul_add(G1, r[2]);
+        let in3 = self.fbk.madd(r[5], v[1]);
+        v[2] = in3.madd(G1, r[2]);
         b[at(2, w)] = in3 - v[2] * G1;
         r[2] = b[at(2, w - n[2])];
 
-        v[3] = v[2].mul_add(G2, r[3]);
+        v[3] = v[2].madd(G2, r[3]);
         b[at(3, w)] = v[2] - v[3] * G2;
         r[3] = b[at(3, w - n[3])];
 
-        v[4] = v[3].mul_add(G3, r[4]);
+        v[4] = v[3].madd(G3, r[4]);
         b[at(4, w)] = v[3] - v[4] * G3;
         r[4] = b[at(4, w - n[4])];
 
@@ -472,7 +473,7 @@ impl Core {
         let r7 = b[at(6, w - n[6])];
 
         let e = RESIDUE * (d[0] - z[0]);
-        let wl = (r[5] + v[4]).mul_add(0.5, e);
+        let wl = (r[5] + v[4]).madd(0.5, e);
         let wr = e + r7;
         self.w = (w + 1) & MASK;
         (self.dry * xl + self.wet * wl, self.dry * xr + self.wet * wr)
