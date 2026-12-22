@@ -236,13 +236,6 @@ fn press(h: &mut Harness<'static, App>, label: &str) {
     h.run_steps(3);
 }
 
-fn right_click_scene(h: &mut Harness<'static, App>, scene: usize) {
-    h.state_mut().song_view = false;
-    h.run_steps(3);
-    let tab: egui::Rect = h.ctx.data(|d| d.get_temp(crate::layout::header_rect(&format!("scene-tab-{scene}")))).unwrap();
-    click(h, tab.center(), PointerButton::Secondary, 1);
-}
-
 #[test]
 fn unique_scene_keeps_focus_while_another_scene_finishes() {
     use crate::Mode;
@@ -302,7 +295,7 @@ fn unique_scene_edits_the_right_clicked_scene_after_duplicate() {
     assert_eq!(h.state().scene, 1);
     assert_eq!(before.scenes[0].patterns, before.scenes[1].patterns);
     let original = &before.groups[0].patterns[0];
-    right_click_scene(&mut h, 0);
+    open_scene_menu(&mut h);
     press(&mut h, "Unique");
 
     let note = original.notes[0];
@@ -324,7 +317,7 @@ fn scene_menu_makes_shared_patterns_independent() {
     let doc = h.state().doc.clone().unwrap();
     let other = doc.borrow_mut().duplicate_scene(0).unwrap();
     doc.borrow_mut().add_section(0).unwrap();
-    right_click_scene(&mut h, 0);
+    open_scene_menu(&mut h);
     press(&mut h, "Unique");
     let p = project(h.state());
     assert_eq!(p.scenes.len(), 2);
@@ -333,7 +326,7 @@ fn scene_menu_makes_shared_patterns_independent() {
     assert_eq!(p.scenes[0].patterns, vec![(0, 1)]);
     assert_eq!(h.state().pattern, 1);
     assert_eq!(p.groups[0].patterns[1].notes, p.groups[0].patterns[0].notes);
-    right_click_scene(&mut h, 0);
+    open_scene_menu(&mut h);
     assert!(h.get_by_label("Unique").accesskit_node().is_disabled());
     h.state_mut().undo();
     let p = project(h.state());
@@ -412,4 +405,49 @@ fn the_window() {
         h.run_steps(2);
         h.render().unwrap().save(out).unwrap();
     }
+}
+
+fn open_scene_menu(h: &mut Harness<'static, App>) {
+    h.state_mut().song_view = false;
+    h.run_steps(3);
+    let tab: egui::Rect = h.ctx.data(|d| d.get_temp(crate::layout::header_rect("scene-tab-0"))).unwrap();
+    click(h, tab.center(), PointerButton::Secondary, 1);
+}
+
+#[test]
+fn scene_menu_appends_after_existing_sections() {
+    let mut h = harness();
+    song(h.state_mut(), SongAct::AppendSection);
+    open_scene_menu(&mut h);
+    press(&mut h, "Append to Song");
+    let p = project(h.state());
+    assert_eq!(p.sections.len(), 2);
+    assert_eq!(p.sections[0].scene, None);
+    assert_eq!(p.sections[1].scene, Some(0));
+    assert!(p.sections[1].auto);
+    h.state_mut().undo();
+    assert_eq!(project(h.state()).sections.len(), 1);
+}
+
+#[test]
+fn scene_menu_clears_all_assignments_in_one_step() {
+    let mut h = harness();
+    let doc = h.state().doc.clone().unwrap();
+    {
+        let mut d = doc.borrow_mut();
+        let g = d.add_group().unwrap();
+        let pi = d.add_pattern(g, usize::MAX, "Bass").unwrap();
+        d.assign_pattern(0, g, Some(pi)).unwrap();
+        d.add_section(0).unwrap();
+    }
+    let before = project(h.state());
+    open_scene_menu(&mut h);
+    press(&mut h, "Clear");
+    let p = project(h.state());
+    assert!(p.scenes[0].patterns.is_empty());
+    assert_eq!(p.sections[0].scene, Some(0));
+    assert_eq!(p.groups[0].patterns[0].notes, before.groups[0].patterns[0].notes);
+    assert_eq!(doc.borrow().undo_label(), Some("Clear Scene"));
+    h.state_mut().undo();
+    assert_eq!(project(h.state()).scenes[0].patterns, before.scenes[0].patterns);
 }

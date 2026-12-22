@@ -12,12 +12,11 @@ pub(crate) fn hscroll(ui: &Ui, id: &str, region: Rect, content: f32) -> f32 {
     off
 }
 
-/// Keep a menu submenu inside the current screen without showing a scrollbar. Wheel and
-/// touch scrolling remain available when the submenu has more entries than fit.
-pub(crate) fn menu_scroll<R>(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
-    if !enabled {
-        return add(ui);
-    }
+/// Keep a menu inside the window without showing a scrollbar.
+///
+/// This is the small-screen menu scroll, used for every menu: a list longer than
+/// the window still moves with the wheel or a touch.
+pub(crate) fn menu_scroll<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let max_height = (ui.ctx().content_rect().height() - 32.0).max(160.0);
     egui::ScrollArea::vertical()
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)

@@ -8,7 +8,7 @@
 # placed there by hand (from the tarball or the repository) hides every device the
 # package has added since. Remove a copy that holds no rule the packaged file lacks;
 # leave any other, and say that it is in the way.
-for packaged in /usr/lib/udev/rules.d/50-deckard-*.rules; do
+for packaged in /usr/lib/udev/rules.d/*-deckard-*.rules; do
     copy=/etc/udev/rules.d/${packaged##*/}
     [ -f "$packaged" ] && [ -f "$copy" ] || continue
     if grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$copy" | grep -qvxFf "$packaged"; then
@@ -20,6 +20,7 @@ done
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules >/dev/null 2>&1 || true
     udevadm trigger --subsystem-match=usb --subsystem-match=hidraw >/dev/null 2>&1 || true
+    udevadm trigger --subsystem-match=misc --sysname-match=cpu_dma_latency >/dev/null 2>&1 || true
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true

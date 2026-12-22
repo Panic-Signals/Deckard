@@ -11,6 +11,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc,
 };
+use std::time::{Duration, Instant};
+
+const SCAN_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 enum Request {
     Load(BrowserContext, mpsc::Sender<Result<CatalogSnapshot, CatalogError>>),
@@ -38,10 +41,20 @@ pub(super) struct Catalogs {
 
 impl Catalogs {
     pub fn start(
+        lib: Library,
+        jobs: Weak<mpsc::Sender<Job>>,
+        progress: impl Fn(ScanProgress) + Clone + Send + 'static,
+        visibility: Arc<AtomicU64>,
+    ) -> Self {
+        Self::start_with_scan_clock(lib, jobs, progress, visibility, Instant::now)
+    }
+
+    fn start_with_scan_clock(
         mut lib: Library,
         jobs: Weak<mpsc::Sender<Job>>,
-        progress: mpsc::Sender<ScanProgress>,
+        progress: impl Fn(ScanProgress) + Clone + Send + 'static,
         visibility: Arc<AtomicU64>,
+        scan_now: impl Fn() -> Instant + Send + 'static,
     ) -> Self {
         let (send, receive) = mpsc::channel();
         // A safe persisted generation from before this process gets generation zero.
@@ -57,7 +70,8 @@ impl Catalogs {
         std::thread::Builder::new()
             .name("library-catalog".into())
             .spawn(move || {
-                let mut scanning = None;
+                let mut scanning: Option<ScanProgress> = None;
+                let mut last_progress = None;
                 loop {
                     let request = if scanning.is_some() {
                         match receive.try_recv() {
@@ -79,6 +93,7 @@ impl Catalogs {
                             continue;
                         }
                         Some(Request::Write(job, reply)) => {
+                            let cancels_scan = matches!(job, Job::Forget(_));
                             match job {
                                 Job::Favorite(key, on) => {
                                     lib.set_favorite_key(&key, on);
@@ -102,36 +117,35 @@ impl Catalogs {
                                     }
                                 }
                             }
-                            if session_generation(&lib) != before {
+                            if cancels_scan && let Some(mut report) = scanning.take() {
+                                // Forget drops the scanner, so close its UI generation here.
+                                report.finished = true;
+                                let _ = prepare.send(Some(report));
+                            } else if session_generation(&lib) != before {
                                 let _ = prepare.send(None);
                             }
                             let _ = reply.send(());
                             continue;
                         }
                         Some(Request::Scan(request, force)) => {
-                            let generation = request.generation;
+                            last_progress = None;
+                            let initial = ScanProgress { generation: request.generation, ..Default::default() };
                             let result = if force { lib.begin_scan(request).map(|_| None) } else { lib.begin_scan_if_changed(request) };
                             match result {
-                                Ok(None) => scanning = Some(generation),
+                                Ok(None) => scanning = Some(initial),
                                 Ok(Some(report)) => {
                                     scanning = None;
                                     status = Some(report);
                                 }
                                 Err(e) => {
                                     scanning = None;
-                                    status = Some(failed(generation, e));
+                                    status = Some(failed(initial, e));
                                 }
                             }
                         }
                         None => {
-                            let generation = scanning.unwrap();
-                            let mut step = lib.scan_step(64).unwrap_or_else(|e| failed(generation, e));
-                            // Forget cancels the library's scanner. Close its UI generation too.
-                            step.generation = generation;
-                            if step.finished {
-                                scanning = None;
-                            }
-                            status = Some(step);
+                            let committed = scanning.take().unwrap();
+                            status = Some(lib.scan_step(64).unwrap_or_else(|e| failed(committed, e)));
                         }
                     }
                     let revoked = previous_visibility != lib.browser_visibility_generation();
@@ -148,7 +162,14 @@ impl Catalogs {
                             let _ = jobs.send(Job::CatalogChanged);
                         }
                         if let Some(status) = status {
-                            let _ = progress.send(status);
+                            // Keep the latest committed step for terminal reports even if its
+                            // cumulative status is within the intermediate publication interval.
+                            let now = scan_now();
+                            if last_progress.is_none_or(|last| now.duration_since(last) >= SCAN_PROGRESS_INTERVAL) {
+                                progress(status.clone());
+                                last_progress = Some(now);
+                            }
+                            scanning = Some(status);
                         }
                     }
                 }
@@ -279,7 +300,7 @@ fn start_preparation(
     mut reader: Option<Library>,
     slot: SharedCatalogs,
     jobs: Weak<mpsc::Sender<Job>>,
-    progress: mpsc::Sender<ScanProgress>,
+    progress: impl Fn(ScanProgress) + Send + 'static,
 ) -> Refresh {
     let (send, requests) = mpsc::channel::<Option<ScanProgress>>();
     std::thread::Builder::new()
@@ -323,7 +344,7 @@ fn start_preparation(
                     }
                 }
                 for report in finished {
-                    let _ = progress.send(report);
+                    progress(report);
                 }
             }
         })
@@ -367,8 +388,10 @@ fn publish_generation(slot: &SharedCatalogs, generation: u64, catalogs: Vec<(Bro
     true
 }
 
-fn failed(generation: u64, message: String) -> ScanProgress {
-    ScanProgress { generation, finished: true, issues: vec![message], ..Default::default() }
+fn failed(mut report: ScanProgress, message: String) -> ScanProgress {
+    report.finished = true;
+    report.issues.insert(0, message);
+    report
 }
 
 #[cfg(test)]

@@ -389,7 +389,7 @@ The cancel and undo paths are `FinishedRecordingHandler::cancelRecording` and `R
 
 ### DECKARD's routing (Preferences ▸ Audio)
 
-- An **Output device** and an **Input device**, then **Routing** with Input and Output tabs: one row per mono channel
+- One **Interface** (its inputs and outputs both, as Maschine has it; listed with each one's channel counts), then **Routing** with Input and Output tabs: one row per mono channel
   (`In 1 L` … `In 16 R`, `Out 1 L` … `Out 16 R`) with three columns: DECKARD's name, an **Alias**, and the interface
   channel (or **Not connected**).
 - Defaults: In 1 and Out 1 on the interface's channels 1–2; everything else not connected.

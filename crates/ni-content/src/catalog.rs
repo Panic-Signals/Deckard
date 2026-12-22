@@ -5,13 +5,21 @@ pub struct DiscoveryRequest {
     pub env_wine_prefix: Option<PathBuf>,
     pub yabridge_plugin_dirs: Vec<PathBuf>,
     pub home: PathBuf,
+    /// Folders of NI content whose library folders are installed libraries (a
+    /// Maschine+'s card: `DECKARD_CONTENT`).
+    pub content_folders: Vec<PathBuf>,
 }
 impl DiscoveryRequest {
     /// Collect environment and yabridgectl configuration on a worker thread.
     pub fn from_environment(explicit_wine_prefixes: Vec<PathBuf>) -> Result<Self, String> {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default();
-        let mut request =
-            Self { explicit_wine_prefixes, env_wine_prefix: std::env::var_os("WINEPREFIX").map(PathBuf::from), home, ..Self::default() };
+        let mut request = Self {
+            explicit_wine_prefixes,
+            env_wine_prefix: std::env::var_os("WINEPREFIX").map(PathBuf::from),
+            home,
+            content_folders: std::env::var_os("DECKARD_CONTENT").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default(),
+            ..Self::default()
+        };
         #[cfg(target_os = "linux")]
         {
             let config = std::env::var_os("XDG_CONFIG_HOME")
@@ -105,6 +113,18 @@ impl DiscoveryReport {
     }
 }
 pub fn discover(request: &DiscoveryRequest) -> DiscoveryReport {
+    let mut report = discover_installed(request);
+    if !request.content_folders.is_empty() {
+        let folders = crate::folders::discover(&request.content_folders);
+        if let Some(sources) = &mut report.sources {
+            sources.push(crate::folders::SOURCE.into());
+        }
+        report.extend(folders);
+    }
+    report
+}
+
+fn discover_installed(request: &DiscoveryRequest) -> DiscoveryReport {
     #[cfg(windows)]
     {
         let _ = request;

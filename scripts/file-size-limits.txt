@@ -6,7 +6,7 @@
 # moves code out of a file lowers its limit here, and removes the line once the file is
 # at 3000 or under. Don't add a file to get round the cap: split it.
 
-apps/viewer/src/layout.rs 9250
+apps/viewer/src/layout.rs 9000
 apps/viewer/src/layout/sampling.rs 3750
 apps/viewer/src/main.rs 16250
 crates/engine/src/lib.rs 8250

@@ -60,6 +60,7 @@ install -m 644 scripts/linux/deckard.desktop "$STAGE/deckard.desktop"
 target/release/deckard --write-icon "$STAGE/deckard.png" 256
 install -m 644 scripts/linux/50-deckard-maschine-mk3.rules "$STAGE/50-deckard-maschine-mk3.rules"
 install -m 644 scripts/linux/50-deckard-maschine-mikro-mk3.rules "$STAGE/50-deckard-maschine-mikro-mk3.rules"
+install -m 644 scripts/linux/99-deckard-dma-latency.rules "$STAGE/99-deckard-dma-latency.rules"
 install -m 755 scripts/install-demucs.sh "$STAGE/install-demucs.sh"
 install -m 755 scripts/install-yabridge.sh "$STAGE/install-yabridge.sh"
 install -m 755 scripts/build-yabridge.sh "$STAGE/build-yabridge.sh"
@@ -86,6 +87,10 @@ Maschine MK3 / Mikro MK3: to use the controller without root, install the udev r
   sudo cp 50-deckard-maschine-*.rules /etc/udev/rules.d/
   sudo udevadm control --reload-rules && sudo udevadm trigger
 then unplug and replug the controller.
+
+Low-latency audio (CPU DMA latency): to let Deckard disable deep CPU sleep without root:
+  sudo cp 99-deckard-dma-latency.rules /etc/udev/rules.d/
+  sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=misc --sysname-match=cpu_dma_latency
 
 Desktop entry: copy deckard.desktop to ~/.local/share/applications/ and set its
 Exec= line to where you put deckard; copy deckard.png to

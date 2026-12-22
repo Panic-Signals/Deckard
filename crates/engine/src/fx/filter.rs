@@ -6,6 +6,7 @@
 
 use super::sidechain::SidechainFilter;
 use super::{Effect, param};
+use crate::madd::Madd;
 use std::sync::OnceLock;
 
 /// An `f32` constant as Maschine stores it.
@@ -115,7 +116,7 @@ impl Lfo {
         let pos = 11.0 * self.speed;
         let i = round(pos - 0.5).clamp(0, 10);
         let f = pos - i as f32;
-        let s = (1.0 - f).mul_add(Lfo::ratio(i as usize), f * Lfo::ratio(i as usize + 1));
+        let s = (1.0 - f).madd(Lfo::ratio(i as usize), f * Lfo::ratio(i as usize + 1));
         1.0 / (s + s)
     }
 
@@ -564,8 +565,8 @@ impl Filter {
             }
             2 => {
                 // Cutoff: 46 Hz..12.54 kHz, as the core's normalized pitch.
-                let hz = exp10((v as f64).mul_add(2.435_539_704_813_123, 1.662_757_831_681_574)).clamp(46.0, 12540.0);
-                let note = (hz as f32).ln().mul_add(c(0x418a_7fac), c(0xc211_815a));
+                let hz = exp10((v as f64).madd(2.435_539_704_813_123, 1.662_757_831_681_574)).clamp(46.0, 12540.0);
+                let note = (hz as f32).ln().madd(c(0x418a_7fac), c(0xc211_815a));
                 core.set_cutoff((note + -30.0) * c(0x3c28_e83f));
             }
             3 => core.set_resonance(v),
@@ -779,7 +780,7 @@ fn lfo_hz(speed: f32, synced: bool, tempo: f64) -> f32 {
     } else {
         let pos = 11.0 * speed;
         let i = round(pos - 0.5).clamp(0, 10);
-        let s = (1.0 - (pos - i as f32)).mul_add(ratio(i), (pos - i as f32) * ratio(i + 1));
+        let s = (1.0 - (pos - i as f32)).madd(ratio(i), (pos - i as f32) * ratio(i + 1));
         1.0 / (s + s)
     }
 }
@@ -790,22 +791,22 @@ fn lfo_pos(shape: f32, phase: f32) -> f32 {
     let p = (phase + 0.5).clamp(0.0, 1.0);
     let shape = shape.clamp(0.0, 1.0);
     let tri = if p < 0.5 { 1.0 - p * 2.0 } else { (p - 0.5) * 2.0 };
-    let sine = (p * std::f32::consts::TAU).cos().mul_add(0.5, 0.5);
+    let sine = (p * std::f32::consts::TAU).cos().madd(0.5, 0.5);
     let square = if p <= 0.5 { 1.0 } else { 0.0 };
     let y = if shape <= 0.5 {
         let t = shape * 2.0;
-        tri.mul_add(1.0 - t, sine * t)
+        tri.madd(1.0 - t, sine * t)
     } else {
         let t = (shape - 0.5) * 2.0;
-        sine.mul_add(1.0 - t, square * t)
+        sine.madd(1.0 - t, square * t)
     };
     y.clamp(0.0, 1.0)
 }
 
 /// The core's cutoff pitch, so Amount's span matches the filter.
 fn cut_pitch(v: f64) -> f32 {
-    let hz = exp10(v.mul_add(2.435_539_704_813_123, 1.662_757_831_681_574)).clamp(46.0, 12_540.0);
-    let note = (hz as f32).ln().mul_add(c(0x418a_7fac), c(0xc211_815a));
+    let hz = exp10(v.madd(2.435_539_704_813_123, 1.662_757_831_681_574)).clamp(46.0, 12_540.0);
+    let note = (hz as f32).ln().madd(c(0x418a_7fac), c(0xc211_815a));
     let p = (note + -30.0) * c(0x3c28_e83f);
     p * (2.0 - p) * 139.0 + -12.0
 }
@@ -818,7 +819,7 @@ pub fn response(params: &[(String, f64)], n: usize, depth: f32) -> Curve {
     let mode = param(params, "mode", 0.0).round().clamp(0.0, 3.0) as usize;
     let cut = param(params, "cutoff", PARAMS[0].1 as f64);
     let res_v = param(params, "resonance", PARAMS[1].1 as f64).clamp(0.0, 1.0) as f32;
-    let base = exp10(cut.mul_add(2.435_539_704_813_123, 1.662_757_831_681_574)).clamp(46.0, 12_540.0) as f32;
+    let base = exp10(cut.madd(2.435_539_704_813_123, 1.662_757_831_681_574)).clamp(46.0, 12_540.0) as f32;
     let amount = param(params, "amount", 0.0) as f32;
     let env = param(params, "source", 0.0).round() as i32 == 2;
     let (lo, hi) = if env { (24.0, 240.0) } else { (-12.0, 127.0) };
@@ -851,7 +852,7 @@ pub fn response(params: &[(String, f64)], n: usize, depth: f32) -> Curve {
     let idx = x * (n - 1) as f32;
     let i = (idx.floor() as usize).min(n - 1);
     let frac = idx - i as f32;
-    let y = if i + 1 < n { points[i].mul_add(1.0 - frac, points[i + 1] * frac) } else { points[n - 1] };
+    let y = if i + 1 < n { points[i].madd(1.0 - frac, points[i + 1] * frac) } else { points[n - 1] };
     Curve { points, cutoff: (x, y) }
 }
 

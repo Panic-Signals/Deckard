@@ -3,6 +3,7 @@
 //! §3.2). Every multiply-add below is an `fmadd` in Maschine and is `mul_add` here.
 
 use super::engine::{P5, PARAM_TYPE, SLOTS, clip_step};
+use crate::madd::Madd;
 
 /// `ParameterId`s (the order of `P5`'s parameter table; Maschine's knobs map onto them
 /// in `PolySynth::connectParameters`).
@@ -124,8 +125,8 @@ impl P5 {
         }
         match pid {
             id::PM_ENV => {
-                let x = v.mul_add(4.7, 0.4);
-                self.pm_env = x.mul_add(x, -0.16);
+                let x = v.madd(4.7, 0.4);
+                self.pm_env = x.madd(x, -0.16);
             }
             id::PM_OSC_B => self.pm_osc_b = v * 3.09,
             id::PM_FREQ_A => self.pm_freq_a = if v == 0.0 { 0.0 } else { 0.4 },
@@ -133,7 +134,7 @@ impl P5 {
             id::PM_FILTER => self.pm_cut = if v == 0.0 { 0.0 } else { 3.8 },
             id::TUNE_A => {
                 // In f64: ⌊v·47.625 + 0.4⌋ − 24 + 12.
-                let n = (v as f64).mul_add(47.625, 0.4) as i32;
+                let n = (v as f64).madd(47.625, 0.4) as i32;
                 self.semis_a = (n - 24) as f32 + 12.0;
                 for i in 0..SLOTS {
                     self.retune_a(i);
@@ -145,7 +146,7 @@ impl P5 {
             }
             id::PULSE_A => self.pulse_on_a = (v != 0.0) as i32,
             id::PW_A => {
-                self.pw_a_target = v.mul_add(2.0, -1.0);
+                self.pw_a_target = v.madd(2.0, -1.0);
                 self.smooth_value();
             }
             id::SYNC => self.sync = v as i32,
@@ -196,7 +197,7 @@ impl P5 {
                 }
             }
             id::F_RELEASE => {
-                self.flt_release_raw = v.mul_add(92.7, -10.0);
+                self.flt_release_raw = v.madd(92.7, -10.0);
                 self.update_flt_release();
             }
             id::LFO_MODE => {
@@ -206,13 +207,13 @@ impl P5 {
                 self.lfo_synced = (v > 0.5) as i32;
             }
             id::LFO_RATE => {
-                let x = v.mul_add(9.725, -5.5);
+                let x = v.madd(9.725, -5.5);
                 let fl = x.floor();
                 let m = (1i32.wrapping_shl((fl as i32).wrapping_add(6) as u32)) as f32 * 0.015625;
                 let frac = x - fl as i32 as f32;
                 self.lfo_mult = if frac as f64 > 0.58 { m * 1.5 } else { m };
                 if self.lfo_synced == 0 {
-                    self.lfo_rate = self.lookup(v.mul_add(116.7, -92.7).mul_add(5.0, 1381.8816));
+                    self.lfo_rate = self.lookup(v.madd(116.7, -92.7).madd(5.0, 1381.8816));
                 }
             }
             id::LFO_SAW => self.lfo_shape(0, v != 0.0),
@@ -225,14 +226,14 @@ impl P5 {
                 self.retune_b_all();
             }
             id::FINE_B => {
-                self.fine_b = v.mul_add(0.935, 0.015);
+                self.fine_b = v.madd(0.935, 0.015);
                 self.retune_b_all();
             }
             id::SAW_B => self.saw_b = if v == 0.0 { 0.0 } else { 0.5 },
             id::TRI_B => self.tri_on_b = (v != 0.0) as i32,
             id::PULSE_B => self.pulse_on_b = (v != 0.0) as i32,
             id::PW_B => {
-                self.pw_b_target = v.mul_add(2.0, -1.0);
+                self.pw_b_target = v.madd(2.0, -1.0);
                 self.smooth_value();
             }
             id::LOW_B => {
@@ -255,7 +256,7 @@ impl P5 {
             id::WM_PW_B => self.wm_pw_b = if v == 0.0 { 0.0 } else { 1.0 },
             id::WM_FILTER => self.wm_cut = if v == 0.0 { 0.0 } else { 60.0 },
             id::GLIDE => {
-                self.glide_rate = self.lookup(v.mul_add(-72.0, 80.0).mul_add(9.965784, 1200.0));
+                self.glide_rate = self.lookup(v.madd(-72.0, 80.0).madd(9.965784, 1200.0));
                 if self.unison != 0 {
                     self.glide_step = self.glide_step_for(self.glide_target);
                 }
@@ -276,13 +277,13 @@ impl P5 {
                 self.amp_sustain = s;
                 for voice in self.v.iter_mut() {
                     if voice.amp.stage == 1 {
-                        voice.amp.floor = (voice.amp.target + 0.02).mul_add(s, -0.02);
+                        voice.amp.floor = (voice.amp.target + 0.02).madd(s, -0.02);
                         voice.amp.rem = voice.amp.value - voice.amp.floor;
                     }
                 }
             }
             id::A_RELEASE => {
-                self.amp_release_raw = v.mul_add(92.0, -10.0);
+                self.amp_release_raw = v.madd(92.0, -10.0);
                 self.update_amp_release();
             }
             id::RELEASE => {
@@ -325,7 +326,7 @@ impl P5 {
             }
             id::DETUNE => self.set_detune(v),
             id::MASTER_TUNE => {
-                self.master = v.mul_add(1.4, -0.7);
+                self.master = v.madd(1.4, -0.7);
                 self.tune = self.master + self.bend;
                 for i in 0..SLOTS {
                     self.retune_a(i);
@@ -352,7 +353,7 @@ impl P5 {
                 self.retarget_bend();
             }
             id::BEND_RANGE => {
-                self.bend_range = v.mul_add(24.0, 0.5) as i32 as f32;
+                self.bend_range = v.madd(24.0, 0.5) as i32 as f32;
                 self.retarget_bend();
             }
             _ => {}
@@ -374,7 +375,7 @@ impl P5 {
     /// octaves with KBD on, 8 without, and the base moves from 23 to −12.
     fn semis_from(&self, raw: f32) -> f32 {
         let k = self.kbd_b;
-        k.mul_add(-35.0, 23.0) + ((raw + 0.4) * (2.0 - k)) as i32 as f32
+        k.madd(-35.0, 23.0) + ((raw + 0.4) * (2.0 - k)) as i32 as f32
     }
 
     /// Voice `i`'s Osc A pitch offset and frequency.
@@ -388,7 +389,7 @@ impl P5 {
     pub(crate) fn retune_b(&mut self, i: usize) {
         let off = (((self.semis_b + self.low_b) + self.fine_b) + self.v[i].det_b) + self.tune;
         self.v[i].off_b = off;
-        self.v[i].freq_b = self.hz(self.kbd_b.mul_add(self.v[i].pitch, off));
+        self.v[i].freq_b = self.hz(self.kbd_b.madd(self.v[i].pitch, off));
     }
 
     fn retune_b_all(&mut self) {
@@ -401,18 +402,18 @@ impl P5 {
     pub(crate) fn refresh_freqs(&mut self, i: usize) {
         let p = self.v[i].pitch;
         self.v[i].freq_a = self.hz(p + self.v[i].off_a);
-        self.v[i].freq_b = self.hz(self.kbd_b.mul_add(p, self.v[i].off_b));
+        self.v[i].freq_b = self.hz(self.kbd_b.madd(p, self.v[i].off_b));
     }
 
     /// Resonance curve → both stages' damping (`2 − 2g`, `2 − 2·0.8g`), then smoothing.
     fn set_damping(&mut self, g: f32) {
-        self.damp1 = g.mul_add(-2.0, 2.0);
-        self.damp2 = ((g as f64 * 0.8) as f32).mul_add(-2.0, 2.0);
+        self.damp1 = g.madd(-2.0, 2.0);
+        self.damp2 = ((g as f64 * 0.8) as f32).madd(-2.0, 2.0);
         self.smooth_value();
     }
 
     fn update_amp_release(&mut self) {
-        let x = self.lookup((self.amp_release_raw * self.release_on).mul_add(-9.965784, 1797.947));
+        let x = self.lookup((self.amp_release_raw * self.release_on).madd(-9.965784, 1797.947));
         self.amp_release = factor(x * self.inv_sr);
         let c = self.amp_release;
         for voice in self.v.iter_mut() {
@@ -423,7 +424,7 @@ impl P5 {
     }
 
     fn update_flt_release(&mut self) {
-        let x = self.lookup((self.flt_release_raw * self.release_on).mul_add(-9.965784, 1797.947));
+        let x = self.lookup((self.flt_release_raw * self.release_on).madd(-9.965784, 1797.947));
         self.flt_release = factor(x * self.inv_sr);
         let c = self.flt_release;
         for voice in self.v.iter_mut() {
@@ -492,7 +493,7 @@ impl P5 {
                     let p = note_pitch(self.v[i].note as i32);
                     self.v[i].pitch = p;
                     self.v[i].freq_a = self.hz(p + self.v[i].off_a);
-                    self.v[i].freq_b = self.hz(self.kbd_b.mul_add(p, self.v[i].off_b));
+                    self.v[i].freq_b = self.hz(self.kbd_b.madd(p, self.v[i].off_b));
                 }
                 if self.v[i].velocity <= 0.0 {
                     self.release_voice(i);
@@ -544,12 +545,12 @@ impl P5 {
     /// amount always gives the same voices), and with Detune at 0 spreads unison
     /// voices evenly over ±0.035 semitones.
     fn set_detune(&mut self, v: f32) {
-        self.detune = if v > 0.0 { self.lookup((v * 5.0).mul_add(86.5617, 1200.0)) * 0.19205 } else { 0.0 };
+        self.detune = if v > 0.0 { self.lookup((v * 5.0).madd(86.5617, 1200.0)) * 0.19205 } else { 0.0 };
         let d = self.detune;
         let mut s: u32 = 1_234_567_890;
         let rnd = |s: &mut u32| -> f32 {
             *s = xorshift(*s);
-            ((*s & 0xffff) as f32).mul_add(3.0518e-05, -1.0)
+            ((*s & 0xffff) as f32).madd(3.0518e-05, -1.0)
         };
         for i in 0..SLOTS {
             let a = rnd(&mut s) * (d * 0.01);
@@ -560,7 +561,7 @@ impl P5 {
             self.v[i].off_b = (((self.semis_b + self.low_b) + self.fine_b) + b) + self.tune;
             self.v[i].det_cut = rnd(&mut s) * (d * 0.5);
             self.smooth_value();
-            self.v[i].drift = (d * 0.1).mul_add(rnd(&mut s), 1.0);
+            self.v[i].drift = (d * 0.1).madd(rnd(&mut s), 1.0);
             let r = rnd(&mut s);
             self.v[i].spread = if d == 0.0 {
                 let k = if i & 1 == 1 { ((i + 1) >> 1) as i32 } else { -((i >> 1) as i32) };
@@ -606,7 +607,7 @@ impl P5 {
         self.mix_b_step = tiny0(k * (self.mix_b_target - self.mix_b));
         self.pw_a_step = tiny0(k * (self.pw_a_target - self.pw_a));
         self.pw_b_step = tiny0(k * (self.pw_b_target - self.pw_b));
-        let target = self.reso.mul_add(4.5, (1.0 - self.kbd_target).mul_add(35.0, self.cutoff_semis));
+        let target = self.reso.madd(4.5, (1.0 - self.kbd_target).madd(35.0, self.cutoff_semis));
         self.cutoff_step = tiny0(k * (target - self.cutoff));
         self.env_amt_step = tiny0(k * (self.env_amt_target - self.env_amt));
         self.kbd_step = tiny0(k * (self.kbd_target - self.kbd));
@@ -647,11 +648,11 @@ fn reso_curve(r: f32) -> f32 {
     if r < 0.25 {
         r * 2.32
     } else if r < 0.5 {
-        r.mul_add(0.52, 0.45)
+        r.madd(0.52, 0.45)
     } else if r < 0.75 {
-        r.mul_add(0.92, 0.25)
+        r.madd(0.92, 0.25)
     } else {
-        r.mul_add(0.036, 0.913)
+        r.madd(0.036, 0.913)
     }
 }
 

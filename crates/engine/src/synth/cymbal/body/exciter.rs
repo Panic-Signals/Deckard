@@ -3,6 +3,7 @@
 //! filter (its low-pass output). The `false` variant never reads its 256 KB delay
 //! buffer; it only clears it.
 
+use crate::madd::Madd;
 use super::super::memo::{K, MemoEnvelope};
 use super::air::{OnePole, Svf, curve};
 use super::img::layout;
@@ -129,7 +130,7 @@ impl Exciter {
         self.attack_mod = m;
         let a = self.attack + m;
         self.env.attack = a;
-        self.env.attack_step = f64::from(exp_e((60.0 - a).mul_add(K, 1200.0))) * self.env.inv_sr;
+        self.env.attack_step = f64::from(exp_e((60.0 - a).madd(K, 1200.0))) * self.env.inv_sr;
     }
 
     /// `BodyCore::setModulationExcDecay` as it reaches the exciter (the envelope's
@@ -138,14 +139,14 @@ impl Exciter {
         self.decay_mod = m;
         let d = self.decay + m;
         self.env.release = d;
-        let r = f64::from(exp_e((60.0 - d).mul_add(K, 1200.0))) * self.env.inv_sr;
+        let r = f64::from(exp_e((60.0 - d).madd(K, 1200.0))) * self.env.inv_sr;
         self.env.release_mul = if r >= 1.0 { 0.0 } else { 1.0 - r };
     }
 
     /// `BodyCore::setModulationExcFreq` as it reaches the exciter.
     pub fn set_freq_mod(&mut self, m: f32) {
         self.freq_mod = m;
-        let f = exp_e((self.freq + m).mul_add(5.0, f32::from_bits(0x44ac_bc36)));
+        let f = exp_e((self.freq + m).madd(5.0, f32::from_bits(0x44ac_bc36)));
         if self.svf.freq != f {
             self.svf.set_freq(f);
         }

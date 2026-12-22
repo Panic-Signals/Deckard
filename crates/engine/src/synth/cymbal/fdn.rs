@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 use crate::fx::exp_e;
+use crate::madd::Madd;
 
 /// Samples per delay line (indices wrap at `& 0xfff`).
 const LINE: usize = 4096;
@@ -165,11 +166,11 @@ impl Fdn {
             return;
         }
         self.t60 = t;
-        let f = t.mul_add(t, -self.t60_offset);
+        let f = t.madd(t, -self.t60_offset);
         let f = if f < 0.01 { 0.01 } else { f };
         let f = if f > 4.0 { 4.0 } else { f };
         let x = -1.0 / ((self.sr * f) / self.ratio);
-        self.decay = exp_e(x.mul_add(f32::from_bits(0x42ad_1f97), 1200.0));
+        self.decay = exp_e(x.madd(f32::from_bits(0x42ad_1f97), 1200.0));
         self.set_delay_length(self.length);
     }
 
@@ -184,7 +185,7 @@ impl Fdn {
         let lg = self.decay.log2();
         let half = |x: f32| if x < 0.0 { -0.5 } else { 0.5 };
         for i in 0..LINES {
-            let s = self.length.mul_add((i + 1) as f32, -1.0);
+            let s = self.length.madd((i + 1) as f32, -1.0);
             let idx = (half(s) + f64::from(s)) as i32;
             let p = primes()[idx as usize];
             self.prime[i] = p;
@@ -222,18 +223,18 @@ impl Fdn {
             (l[0] + l[2]) + (l[1] + l[3])
         };
         let (sl, sr) = (sum(&self.out_l), sum(&self.out_r));
-        io[0] = (self.out_gain * sl - inl).mul_add(self.mix, inl);
-        io[1] = (self.out_gain * sr - inr).mul_add(self.mix, inr);
+        io[0] = (self.out_gain * sl - inl).madd(self.mix, inl);
+        io[1] = (self.out_gain * sr - inr).madd(self.mix, inr);
         // fb = M·x: Eigen's row-major GEMV, four FMA lanes per row, `res += 1·acc`.
         for (r, row) in self.matrix.iter().enumerate() {
             let mut l = [0f32; 4];
             for j in (0..16).step_by(4) {
                 for (k, lk) in l.iter_mut().enumerate() {
-                    *lk = x[j + k].mul_add(row[j + k], *lk);
+                    *lk = x[j + k].madd(row[j + k], *lk);
                 }
             }
             let acc = (l[0] + l[2]) + (l[1] + l[3]);
-            self.fb[r] = 1.0f32.mul_add(acc, 0.0);
+            self.fb[r] = 1.0f32.madd(acc, 0.0);
         }
     }
 

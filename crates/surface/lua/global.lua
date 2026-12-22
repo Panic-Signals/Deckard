@@ -60,6 +60,7 @@ local function toggle_page(page)
   end
   -- MIX opens the software's Mixer, and closes it when the button leaves that page.
   if page == "mixer" then deckard.mixer_view(deckard.page() == "mixer") end
+  if page == "browse" then deckard.library(deckard.page() == "browse") end
 end
 
 -- The page each pad mode shows.
@@ -80,6 +81,13 @@ local function toggle_wheel(mode)
 end
 
 local pad_mode = pads.switch
+
+function global.shift_button(name)
+  if name == "MUTE" then
+    deckard.choke_all()
+    return true
+  end
+end
 
 function global.button(name, down)
   local s = deckard.state()
@@ -197,7 +205,7 @@ function global.button(name, down)
   elseif name == "FILE" then
     -- (The File page, or back from it and its Save page.)
     local page = deckard.page()
-    if page == "file" or page == "save" then back.go() else back.over("file") end
+    if page == "file" or page == "save" or page == "folders" then back.go() else back.over("file") end
   elseif name == "VARIATION" and not shift then
     -- (The focused sound's Groove page it was left on, Variation the first time, on
     -- the Control page.)
@@ -226,6 +234,7 @@ function global.button(name, down)
   elseif name == "SETTINGS" then
     -- (The Settings page, or back from it.)
     if deckard.page() == "settings" then back.go() else back.over("settings") end
+    deckard.preferences(deckard.page() == "settings")
   elseif name == "MACRO" and deckard.page() == "macro_set" then
     -- (MACRO, or SHIFT + MACRO, leaves Set Macro: back where it was.)
     back.go()
@@ -294,11 +303,6 @@ function global.pad(n, velocity)
   local s = deckard.state()
   local group = s.groups[s.group]
   if not group or n > #group.sounds then return true end
-  -- A sound whose Audio plug-in is in Loop mode plays with the pattern, not with notes:
-  -- in Pad mode its pad switches the loop on or off (and focuses it, as any pad).
-  if pads.mode == "pad" and not acting and not deckard.held("ERASE") and group.sounds[n].loop_mode then
-    deckard.toggle_audio_loop(s.group, n)
-  end
   if pin.active("SELECT") then
     -- MULTI (Button 8) adds the pad. Off, an unselected pad replaces the selection.
     deckard.select_pad(n, require("pages.hold").multi == true)
@@ -499,7 +503,7 @@ function global.leds()
   else
     deckard.led("NOTE_REPEAT", s.note_repeat.active and "dim" or "off")
   end
-  deckard.led("FILE", lit(page == "file" or page == "save"))
+  deckard.led("FILE", lit(page == "file" or page == "save" or page == "folders"))
   deckard.led("SETTINGS", lit(page == "settings"))
   deckard.led("VARIATION", lit(deckard.held("VARIATION")))
   -- (Bright on Extended Lock; dim while a snapshot waits to be recalled.)
@@ -631,6 +635,10 @@ function global.leds()
       deckard.led(name, sound.palette, deckard.pad_held(i) or chosen or loop_on or false, flash)
     end
   end
+end
+
+function global.after_draw(screen, theme)
+  if quick_edit.draw_overlay then quick_edit.draw_overlay(screen, theme) end
 end
 
 return global

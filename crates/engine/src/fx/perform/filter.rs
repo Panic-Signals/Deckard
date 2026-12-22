@@ -6,6 +6,7 @@
 //! signal still runs through the converters (16 samples late).
 
 use super::{Ctx, Mode, Params};
+use crate::madd::Madd;
 
 /// `__exp10` from the system math library, which Maschine calls (10^x, f64).
 #[cfg(target_os = "macos")]
@@ -24,7 +25,7 @@ fn exp10(x: f64) -> f64 {
 
 /// `10^((v·50 + floor)/20)` as the setters work it out (§1).
 fn db_gain(v: f32, floor: f64) -> f32 {
-    let db = (v.clamp(0.0, 1.0) as f64).mul_add(50.0, floor) as f32;
+    let db = (v.clamp(0.0, 1.0) as f64).madd(50.0, floor) as f32;
     exp10(db as f64 * f64::from_bits(0x3fa9_9999_9999_999a)) as f32
 }
 
@@ -42,10 +43,10 @@ fn src_coefs() -> [f32; 16] {
         let a = t as f64 * pi;
         let s = a.sin();
         let u = ((t + t) * c(0x3d80_0000)) as f64;
-        let b = (-u).mul_add(u, 1.0).sqrt() * 8.0;
+        let b = (-u).madd(u, 1.0).sqrt() * 8.0;
         let i0 = if b >= 3.75 {
             let y = 3.75 / b;
-            let mut p = y.mul_add(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
+            let mut p = y.madd(f64::from_bits(0x3f70_125e_fd3b_7f88), f64::from_bits(0xbf90_df2b_ca08_4c55));
             for k in [
                 0x3f9a_fce6_f0e5_5ae3u64,
                 0xbf95_1227_1efd_c716,
@@ -55,17 +56,17 @@ fn src_coefs() -> [f32; 16] {
                 0x3f8b_35a5_ff2d_9d1c,
                 0x3fd9_8845_3365_de00,
             ] {
-                p = y.mul_add(p, f64::from_bits(k));
+                p = y.madd(p, f64::from_bits(k));
             }
             b.exp() / b.sqrt() * p
         } else {
             let y = b / 3.75;
             let y = y * y;
-            let mut p = y.mul_add(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_4988_e5fd));
+            let mut p = y.madd(f64::from_bits(0x3f72_c3d7_5ac5_4874), f64::from_bits(0x3fa2_78a8_4988_e5fd));
             for k in [0x3fd1_05b4_74e7_32aau64, 0x3ff3_4ed8_3fc7_962c, 0x4008_b833_b894_30a4, 0x400c_1ffe_e624_8ca7] {
-                p = y.mul_add(p, f64::from_bits(k));
+                p = y.madd(p, f64::from_bits(k));
             }
-            y.mul_add(p, 1.0)
+            y.madd(p, 1.0)
         };
         *o = ((s / a) * i0 / f64::from_bits(0x407a_b906_bec5_d25f)) as f32;
     }
@@ -197,9 +198,9 @@ fn clip(v: f32, s: f32, l: f32) -> f32 {
     let i = y.round_ties_even();
     let i = if i < 2_147_483_648.0 && i > -2_147_483_648.0 { i as i32 } else { i32::MIN };
     let f = y - i as f32;
-    let p = f.mul_add(c(0x3d65_6042), c(0x3e77_ced9));
-    let p = p.mul_add(f, c(0x3f31_6873));
-    let p = p.mul_add(f, 1.0);
+    let p = f.madd(c(0x3d65_6042), c(0x3e77_ced9));
+    let p = p.madd(f, c(0x3f31_6873));
+    let p = p.madd(f, 1.0);
     let e = p * f32::from_bits((0x3f80_0000i32).wrapping_add(i.wrapping_shl(23)) as u32);
     ((e + -1.0) / (e + 1.0)) * l
 }
@@ -227,7 +228,7 @@ fn atan_approx(w: f32) -> f32 {
 
 /// `f64(a) + f64(m)·f64(b − a)`, fused in f64, as f32.
 fn mix(a: f32, b: f32, m: f32) -> f32 {
-    (m as f64).mul_add((b - a) as f64, a as f64) as f32
+    (m as f64).madd((b - a) as f64, a as f64) as f32
 }
 
 /// One channel's states (§4.3).
@@ -331,18 +332,18 @@ impl Filter {
     /// The cutoff (Hz) for the strip position (§1.1).
     fn cutoff(&self) -> f32 {
         let p = self.pos.clamp(0.0, 1.0) as f64;
-        let pitch = p.mul_add((self.pmax - self.pmin) as f64, self.pmin as f64) as f32;
-        (pitch as f64).mul_add(f64::from_bits(0x3fb5_5555_5555_5555), f64::from_bits(0x4008_4039_7fa8_81bf)).exp2() as f32
+        let pitch = p.madd((self.pmax - self.pmin) as f64, self.pmin as f64) as f32;
+        (pitch as f64).madd(f64::from_bits(0x3fb5_5555_5555_5555), f64::from_bits(0x4008_4039_7fa8_81bf)).exp2() as f32
     }
 
     /// The resonance glide's target (§1.2), from the cutoff's.
     fn set_res(&mut self) {
         let mut r = self.res * c(0x3f99_999a);
-        r = r * if r < 1.0 { r.abs().mul_add(c(0xbf66_6666), c(0x3ff3_3333)) } else { 1.0 };
+        r = r * if r < 1.0 { r.abs().madd(c(0xbf66_6666), c(0x3ff3_3333)) } else { 1.0 };
         let f = self.glides[CUTOFF].target;
         if r > c(0x3f19_999a) && f > 16_000.0 {
             let x = ((f + -16_000.0) / 8000.0).clamp(0.0, 1.0) as f64;
-            r = x.mul_add((c(0x3f19_999a) - r) as f64, r as f64) as f32;
+            r = x.madd((c(0x3f19_999a) - r) as f64, r as f64) as f32;
         }
         self.glides[RES].set(r);
         if self.engaged == 0.0 {
@@ -377,9 +378,9 @@ impl Filter {
             2 | 3 => {
                 let v = v.clamp(0.0, 1.0) as f64;
                 if i == 2 {
-                    self.pmin = v.mul_add(50.0, 10.0) as f32;
+                    self.pmin = v.madd(50.0, 10.0) as f32;
                 } else {
-                    self.pmax = v.mul_add(30.0, 110.0) as f32;
+                    self.pmax = v.madd(30.0, 110.0) as f32;
                 }
                 self.set_cutoff();
                 self.set_res();
@@ -426,7 +427,7 @@ impl Filter {
             let w2 = w * w;
             let w3 = w * w2;
             let w5 = w2 * w3;
-            let h = w5.mul_add(c(0x3e08_8889), w3.mul_add(c(0x3eaa_aaab), w));
+            let h = w5.madd(c(0x3e08_8889), w3.madd(c(0x3eaa_aaab), w));
             self.hp_h = h;
             self.hp_c = 1.0 / (h + 1.0);
         }
@@ -442,7 +443,7 @@ impl Filter {
         let g = atan_approx((f * c(0x4049_0fdb)) * self.t);
         self.g = g;
         let g1 = g + 1.0;
-        self.b1 = (g * g1) / g.mul_add((2.0 - self.k) + g, 1.0);
+        self.b1 = (g * g1) / g.madd((2.0 - self.k) + g, 1.0);
         self.b2 = g / g1;
         self.ig = 1.0 / g;
     }
@@ -452,19 +453,19 @@ impl Filter {
         let (k, ig, b1, b2, g) = (self.k, self.ig, self.b1, self.b2, self.g);
         let s = &mut self.ch[ch];
         let (y1, y2, y3, y4) = (s.y1, s.y2, s.y3, s.y4);
-        let u = ig.mul_add(y2, y3 - y4);
+        let u = ig.madd(y2, y3 - y4);
         let v1 = b2 * u;
         let a1 = clip(v1, S1, L1);
-        let bb1 = clip((-k).mul_add(a1, x), s2(), L2);
-        let bb2 = clip(k.mul_add(mix(y1 - y2, y3 - y4, M), s.xp), s2(), L2);
-        let v2 = b1 * ig.mul_add(y1, (bb1 + bb2) - y3);
+        let bb1 = clip((-k).madd(a1, x), s2(), L2);
+        let bb2 = clip(k.madd(mix(y1 - y2, y3 - y4, M), s.xp), s2(), L2);
+        let v2 = b1 * ig.madd(y1, (bb1 + bb2) - y3);
         let a2 = clip(v2, S1, L1);
-        let v3 = b2 * ig.mul_add(y2, (y3 + a2) - y4);
+        let v3 = b2 * ig.madd(y2, (y3 + a2) - y4);
         let a3 = clip(v3, S1, L1);
-        let bb3 = clip(k.mul_add(mix(v2 - v3, a2 - a3, M), x), s2(), L2);
-        let n1 = g.mul_add(((bb3 + bb2) - y3) - a2, y1);
+        let bb3 = clip(k.madd(mix(v2 - v3, a2 - a3, M), x), s2(), L2);
+        let n1 = g.madd(((bb3 + bb2) - y3) - a2, y1);
         let n3 = clip(n1, S1, L1);
-        let n2 = g.mul_add(((y3 + n3) - y4) - a3, y2);
+        let n2 = g.madd(((y3 + n3) - y4) - a3, y2);
         let n4 = clip(n2, S1, L1);
         *s = Chan { y1: n1, y2: n2, y3: n3, y4: n4, xp: x, z: s.z };
     }
@@ -477,10 +478,10 @@ impl Filter {
             0 => s.y2,
             1 => (s.y3 - s.y4) * 1.5,
             _ => {
-                let b = clip(k.mul_add(mix(s.y1 - s.y2, s.y3 - s.y4, M), s.xp), s2(), L2);
+                let b = clip(k.madd(mix(s.y1 - s.y2, s.y3 - s.y4, M), s.xp), s2(), L2);
                 let u = b - s.y3;
-                let o = u + cc * (-u).mul_add(h, s.z * -2.0);
-                s.z = o.mul_add(h, s.z);
+                let o = u + cc * (-u).madd(h, s.z * -2.0);
+                s.z = o.madd(h, s.z);
                 o
             }
         }
@@ -502,7 +503,7 @@ impl Filter {
         self.noise = n2;
         let n = |s: u32| f32::from_bits(0x4000_0000 | s >> 9) + -3.0;
         self.coefficients();
-        let xs = [n(n1).mul_add(c(0x0da2_4260), x[0]), n(n2).mul_add(c(0x0da2_4260), x[1])];
+        let xs = [n(n1).madd(c(0x0da2_4260), x[0]), n(n2).madd(c(0x0da2_4260), x[1])];
         let gain = self.glides[DRIVE].value * 0.5;
         self.core(0, xs[0] * gain);
         self.core(1, gain * xs[1]);
@@ -511,7 +512,7 @@ impl Filter {
         let mut o = [0.0; 2];
         for ch in 0..2 {
             let y = (self.output(ch) * fade) * (out + out);
-            o[ch] = on.mul_add(y - xs[ch], xs[ch]);
+            o[ch] = on.madd(y - xs[ch], xs[ch]);
         }
         self.engaged = on;
         o

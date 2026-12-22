@@ -7,6 +7,7 @@
 pub(super) use super::exp_e as e;
 use super::sidechain::SidechainFilter;
 use super::{Effect, param};
+use crate::madd::Madd;
 
 /// An `f32` constant as Maschine stores it.
 const fn c(bits: u32) -> f32 {
@@ -36,8 +37,8 @@ fn recip(x: f32) -> f32 {
     #[cfg(not(target_arch = "aarch64"))]
     {
         let r = frecpe(x);
-        let r = r * (-x).mul_add(r, 2.0);
-        (-x).mul_add(r, 2.0) * r
+        let r = r * (-x).madd(r, 2.0);
+        (-x).madd(r, 2.0) * r
     }
 }
 
@@ -188,7 +189,7 @@ impl Classic {
     }
 
     fn set_release(&mut self, v: f32) {
-        let tr = c(0x3f8f_9e4d).powf(v.mul_add(16.0, 32.0));
+        let tr = c(0x3f8f_9e4d).powf(v.madd(16.0, 32.0));
         let tr = if tr < 40.0 { 40.0 } else { tr };
         let tr = if tr > 251.0 { 251.0 } else { tr };
         self.target(C_ITR, 1.0 / tr);
@@ -237,7 +238,7 @@ impl Classic {
         // Detector: the stereo-linked peak, in dB over the threshold.
         let (al, ar) = (sl.abs(), sr.abs());
         let p = if al < ar { ar } else { al };
-        let over = if p > e(t.mul_add(K_DB, 1200.0)) {
+        let over = if p > e(t.madd(K_DB, 1200.0)) {
             let b = p.to_bits();
             let m = f32::from_bits((b & 0x807f_ffff) | 0x3f80_0000) + -1.0;
             let ex = ((b >> 23) & 0xff) as i32 - 127;
@@ -251,7 +252,7 @@ impl Classic {
         let env = self.env;
         let q = (if over > env { ita } else { itr }) * self.inv_sr * 1000.0;
         let coef = if q < 1.0 { q * LN2 } else { LN2 };
-        let env_new = (1.0 - coef).mul_add(env, over * coef) + TINY;
+        let env_new = (1.0 - coef).madd(env, over * coef) + TINY;
 
         // The soft knee, from the previous sample's envelope and width.
         let wraw = -(k2 * t);
@@ -260,7 +261,7 @@ impl Classic {
             w = if wraw < W_MIN { W_MIN } else { wraw };
             let x = env * self.winv;
             y = if x > 1.0 {
-                (x + -1.0).mul_add(2.0, 1.0) * (self.w * 0.5)
+                (x + -1.0).madd(2.0, 1.0) * (self.w * 0.5)
             } else if x > c(0x24e6_9595) {
                 x * (x * (self.w * 0.5))
             } else {
@@ -278,9 +279,9 @@ impl Classic {
         let a = if ta > 4.0 { 1.0 } else { ta * 0.25 };
         let h = a * (2.0 - a);
         let h2 = h * (2.0 - h);
-        let m = (t * (s * 18.0 * c(0x3c88_8889))).mul_add(h2, gdb);
-        let m = (s * c(0x3f75_c28f)).mul_add((k2 * 0.5).mul_add(t, -t), m);
-        let g = e((-y).mul_add(s, m).mul_add(K_DB, 1200.0));
+        let m = (t * (s * 18.0 * c(0x3c88_8889))).madd(h2, gdb);
+        let m = (s * c(0x3f75_c28f)).madd((k2 * 0.5).madd(t, -t), m);
+        let g = e((-y).madd(s, m).madd(K_DB, 1200.0));
         self.reduction = y * s;
 
         // The output safety limiter, releasing at the attack time.
@@ -291,7 +292,7 @@ impl Classic {
         } else {
             let q = ita * self.inv_sr * 1000.0;
             let coef = if q < 1.0 { q * LN2 } else { LN2 };
-            (pk - self.lim).mul_add(coef, self.lim) + TINY
+            (pk - self.lim).madd(coef, self.lim) + TINY
         };
         self.lim = lim;
         let cl = if lim < 1.0 { 1.0 } else { lim };
@@ -400,15 +401,15 @@ impl Feedback {
         self.ramp.tgt[F_ATK] = self.attack_coef(self.atk);
         self.ramp.tgt[F_REL] = self.release_coef(self.rel);
         self.ramp.dirty = true;
-        let avg = 1.0 - e((-0.25 / (sr * c(0x3ef7_ced9))).mul_add(K_LN, 1200.0)); // τ = 0.484 s
+        let avg = 1.0 - e((-0.25 / (sr * c(0x3ef7_ced9))).madd(K_LN, 1200.0)); // τ = 0.484 s
         (self.ca, self.cb) = (avg, avg);
         // The output low-pass.
         let t = ((20000.0 / (sr + sr)).atan() * 2.0 * 0.5).tan();
         let k = c(0x4875_6fdb);
-        let n = 1.0 / t.mul_add(k, 20000.0);
+        let n = 1.0 / t.madd(k, 20000.0);
         self.b0 = t * k * n;
         self.b1 = self.b0;
-        self.a1 = t.mul_add(k, -20000.0) * n;
+        self.a1 = t.madd(k, -20000.0) * n;
         // The detector's 10 Hz high-pass.
         let kk = (c(0x41fb_53d2) / sr).tan();
         self.h0 = 1.0 / (kk + 1.0);
@@ -427,13 +428,13 @@ impl Feedback {
 
     /// `1 − e^(−0.25/(τ·sr))`, the coefficient of a quarter-sample step.
     fn rc(&self, tau: f32) -> f32 {
-        1.0 - e((-0.25 / (tau * self.sr)).mul_add(K_LN, 1200.0))
+        1.0 - e((-0.25 / (tau * self.sr)).madd(K_LN, 1200.0))
     }
 
     /// The makeup `10^((T/R − T)/40)`.
     fn makeup(&mut self) {
         let x = (self.t / self.r - self.t) * 0.5;
-        self.target(F_MK, e(x.mul_add(K_DB, 1200.0)));
+        self.target(F_MK, e(x.madd(K_DB, 1200.0)));
     }
 
     /// The knee's shape, from R and the knee's edges.
@@ -453,35 +454,35 @@ impl Feedback {
     }
 
     fn set_threshold(&mut self, v: f32) {
-        self.t = v.mul_add(-60.0, 0.0);
-        self.target(F_THR, e(self.t.mul_add(-K_DB, 1200.0)));
+        self.t = v.madd(-60.0, 0.0);
+        self.target(F_THR, e(self.t.madd(-K_DB, 1200.0)));
         self.makeup();
     }
 
     fn set_amount(&mut self, v: f32) {
-        let x = v.mul_add(19.0, 1.0) + -1.0;
-        self.r = x.mul_add(c(0x4019_702b), x.powf(4.0) * c(0x3887_6680)) + 1.0;
+        let x = v.madd(19.0, 1.0) + -1.0;
+        self.r = x.madd(c(0x4019_702b), x.powf(4.0) * c(0x3887_6680)) + 1.0;
         self.makeup();
         self.shape();
     }
 
     fn set_knee(&mut self, v: f32) {
-        let k = v.mul_add(4.5, 0.5);
-        self.kh = e(k.mul_add(K_DB, 1200.0));
+        let k = v.madd(4.5, 0.5);
+        self.kh = e(k.madd(K_DB, 1200.0));
         self.neg_k = -k;
-        self.kl = e(k.mul_add(-K_DB, 1200.0));
+        self.kl = e(k.madd(-K_DB, 1200.0));
         self.shape();
     }
 
     fn attack_coef(&self, v: f32) -> f32 {
-        self.rc((v * v * v).mul_add(49530.0, 470.0) * c(0x346c_3924))
+        self.rc((v * v * v).madd(49530.0, 470.0) * c(0x346c_3924))
     }
 
     fn release_coef(&self, v: f32) -> f32 {
-        let r = e(v.mul_add(16.0, 32.0).mul_add(K_DB, 1200.0));
+        let r = e(v.madd(16.0, 32.0).madd(K_DB, 1200.0));
         let r = if r < 40.0 { 40.0 } else { r };
         let x = if r > 251.0 { 1.0 } else { (r + -40.0) / 211.0 };
-        self.rc(x.mul_add(c(0x49a1_3e69), 270000.0) * c(0x346c_3924))
+        self.rc(x.madd(c(0x49a1_3e69), 270000.0) * c(0x346c_3924))
     }
 
     fn set_attack(&mut self, v: f32) {
@@ -495,7 +496,7 @@ impl Feedback {
     }
 
     fn set_gain(&mut self, v: f32) {
-        self.target(F_GAIN, e(v.mul_add(36.0, -36.0).mul_add(K_DB, 1200.0)));
+        self.target(F_GAIN, e(v.madd(36.0, -36.0).madd(K_DB, 1200.0)));
     }
 
     /// `onReset`.
@@ -523,9 +524,9 @@ impl Feedback {
         } else if m <= u {
             let t = (m / kl).ln();
             let t2 = t * t;
-            e((t2 * (cc * t2)).mul_add(K_LN, 1200.0))
+            e((t2 * (cc * t2)).madd(K_LN, 1200.0))
         } else {
-            ee * e((one_r * (m / u).ln()).mul_add(K_LN, 1200.0))
+            ee * e((one_r * (m / u).ln()).madd(K_LN, 1200.0))
         }
     }
 
@@ -547,7 +548,7 @@ impl Feedback {
         let mut hp = [0f32; 2];
         for ch in 0..2 {
             let s = det[ch];
-            let y = (-self.ha).mul_add(self.hp1[ch], self.h0.mul_add(s, self.h1 * self.s1[ch]));
+            let y = (-self.ha).madd(self.hp1[ch], self.h0.madd(s, self.h1 * self.s1[ch]));
             self.s1[ch] = D + s;
             self.hp1[ch] = D + y;
             hp[ch] = y;
@@ -561,9 +562,9 @@ impl Feedback {
         let (mut g, mut m, mut a, mut b) = (self.g, self.m, self.a, self.b);
         for _ in 0..4 {
             let p = v * g;
-            let bb = if p < b { b } else { atk.mul_add(p - b, b) };
-            a = D + self.cb.mul_add(m - a, a);
-            b = D + self.ca.mul_add(m - bb, rel.mul_add(klx - bb, bb));
+            let bb = if p < b { b } else { atk.madd(p - b, b) };
+            a = D + self.cb.madd(m - a, a);
+            b = D + self.ca.madd(m - bb, rel.madd(klx - bb, bb));
             m = (a + b) * 0.5;
             g = D + Self::law(m, kl, u, cc, ee, one_r);
         }
@@ -573,7 +574,7 @@ impl Feedback {
         let mut out = [0f32; 2];
         for ch in 0..2 {
             let xg = x[ch] * g;
-            let y = (-self.a1).mul_add(self.y1[ch], self.b0.mul_add(xg, self.b1 * self.xg1[ch]));
+            let y = (-self.a1).madd(self.y1[ch], self.b0.madd(xg, self.b1 * self.xg1[ch]));
             self.xg1[ch] = D + xg;
             self.y1[ch] = D + y;
             out[ch] = y * cur[F_GAIN] * cur[F_ON] * cur[F_MK];
@@ -845,7 +846,7 @@ mod tests {
     fn exp_table() {
         assert_eq!(e(1200.0), 1.0);
         assert!((e(1200.0 + 60.0) - 2.0).abs() < 1e-6);
-        assert!((e((-6.0f32).mul_add(K_DB, 1200.0)) - 0.501_187).abs() < 1e-4);
+        assert!((e((-6.0f32).madd(K_DB, 1200.0)) - 0.501_187).abs() < 1e-4);
         assert_eq!(e(-1.5), 0.0);
         assert_eq!(e(1e9), 1_048_576.0);
     }

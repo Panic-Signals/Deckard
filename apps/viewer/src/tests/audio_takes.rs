@@ -400,25 +400,24 @@ fn a_loop_take_switches_a_gate_audio_plugin_to_loop() {
 }
 
 /// ASIO wanted but the system's driver standing in (the computer just woke, say):
-/// ASIO is tried again a few seconds apart, five times at most, never while the
-/// song plays; opening the output afresh starts the count again.
+/// ASIO is probed again with stepped backoff (never while the song plays), keeps
+/// retrying rather than giving up permanently, and starts the count again when the
+/// output is opened afresh.
 #[test]
-fn asio_is_tried_again_five_times_while_a_fallback_plays() {
+fn asio_is_tried_again_while_a_fallback_plays() {
     use deckard_engine::devices::{ASIO_BUILT, AudioDriver};
+    use std::sync::Arc;
     let mut app = App { settings: settings::Settings::default(), ..App::default() };
     app.settings.audio_driver = AudioDriver::Asio;
     app.settings.asio_device = Some("DECKARD test: no such ASIO driver".into());
+    app.asio.probe_hook = Some(Arc::new(|name| Err(format!("no ASIO driver named \"{name}\""))));
+    deckard_engine::devices::set_driver(AudioDriver::System);
     let fall_back = |app: &mut App| {
         app.output = Some(Err("no output in tests".into()));
         app.output_fallback = Some("the driver isn't ready".into());
     };
     fall_back(&mut app);
-    let tries = |app: &App| app.asio_retry.map(|(_, n)| n);
-    let due = |app: &mut App| {
-        if let Some((at, _)) = &mut app.asio_retry {
-            *at -= ASIO_RETRY_GAP * 2;
-        }
-    };
+    let tries = |app: &App| app.asio.retry_tries();
     app.retry_asio();
     if !ASIO_BUILT {
         assert_eq!(tries(&app), None, "no ASIO to try");
@@ -428,19 +427,17 @@ fn asio_is_tried_again_five_times_while_a_fallback_plays() {
     app.retry_asio();
     assert_eq!(tries(&app), Some(0), "not before the gap");
     app.playing = Some(Mode::Scene(0));
-    due(&mut app);
+    app.asio.advance_retry_due();
     app.retry_asio();
     assert_eq!(tries(&app), Some(0), "not while the song plays");
     app.playing = None;
-    for n in 1..=ASIO_RETRIES {
-        due(&mut app);
+    for n in 1..=6 {
+        app.asio.advance_retry_due();
+        app.retry_asio();
         app.retry_asio();
         assert_eq!(tries(&app), Some(n));
         assert_eq!(deckard_engine::devices::driver(), AudioDriver::System, "the stand-in's driver again");
     }
-    due(&mut app);
-    app.retry_asio();
-    assert_eq!(tries(&app), Some(ASIO_RETRIES), "five tries at most");
     app.close_output();
     fall_back(&mut app);
     app.retry_asio();

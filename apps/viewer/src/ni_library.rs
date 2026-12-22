@@ -148,7 +148,7 @@ impl crate::App {
                 Err(mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        if self.ni_library.pending() || self.ni_library.sample_retry.is_some() || self.browser.scanning {
+        if self.ni_library.pending() || self.ni_library.sample_retry.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
     }

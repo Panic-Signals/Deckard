@@ -19,12 +19,16 @@ mod reaktor_factory;
 mod reaktor_preset;
 pub mod spectrum;
 pub mod tuner;
+mod vinyl_emulation;
+#[cfg(test)]
+mod vinyl_emulation_tests;
 pub mod zhora;
 /// Mutable Instruments' licence (Plaits), for the About box.
 pub use deckard_mi::LICENSE as MUTABLE_INSTRUMENTS_LICENSE;
 pub mod held;
 mod plaits;
 pub mod queue;
+pub mod quiet;
 mod replicant;
 #[cfg(target_os = "linux")]
 pub mod runloop;

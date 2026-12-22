@@ -1,0 +1,17 @@
+# NI's plug-ins (FM8, Massive …) lock /ni/shared/ni_registry.lock when they load, and
+# throw when they can't open it for writing, as on the read-only `ni` partition. A file
+# in memory is mounted over it: the plug-ins load, and the partition stays unwritten.
+[Unit]
+Description=A writable registry lock for NI's plug-ins
+Requires=ni.mount
+After=ni.mount
+Before=deckard.service
+ConditionPathExists=/ni/shared/ni_registry.lock
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'mkdir -p /run/ni-shared && touch /run/ni-shared/ni_registry.lock && chmod 666 /run/ni-shared/ni_registry.lock && { findmnt -rn /ni/shared/ni_registry.lock >/dev/null || mount --bind /run/ni-shared/ni_registry.lock /ni/shared/ni_registry.lock; }'
+
+[Install]
+WantedBy=multi-user.target

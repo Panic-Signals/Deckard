@@ -5,6 +5,7 @@
 //! Integer ratios (88.2 kHz, 22.05 kHz) use Maschine's `init_intrat` converters
 //! instead, which this does not cover.
 
+use crate::madd::Madd;
 const fn c(bits: u32) -> f32 {
     f32::from_bits(bits)
 }
@@ -79,11 +80,11 @@ impl Src {
         for i in 0..taps {
             let idx = taps - 1 - i;
             let di = i as f64;
-            let t = di.mul_add(da, base);
-            let a = if t >= 0.0 { t } else { -di.mul_add(da, base) };
+            let t = di.madd(da, base);
+            let a = if t >= 0.0 { t } else { -di.madd(da, base) };
             let q = a / db;
             let seg0 = q as u32;
-            let rm = (-(seg0 as f64)).mul_add(db, a);
+            let rm = (-(seg0 as f64)).madd(db, a);
             let (down, d16) = if rm != 0.0 { (0, rm) } else { ((t < 0.0) as u32, db) };
             let dist = if t >= 0.0 { db - rm } else { d16 };
             let seg = seg0 - down;
@@ -98,7 +99,7 @@ impl Src {
                 let mut v = 0f32;
                 if seg < half {
                     for j in (m..=K_ORDER).rev() {
-                        v = KERNEL[seg as usize][j].mul_add(binom(j, m), v * u0);
+                        v = KERNEL[seg as usize][j].madd(binom(j, m), v * u0);
                     }
                     for _ in 0..m {
                         v *= s28;
@@ -108,7 +109,7 @@ impl Src {
                 let mut v = 0f32;
                 if hseg < half {
                     for j in (m..=K_ORDER).rev() {
-                        v = KERNEL[hseg as usize][j].mul_add(binom(j, m), s30 * v);
+                        v = KERNEL[hseg as usize][j].madd(binom(j, m), s30 * v);
                     }
                     for _ in 0..m {
                         v *= s31;
@@ -132,7 +133,7 @@ impl Src {
     /// How many outputs `n` more inputs make (`Cabinet::processAudio`): rounded up.
     fn outputs_for(&self, n: usize) -> usize {
         let num = (n as i64 - self.pending as i64 + 1) as f64 * self.out as f64 - self.phase as f64;
-        let den = (self.step as f32).mul_add(self.out, self.rem) as f64;
+        let den = (self.step as f32).madd(self.out, self.rem) as f64;
         (num / den).ceil().max(0.0) as usize
     }
 

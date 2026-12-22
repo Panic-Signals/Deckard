@@ -5,11 +5,14 @@
 --   knob 2            SELECTED: the group or sound to save
 --   group buttons     pick a group (Group); pads pick a sound (Sound)
 --   display 3 / 4     the previous / next eight groups
---   display 5 / 8     CANCEL (back to the File page), SAVE
+--   display 5 / 8     CANCEL (back to the File page), SAVE (a project with no file yet
+--                     is named first, as SAVE AS)
+--   display 7         SAVE AS: the project under a new name (Project only)
 
 local widgets = require("lib.widgets")
 local knobs = require("lib.knobs")
 local back = require("lib.back")
+local naming = require("pages.name")
 
 local save = {}
 
@@ -47,6 +50,12 @@ function save.button(name, down)
   elseif n == 5 then
     kind, bank = PROJECT, nil
     deckard.show_page("file")
+  elseif n == 7 and kind == PROJECT then
+    bank = nil
+    naming.open("as")
+  elseif n == 8 and kind == PROJECT and not s.project_file then
+    bank = nil
+    naming.open("as")
   elseif n == 8 then
     deckard.file(kind == PROJECT and "save" or kind == GROUP and "save_group" or "save_sound")
     kind, bank = PROJECT, nil
@@ -90,7 +99,7 @@ function save.leds()
   deckard.led("SCREEN_4", (shown_bank(s) + 1) * 8 < #s.groups and "dim" or "off")
   deckard.led("SCREEN_5", "dim")
   deckard.led("SCREEN_6", "off")
-  deckard.led("SCREEN_7", "off")
+  deckard.led("SCREEN_7", kind == PROJECT and "dim" or "off")
   deckard.led("SCREEN_8", "on")
   deckard.led("LEFT", "off")
   deckard.led("RIGHT", "off")
@@ -120,6 +129,7 @@ function save.draw(screen, theme)
     [3] = { arrows = true, text = "BANK " .. (b + 1), left = b > 0, right = (b + 1) * 8 < #s.groups },
     [5] = { text = "CANCEL" },
     -- (Lit, but drawn as any button.)
+    [7] = kind == PROJECT and { text = "SAVE AS" } or nil,
     [8] = { text = "SAVE" },
   })
   local info

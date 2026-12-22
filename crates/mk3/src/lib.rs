@@ -6,13 +6,15 @@
 //! - report 0x01 (42 bytes): bytes 1..11 = 80 button bits ([`BUTTONS`]); byte 11 low
 //!   nibble = the 4-D encoder's position (one step a click, wrapping 0..15); bytes 12..28
 //!   = the eight knobs, u16 LE, 0..999 a turn, wrapping; bytes 28..30 a timestamp, 30..32
-//!   the touch strip's first finger (0..1023, 0 = not touched), 32..34 a second finger.
+//!   the touch strip's first finger (1..=1024, 0 = not touched), 32..34 a second finger.
 //! - report 0x02: pad events, three bytes each — HID pad index, then a u16 BE whose top
 //!   nibble is the event (1 press, 4 pressure, 3 release; 0 and 2 the press and release
 //!   of a pad pressed slowly, starting light) and low 12 bits the pressure.
 
 pub mod display;
+pub mod framebuffer;
 pub mod leds;
+pub mod usb_hid;
 
 /// Native Instruments' USB vendor id.
 pub const VENDOR: u16 = 0x17cc;
@@ -231,14 +233,16 @@ impl Decoder {
         }
         self.knobs = Some(knobs);
         for f in 0..2 {
-            let v = u16::from_le_bytes([r[30 + 2 * f], r[31 + 2 * f]]) & 0x3ff;
+            // The MK3 reports 0 when untouched and 1..=1024 (0x0001..=0x0400) across the
+            // strip; masking with 0x3ff turned 1024 into 0 (a false release at the top end).
+            let v = u16::from_le_bytes([r[30 + 2 * f], r[31 + 2 * f]]).min(1024);
             let old = self.strip[f];
-            let pos = v as f64 / 1023.0;
+            let pos = |raw: u16| (raw.saturating_sub(1) as f64 / 1023.0).clamp(0.0, 1.0);
             match (old, v) {
                 (0, 0) => {}
-                (0, _) => out.push(Event::Touch(f, 0, pos)),
-                (_, 0) => out.push(Event::Touch(f, 2, old as f64 / 1023.0)),
-                (a, b) if a != b => out.push(Event::Touch(f, 1, pos)),
+                (0, _) => out.push(Event::Touch(f, 0, pos(v))),
+                (_, 0) => out.push(Event::Touch(f, 2, pos(old))),
+                (a, b) if a != b => out.push(Event::Touch(f, 1, pos(v))),
                 _ => {}
             }
             self.strip[f] = v;
@@ -292,9 +296,53 @@ const DISPLAY_BRIGHTNESS_BYTE: usize = 8;
 const PAD_SETTINGS_REPORT: u8 = 0xd0;
 const PAD_SENSITIVITY_BYTE: usize = 7;
 
+/// How a controller's HID interface is reached: hidapi, or usbfs where the system has no
+/// hidraw (the Maschine+'s own Linux).
+enum Link {
+    Hid(hidapi::HidDevice),
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Usb(usb_hid::UsbHid),
+}
+
+impl Link {
+    fn read_timeout(&mut self, buf: &mut [u8], timeout_ms: i32) -> Result<usize, String> {
+        match self {
+            Link::Hid(h) => h.read_timeout(buf, timeout_ms).map_err(|e| e.to_string()),
+            Link::Usb(u) => u.read(timeout_ms, buf),
+        }
+    }
+
+    fn write(&self, report: &[u8]) -> Result<(), String> {
+        match self {
+            Link::Hid(h) => h.write(report).map(|_| ()).map_err(|e| e.to_string()),
+            Link::Usb(u) => u.write(report),
+        }
+    }
+
+    /// Feature report `buf[0]` into `buf`: its length.
+    fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize, String> {
+        match self {
+            Link::Hid(h) => h.get_feature_report(buf).map_err(|e| e.to_string()),
+            Link::Usb(u) => {
+                let r = u.get_feature(buf[0])?;
+                let n = r.len().min(buf.len());
+                buf[..n].copy_from_slice(&r[..n]);
+                Ok(n)
+            }
+        }
+    }
+
+    fn send_feature_report(&self, report: &[u8]) -> Result<(), String> {
+        match self {
+            Link::Hid(h) => h.send_feature_report(report).map_err(|e| e.to_string()),
+            Link::Usb(u) => u.set_feature(report),
+        }
+    }
+}
+
 /// An open controller (its HID interface, shared with NI's agent if that runs).
 pub struct Device {
-    hid: hidapi::HidDevice,
+    hid: Link,
     decoder: Decoder,
     model: &'static Model,
 }
@@ -307,9 +355,34 @@ impl Device {
         #[cfg(target_os = "macos")]
         api.set_open_exclusive(false);
         let plugged_in = |m: &&Model| api.device_list().any(|d| d.vendor_id() == VENDOR && d.product_id() == m.product);
-        let model = MODELS.iter().find(plugged_in).ok_or(display::NO_CONTROLLER)?;
+        let Some(model) = MODELS.iter().find(plugged_in) else { return Device::open_usb() };
         let hid = api.open(VENDOR, model.product).map_err(|e| format!("couldn't open the {}: {e}", model.name))?;
-        Ok(Device { hid, decoder: Decoder::new(), model })
+        Ok(Device { hid: Link::Hid(hid), decoder: Decoder::new(), model })
+    }
+
+    /// A controller hidapi can't see because the system has no hidraw (the Maschine+'s
+    /// own Linux), through usbfs. The Maschine+'s panel is put in standalone mode first.
+    #[cfg(target_os = "linux")]
+    fn open_usb() -> Result<Device, String> {
+        let mut last = display::NO_CONTROLLER.to_string();
+        for model in MODELS {
+            match usb_hid::UsbHid::open(model.product) {
+                Ok(usb) => {
+                    if model.product == 0x1820 {
+                        usb.write(&usb_hid::standalone_report())?;
+                    }
+                    return Ok(Device { hid: Link::Usb(usb), decoder: Decoder::new(), model });
+                }
+                Err(e) if e != display::NO_CONTROLLER => last = e,
+                Err(_) => {}
+            }
+        }
+        Err(last)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open_usb() -> Result<Device, String> {
+        Err(display::NO_CONTROLLER.to_string())
     }
 
     /// Which controller it is.
@@ -322,7 +395,7 @@ impl Device {
         let mut buf = [0u8; 64];
         let mut wait = timeout_ms;
         loop {
-            let n = self.hid.read_timeout(&mut buf, wait).map_err(|e| e.to_string())?;
+            let n = self.hid.read_timeout(&mut buf, wait)?;
             if n == 0 {
                 return Ok(());
             }
@@ -333,7 +406,7 @@ impl Device {
 
     /// Send an output report (LEDs: 0x80 buttons, 0x81 pads and touch strip).
     pub fn write(&self, report: &[u8]) -> Result<(), String> {
-        self.hid.write(report).map(|_| ()).map_err(|e| e.to_string())
+        self.hid.write(report)
     }
 
     /// Show these LEDs (both reports).
@@ -347,14 +420,14 @@ impl Device {
     pub fn read_feature(&self, id: u8) -> Result<Vec<u8>, String> {
         let mut buf = [0u8; 64];
         buf[0] = id;
-        let n = self.hid.get_feature_report(&mut buf).map_err(|e| e.to_string())?;
+        let n = self.hid.get_feature_report(&mut buf)?;
         Ok(buf[..n].to_vec())
     }
 
     /// Write a feature report back as read (its bytes already set), e.g. one
     /// [`read_feature`](Self::read_feature) returned with a byte changed.
     pub fn write_feature(&self, report: &[u8]) -> Result<(), String> {
-        self.hid.send_feature_report(report).map(|_| ()).map_err(|e| e.to_string())
+        self.hid.send_feature_report(report)
     }
 
     /// The LEDs' global level, 0..=100 % of the report's 0..=127: output report `0xf3`,
@@ -377,12 +450,12 @@ impl Device {
         }
         let mut buf = [0u8; 64];
         buf[0] = PAD_SETTINGS_REPORT;
-        let n = self.hid.get_feature_report(&mut buf).map_err(|e| e.to_string())?;
+        let n = self.hid.get_feature_report(&mut buf)?;
         if n <= PAD_SENSITIVITY_BYTE {
             return Err(format!("pad settings 0x{PAD_SETTINGS_REPORT:02x}: {n} bytes"));
         }
         buf[PAD_SENSITIVITY_BYTE] = level.min(100);
-        self.hid.send_feature_report(&buf[..n]).map_err(|e| e.to_string())
+        self.hid.send_feature_report(&buf[..n])
     }
 
     /// The displays' backlight, 0..=100. Each display's settings are a feature report
@@ -392,16 +465,19 @@ impl Device {
         for id in [0xf8, 0xf9] {
             let mut buf = [0u8; 64];
             buf[0] = id;
-            let n = self.hid.get_feature_report(&mut buf).map_err(|e| e.to_string())?;
+            let n = self.hid.get_feature_report(&mut buf)?;
             if n <= DISPLAY_BRIGHTNESS_BYTE {
                 return Err(format!("display settings 0x{id:02x}: {n} bytes"));
             }
             buf[DISPLAY_BRIGHTNESS_BYTE] = level.min(100);
-            self.hid.send_feature_report(&buf[..n]).map_err(|e| e.to_string())?;
+            self.hid.send_feature_report(&buf[..n])?;
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod strip_tests;
 
 #[cfg(test)]
 mod brightness_tests {

@@ -347,6 +347,21 @@ impl Controller {
         self.tick(requests);
     }
 
+    /// Follow the page Maschine's scripts selected after a mode button press.
+    pub fn desktop_action(&self, button: &str) -> Option<deckard_surface::Action> {
+        use deckard_surface::Action;
+        let showing = |name| {
+            let page = self.host.constant(name).ok()?;
+            Some(self.host.state.borrow().hw.page_stack.last().copied() == Some(page))
+        };
+        match button {
+            "BUTTON_MIX" => showing("NI.HW.PAGE_MIXER").map(Action::MixerView),
+            "BUTTON_BROWSE" => showing("NI.HW.PAGE_BROWSE").map(Action::Library),
+            "BUTTON_SETTINGS" => showing("NI.HW.PAGE_SETTINGS").map(Action::Preferences),
+            _ => None,
+        }
+    }
+
     /// Hold or release a button.
     pub fn hold(&mut self, button: &str, pressed: bool, requests: &mut Vec<Request>) {
         let _ = self.host.button(button, pressed);

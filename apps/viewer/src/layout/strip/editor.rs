@@ -134,10 +134,10 @@ fn edit_field(e: &Edit) -> Option<&'static str> {
 }
 
 /// The control for `field` on any of the module's pages.
-fn control(slot: &deckard_model::SlotInfo, g: usize, s: usize, i: usize, field: &str) -> Option<Knob> {
+fn control(slot: &deckard_model::SlotInfo, target: Target, field: &str) -> Option<Knob> {
     let n = crate::module_ui::pages(&slot.module)?.len();
     (0..n).find_map(|p| {
-        crate::module_ui::page(slot, g, s, i, p).slots.into_iter().flatten().find(|k| k.3.as_ref().and_then(edit_field) == Some(field))
+        crate::module_ui::page_for(slot, target, p).slots.into_iter().flatten().find(|k| k.3.as_ref().and_then(edit_field) == Some(field))
     })
 }
 
@@ -165,21 +165,21 @@ pub fn draw(
     body: Rect,
     ed: &Editor,
     slot: &deckard_model::SlotInfo,
-    (g, s, i): (usize, usize, usize),
+    target: Target,
     meters: (f32, f32, f32),
     color: Color32,
     acts: &mut Vec<Act>,
 ) {
     let k = body.height() / ed.height;
     let at = |x: f32, y: f32| body.min + Vec2::new(x, y) * k;
-    let id = ui.id().with(("strip-editor", g, s, i));
+    let id = ui.id().with(("strip-editor", target));
     let span = ed.widgets.iter().find_map(|w| if let Kind::Fader { min_db, .. } = w.kind { Some(-min_db) } else { None }).unwrap_or(40.0);
     for (n, w) in ed.widgets.iter().enumerate() {
         if !shown(slot, ed.module, w) {
             continue;
         }
         let wid = id.with(n);
-        let ctl = if w.prop.is_empty() { None } else { control(slot, g, s, i, &field_of(ed.module, w.prop)) };
+        let ctl = if w.prop.is_empty() { None } else { control(slot, target, &field_of(ed.module, w.prop)) };
         // A control with no page yet shows, inert, as Maschine places it.
         let fallback = || -> Knob { (Cow::Borrowed(w.label), String::new(), 0.0, None) };
         match &w.kind {
@@ -289,7 +289,7 @@ pub(crate) fn knob_spots(slot: &deckard_model::SlotInfo, (g, s, i): (usize, usiz
         .filter_map(|w| {
             let Kind::Knob { size, .. } = w.kind else { return None };
             let f = field_of(ed.module, w.prop);
-            control(slot, g, s, i, &f)?;
+            control(slot, Target::Module(g, s, i), &f)?;
             Some((top + Vec2::new(w.x + size / 2.0, w.y + size / 2.0) * k, f.into_owned()))
         })
         .collect()

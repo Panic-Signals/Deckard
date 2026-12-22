@@ -2,6 +2,58 @@ use super::*;
 use deckard_library::{BrowserContext, FilterSelection, Kind, ScanRequest};
 
 #[test]
+fn a_preferences_folder_sample_can_be_previewed_after_a_multi_library_scan() {
+    use deckard_engine::{edit::write_wav, sample::Sample};
+    use deckard_ni_content::{DiscoveryReport, Installation};
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("Added Library");
+    std::fs::create_dir(&folder).unwrap();
+    let hit = folder.join("Added hit.wav");
+    write_wav(&hit, &Sample { rate: 44_100, frames: vec![[0.5; 2]; 441] }).unwrap();
+    let lib = Library::new(None, &tmp.path().join("index.db")).unwrap();
+    let manual = vec![Root { path: folder, factory: true, product: Some("Added".into()) }];
+    let (jobs, _events) = mpsc::channel();
+    let jobs = Arc::new(jobs);
+    let (progress, reports) = mpsc::channel();
+    let catalogs = catalog_worker::Catalogs::start(
+        lib,
+        Arc::downgrade(&jobs),
+        move |report| {
+            let _ = progress.send(report);
+        },
+        Arc::default(),
+    );
+    let installations = ["First", "Second"].map(|product| {
+        let path = tmp.path().join(product);
+        std::fs::create_dir(&path).unwrap();
+        Installation::registered("fixture", product, Some(path), None)
+    });
+    let discovery = DiscoveryReport { installations: installations.into(), ..Default::default() };
+    catalogs.scan(ScanRequest { generation: 1, discovery, manual }, true);
+    loop {
+        let report = reports.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        if report.finished {
+            assert_eq!(report.product_status.len(), 2);
+            break;
+        }
+    }
+
+    let snapshot = catalogs.snapshot(BrowserContext { kind: Kind::OneShot, user: false }, false).unwrap();
+    let results = snapshot.catalog.project(&FilterSelection::default(), &Query::default()).results;
+    let item = results.items.iter().find(|item| item.name == "Added hit").unwrap();
+    assert_eq!(item.product.as_deref(), Some("Added"));
+    let preview = prehear_file(item).expect("the sample is available for preview");
+    assert_eq!(preview, hit);
+    let audio = Sample::load(&preview).unwrap();
+    assert_eq!(audio.rate, 44_100);
+    assert_eq!(audio.frames.len(), 441);
+    assert!(audio.frames[0][0] > 0.4, "preview audio is silent");
+}
+
+#[test]
 fn first_category_and_warm_edits_run_while_scan_reader_is_blocked_then_swap_to_complete_snapshot() {
     use crate::browser_filters::FilterChange;
     use std::sync::Barrier;
@@ -47,7 +99,14 @@ fn first_category_and_warm_edits_run_while_scan_reader_is_blocked_then_swap_to_c
     let (jobs, _events) = mpsc::channel();
     let jobs = Arc::new(jobs);
     let (progress, reports) = mpsc::channel();
-    let catalogs = catalog_worker::Catalogs::start(lib, Arc::downgrade(&jobs), progress, Arc::default());
+    let catalogs = catalog_worker::Catalogs::start(
+        lib,
+        Arc::downgrade(&jobs),
+        move |report| {
+            let _ = progress.send(report);
+        },
+        Arc::default(),
+    );
     let old = catalogs.snapshot(context, false).unwrap();
     let mut filters = BrowserFilters::default();
     assert_eq!(filters.project(&old, &q).results.items.len(), 64);
@@ -209,7 +268,14 @@ fn failed_snapshot_read_retries_without_another_generation_change() {
     let (jobs, _events) = mpsc::channel();
     let jobs = Arc::new(jobs);
     let (progress, _reports) = mpsc::channel();
-    let catalogs = catalog_worker::Catalogs::start(lib, Arc::downgrade(&jobs), progress, Arc::default());
+    let catalogs = catalog_worker::Catalogs::start(
+        lib,
+        Arc::downgrade(&jobs),
+        move |report| {
+            let _ = progress.send(report);
+        },
+        Arc::default(),
+    );
     assert!(catalogs.snapshot(context, false).is_err(), "an incomplete snapshot was cached as an empty catalog");
     db.execute_batch("ALTER TABLE temporarily_missing RENAME TO items").unwrap();
     let restored = catalogs.snapshot(context, false).unwrap();
@@ -257,4 +323,80 @@ fn a_replayed_locate_keeps_a_selection_made_since() {
     send(&["Added", "Chosen", "Located"], 2);
     assert!(browser.poll());
     assert_eq!(selected(&browser).as_deref(), Some("Chosen"));
+}
+
+#[test]
+fn an_unchanged_scan_wakes_the_window_when_it_finishes() {
+    assert_terminal_scan_wake(true, "Library refreshed (0 files)");
+}
+
+#[test]
+fn a_reused_index_wakes_the_window_and_reports_discovery_issues() {
+    assert_terminal_scan_wake(false, "Library index reused (1 issues): Fixture: discovery warning");
+}
+
+fn assert_terminal_scan_wake(force: bool, expected_status: &str) {
+    use deckard_ni_content::DiscoveryReport;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = eframe::egui::Context::default();
+    let mut browser = Browser::default();
+    browser.set_repaint_context(&ctx);
+    browser.start(None, tmp.path().join("catalog.db"), vec![]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while browser.scanning {
+        browser.poll();
+        assert!(Instant::now() < deadline, "initial scan did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Fence the startup catalog reply before installing the wake listener.
+    browser.refresh();
+    browser.wait();
+    assert!(!browser.waiting());
+    for _ in 0..3 {
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    }
+    let (wake, ready) = mpsc::channel();
+    ctx.set_request_repaint_callback(move |request| {
+        if request.delay.is_zero() {
+            let _ = wake.send(());
+        }
+    });
+
+    let mut discovery = DiscoveryReport::default();
+    if !force {
+        discovery.issue("Fixture", "discovery warning");
+    }
+    browser.set_content_catalog(discovery, vec![], force);
+    ready.recv_timeout(Duration::from_secs(5)).expect("scan completion should wake egui without a catalog reply");
+    browser.poll();
+    assert!(!browser.scanning);
+    assert_eq!(browser.scan_status, expected_status);
+}
+
+#[test]
+fn a_late_terminal_report_cannot_finish_a_replacement_scan() {
+    use deckard_library::ScanProgress;
+
+    let (progress, reports) = mpsc::channel();
+    let mut browser = Browser { scan_progress: Some(reports), ..Default::default() };
+    browser.rescan(vec![]);
+    let previous = browser.scan_generation;
+    browser.rescan(vec![]);
+    progress
+        .send(ScanProgress {
+            generation: previous,
+            finished: true,
+            product_status: [("Previous".into(), "No supported content".into())].into(),
+            ..Default::default()
+        })
+        .unwrap();
+    browser.poll();
+    assert!(browser.scanning);
+    assert!(!browser.product_status.contains_key("Previous"));
+
+    progress.send(ScanProgress { generation: browser.scan_generation, finished: true, ..Default::default() }).unwrap();
+    browser.poll();
+    assert!(!browser.scanning);
 }

@@ -9,6 +9,7 @@
 //! the assembly operation by operation (`f32`, `f64` where it uses doubles, `mul_add`
 //! exactly where it fuses).
 
+use crate::madd::Madd;
 use std::sync::OnceLock;
 
 /// A core's state: a zeroed byte image with typed accessors at byte offsets.
@@ -190,7 +191,7 @@ pub fn frecps(a: f32, b: f32) -> f32 {
     if (a.is_infinite() && b == 0.0) || (a == 0.0 && b.is_infinite()) {
         return 2.0;
     }
-    (-a).mul_add(b, 2.0)
+    (-a).madd(b, 2.0)
 }
 
 /// `1/x` as the cores compute it: `frecpe` and two Newton steps, `e·s` then `s·e`.
@@ -237,23 +238,23 @@ impl ExpTable {
             0.0
         } else {
             let k = (i as usize) & 0xffff;
-            (x - i as f32).mul_add(self.v[2 * k + 1], self.v[2 * k])
+            (x - i as f32).madd(self.v[2 * k + 1], self.v[2 * k])
         }
     }
     /// `x` dB as a gain: `at(x·9.965784 + 1200)`.
     #[inline]
     pub fn db(&self, x: f32) -> f32 {
-        self.at(x.mul_add(LOG_STEP, 1200.0))
+        self.at(x.madd(LOG_STEP, 1200.0))
     }
     /// `x` dB below 60 (a time in ms as seconds, ×10^-3): `at(x·9.965784 + 602.0529)`.
     #[inline]
     pub fn db60(&self, x: f32) -> f32 {
-        self.at(x.mul_add(LOG_STEP, f32::from_bits(0x4416_8363)))
+        self.at(x.madd(LOG_STEP, f32::from_bits(0x4416_8363)))
     }
     /// MIDI note `x` in Hz: `at(x·5 + 1381.8816)`.
     #[inline]
     pub fn hz(&self, x: f32) -> f32 {
-        self.at(x.mul_add(5.0, f32::from_bits(0x44ac_bc36)))
+        self.at(x.madd(5.0, f32::from_bits(0x44ac_bc36)))
     }
 }
 
@@ -283,7 +284,7 @@ pub fn tan_scalar(w: f32) -> f32 {
     let w3 = w * w2;
     let w5 = w2 * w3;
     let t = w3 * f32::from_bits(0x3eaa_aaaa);
-    w + w5.mul_add(f32::from_bits(0x3e08_8886), t)
+    w + w5.madd(f32::from_bits(0x3e08_8886), t)
 }
 
 #[inline]
@@ -444,6 +445,7 @@ pub mod smooth8 {
 /// 1/(1 + g(g + k)), +0x28 sample rate, +0x2c 1/sr. Returns the high-pass output.
 pub mod svf {
     use super::{Mem, tan_scalar};
+    use crate::madd::Madd;
 
     #[inline]
     pub fn tick(m: &mut Mem, b: usize, x: f32) -> f32 {
@@ -456,16 +458,16 @@ pub mod svf {
         let b0 = m.f(b);
         let l0 = m.f(b + 4);
         let b2 = b0 + b0;
-        let a = l0.mul_add(2.0, g * b2);
-        let gg = g.mul_add(k, g * g);
-        let a = b2.mul_add(k, a);
-        let a = x.mul_add(gg, a);
+        let a = l0.madd(2.0, g * b2);
+        let gg = g.madd(k, g * g);
+        let a = b2.madd(k, a);
+        let a = x.madd(gg, a);
         let hp = x - d * a;
         m.set_f(b + 8, hp);
-        let nb = g.mul_add(hp, b0);
+        let nb = g.madd(hp, b0);
         let bs = b0 + nb;
         m.set_f(b + 0xc, bs);
-        let nl = g.mul_add(bs, l0);
+        let nl = g.madd(bs, l0);
         m.set_f(b + 0x10, l0 + nl);
         m.set_f(b, nb);
         m.set_f(b + 4, nl);
@@ -485,7 +487,7 @@ pub mod svf {
         let g = tan_scalar(m.f(b + 0x2c) * (f * std::f32::consts::PI));
         m.set_f(b + 0x14, g);
         let k = m.f(b + 0x18);
-        m.set_f(b + 0x24, 1.0 / g.mul_add(k + g, 1.0));
+        m.set_f(b + 0x24, 1.0 / g.madd(k + g, 1.0));
     }
 
     /// `setSampleRate`: store sr and 1/sr, re-apply the cutoff unless unset (−1), clear.
@@ -502,7 +504,7 @@ pub mod svf {
             let g = tan_scalar(inv * (f * std::f32::consts::PI));
             m.set_f(b + 0x14, g);
             let k = m.f(b + 0x18);
-            m.set_f(b + 0x24, 1.0 / g.mul_add(g + k, 1.0));
+            m.set_f(b + 0x24, 1.0 / g.madd(g + k, 1.0));
         }
         m.zero(b, 0x14);
     }
@@ -513,7 +515,7 @@ pub mod svf {
             m.set_f(b + 0x20, 0.0);
             m.set_f(b + 0x18, 2.0);
             let g = m.f(b + 0x14);
-            m.set_f(b + 0x24, 1.0 / g.mul_add(g + 2.0, 1.0));
+            m.set_f(b + 0x24, 1.0 / g.madd(g + 2.0, 1.0));
         }
     }
 }
@@ -523,7 +525,7 @@ pub mod svf {
 #[inline]
 pub fn decay_coef(inv: f32, t: f32) -> f32 {
     let s = inv * f32::from_bits(0xbf31_7215);
-    let x = (s / (t + f32::from_bits(0x0da2_4260))).mul_add(f32::from_bits(0x42ad_1f97), 1200.0);
+    let x = (s / (t + f32::from_bits(0x0da2_4260))).madd(f32::from_bits(0x42ad_1f97), 1200.0);
     clamp01(exp_table().at(x))
 }
 
@@ -533,9 +535,9 @@ pub fn exp2_s(x: f32) -> f32 {
     let r = x.round_ties_even();
     let n = if r < 2147483648.0 && r > -2147483648.0 { r as i32 } else { i32::MIN };
     let f = x - n as f32;
-    let p = f.mul_add(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
-    let p = p.mul_add(f, f32::from_bits(0x3f31_6873));
-    let p = p.mul_add(f, 1.0);
+    let p = f.madd(f32::from_bits(0x3d65_6042), f32::from_bits(0x3e77_ced9));
+    let p = p.madd(f, f32::from_bits(0x3f31_6873));
+    let p = p.madd(f, 1.0);
     p * f32::from_bits(0x3f80_0000u32.wrapping_add((n as u32) << 23))
 }
 
@@ -551,6 +553,7 @@ pub fn exp2_s(x: f32) -> f32 {
 /// last set (f32), +0xec sample rate, +0xf0 1/sr (f64).
 pub mod env {
     use super::{ENV_EPS, LN8_NEG, Mem, NEVER};
+    use crate::madd::Madd;
 
     /// The template variants the Percussion cores use.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -590,13 +593,13 @@ pub mod env {
             let (k, j) = if a <= 0.0 { (p, rp) } else { (rn2, n2) };
             let j1 = j + 1.0;
             let z = y + j1;
-            let z = (-z).mul_add(k, k);
+            let z = (-z).madd(k, k);
             y = j1 + j1 / z;
         }
         if c > 0.0 {
             let h = y + -0.5;
-            let h = (-h).mul_add(h.abs(), h);
-            y = h.mul_add(2.0, 0.5);
+            let h = (-h).madd(h.abs(), h);
+            y = h.madd(2.0, 0.5);
         }
         y
     }
@@ -670,7 +673,7 @@ pub mod env {
                 let r = e * f64::from_bits(0x3ff0_0068_de3a_efe5) + -1.0 + 1.0;
                 let r = if e < 0.0 { 0.0 } else { r };
                 let s = m.f(b + 0xa8) as f64;
-                (1.0 - s).mul_add(r, s) as f32
+                (1.0 - s).madd(r, s) as f32
             }
             _ => {
                 let e = ph + -ENV_EPS;
@@ -717,7 +720,7 @@ pub mod env {
         m.set_d(b + 0x20, 0.0);
         advance(m, b, kind);
         let a = m.f(b + 0xb8);
-        m.set_f(b + 0xbc, a.mul_add(vel * vel, 1.0 - a));
+        m.set_f(b + 0xbc, a.madd(vel * vel, 1.0 - a));
     }
 
     /// The decay factor of a log decay (`<…,2,…>`), from the curve at +0x98.
@@ -742,7 +745,7 @@ pub mod env {
             m.set_d(b + 0x48, (LN8_NEG / (d8 * d)).exp());
         } else {
             m.set_d(b + 0x48, 0.0);
-            let q = (-c).mul_add(c, 1.0);
+            let q = (-c).madd(c, 1.0);
             let t = (d + d) / (q * q) + f64::from_bits(0x3bc7_9ca1_0000_0000);
             m.set_d(b + 0x78, t);
             m.set_d(b + 0x88, 1.0 / t);
@@ -767,7 +770,7 @@ pub mod env {
             let w2 = w * w;
             let w3 = w * w2;
             let w5 = w2 * w3;
-            let t = w + w5.mul_add(f32::from_bits(0x3e08_8886), w3 * f32::from_bits(0x3eaa_aaaa));
+            let t = w + w5.madd(f32::from_bits(0x3e08_8886), w3 * f32::from_bits(0x3eaa_aaaa));
             m.set_f(b + 0xd4, t);
             m.set_f(b + 0xd8, s4);
             m.set_f(b + 0xcc, 1.0 / (t + 1.0));
@@ -860,7 +863,7 @@ pub mod env {
             }
         } else {
             m.set_d(b + 0x48, 0.0);
-            let q = (-c).mul_add(c, 1.0);
+            let q = (-c).madd(c, 1.0);
             let t = (d + d) / (q * q) + f64::from_bits(0x3bc7_9ca1_0000_0000);
             m.set_d(b + 0x78, t);
             let r = 1.0 / t;

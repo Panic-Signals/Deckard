@@ -393,3 +393,48 @@ fn the_marker_protects_a_file_that_lost_a_line() {
     let damaged = Settings::parse("tablet_ports = 2\ntablet_port = 9100\n");
     assert_eq!(damaged.tablet_port_mk3, DEFAULT_TABLET_MK3_PORT, "the marker says this file knew better");
 }
+
+/// The Tablet View window gives the address by name or by number: `deckard.local` doesn't
+/// open on every network. The choice goes into the QR code too, and is kept.
+#[test]
+fn the_address_is_by_name_or_by_number() {
+    use egui_kittest::kittest::Queryable;
+    // (A machine with no network has no number to choose.)
+    let Some(ip) = crate::tablet_view::lan_ip() else { return };
+    let mut app = crate::App { settings: crate::settings::Settings::default(), ..Default::default() };
+    app.settings.tablet_port = 0;
+    app.tablet_jam.start_at(None).unwrap();
+    let named = app.tablet_jam.url(false).unwrap();
+    assert!(app.tablet_jam.url(true).unwrap().starts_with(&format!("http://{ip}:")));
+    let mut h = egui_kittest::Harness::builder().with_size(eframe::egui::vec2(700.0, 900.0)).build_ui_state(
+        |ui, app: &mut crate::App| {
+            let mut open = true;
+            let s = &mut app.settings;
+            let ports = (&mut s.tablet_port, &mut s.tablet_port_mk3);
+            crate::tablet_view::window(
+                ui.ctx(),
+                &mut open,
+                &mut app.tablet_link,
+                &mut app.tablet_jam,
+                &mut app.tablet_mk3,
+                ports.0,
+                ports.1,
+                &mut s.tablet_panel,
+                &mut s.tablet_by_ip,
+            );
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label(&named).is_some(), "the name at first: {named}");
+    h.get_by_label(&format!("IP address ({ip})")).click();
+    h.run_steps(3);
+    assert!(h.state().settings.tablet_by_ip);
+    let numbered = h.state().tablet_jam.url(true).unwrap();
+    assert!(h.query_by_label(&numbered).is_some(), "{numbered}");
+    // The controller's tab goes by the same choice.
+    assert!(h.state().jam_share_view().address.starts_with(&ip));
+    let kept = crate::settings::Settings::parse(&h.state().settings.to_text());
+    assert!(kept.tablet_by_ip && !crate::settings::Settings::parse("").tablet_by_ip);
+    h.state_mut().tablet_jam.stop();
+}

@@ -986,9 +986,9 @@ fn the_groups_internal_menu_offers_the_perform_fx() {
     h.run_steps(3);
     h.get_by_label("Internal ⏵").click();
     h.run_steps(3);
-    h.get_by_label("Perform FX ⏵").click();
+    crate::tests::click_in_menu(&mut h, "Perform FX ⏵");
     h.run_steps(3);
-    h.get_by_label("Stutter").click();
+    crate::tests::click_in_menu(&mut h, "Stutter");
     h.run_steps(3);
     assert_eq!(h.state().perform_slot(g), Some(0));
     let doc = h.state().doc.clone().unwrap();
@@ -1019,7 +1019,7 @@ fn the_sound_internal_menu_adds_an_effect() {
     h.run_steps(2);
     h.get_by_label("Internal ⏵").click();
     h.run_steps(2);
-    h.get_by_label("Compressor").click();
+    crate::tests::click_in_menu(&mut h, "Compressor");
     h.run_steps(3);
     assert_eq!(h.state().doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].slots.len(), 2);
     assert_eq!(h.state().doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].slots[1].module, "Compressor");
@@ -1035,7 +1035,7 @@ fn the_sound_internal_menu_adds_a_native_effect() {
     h.run_steps(2);
     h.get_by_label("Internal ⏵").click();
     h.run_steps(2);
-    h.get_by_label("Plaits").click();
+    crate::tests::click_in_menu(&mut h, "Plaits");
     h.run_steps(3);
     assert!(h.state().doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].slots.iter().any(|slot| slot.module == "Plaits"));
 }

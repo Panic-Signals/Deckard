@@ -1,5 +1,6 @@
 //! Helpers for the drum cores' NEON code paths.
 
+use crate::madd::Madd;
 /// `FRECPE` (single precision): the Arm reciprocal estimate, ~8 bits (Arm ARM
 /// `FPRecipEstimate` / `RecipEstimate`, FPCR.FZ off, round to nearest).
 pub fn frecpe(x: f32) -> f32 {
@@ -47,7 +48,7 @@ pub fn frecpe(x: f32) -> f32 {
 /// `FRECPS`: the Newton step `2 − a·b` (fused).
 #[inline]
 pub fn frecps(a: f32, b: f32) -> f32 {
-    (-a).mul_add(b, 2.0)
+    (-a).madd(b, 2.0)
 }
 
 /// `1/x` as the cores compute it in NEON: an estimate refined by two Newton steps.

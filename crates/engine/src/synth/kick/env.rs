@@ -5,6 +5,7 @@
 //! attack, decay and release kinds) are [`Kinds`] here. Every operation follows the
 //! assembly (`FreeEnvelope_impl.h`, e.g. `<1,1,1,2,0>` at 0x10197b978…0x10197bd24).
 
+use crate::madd::Madd;
 /// `-2.07944` (`0xc000a2b1704ff434`): `ln(1/8)`, so a log stage falls to 1/8 in its time.
 pub const LN_EIGHTH: f64 = f64::from_bits(0xc000_a2b1_704f_f434);
 /// The "never" stage length, `1e30` (`0x46293e5939a08cea`).
@@ -226,7 +227,7 @@ impl FreeEnv {
                     self.rel_coef = (LN_EIGHTH / (srd * self.rel_raw)).exp();
                 } else {
                     self.rel_coef = 0.0;
-                    let q = (-self.rel_shape).mul_add(self.rel_shape, 1.0);
+                    let q = (-self.rel_shape).madd(self.rel_shape, 1.0);
                     self.rel_time = (self.rel_raw + self.rel_raw) / (q * q) + TINY;
                     self.inv_rel = 1.0 / self.rel_time;
                 }
@@ -296,7 +297,7 @@ impl FreeEnv {
             }
         } else {
             self.rel_coef = 0.0;
-            let q = (-self.rel_shape).mul_add(self.rel_shape, 1.0);
+            let q = (-self.rel_shape).madd(self.rel_shape, 1.0);
             self.rel_time = (self.rel_raw + self.rel_raw) / (q * q) + TINY;
             self.inv_rel = 1.0 / self.rel_time;
             if self.stage == 4 {
@@ -315,7 +316,7 @@ impl FreeEnv {
         self.x = 1.0;
         self.t = 0.0;
         self.advance();
-        self.vel_gain = self.vel_sens.mul_add(vel * vel, 1.0 - self.vel_sens);
+        self.vel_gain = self.vel_sens.madd(vel * vel, 1.0 - self.vel_sens);
     }
 
     /// `advanceStage()`.
@@ -408,14 +409,14 @@ impl FreeEnv {
             ((1.0 / q) * (1.0 / q), q * q)
         };
         let m = m + 1.0;
-        m + m / (-(y + m)).mul_add(k, k)
+        m + m / (-(y + m)).madd(k, k)
     }
 
     /// The S-curve applied for positive shapes.
     #[inline]
     fn s_curve(y: f64) -> f64 {
         let y = y + -0.5;
-        (-y).mul_add(y.abs(), y).mul_add(2.0, 0.5)
+        (-y).madd(y.abs(), y).madd(2.0, 0.5)
     }
 
     /// `processSample()`: the next level × velocity gain × gain.
@@ -454,11 +455,11 @@ impl FreeEnv {
                 let done = self.step();
                 let s = self.sustain as f64;
                 self.out = match self.decay_kind {
-                    Decay::Log => (1.0 - s).mul_add(self.rescaled(), s) as f32,
+                    Decay::Log => (1.0 - s).madd(self.rescaled(), s) as f32,
                     Decay::Lin => {
                         let d = self.x + -END;
                         let y = if d < 0.0 { 0.0 } else { (d * RESCALE + -1.0) + 1.0 };
-                        (1.0 - s).mul_add(y, s) as f32
+                        (1.0 - s).madd(y, s) as f32
                     }
                     Decay::Shape => {
                         let d = self.x + -END;
@@ -471,7 +472,7 @@ impl FreeEnv {
                         if sh > 0.0 {
                             y = Self::s_curve(y);
                         }
-                        (1.0 - s).mul_add(1.0 - y, s) as f32
+                        (1.0 - s).madd(1.0 - y, s) as f32
                     }
                 };
                 if done {
@@ -506,7 +507,7 @@ impl FreeEnv {
             }
         }
         if self.smooth {
-            let y = self.sm_a * (-self.sm_b).mul_add(self.sm_z, self.out);
+            let y = self.sm_a * (-self.sm_b).madd(self.sm_z, self.out);
             let o = self.sm_g * (self.sm_z + y);
             self.sm_z = y;
             self.sm_out = o;

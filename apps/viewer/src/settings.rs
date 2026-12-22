@@ -26,9 +26,6 @@ pub struct Settings {
     pub dirs: Vec<PathBuf>,
     /// Plug-ins switched off in the Manager ([`key`]).
     pub disabled: BTreeSet<String>,
-    /// The audio interface recorded from with Source Ext. Stereo / Ext. Mono
-    /// (Preferences > Audio); `None`: the system's default input.
-    pub input_device: Option<String>,
     /// Preferences > Audio > Routing > Input: the interface channel each of Maschine's
     /// 32 input channels (In 1 L … In 16 R) reads, or not connected (then it isn't
     /// offered anywhere).
@@ -38,6 +35,9 @@ pub struct Settings {
     pub input_levels: [f64; 2],
     /// The output device (Preferences > Audio); `None`: the system's default output.
     pub output_device: Option<String>,
+    /// The device chosen, while DECKARD plays through another for now (the Maschine+, by what's
+    /// plugged in): this one is saved.
+    pub chosen_output: Option<Option<String>>,
     /// Routing > Output: the interface channel each of the 32 output channels (Out 1 L
     /// … Out 16 R) plays on, or not connected (then it isn't offered anywhere).
     pub output_routing: Vec<Option<usize>>,
@@ -53,7 +53,8 @@ pub struct Settings {
     pub routings: BTreeMap<(String, String), Routing>,
     /// The audio system asked for (Preferences > Audio; what's in use is
     /// [`deckard_engine::devices::driver`]), and the ASIO driver, which serves input and
-    /// output together. `input_device` and `output_device` are the system driver's.
+    /// output together. `output_device` is the system driver's: the interface, whose inputs
+    /// are DECKARD's too (one interface, as Maschine has it).
     pub audio_driver: AudioDriver,
     pub asio_device: Option<String>,
     /// The Sampler pages show the focused zone's waveform (Maschine doesn't).
@@ -116,6 +117,8 @@ pub struct Settings {
     /// What the tablet shows: the Tablet View window's one choice, kept between sessions so the
     /// daily path is Start, not Start-and-choose-again.
     pub tablet_panel: crate::tablet_view::Panel,
+    /// The tablet view's address is this computer's IP address, not `deckard.local`.
+    pub tablet_by_ip: bool,
     /// Preferences ▸ Library: folders of sound packs listed under Factory.
     pub library_folders: Vec<PathBuf>,
     pub ni_wine_prefixes: Vec<PathBuf>,
@@ -151,6 +154,8 @@ pub struct Settings {
     /// every sound plays live as in Maschine)
     /// (Preferences > Audio).
     pub render_ahead_ms: u32,
+    /// Keep `/dev/cpu_dma_latency` at 0us while DECKARD runs to prevent deep CPU sleep.
+    pub low_latency_cpu_dma: bool,
     /// The MK3 displays' backlight, 0..=100 (Maschine's Hardware settings > Display).
     pub display_brightness: u8,
     /// DECKARD drives a Maschine JAM plugged in (Preferences > MIDI).
@@ -177,6 +182,10 @@ pub struct Settings {
     /// The MK3's Pad mode page shows each pad's sample or signal in its tile
     /// (Preferences > Hardware).
     pub pad_pictures: bool,
+    /// The Maschine+'s file server (Settings ▸ WI-FI ▸ FILES) on: on again at the start.
+    pub file_server: bool,
+    /// The desktops paired with this Maschine+ for sync (src/sync_server.rs).
+    pub paired_desktops: Vec<crate::sync_server::Paired>,
     /// DECKARD drives a Maschine Mikro MK2 plugged in (Preferences > MIDI).
     pub mikro_mk2_enabled: bool,
     /// MIDI recorded into another group makes it the focused group (Preferences > MIDI).
@@ -195,6 +204,14 @@ pub struct Settings {
     /// A JAM touchstrip moves a value by the distance the finger travels instead of setting it
     /// to where the finger lands (Preferences > Hardware).
     pub relative_strips: bool,
+    /// Debug mode (Preferences ▸ General): the Debug tab and the debug console are there.
+    pub debug_mode: bool,
+    /// The debug console is showing (in debug mode).
+    pub debug_console: bool,
+    /// The script workshop's window is showing (in debug mode).
+    pub debug_workshop: bool,
+    /// Feature flags by name ([`crate::debug_flags`]); one this build doesn't know is kept.
+    pub flags: std::collections::BTreeMap<String, bool>,
     /// An MK3 panel on screen beside the window (`--mk3-panel`): what the device shows,
     /// drawn in its own viewport. The device is unaffected either way.
     pub mk3_panel: bool,
@@ -239,6 +256,14 @@ pub struct Settings {
     /// The metronome's tick, a note value (4: quarter notes, as Maschine's TIMESIGNATURE
     /// "1/4").
     pub metronome_ticks: u32,
+    /// The metronome's synthesized sound.
+    pub metronome_sound: String,
+    /// Play quieter eighth-note off-beats between main beats.
+    pub metronome_eighths: bool,
+    /// Off-beat eighth offset from straight, -100..=100 (0 = straight).
+    pub metronome_swing: i8,
+    /// Enable advanced metronome controls (sound, 8ths, swing).
+    pub metronome_advanced: bool,
     /// GENERAL's Project defaults: open the last project at start (else a new one,
     /// unless it had unsaved changes), and keep it as it's edited (the session, for a
     /// crash), not only on quitting.
@@ -490,14 +515,15 @@ impl Default for Settings {
             tablet_port: DEFAULT_TABLET_PORT,
             tablet_port_mk3: DEFAULT_TABLET_MK3_PORT,
             tablet_panel: crate::tablet_view::Panel::default(),
+            tablet_by_ip: false,
             scan_on_start: false,
             bridge_windows: true,
             dirs: Vec::new(),
             disabled: BTreeSet::new(),
-            input_device: None,
             input_routing: default_routing(),
             input_levels: [0.75; 2],
             output_device: None,
+            chosen_output: None,
             output_routing: default_routing(),
             input_aliases: vec![String::new(); CHANNELS],
             output_aliases: vec![String::new(); CHANNELS],
@@ -527,6 +553,7 @@ impl Default for Settings {
             multicore: true,
             exact_timing: true,
             render_ahead_ms: 0,
+            low_latency_cpu_dma: false,
             display_brightness: 100,
             jam_enabled: true,
             jam_keyboard_layout: 1,
@@ -537,6 +564,8 @@ impl Default for Settings {
             show_overlay: true,
             mikro_enabled: true,
             pad_pictures: true,
+            file_server: false,
+            paired_desktops: Vec::new(),
             mikro_mk2_enabled: true,
             pad_sensitivity: 50,
             metronome_volume: 100,
@@ -546,6 +575,10 @@ impl Default for Settings {
             scale_fold: false,
             focus_pinned: false,
             relative_strips: false,
+            debug_mode: false,
+            debug_console: true,
+            debug_workshop: false,
+            flags: Default::default(),
             mk3_panel: false,
             serve: None,
             panel_viewport: true,
@@ -561,6 +594,10 @@ impl Default for Settings {
             pinned_open: None,
             metronome_auto: false,
             metronome_ticks: 4,
+            metronome_sound: "click".to_string(),
+            metronome_eighths: false,
+            metronome_swing: 0,
+            metronome_advanced: false,
             reload_last: true,
             default_project: None,
             session_dir: None,
@@ -597,6 +634,26 @@ pub fn key(e: &Entry) -> String {
 
 fn file(name: &str) -> Option<PathBuf> {
     Some(crate::menu::settings_dir()?.join(name))
+}
+
+/// Write `text` to `f` so a power cut can't leave it empty or half written (the
+/// Maschine+ can be switched off at any time): a new file beside it, flushed to the
+/// disk, then put in its place.
+pub(crate) fn write_safely(f: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut new = f.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut out = std::fs::File::create(&new)?;
+    out.write_all(text.as_bytes())?;
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&new, f)?;
+    // (The rename itself, on the disk.)
+    if let Some(dir) = f.parent().and_then(|d| std::fs::File::open(d).ok()) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 impl Settings {
@@ -680,8 +737,10 @@ impl Settings {
                         saw_tablet_port_mk3 = true;
                     }
                 }
+                "tablet_by_ip" => s.tablet_by_ip = v == "true",
                 "tablet_panel" => s.tablet_panel = crate::tablet_view::Panel::from_key(v).unwrap_or_default(),
-                "input_device" => s.input_device = Some(v.to_string()),
+                // (Settings from before named the inputs' device apart: the interface's are used.)
+                "input_device" => {}
                 "input_level_1" => s.input_levels[0] = v.parse().unwrap_or(0.75),
                 "input_level_2" => s.input_levels[1] = v.parse().unwrap_or(0.75),
                 "output_device" => s.output_device = Some(v.to_string()),
@@ -786,6 +845,9 @@ impl Settings {
                 "focus_pinned" => s.focus_pinned = v == "true",
                 "relative_strips" => s.relative_strips = v == "true",
                 "show_overlay" => s.show_overlay = v == "true",
+                "debug_mode" => s.debug_mode = v == "true",
+                "debug_console" => s.debug_console = v != "false",
+                "debug_workshop" => s.debug_workshop = v == "true",
                 "mk3_panel" => s.mk3_panel = v == "true",
                 "panel_viewport" => s.panel_viewport = v == "true",
                 "jam_panel" => s.jam_panel = v == "true",
@@ -823,6 +885,17 @@ impl Settings {
                         s.metronome_ticks = n;
                     }
                 }
+                "metronome_sound" if matches!(v, "click" | "beep" | "clave" | "rimshot" | "cowbell" | "soft_tick" | "hihat") => {
+                    s.metronome_sound = v.to_string();
+                }
+                "metronome_eighths" => s.metronome_eighths = v == "true",
+                "metronome_swing" => {
+                    let n = v.parse::<i16>().unwrap_or(0);
+                    // Migrate old 50..=75 format (center 50) to -100..=100 (center 0).
+                    let n = if (50..=75).contains(&n) { (n - 50) * 4 } else { n };
+                    s.metronome_swing = n.clamp(-100, 100) as i8;
+                }
+                "metronome_advanced" => s.metronome_advanced = v == "true",
                 "reload_last" => s.reload_last = v == "true",
                 "stems_offered" => s.stems_offered = v == "true",
                 "default_project" if !v.is_empty() => s.default_project = Some(PathBuf::from(v)),
@@ -896,12 +969,19 @@ impl Settings {
                 }
                 "mikro_enabled" => s.mikro_enabled = v != "false",
                 "pad_pictures" => s.pad_pictures = v != "false",
+                "file_server" => s.file_server = v == "true",
+                "paired_desktop" => {
+                    if let Some((token, name)) = v.split_once(' ') {
+                        s.paired_desktops.push(crate::sync_server::Paired { name: name.to_string(), token: token.to_string() });
+                    }
+                }
                 "mikro_mk2_enabled" => s.mikro_mk2_enabled = v != "false",
                 "render_ahead_ms" => {
                     if let Ok(n) = v.parse::<u32>() {
                         s.render_ahead_ms = n.min(200);
                     }
                 }
+                "low_latency_cpu_dma" => s.low_latency_cpu_dma = v == "true",
                 "buffer_frames" => {
                     if let Ok(n) = v.parse::<u32>()
                         && deckard_engine::output::BUFFER_SIZES.contains(&n)
@@ -909,7 +989,9 @@ impl Settings {
                         s.buffer_frames = n;
                     }
                 }
-                _ => {}
+                k => {
+                    crate::debug_flags::parse(&mut s.flags, k, v);
+                }
             }
         }
         // Settings from before listed the standard folders too (and a settings file
@@ -937,18 +1019,27 @@ impl Settings {
         s
     }
 
-    /// Pick the input device: its own routing comes back (the one left is kept).
-    pub fn set_input_device(&mut self, device: Option<String>) {
-        self.keep_routing("in");
-        self.input_device = device;
-        self.load_routing("in");
-    }
-
-    /// Pick the output device, as [`Settings::set_input_device`].
+    /// Pick the interface (its inputs and outputs): its own routing comes back (the
+    /// one left is kept).
     pub fn set_output_device(&mut self, device: Option<String>) {
+        self.keep_routing("in");
         self.keep_routing("out");
         self.output_device = device;
+        self.chosen_output = None;
+        self.load_routing("in");
         self.load_routing("out");
+    }
+
+    /// Play through `device` for now, as [`Settings::set_output_device`], the one chosen kept.
+    pub fn use_output_device(&mut self, device: Option<String>) {
+        let chosen = self.output_chosen().map(str::to_string);
+        self.set_output_device(device);
+        self.chosen_output = Some(chosen);
+    }
+
+    /// The output device chosen (it may play through another for now).
+    pub fn output_chosen(&self) -> Option<&str> {
+        self.chosen_output.as_ref().unwrap_or(&self.output_device).as_deref()
     }
 
     /// Ask for another audio system: its devices' routings come back.
@@ -960,7 +1051,7 @@ impl Settings {
         self.load_routing("out");
     }
 
-    /// Pick the ASIO driver, as [`Settings::set_input_device`].
+    /// Pick the ASIO driver, as [`Settings::set_output_device`].
     pub fn set_asio_device(&mut self, device: Option<String>) {
         self.keep_routing("in");
         self.keep_routing("out");
@@ -969,12 +1060,10 @@ impl Settings {
         self.load_routing("out");
     }
 
-    /// The input device of the driver in use (it can differ from the one asked for).
+    /// The input device of the driver in use (it can differ from the one asked for):
+    /// the interface.
     pub fn input_device_in_use(&self) -> Option<String> {
-        match deckard_engine::devices::driver() {
-            AudioDriver::Asio => self.asio_device.clone(),
-            AudioDriver::System => self.input_device.clone(),
-        }
+        self.output_device_in_use()
     }
 
     /// The output device of the driver in use.
@@ -988,7 +1077,6 @@ impl Settings {
     fn device_key(&self, side: &str) -> (String, String) {
         let d = match self.audio_driver {
             AudioDriver::Asio => &self.asio_device,
-            AudioDriver::System if side == "in" => &self.input_device,
             AudioDriver::System => &self.output_device,
         };
         (side.to_string(), d.clone().unwrap_or_default())
@@ -1020,7 +1108,9 @@ impl Settings {
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(f, out);
+        if let Err(e) = write_safely(&f, &out) {
+            eprintln!("settings: {}: {e}", f.display());
+        }
     }
 
     /// The settings as saved: lines of `key = value`.
@@ -1102,6 +1192,9 @@ impl Settings {
             out += &format!("tablet_port = {}\n", self.tablet_port);
             out += &format!("tablet_port_mk3 = {}\n", self.tablet_port_mk3);
         }
+        if self.tablet_by_ip {
+            out += "tablet_by_ip = true\n";
+        }
         if self.tablet_panel != crate::tablet_view::Panel::default() {
             out += &format!("tablet_panel = {}\n", self.tablet_panel.key());
         }
@@ -1115,8 +1208,14 @@ impl Settings {
             out += "sound_midi_default = none\n";
         }
         out += &format!(
-            "buffer_frames = {}\nmulticore = {}\nexact_timing = {}\nrender_ahead_ms = {}\ndisplay_brightness = {}\npad_sensitivity = {}\n",
-            self.buffer_frames, self.multicore, self.exact_timing, self.render_ahead_ms, self.display_brightness, self.pad_sensitivity
+            "buffer_frames = {}\nmulticore = {}\nexact_timing = {}\nrender_ahead_ms = {}\nlow_latency_cpu_dma = {}\ndisplay_brightness = {}\npad_sensitivity = {}\n",
+            self.buffer_frames,
+            self.multicore,
+            self.exact_timing,
+            self.render_ahead_ms,
+            self.low_latency_cpu_dma,
+            self.display_brightness,
+            self.pad_sensitivity
         );
         out += &format!("jam_enabled = {}\n", self.jam_enabled);
         out += &format!(
@@ -1128,6 +1227,12 @@ impl Settings {
         }
         out += &format!("mikro_enabled = {}\n", self.mikro_enabled);
         out += &format!("pad_pictures = {}\n", self.pad_pictures);
+        if self.file_server {
+            out += "file_server = true\n";
+        }
+        for p in &self.paired_desktops {
+            out += &format!("paired_desktop = {} {}\n", p.token, p.name.replace('\n', " "));
+        }
         out += &format!("mikro_mk2_enabled = {}\n", self.mikro_mk2_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("audition = {}\n", self.audition);
@@ -1136,6 +1241,10 @@ impl Settings {
         out += &format!("focus_pinned = {}\n", self.focus_pinned);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);
+        out += &format!("debug_mode = {}\n", self.debug_mode);
+        out += &format!("debug_console = {}\n", self.debug_console);
+        out += &format!("debug_workshop = {}\n", self.debug_workshop);
+        out += &crate::debug_flags::to_text(&self.flags);
         out += &format!("mk3_panel = {}\n", self.mk3_panel);
         out += &format!("panel_viewport = {}\n", self.panel_viewport);
         out += &format!("jam_panel = {}\n", self.jam_panel);
@@ -1167,8 +1276,14 @@ impl Settings {
             out += &format!("pinned_open = {p}\n");
         }
         out += &format!(
-            "metronome_volume = {}\nmetronome_auto = {}\nmetronome_ticks = {}\n",
-            self.metronome_volume, self.metronome_auto, self.metronome_ticks
+            "metronome_volume = {}\nmetronome_auto = {}\nmetronome_ticks = {}\nmetronome_sound = {}\nmetronome_eighths = {}\nmetronome_swing = {}\nmetronome_advanced = {}\n",
+            self.metronome_volume,
+            self.metronome_auto,
+            self.metronome_ticks,
+            self.metronome_sound,
+            self.metronome_eighths,
+            self.metronome_swing,
+            self.metronome_advanced
         );
         let (bars, beats, sixteenths) = self.pattern_length;
         out += &format!(
@@ -1230,10 +1345,7 @@ impl Settings {
             "link = {}\nlink_start_stop = {}\nmidi_sync = {sync}\nclock_send_offset_ms = {}\nclock_receive_offset_ms = {}\n",
             self.link, self.link_start_stop, self.clock_send_offset_ms, self.clock_receive_offset_ms
         );
-        if let Some(d) = &self.input_device {
-            out += &format!("input_device = {d}\n");
-        }
-        if let Some(d) = &self.output_device {
+        if let Some(d) = self.output_chosen() {
             out += &format!("output_device = {d}\n");
         }
         if self.audio_driver == AudioDriver::Asio {
@@ -1303,6 +1415,14 @@ impl Catalog {
 
     pub fn scanning(&self) -> bool {
         self.scanning.is_some()
+    }
+
+    /// A scan that just found `entries`, not taken up yet (tests).
+    #[cfg(test)]
+    pub(crate) fn scanned(entries: Vec<Entry>) -> Catalog {
+        let (tx, rx) = channel();
+        tx.send(ScanMsg::Done(entries, Vec::new(), 0)).unwrap();
+        Catalog { scanning: Some(rx), ..Catalog::default() }
     }
 
     /// Scan again, in the background. A VST3 already scanned is kept when its binary
@@ -1544,7 +1664,6 @@ mod routing_tests {
         s.output_routing[0] = None;
         s.set_output_device(Some("A".into()));
         assert_eq!((s.output_routing[2], s.output_aliases[2].as_str()), (Some(4), "Monitors"), "A's own");
-        s.set_input_device(Some("Mic box".into()));
         s.input_aliases[1] = "Vocal".into();
         let back = Settings::parse(&s.to_text());
         assert_eq!(back.output_device.as_deref(), Some("A"), "the last device picked");
@@ -1696,7 +1815,6 @@ mod routing_tests {
     #[test]
     fn old_input_routes_are_kept() {
         let s = Settings::parse("input_device = Box\ninput_route = 3:none\n");
-        assert_eq!(s.input_device.as_deref(), Some("Box"));
         assert_eq!(s.input_routing[..5], [Some(0), Some(1), Some(2), None, Some(4)]);
         assert_eq!(s.output_routing, default_routing());
     }

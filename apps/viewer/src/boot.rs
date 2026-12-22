@@ -21,6 +21,11 @@ pub enum Step {
     Catalog,
     /// Open this project, or start a new one.
     Project(Option<PathBuf>),
+    /// Open this project in place of the open one, after startup ([`crate::project_loading`]).
+    Replace(PathBuf),
+    /// Build the opened project's engine (its samples) in place of the live one, once
+    /// its plug-ins are loaded.
+    Engine,
     Plugins,
     AudioOutput,
     /// Load the n-th wanted plug-in.
@@ -55,6 +60,9 @@ pub struct Boot {
     pub held: Option<PathBuf>,
     /// The splash window was closed by hand.
     pub hidden: bool,
+    /// Opening a project after startup: the small terminal in the main window shows it,
+    /// not the splash ([`crate::project_loading`]).
+    pub compact: bool,
     queue: VecDeque<Step>,
     /// The step whose line is showing as running.
     running: Option<Step>,
@@ -77,6 +85,7 @@ impl Boot {
             ready_at: None,
             held: None,
             hidden: false,
+            compact: false,
             queue: steps.into(),
             running: None,
             wanted: Vec::new(),
@@ -100,7 +109,8 @@ impl Boot {
     /// Whether the screen may go: everything ran, READY was on screen for a frame, and
     /// it has been up for at least a second.
     pub fn may_close(&self, now: Instant) -> bool {
-        self.finished() && self.ready_at.is_some_and(|r| now > r) && now.saturating_duration_since(self.started) >= MIN_SHOWN
+        let least = if self.compact { crate::project_loading::MIN_SHOWN } else { MIN_SHOWN };
+        self.finished() && self.ready_at.is_some_and(|r| now > r) && now.saturating_duration_since(self.started) >= least
     }
 }
 
@@ -217,8 +227,10 @@ impl App {
         }
         self.boot_next();
         ui.painter().rect_filled(ui.max_rect(), 0.0, layout::s00());
-        if let Some(b) = self.boot.as_mut() {
-            crate::splash::show(&ctx, b);
+        match self.boot.as_mut() {
+            Some(b) if b.compact => crate::project_loading::paint(ui, b),
+            Some(b) => crate::splash::show(&ctx, b),
+            None => {}
         }
         if self.boot.as_ref().is_some_and(|b| b.may_close(Instant::now())) {
             let held = self.boot.take().and_then(|b| b.held);
@@ -251,8 +263,9 @@ impl App {
             Step::Launchpad => "LAUNCHPAD PRO MK3".into(),
             Step::Surface => "CONTROLLER SURFACE".into(),
             Step::Catalog => "PLUG-IN CATALOG".into(),
-            Step::Project(Some(p)) => opening(p),
+            Step::Project(Some(p)) | Step::Replace(p) => opening(p),
             Step::Project(None) => project_label(&self.start_plan()),
+            Step::Engine => "SAMPLES AND ENGINE".into(),
             Step::Plugins => "PLUG-INS".into(),
             Step::AudioOutput => "AUDIO OUTPUT".into(),
             Step::Plugin(i) => {
@@ -269,6 +282,7 @@ impl App {
                 self.user_chords = user_chords::UserChords::load();
                 self.recent = menu::load_recent();
                 self.settings = settings::Settings::load();
+                self.apply_dma_latency_setting();
                 self.refresh_native_libraries(false);
                 // A flag belongs to this run: it turns the panel on without saving that as
                 // the preference, and without touching whether the device drives anything.
@@ -281,6 +295,7 @@ impl App {
                 if self.settings.mk3_panel {
                     self.mk3_sinks.set_panel_open(true);
                 }
+                self.apply_debug_settings();
                 // The Jam's panel and page, the same way: the flag turns either on for this
                 // session, and the persisted setting stands otherwise.
                 if self.jam_panel_flag {
@@ -414,6 +429,8 @@ impl App {
                     (None, crate::Start::New) => Outcome::Ok,
                 }
             }
+            Step::Replace(path) => self.replace_step(&path),
+            Step::Engine => self.engine_step(),
             Step::Plugins => {
                 boot.wanted = self.wanted_plugins();
                 let n = boot.wanted.len();
@@ -657,6 +674,12 @@ mod tests {
         // (Steps run faster than the clock: age the screen past its minimum second.)
         h.state_mut().boot.as_mut().unwrap().started -= AHEAD + Duration::from_secs(2);
         h.run_steps(90);
+        // (It opens behind its own terminal: age that past its minimum too.)
+        if let Some(b) = h.state_mut().boot.as_mut() {
+            assert!(b.compact, "startup is over");
+            b.started -= AHEAD + Duration::from_secs(2);
+        }
+        h.run_steps(20);
         assert!(h.state().boot.is_none());
         assert_eq!(h.state().path.as_deref(), Some(p.as_path()));
     }
