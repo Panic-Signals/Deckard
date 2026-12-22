@@ -45,14 +45,19 @@ impl App {
             }
             SongAct::ClearSection(i) => doc.borrow_mut().clear_section(i),
             SongAct::UniqueScene(s) => {
-                if s == self.scene {
-                    self.settle_active_grow();
-                }
+                self.settle_active_grow();
                 let result = doc.borrow_mut().make_scene_unique(s);
-                if result.is_ok() && s == self.scene {
+                result.map(|_| {
+                    // A right-click doesn't select the tab. Never leave the editor
+                    // on the previous scene's pattern, even if its group is absent.
                     self.focus_scene(s);
-                }
-                result
+                    if self.scene_pattern(self.group).is_none() {
+                        let first = doc.borrow().project().scenes[s].patterns.first().copied();
+                        if let Some((g, _)) = first {
+                            self.focus_group(g);
+                        }
+                    }
+                })
             }
             SongAct::UniqueSection(i) => {
                 let r = doc.borrow_mut().make_section_unique(i);

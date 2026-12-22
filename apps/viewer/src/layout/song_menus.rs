@@ -73,11 +73,6 @@ fn scenes_menu(
     }
 }
 
-/// Pattern indices are local to a group, so compare both parts of each assignment.
-pub(super) fn shares_patterns(p: &Project, s: usize) -> bool {
-    p.scenes.iter().enumerate().any(|(i, other)| i != s && other.patterns.iter().any(|pair| p.scenes[s].patterns.contains(pair)))
-}
-
 /// A section header's menu (docs/context-menus.md §5), then DECKARD's own Length and
 /// Move items.
 pub fn section_menu(ui: &mut Ui, app: &App, p: &Project, i: usize, acts: &mut Vec<Act>) {

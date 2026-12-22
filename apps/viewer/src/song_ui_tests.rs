@@ -317,6 +317,47 @@ fn open_scene_menu(h: &mut Harness<'static, App>) {
 }
 
 #[test]
+fn unique_scene_leaves_an_unassigned_group_to_edit_the_copy() {
+    let mut app = app();
+    app.song_view = false;
+    let doc = app.doc.clone().unwrap();
+    let other = doc.borrow_mut().duplicate_scene(0).unwrap();
+    let g = doc.borrow_mut().add_group().unwrap();
+    doc.borrow_mut().add_pattern(g, 0, "Other").unwrap();
+    doc.borrow_mut().assign_pattern(other, g, Some(0)).unwrap();
+    app.focus_scene(other);
+    app.focus_group(g);
+    song(&mut app, SongAct::UniqueScene(0));
+    assert_eq!((app.scene, app.group, app.editor_pattern()), (0, 0, 1));
+}
+
+#[test]
+fn unique_scene_edits_the_right_clicked_scene_after_duplicate() {
+    let mut h = harness();
+    h.state_mut().song_view = false;
+    h.state_mut().settings.duplicate_patterns = false;
+    apply_acts(h.state_mut(), vec![Act::DuplicateScene(0)]);
+    let before = project(h.state());
+    assert_eq!(h.state().scene, 1);
+    assert_eq!(before.scenes[0].patterns, before.scenes[1].patterns);
+    let original = &before.groups[0].patterns[0];
+    open_scene_menu(&mut h);
+    press(&mut h, "Unique");
+
+    let note = original.notes[0];
+    let edited = Note { pitch: 67, ..note };
+    let app = h.state_mut();
+    let edit = Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Transpose", remove: vec![note], add: vec![edited] };
+    apply_acts(app, vec![edit]);
+    let p = project(app);
+    assert_eq!(p.scenes[1].patterns, vec![(0, 0)]);
+    assert_eq!(&p.groups[0].patterns[0], original);
+    assert_eq!(p.scenes[0].patterns, vec![(0, 1)]);
+    assert_eq!(p.groups[0].patterns[1].notes, [edited]);
+    assert_eq!(app.scene, 0);
+}
+
+#[test]
 fn scene_menu_makes_shared_patterns_independent() {
     let mut h = harness();
     let doc = h.state().doc.clone().unwrap();

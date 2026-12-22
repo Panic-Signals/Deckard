@@ -3752,7 +3752,7 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
     });
     ui.data_mut(|d| d.insert_temp(id, name));
     ui.separator();
-    item(ui, "Unique", song_menus::shares_patterns(p, s), || Act::Song(song_menus::SongAct::UniqueScene(s)), acts);
+    item(ui, "Unique", p.shared_scene_patterns(s).next().is_some(), || Act::Song(song_menus::SongAct::UniqueScene(s)), acts);
     // Scene Tempo: on, from the song's tempo; the scene's own from then on.
     let tempo = p.scenes[s].tempo;
     let mut on = tempo.is_some();

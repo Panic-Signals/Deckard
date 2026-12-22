@@ -19,6 +19,8 @@ mod automation;
 mod block;
 mod build;
 mod clips;
+#[cfg(test)]
+mod scene_unique_tests;
 pub use block::SavedScreen;
 pub use clips::CLIP;
 mod chain;

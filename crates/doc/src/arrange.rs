@@ -838,9 +838,35 @@ impl Document {
         Ok(at)
     }
 
-    /// Keep the scene (and its sections) in place, giving it independent patterns.
+    /// Detach only shared assignments. Appending keeps every existing slot and
+    /// pattern index stable, including those used by other scenes and the editor.
     pub fn make_scene_unique(&mut self, scene: usize) -> Result<(), String> {
-        self.transaction("Make Scene Unique", |d| d.copy_scene_patterns(scene))
+        if scene >= self.project.scenes.len() {
+            return Err("no such scene".into());
+        }
+        let shared: Vec<_> = self.project.shared_scene_patterns(scene).collect();
+        if shared.is_empty() {
+            return Ok(());
+        }
+        self.transaction("Make Scene Unique", |d| {
+            for (g, p) in shared {
+                let patterns = &d.project.groups[g].patterns;
+                let from = patterns[p].slot;
+                let to = patterns.last().ok_or("no such pattern")?.slot + 1;
+                let audio = patterns[p].audio.clone();
+                let copy = d.copy_pattern(g, from, to)?;
+                d.set_length_auto(g, copy, d.length_is_auto(g, p));
+                // The take belongs to the sound, but the cue and offset belong to the pattern.
+                for cue in audio {
+                    d.set_audio_in(g, cue.sound, &[copy], Some(cue.take), "Make Scene Unique")?;
+                    if cue.offset != 0 {
+                        d.set_audio_offset(g, copy, cue.sound, cue.offset, "Make Scene Unique")?;
+                    }
+                }
+                d.assign_pattern(scene, g, Some(copy))?;
+            }
+            Ok(())
+        })
     }
 
     /// Scene `scene` plays copies of its patterns.

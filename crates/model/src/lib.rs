@@ -1532,6 +1532,15 @@ impl Project {
         (p, addr.resolve(r))
     }
 
+    /// Assignments also used by another scene. Pattern indices are local to each group.
+    pub fn shared_scene_patterns(&self, scene: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.scenes[scene]
+            .patterns
+            .iter()
+            .copied()
+            .filter(move |pair| self.scenes.iter().enumerate().any(|(i, other)| i != scene && other.patterns.contains(pair)))
+    }
+
     /// Length of a scene: its longest pattern, or one bar if it has none.
     pub fn scene_length(&self, scene: usize) -> i64 {
         let longest = self.scenes[scene].patterns.iter().map(|&(g, pi)| self.groups[g].patterns[pi].length).max();
