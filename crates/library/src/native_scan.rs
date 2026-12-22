@@ -393,7 +393,14 @@ impl Scanner {
                 }
                 Err(e) => {
                     self.progress.issues.push(format!("{}: {e}", path.display()));
-                    walk.unread.push(path);
+                    // A dangling manual link can be pruned. Keep cached visibility
+                    // when the link target cannot be checked, or for native scans.
+                    let missing_manual_target = matches!(walk.root, Root::Manual(_))
+                        && entry_type.is_some_and(|t| t.is_symlink())
+                        && manual_visibility::missing_kind(e.kind());
+                    if !missing_manual_target {
+                        walk.unread.push(path);
+                    }
                     continue;
                 }
             };

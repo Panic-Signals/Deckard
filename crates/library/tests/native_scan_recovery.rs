@@ -327,6 +327,78 @@ fn refresh_tracks_maschines_dangling_and_retargeted_directory_alias() {
 
 #[cfg(unix)]
 #[test]
+fn refresh_hides_disconnected_nested_sample_links_in_deckard_index() {
+    nested_link_recovery(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_hides_disconnected_nested_sample_links_in_maschine_index() {
+    nested_link_recovery(true);
+}
+
+#[cfg(unix)]
+fn nested_link_recovery(with_maschine: bool) {
+    use std::{fs, os::unix::fs::symlink};
+
+    let t = tempfile::tempdir().unwrap();
+    let samples = sample_folder(t.path(), "Samples", "Local.wav");
+    let disk = sample_folder(t.path(), "Mount/Disk", "External.wav").path;
+    let bank = samples.path.join("Bank");
+    symlink(&disk, &bank).unwrap();
+    let other = sample_folder(t.path(), "Other", "Unrelated.wav");
+    let ni_path = with_maschine.then(|| maschine_samples(t.path(), &samples.path, Some(&other.path.join("Unrelated.wav"))));
+    let original_ni = ni_path.as_ref().map(|path| fs::read(path).unwrap());
+    let mut lib = Library::new(ni_path.clone(), &t.path().join("db")).unwrap();
+    if !with_maschine {
+        // Seed an existing Deckard entry outside the configured Samples root.
+        scan(&mut lib, Default::default(), vec![other]);
+    }
+    let mut reader = lib.browser_catalog_reader().unwrap();
+    let manual = vec![samples];
+    scan(&mut lib, Default::default(), manual.clone());
+    check_sample_names(&mut lib, &mut reader, &["External", "Local", "Unrelated"]);
+
+    let mount = disk.parent().unwrap();
+    if !is_root() {
+        set_mode(mount, 0o000);
+        let progress = scan(&mut lib, Default::default(), manual.clone());
+        set_mode(mount, 0o755);
+        assert!(progress.issues.iter().any(|issue| issue.contains("Bank")));
+        check_sample_names(&mut lib, &mut reader, &["External", "Local", "Unrelated"]);
+    }
+
+    let offline = disk.with_file_name("Offline");
+    fs::rename(&disk, &offline).unwrap();
+    scan(&mut lib, Default::default(), manual.clone());
+    check_sample_names(&mut lib, &mut reader, &["Local", "Unrelated"]);
+
+    if let Some(ni_path) = &ni_path
+        && !is_root()
+    {
+        // The target returns during a Maschine outage but is still inaccessible.
+        fs::rename(&offline, &disk).unwrap();
+        let offline_index = ni_path.with_extension("offline");
+        fs::rename(ni_path, &offline_index).unwrap();
+        set_mode(mount, 0o000);
+        scan(&mut lib, Default::default(), manual.clone());
+        fs::rename(&offline_index, ni_path).unwrap();
+        let progress = scan(&mut lib, Default::default(), manual.clone());
+        set_mode(mount, 0o755);
+        assert!(progress.issues.iter().any(|issue| issue.contains("Bank")));
+        check_sample_names(&mut lib, &mut reader, &["Local", "Unrelated"]);
+    } else {
+        fs::rename(&offline, &disk).unwrap();
+    }
+
+    let progress = scan(&mut lib, Default::default(), manual);
+    assert!(progress.issues.is_empty(), "{:?}", progress.issues);
+    check_sample_names(&mut lib, &mut reader, &["External", "Local", "Unrelated"]);
+    assert_eq!(ni_path.map(|path| fs::read(path).unwrap()), original_ni);
+}
+
+#[cfg(unix)]
+#[test]
 fn refresh_keeps_previously_hidden_samples_hidden_during_partial_recovery() {
     partial_recovery(false);
 }
