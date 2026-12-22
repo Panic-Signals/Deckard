@@ -250,6 +250,8 @@ mod modulation;
 #[cfg(test)]
 mod modulation_tests;
 mod module_ui;
+#[cfg(test)]
+mod mute_mark_tests;
 mod ni_access;
 mod ni_agent;
 mod ni_library;
