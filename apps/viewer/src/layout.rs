@@ -3087,6 +3087,7 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         }
     });
     ui.data_mut(|d| d.insert_temp(id, name));
+    item(ui, "Unique", p.shared_scene_patterns(s).next().is_some(), || Act::Song(song_menus::SongAct::UniqueScene(s)), acts);
     ui.separator();
     color_menu(ui, p.scenes[s].color, vec![Target::Scene(s)], acts);
     // Scene Tempo: on, from the song's tempo; the scene's own from then on.

@@ -7,7 +7,7 @@ use deckard_doc::{CLIP, Target};
 use deckard_model::{Clip, Color, Note, PPQ, Project};
 use eframe::egui::{self, Event, PointerButton, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 const SIZE: egui::Vec2 = egui::vec2(1400.0, 900.0);
 /// Where the Song view's lanes start (margin 3, strip 33, column 163, a line), and the
@@ -234,6 +234,104 @@ fn press(h: &mut Harness<'static, App>, label: &str) {
         None => h.get_by_label(label).click(),
     }
     h.run_steps(3);
+}
+
+#[test]
+fn unique_scene_keeps_focus_while_another_scene_finishes() {
+    use crate::Mode;
+    use std::time::{Duration, Instant};
+
+    let mut app = app();
+    app.song_view = false;
+    let other = app.doc.as_ref().unwrap().borrow_mut().duplicate_scene(0).unwrap();
+    app.focus_scene(other);
+    app.transport_play();
+    let Some(Ok(_)) = &app.output else {
+        eprintln!("no audio output; skipping");
+        return;
+    };
+    let ctx = egui::Context::default();
+    let wait = Instant::now();
+    while app.playhead().is_none_or(|h| h.mode != Mode::Scene(other)) && wait.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.playhead().unwrap().mode, Mode::Scene(other));
+    song(&mut app, SongAct::UniqueScene(0));
+    let wait = Instant::now();
+    loop {
+        app.background(&ctx);
+        assert_eq!((app.scene, app.editor_pattern()), (0, 1));
+        if app.playhead().is_some_and(|h| h.mode == Mode::Scene(0)) {
+            break;
+        }
+        assert!(wait.elapsed() < Duration::from_secs(60), "the chosen scene never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.stop();
+}
+
+#[test]
+fn unique_scene_leaves_an_unassigned_group_to_edit_the_copy() {
+    let mut app = app();
+    app.song_view = false;
+    let doc = app.doc.clone().unwrap();
+    let other = doc.borrow_mut().duplicate_scene(0).unwrap();
+    let g = doc.borrow_mut().add_group().unwrap();
+    doc.borrow_mut().add_pattern(g, 0, "Other").unwrap();
+    doc.borrow_mut().assign_pattern(other, g, Some(0)).unwrap();
+    app.focus_scene(other);
+    app.focus_group(g);
+    song(&mut app, SongAct::UniqueScene(0));
+    assert_eq!((app.scene, app.group, app.editor_pattern()), (0, 0, 1));
+}
+
+#[test]
+fn unique_scene_edits_the_right_clicked_scene_after_duplicate() {
+    let mut h = harness();
+    h.state_mut().song_view = false;
+    h.state_mut().settings.duplicate_patterns = false;
+    apply_acts(h.state_mut(), vec![Act::DuplicateScene(0)]);
+    let before = project(h.state());
+    assert_eq!(h.state().scene, 1);
+    assert_eq!(before.scenes[0].patterns, before.scenes[1].patterns);
+    let original = &before.groups[0].patterns[0];
+    open_scene_menu(&mut h);
+    press(&mut h, "Unique");
+
+    let note = original.notes[0];
+    let edited = Note { pitch: 67, ..note };
+    let app = h.state_mut();
+    let edit = Act::EditNotes { g: app.group, p: app.editor_pattern(), label: "Transpose", remove: vec![note], add: vec![edited] };
+    apply_acts(app, vec![edit]);
+    let p = project(app);
+    assert_eq!(p.scenes[1].patterns, vec![(0, 0)]);
+    assert_eq!(&p.groups[0].patterns[0], original);
+    assert_eq!(p.scenes[0].patterns, vec![(0, 1)]);
+    assert_eq!(p.groups[0].patterns[1].notes, [edited]);
+    assert_eq!(app.scene, 0);
+}
+
+#[test]
+fn scene_menu_makes_shared_patterns_independent() {
+    let mut h = harness();
+    let doc = h.state().doc.clone().unwrap();
+    let other = doc.borrow_mut().duplicate_scene(0).unwrap();
+    doc.borrow_mut().add_section(0).unwrap();
+    open_scene_menu(&mut h);
+    press(&mut h, "Unique");
+    let p = project(h.state());
+    assert_eq!(p.scenes.len(), 2);
+    assert_eq!(p.sections[0].scene, Some(0));
+    assert_eq!(p.scenes[other].patterns, vec![(0, 0)]);
+    assert_eq!(p.scenes[0].patterns, vec![(0, 1)]);
+    assert_eq!(h.state().pattern, 1);
+    assert_eq!(p.groups[0].patterns[1].notes, p.groups[0].patterns[0].notes);
+    open_scene_menu(&mut h);
+    assert!(h.get_by_label("Unique").accesskit_node().is_disabled());
+    h.state_mut().undo();
+    let p = project(h.state());
+    assert_eq!(p.scenes[0].patterns, p.scenes[other].patterns);
+    assert_eq!(p.groups[0].patterns.len(), 1);
 }
 
 /// The middle of bar `b` (from 0) of the first lane.

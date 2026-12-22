@@ -56,6 +56,21 @@ impl App {
                 })
             }
             SongAct::ClearSection(i) => doc.borrow_mut().clear_section(i),
+            SongAct::UniqueScene(s) => {
+                self.settle_active_grow();
+                let result = doc.borrow_mut().make_scene_unique(s);
+                result.map(|_| {
+                    // Select as a tab click would. While another scene plays, the
+                    // queued launch keeps Follow from taking the editor back to it.
+                    self.launch_scene(s);
+                    if self.scene_pattern(self.group).is_none() {
+                        let first = doc.borrow().project().scenes[s].patterns.first().copied();
+                        if let Some((g, _)) = first {
+                            self.focus_group(g);
+                        }
+                    }
+                })
+            }
             SongAct::UniqueSection(i) => {
                 let r = doc.borrow_mut().make_section_unique(i);
                 r.map(|s| {

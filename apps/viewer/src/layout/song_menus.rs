@@ -22,6 +22,8 @@ pub enum SongAct {
     ClearScene(usize),
     /// Section ▸ Clear (Select ▸ None): the section plays no scene.
     ClearSection(usize),
+    /// Give the scene independent copies of its patterns in place.
+    UniqueScene(usize),
     /// Section ▸ Unique: a scene (and patterns) of the section's own.
     UniqueSection(usize),
     /// Section ▸ Rename: pick the section and edit its scene's name in place.
