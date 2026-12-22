@@ -127,7 +127,7 @@ pub(crate) fn ticked(look: &Look, survey: &job::Survey, s: &store::Store) -> (u6
     let there = survey.places.there();
     let (mut stick, mut card) = (0, 0);
     let mut add = |path: &str, size: u64| {
-        *(if survey.places.to_stick(path, s.libraries_to_card) { &mut stick } else { &mut card }) += size;
+        *(if survey.places.to_stick(path, !s.libraries_to_stick) { &mut stick } else { &mut card }) += size;
     };
     for l in look.libraries.iter().filter(|l| l.shelf != Shelf::None && s.libraries.contains(&l.name) && !l.is_there(&there)) {
         add(&l.card(), l.size);
@@ -138,7 +138,7 @@ pub(crate) fn ticked(look: &Look, survey: &job::Survey, s: &store::Store) -> (u6
     let kinds = survey.kinds.iter().filter(|(k, ..)| s.kinds.iter().any(|x| x == k.key())).map(|k| k.2);
     let projects = look.projects.iter().filter(|(p, _)| s.projects.contains(p)).map(|(_, at)| at.size);
     let samples: u64 = survey.sample_folders.iter().filter(|f| s.sample_folders.contains(&f.0)).map(|f| f.2).sum();
-    if survey.places.stick.is_some() && !s.libraries_to_card {
+    if survey.places.stick.is_some() && s.libraries_to_stick {
         stick += samples;
     } else {
         card += samples;

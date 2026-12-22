@@ -154,6 +154,8 @@ pub struct Settings {
     /// every sound plays live as in Maschine)
     /// (Preferences > Audio).
     pub render_ahead_ms: u32,
+    /// Keep `/dev/cpu_dma_latency` at 0us while DECKARD runs to prevent deep CPU sleep.
+    pub low_latency_cpu_dma: bool,
     /// The MK3 displays' backlight, 0..=100 (Maschine's Hardware settings > Display).
     pub display_brightness: u8,
     /// DECKARD drives a Maschine JAM plugged in (Preferences > MIDI).
@@ -202,6 +204,14 @@ pub struct Settings {
     /// A JAM touchstrip moves a value by the distance the finger travels instead of setting it
     /// to where the finger lands (Preferences > Hardware).
     pub relative_strips: bool,
+    /// Debug mode (Preferences ▸ General): the Debug tab and the debug console are there.
+    pub debug_mode: bool,
+    /// The debug console is showing (in debug mode).
+    pub debug_console: bool,
+    /// The script workshop's window is showing (in debug mode).
+    pub debug_workshop: bool,
+    /// Feature flags by name ([`crate::debug_flags`]); one this build doesn't know is kept.
+    pub flags: std::collections::BTreeMap<String, bool>,
     /// An MK3 panel on screen beside the window (`--mk3-panel`): what the device shows,
     /// drawn in its own viewport. The device is unaffected either way.
     pub mk3_panel: bool,
@@ -543,6 +553,7 @@ impl Default for Settings {
             multicore: true,
             exact_timing: true,
             render_ahead_ms: 0,
+            low_latency_cpu_dma: false,
             display_brightness: 100,
             jam_enabled: true,
             jam_keyboard_layout: 1,
@@ -564,6 +575,10 @@ impl Default for Settings {
             scale_fold: false,
             focus_pinned: false,
             relative_strips: false,
+            debug_mode: false,
+            debug_console: true,
+            debug_workshop: false,
+            flags: Default::default(),
             mk3_panel: false,
             serve: None,
             panel_viewport: true,
@@ -830,6 +845,9 @@ impl Settings {
                 "focus_pinned" => s.focus_pinned = v == "true",
                 "relative_strips" => s.relative_strips = v == "true",
                 "show_overlay" => s.show_overlay = v == "true",
+                "debug_mode" => s.debug_mode = v == "true",
+                "debug_console" => s.debug_console = v != "false",
+                "debug_workshop" => s.debug_workshop = v == "true",
                 "mk3_panel" => s.mk3_panel = v == "true",
                 "panel_viewport" => s.panel_viewport = v == "true",
                 "jam_panel" => s.jam_panel = v == "true",
@@ -963,6 +981,7 @@ impl Settings {
                         s.render_ahead_ms = n.min(200);
                     }
                 }
+                "low_latency_cpu_dma" => s.low_latency_cpu_dma = v == "true",
                 "buffer_frames" => {
                     if let Ok(n) = v.parse::<u32>()
                         && deckard_engine::output::BUFFER_SIZES.contains(&n)
@@ -970,7 +989,9 @@ impl Settings {
                         s.buffer_frames = n;
                     }
                 }
-                _ => {}
+                k => {
+                    crate::debug_flags::parse(&mut s.flags, k, v);
+                }
             }
         }
         // Settings from before listed the standard folders too (and a settings file
@@ -1187,8 +1208,14 @@ impl Settings {
             out += "sound_midi_default = none\n";
         }
         out += &format!(
-            "buffer_frames = {}\nmulticore = {}\nexact_timing = {}\nrender_ahead_ms = {}\ndisplay_brightness = {}\npad_sensitivity = {}\n",
-            self.buffer_frames, self.multicore, self.exact_timing, self.render_ahead_ms, self.display_brightness, self.pad_sensitivity
+            "buffer_frames = {}\nmulticore = {}\nexact_timing = {}\nrender_ahead_ms = {}\nlow_latency_cpu_dma = {}\ndisplay_brightness = {}\npad_sensitivity = {}\n",
+            self.buffer_frames,
+            self.multicore,
+            self.exact_timing,
+            self.render_ahead_ms,
+            self.low_latency_cpu_dma,
+            self.display_brightness,
+            self.pad_sensitivity
         );
         out += &format!("jam_enabled = {}\n", self.jam_enabled);
         out += &format!(
@@ -1214,6 +1241,10 @@ impl Settings {
         out += &format!("focus_pinned = {}\n", self.focus_pinned);
         out += &format!("relative_strips = {}\n", self.relative_strips);
         out += &format!("show_overlay = {}\n", self.show_overlay);
+        out += &format!("debug_mode = {}\n", self.debug_mode);
+        out += &format!("debug_console = {}\n", self.debug_console);
+        out += &format!("debug_workshop = {}\n", self.debug_workshop);
+        out += &crate::debug_flags::to_text(&self.flags);
         out += &format!("mk3_panel = {}\n", self.mk3_panel);
         out += &format!("panel_viewport = {}\n", self.panel_viewport);
         out += &format!("jam_panel = {}\n", self.jam_panel);

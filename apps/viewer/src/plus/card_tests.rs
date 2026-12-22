@@ -193,3 +193,55 @@ fn a_card_keeps_its_id() {
     assert_eq!((wifi.id(), reader.id()), (Ok(Some(id.clone())), Ok(Some(id.clone()))));
     assert_eq!(named(&reader), Ok(id));
 }
+
+/// Many files to a card in this computer at once: each in place with its time, nothing
+/// left beside them, and one that can't be read said so without stopping the rest.
+#[test]
+fn a_card_reader_takes_many_files_at_once() {
+    use super::batch::Outgoing;
+    let root = tempfile::tempdir().unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let mut files: Vec<Outgoing> = (0..40)
+        .map(|i| {
+            let from = here.path().join(format!("{i}.wav"));
+            std::fs::write(&from, format!("RIFF{i}")).unwrap();
+            Outgoing { from, path: format!("DECKARD/From Desktop/w/{i}.wav"), modified: 1_700_000_000 + i, size: 5 }
+        })
+        .collect();
+    files.insert(3, Outgoing { from: here.path().join("gone.wav"), path: "DECKARD/gone.wav".into(), modified: 1, size: 1 });
+    let card = Reader { root: root.path().to_path_buf() };
+    let done = card.send_many(&files, &Tally::default());
+    assert_eq!(done.len(), 41);
+    assert!(done[3].is_err());
+    assert!(done.iter().enumerate().all(|(i, r)| i == 3 || r.is_ok()), "{done:?}");
+    let list = card.list("DECKARD").unwrap();
+    assert_eq!(list.len(), 40, "nothing beside them: {:?}", list.keys().collect::<Vec<_>>());
+    assert_eq!(list["DECKARD/From Desktop/w/7.wav"].modified, 1_700_000_007);
+    assert_eq!(std::fs::read(root.path().join("DECKARD/From Desktop/w/39.wav")).unwrap(), b"RIFF39");
+}
+
+/// A project open on the Maschine+ isn't sent: it says so, and it's sent next time.
+#[test]
+fn a_project_open_on_the_maschine_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let mut f = FileServer::with(root.path().to_path_buf(), vec![0]);
+    f.set(true);
+    let address = format!("127.0.0.1:{}", f.port());
+    let code = f.sync().lock().unwrap().ask_code(Instant::now()).unwrap();
+    let wifi = Wifi::new(&address, &pair(&address, &code, "Studio Mac").unwrap());
+    f.sync().lock().unwrap().set_open(Some("Projects/Tape.mxprj".into()));
+    let here = tempfile::tempdir().unwrap();
+    let tape = here.path().join("Tape.mxprj");
+    std::fs::write(&tape, b"from the desktop").unwrap();
+    let e = wifi.send(&tape, "Projects/Tape.mxprj", 1_700_000_000, &Tally::default()).unwrap_err();
+    assert_eq!(e, format!("Tape.mxprj: {}", super::card::OPEN));
+}
+
+/// A Maschine+ that announces itself but whose server is off (FILES off, nothing paired)
+/// doesn't answer: asking it for a code says to turn on FILES.
+#[test]
+fn a_maschine_not_answering_is_told_to_turn_on_files() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let e = ask_code(&format!("127.0.0.1:{port}")).unwrap_err();
+    assert_eq!(e, FILES_OFF);
+}

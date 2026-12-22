@@ -104,6 +104,18 @@ impl Read for Local {
 
 /// `from` (`length` bytes) into `to` through `to.part`, modified at `modified`.
 pub(crate) fn write_file(from: &mut dyn Read, length: Option<u64>, to: &Path, modified: u64, t: &Tally) -> Result<(), String> {
+    let part = write_part(from, length, to, modified, t)?;
+    // (Opened to write: Windows doesn't put a file opened only to read on the drive.)
+    let done = std::fs::OpenOptions::new().write(true).open(&part).and_then(|f| f.sync_all()).and_then(|()| std::fs::rename(&part, to));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done.map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// [`write_file`] up to its `.part` beside `to`, not yet on the drive nor put in place:
+/// the part.
+fn write_part(from: &mut dyn Read, length: Option<u64>, to: &Path, modified: u64, t: &Tally) -> Result<PathBuf, String> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -117,15 +129,13 @@ pub(crate) fn write_file(from: &mut dyn Read, length: Option<u64>, to: &Path, mo
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file ended early"));
         }
         f.flush()?;
-        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified))?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&part, to)
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified))
     })();
-    if done.is_err() {
+    if let Err(e) = done {
         let _ = std::fs::remove_file(&part);
+        return Err(format!("{}: {e}", to.display()));
     }
-    done.map_err(|e| format!("{}: {e}", to.display()))
+    Ok(part)
 }
 
 /// A file's stamp on this computer.
@@ -233,6 +243,35 @@ impl Card for Reader {
         write_file(&mut f, length, &self.at(path)?, modified, t)
     }
 
+    /// Each written beside its file, then all of them onto the card at once, then put in
+    /// place: one at a time, each waiting for the card, a folder of small files took ages.
+    fn send_many(&self, files: &[super::batch::Outgoing], t: &Tally) -> Vec<Result<(), String>> {
+        let mut out = Vec::with_capacity(files.len());
+        let mut parts = Vec::new();
+        for (i, o) in files.iter().enumerate() {
+            let part = self.at(&o.path).and_then(|to| {
+                let mut f = std::fs::File::open(&o.from).map_err(|e| format!("{}: {e}", o.from.display()))?;
+                let length = f.metadata().ok().map(|m| m.len());
+                write_part(&mut f, length, &to, o.modified, t).map(|part| (part, to))
+            });
+            match part {
+                Ok(p) => {
+                    parts.push((i, p));
+                    out.push(Ok(()));
+                }
+                Err(e) => out.push(Err(e)),
+            }
+        }
+        crate::sync_batch::flush(parts.iter().map(|(_, (part, _))| part.as_path()));
+        for (i, (part, to)) in parts {
+            if let Err(e) = std::fs::rename(&part, &to) {
+                let _ = std::fs::remove_file(&part);
+                out[i] = Err(format!("{}: {e}", to.display()));
+            }
+        }
+        out
+    }
+
     fn rescan(&self) {}
 
     fn id(&self) -> Result<Option<String>, String> {
@@ -285,6 +324,10 @@ fn patient(lost: Duration) -> ureq::Agent {
 /// What a Maschine+ that doesn't know this computer's token answers.
 pub(crate) const UNKNOWN: &str = "the Maschine+ doesn't know this computer: pair again";
 
+/// Why a project wasn't sent: it's open on the Maschine+ (replaced, its next save there
+/// would put back what was replaced).
+pub(crate) const OPEN: &str = "it's open on the Maschine+, so it's sent at the next sync, once it's closed there";
+
 pub(super) fn failed(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(401) => UNKNOWN.into(),
@@ -309,9 +352,18 @@ pub(crate) fn hello(address: &str, token: Option<&str>) -> Result<serde_json::Va
     Ok(v)
 }
 
+/// What a Maschine+ that's found but doesn't answer is told: its server runs only while
+/// FILES is on or a computer is paired with it.
+pub(crate) const FILES_OFF: &str =
+    "The Maschine+ isn't answering. On it, press SETTINGS, then WI-FI, and turn on FILES. Then press Pair again.";
+
 /// Ask the Maschine+ at `address` to show a pairing code.
 pub(crate) fn ask_code(address: &str) -> Result<(), String> {
-    agent().post(format!("http://{address}/_deckard/pair")).send_empty().map(|_| ()).map_err(failed)
+    match agent().post(format!("http://{address}/_deckard/pair")).send_empty() {
+        Ok(_) => Ok(()),
+        Err(e @ ureq::Error::StatusCode(_)) => Err(failed(e)),
+        Err(_) => Err(FILES_OFF.into()),
+    }
 }
 
 /// The code shown, with this computer's `name`: the token to keep.
@@ -437,6 +489,7 @@ impl Wifi {
         match (sent, body.inner.failed) {
             (Ok(_), _) => Ok(()),
             (Err(_), _) if t.cancel.load(Ordering::Relaxed) => Err("cancelled".into()),
+            (Err(ureq::Error::StatusCode(409)), _) => Err(format!("{}: {OPEN}", path.rsplit('/').next().unwrap_or(path))),
             (Err(_), Some(why)) => Err(format!("{}: {why}", from.display())),
             (Err(e), None) => Err(failed(e)),
         }

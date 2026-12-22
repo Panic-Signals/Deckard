@@ -72,6 +72,8 @@ pub(crate) enum Answer {
     Hello(find::Found),
     /// It shows a pairing code.
     CodeShown,
+    /// It shows none, and why.
+    NoCode(String),
     Paired(store::Unit),
     /// The desktop's side and the card's, looked at.
     Looked(Box<Look>),
@@ -179,7 +181,7 @@ impl crate::App {
             pictures: if s.pictures { crate::plugin_pictures::ni_image_root() } else { None },
             libraries: look.libraries.clone(),
             chosen_libraries: s.libraries.clone(),
-            libraries_to_card: s.libraries_to_card,
+            libraries_to_card: !s.libraries_to_stick,
             sample_folders: s.sample_folders.clone(),
             projects: desk::desks(&look.projects, &|p| s.projects.iter().any(|c| c == p)),
             plugins: s.plugins.iter().filter(|p| look.plugins.contains(p)).cloned().collect(),
@@ -250,6 +252,10 @@ impl crate::App {
                     self.plus.typed.push(f);
                 }
                 Answer::CodeShown => self.plus.message.clear(),
+                Answer::NoCode(e) => {
+                    self.plus.pairing = None;
+                    self.plus.message = e;
+                }
                 Answer::Paired(u) => {
                     let s = self.plus.store();
                     s.units.retain(|x| x.address != u.address);

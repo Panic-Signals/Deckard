@@ -94,7 +94,7 @@ pub(crate) fn receive(root: &Roots, body: &mut impl BufRead, length: u64) -> io:
         }
         return Err(e);
     }
-    flush(&written);
+    flush(written.iter().map(|(part, ..)| part.as_path()));
     for (part, file, i) in written {
         if let Err(e) = std::fs::rename(&part, &file) {
             let _ = std::fs::remove_file(&part);
@@ -125,16 +125,35 @@ fn copy(from: &mut impl Read, size: u64, mut to: Option<&mut File>) -> io::Resul
     Ok(wrote)
 }
 
-/// What was written, on the drives.
-fn flush(written: &[(PathBuf, PathBuf, usize)]) {
+/// The files `written`, on the drives: at once, rather than waiting for the drive after
+/// each.
+pub(crate) fn flush<'a>(written: impl IntoIterator<Item = &'a std::path::Path>) {
     #[cfg(target_os = "linux")]
     {
-        let _ = written;
+        let _ = written.into_iter();
         // SAFETY: sync(2) takes nothing and can't fail.
         unsafe { libc::sync() };
     }
-    #[cfg(not(target_os = "linux"))]
-    for (part, ..) in written {
-        let _ = File::open(part).and_then(|f| f.sync_all());
+    // (Each to the drive, then the drive's own cache emptied once: emptying it after each,
+    // as `sync_all` does here, is what's slow.)
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let mut last = None;
+        for part in written {
+            if let Ok(f) = File::open(part) {
+                // SAFETY: an open file's descriptor.
+                unsafe { libc::fsync(f.as_raw_fd()) };
+                last = Some(f);
+            }
+        }
+        if let Some(f) = last {
+            // SAFETY: an open file's descriptor.
+            unsafe { libc::fcntl(f.as_raw_fd(), libc::F_FULLFSYNC) };
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    for part in written {
+        let _ = std::fs::OpenOptions::new().write(true).open(part).and_then(|f| f.sync_all());
     }
 }

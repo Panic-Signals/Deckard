@@ -20,7 +20,7 @@ fn what_the_sync_remembers_comes_back_as_it_was() {
     let s = Store {
         units: vec![Unit { name: "DECKARD on deckard-plus".into(), address: "192.168.1.81".into(), token: "ab12".into() }],
         plugins_folder: Some(PathBuf::from("/Users/a/Linux plug-ins")),
-        libraries_to_card: true,
+        libraries_to_stick: true,
         sample_folders: vec![PathBuf::from("/Volumes/music/Waves")],
         libraries: vec!["Deep Matter".into()],
         kinds: vec!["groups".into(), "samples".into()],
@@ -137,4 +137,15 @@ fn only_a_maschine_is_found() {
     assert_eq!(super::find::unit(&service("Jam", &[])), None);
     let found = super::find::unit(&service("DECKARD on deckard-plus", &[("path", "/_deckard/")])).unwrap();
     assert_eq!((found.name.as_str(), found.address.as_str()), ("DECKARD on deckard-plus", "192.168.1.9"));
+}
+
+/// New libraries go to the SD card unless the USB stick is chosen: writing a new image to
+/// the stick erases what was synced there. The old setting, the stick unless the card was
+/// chosen, is left behind.
+#[test]
+fn libraries_go_to_the_sd_card_unless_the_stick_is_chosen() {
+    assert!(!Store::default().libraries_to_stick);
+    assert!(!Store::from_json(r#"{"libraries_to_card": false}"#).libraries_to_stick);
+    let stick = Store { libraries_to_stick: true, ..Store::default() };
+    assert!(Store::from_json(&stick.to_json()).libraries_to_stick);
 }
