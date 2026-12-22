@@ -1,11 +1,16 @@
 //! Linux only: the audio threads asked for real-time scheduling.
 
-/// The calling thread's policy and priority.
+/// The calling thread's policy and priority as reported by the kernel.
 fn scheduling() -> (i32, i32) {
-    let mut policy = 0;
+    // Read the kernel state directly because pthread_getschedparam can cache it.
+    // SAFETY: a pid of zero selects the calling thread.
+    let policy = unsafe { libc::sched_getscheduler(0) };
+    assert!(policy >= 0, "could not read thread scheduling policy: {}", std::io::Error::last_os_error());
+
     let mut param = libc::sched_param { sched_priority: 0 };
-    // SAFETY: both point at valid places, for the calling thread.
-    unsafe { libc::pthread_getschedparam(libc::pthread_self(), &mut policy, &mut param) };
+    // SAFETY: param is valid for the call, and a pid of zero selects the calling thread.
+    let result = unsafe { libc::sched_getparam(0, &mut param) };
+    assert_eq!(result, 0, "could not read thread scheduling priority: {}", std::io::Error::last_os_error());
     (policy, param.sched_priority)
 }
 
@@ -14,11 +19,17 @@ fn scheduling() -> (i32, i32) {
 /// the granted path is the one tested.)
 #[test]
 fn promoting_asks_for_fifo_and_is_left_alone_when_refused() {
-    let (granted, got) = std::thread::spawn(|| (super::try_promote(), scheduling())).join().unwrap();
+    let (before, granted, after) = std::thread::spawn(|| {
+        let before = scheduling();
+        let granted = super::try_promote();
+        (before, granted, scheduling())
+    })
+    .join()
+    .unwrap();
     if granted {
-        assert_eq!(got, (libc::SCHED_FIFO, super::PRIORITY));
+        assert_eq!(after, (libc::SCHED_FIFO, super::PRIORITY));
     } else {
-        assert_eq!(got.0, libc::SCHED_OTHER);
+        assert_eq!(after, before);
     }
 }
 
