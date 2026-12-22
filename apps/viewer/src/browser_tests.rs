@@ -224,13 +224,80 @@ fn double_click_loads_a_one_shot_into_the_focused_sound() {
     assert!(zones[0].sample.path.ends_with("Hit.wav"));
 }
 
+#[test]
+fn failed_quick_browse_keeps_browser_filters_cleared_on_the_next_search() {
+    use deckard_library::{Item, Library, Query};
+    use deckard_surface::{Action, Browse};
+
+    let (_tmp, dir) = temp();
+    let path = dir.join("library.db3");
+    let mut lib = Library::new(None, &path).unwrap();
+    for (name, vendor, product, bank, category, character) in [
+        ("Kick Hit", "Acme", "Drum Kit", "Studio", "Drums", "Clean"),
+        ("Shaker Hit", "Baker", "Percussion Kit", "Live", "Percussion", "Bright"),
+    ] {
+        lib.add_entry(Item {
+            kind: Kind::OneShot,
+            path: dir.join(format!("{name}.wav")),
+            name: name.into(),
+            vendor: vendor.into(),
+            product: Some(product.into()),
+            bank: vec![product.into(), bank.into()],
+            types: vec![vec![category.into()]],
+            characters: vec![character.into()],
+            ..Default::default()
+        });
+    }
+    drop(lib);
+    let mut app = App::default();
+    app.new_project();
+    let sample = dir.join("Unindexed.wav");
+    wav(&sample, 4410);
+    app.load_item(&Item { path: sample, kind: Kind::OneShot, ..Default::default() }, None).unwrap();
+    app.browser.start(None, path, vec![]);
+    for action in [
+        BrowseAct::Kind(Kind::OneShot),
+        BrowseAct::VendorKey(Some("acme".into())),
+        BrowseAct::Product(Some("Drum Kit".into())),
+        BrowseAct::Bank(0, Some("Studio".into())),
+        BrowseAct::Types(vec!["Drums".into()]),
+        BrowseAct::Character("Clean".into(), true),
+        BrowseAct::Text("Kick".into()),
+    ] {
+        app.browse(action);
+        app.browser.wait();
+    }
+    assert_eq!(app.browser.results.items.len(), 1);
+    assert_eq!(app.browser.view().vendor, Some(0));
+    assert_eq!(app.browser.query.product.as_deref(), Some("Drum Kit"));
+    assert_eq!(app.browser.query.browser_bank, ["Studio"]);
+    assert_eq!(app.browser.query.types, ["Drums"]);
+    assert_eq!(app.browser.query.characters, ["Clean"]);
+
+    app.surface_act(Action::Browse(Browse::Quick(true)));
+    app.browser.wait();
+    assert!(app.surface_view().control.quick_browse, "the magnifier searched for the loaded sample");
+    assert!(app.browser.selected_item().is_none());
+    let cleared = Query { kind: Kind::OneShot, ..Default::default() };
+    assert_eq!(app.browser.query, cleared);
+    assert_eq!(app.browser.results.items.len(), 2);
+
+    app.browse(BrowseAct::Text("Hit".into()));
+    app.browser.wait();
+    assert_eq!(app.browser.results.items.len(), 2, "the next search should still show both hits");
+    assert_eq!(app.browser.view().vendor, None);
+    assert_eq!(app.browser.query, Query { text: "Hit".into(), ..cleared });
+}
+
 /// The MK3's magnifier is Quick Browse: the search that loaded the sound's sample comes
 /// back, on the Control page, until another sound is focused.
 #[test]
 fn quick_browse_recalls_the_search_that_loaded_the_sample() {
     use deckard_surface::{Action, Browse};
     let (_tmp, dir) = temp();
-    let Some(mut h) = open_browser(&dir) else { return };
+    let mut h = crate::tests::blank_harness(false);
+    h.state_mut().browser.start(None, dir.join("library.db3"), vec![]);
+    act(&mut h, BrowseAct::Toggle);
     let hit = dir.join("Maschine 3/Samples/Hit.wav");
     std::fs::create_dir_all(hit.parent().unwrap()).unwrap();
     wav(&hit, 4410);

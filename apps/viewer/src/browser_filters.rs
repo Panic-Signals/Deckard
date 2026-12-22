@@ -399,7 +399,10 @@ impl BrowserFilters {
         }
         let q = Query { kind: base.kind, user: base.user, ..Default::default() };
         let source = catalog(context(&q))?;
-        let p = source.catalog.project(&FilterSelection::default(), &q);
+        // Keep the worker's choices in sync with the cleared filters it shows.
+        self.selection = FilterSelection::default();
+        self.remember_vendor(source.context, None);
+        let p = self.project(&source, &q);
         Ok((q, p, source.error, source.generation))
     }
 }
