@@ -105,7 +105,8 @@ impl Read for Local {
 /// `from` (`length` bytes) into `to` through `to.part`, modified at `modified`.
 pub(crate) fn write_file(from: &mut dyn Read, length: Option<u64>, to: &Path, modified: u64, t: &Tally) -> Result<(), String> {
     let part = write_part(from, length, to, modified, t)?;
-    let done = std::fs::File::open(&part).and_then(|f| f.sync_all()).and_then(|()| std::fs::rename(&part, to));
+    // (Opened to write: Windows doesn't put a file opened only to read on the drive.)
+    let done = std::fs::OpenOptions::new().write(true).open(&part).and_then(|f| f.sync_all()).and_then(|()| std::fs::rename(&part, to));
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }
