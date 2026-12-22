@@ -59,7 +59,6 @@ fn seventeen_slices_make_two_groups_of_pads() {
     let (mut app, _tmp) = sliced(17);
     let before = project(&app);
     let (g, s) = (app.group, app.sound);
-    let focus = (g, s, app.zone, app.sampling.tab);
     let name = before.groups[g].sounds[s].name.clone();
     let slices = app.sampling.slices.clone();
     app.sampling_act(S::SliceToEnd(false));
@@ -84,7 +83,8 @@ fn seventeen_slices_make_two_groups_of_pads() {
     assert!(p.groups[n].patterns.is_empty(), "No Pattern: none");
     // What was sliced is as it was.
     assert_eq!(format!("{:?}", p.groups[g].sounds), format!("{:?}", before.groups[g].sounds));
-    assert_eq!((app.group, app.sound, app.zone, app.sampling.tab), focus);
+    // The focus is on the first new group's first pad, on EDIT: the pads play the slices.
+    assert_eq!((app.group, app.sound, app.zone, app.sampling.tab), (n, 0, 0, 1));
     assert_eq!(app.sampling.slices, slices);
     assert!(app.status.contains("17 slices"), "{}", app.status);
     // One step back: both groups gone.
