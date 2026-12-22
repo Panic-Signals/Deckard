@@ -45,13 +45,13 @@ fn run_winit_paint_with_modal(install_guard: bool, trigger_via_frame_guard: bool
         static TRIGGER_MODAL: Cell<bool> = const { Cell::new(false) };
     }
 
-    static ACTIVE_DLG: AtomicIsize = AtomicIsize::new(0);
-    static WATCHDOG_STOP: AtomicBool = AtomicBool::new(false);
-
-    unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, _wp: WPARAM, _lp: LPARAM) -> isize {
+    unsafe extern "system" fn dlg_proc(dlg: HWND, msg: u32, _wp: WPARAM, lp: LPARAM) -> isize {
         match msg {
             WM_INITDIALOG => {
-                ACTIVE_DLG.store(dlg as isize, Ordering::Release);
+                // This run's own slot (the tests run at once: a shared one could hold the
+                // other test's dialog, and the watchdog would close that instead of this).
+                // SAFETY: `run_modal_dialog` passes its `AtomicIsize`, alive until the dialog ends.
+                unsafe { &*(lp as *const AtomicIsize) }.store(dlg as isize, Ordering::Release);
                 unsafe { SetTimer(dlg, 1, 15, None) };
                 1
             }
@@ -87,8 +87,8 @@ fn run_winit_paint_with_modal(install_guard: bool, trigger_via_frame_guard: bool
             class: 0,
             title: 0,
         };
-        ACTIVE_DLG.store(0, Ordering::Release);
-        WATCHDOG_STOP.store(false, Ordering::Release);
+        let active = Arc::new(AtomicIsize::new(0));
+        let active_bg = active.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
         // Safety net: if WM_TIMER is starved, close the modal dialog after 250 ms
@@ -99,14 +99,14 @@ fn run_winit_paint_with_modal(install_guard: bool, trigger_via_frame_guard: bool
                 std::thread::sleep(Duration::from_millis(5));
             }
             if !stop_bg.load(Ordering::Acquire) {
-                let h = ACTIVE_DLG.load(Ordering::Acquire) as HWND;
+                let h = active_bg.load(Ordering::Acquire) as HWND;
                 if !h.is_null() {
                     unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
                 }
             }
         });
         let started = Instant::now();
-        let res = unsafe { DialogBoxIndirectParamW(ptr::null_mut(), &tmpl.dlg, owner, Some(dlg_proc), 0) };
+        let res = unsafe { DialogBoxIndirectParamW(ptr::null_mut(), &tmpl.dlg, owner, Some(dlg_proc), Arc::as_ptr(&active) as LPARAM) };
         let elapsed = started.elapsed();
         stop.store(true, Ordering::Release);
         let _ = watchdog.join();
