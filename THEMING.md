@@ -30,6 +30,10 @@ Maschine keeps the ordinary dark window. LCD, Palenight and Solarized Dark resty
   of your own can build on it with `base = "system"`; its Lua sees the desktop's
   colours in the `SYSTEM` table.
 
+  | The MK3's screens under six Omarchy themes | The window under the same six |
+  |---|---|
+  | ![The System theme on the MK3's screens](docs/screenshots/theme-system-mk3.png) | ![The System theme in the window](docs/screenshots/theme-system-window.png) |
+
 Pick one in **Preferences ▸ Hardware ▸ Controller theme**. The window's own menu on
 that page is **Desktop theme**.
 
