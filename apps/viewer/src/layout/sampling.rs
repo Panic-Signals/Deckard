@@ -135,6 +135,8 @@ pub struct SamplingState {
     pub zero_x: bool,
     /// The SLICE tool removes instead of adding.
     pub remove_tool: bool,
+    /// Neither tool is on (its button was clicked again): a click plays the slice.
+    pub tool_off: bool,
     pub pattern_mode: usize,
     /// Where APPLY puts the slices (`APPLY_TO`), and whether its notes play them shuffled.
     pub apply_to: usize,
@@ -192,6 +194,7 @@ impl Default for SamplingState {
             sensitivity: 0.5,
             zero_x: true,
             remove_tool: false,
+            tool_off: false,
             pattern_mode: 2,
             apply_to: 0,
             shuffle: false,
@@ -260,6 +263,19 @@ fn column_of(frames: &[[f32; 2]], peaks: &[[(f32, f32); 2]], a: usize, b: usize)
 }
 
 impl SamplingState {
+    /// A tool's button clicked (`remove`: REMOVE's, else SLICE's): that tool on, or, the
+    /// one that was on, off.
+    pub fn pick_tool(&mut self, remove: bool) {
+        self.tool_off = !self.tool_off && self.remove_tool == remove;
+        self.remove_tool = remove;
+    }
+
+    /// The tool a click on the waveform uses (`Some(true)`: REMOVE, `Some(false)`:
+    /// SLICE), in Manual with one on. None (also with ALT held): the click plays the slice.
+    pub fn click_tool(&self, alt: bool) -> Option<bool> {
+        (self.slice_mode == 3 && !self.tool_off && !alt).then_some(self.remove_tool)
+    }
+
     /// Show `sample` (for `key`), computing its peak blocks. The part of it shown stays
     /// where it was looked at: a zone come back to shows what it showed, another zone of
     /// the same file (a slice) or of another file the same stretch of frames (as much of
@@ -1610,13 +1626,12 @@ fn wave(
     {
         let f = xf(pos.x) as usize;
         if slices {
-            // Manual: the tool chosen cuts or joins (ALT: hear the slice); else a click
-            // plays the slice under it.
-            let tool = st.slice_mode == 3 && !ui.input(|i| i.modifiers.alt);
-            acts.push(sact(match (tool, st.remove_tool) {
-                (true, true) => SamplingAct::RemoveSliceAt(f),
-                (true, false) => SamplingAct::SliceAt(f),
-                _ => SamplingAct::PlaySliceAt(f),
+            // Manual: the tool chosen cuts or joins (ALT, or neither tool on: hear the
+            // slice); else a click plays the slice under it.
+            acts.push(sact(match st.click_tool(ui.input(|i| i.modifiers.alt)) {
+                Some(true) => SamplingAct::RemoveSliceAt(f),
+                Some(false) => SamplingAct::SliceAt(f),
+                None => SamplingAct::PlaySliceAt(f),
             }));
         } else {
             acts.push(sact(SamplingAct::Select(None)));
@@ -2224,7 +2239,7 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)),
         "SLICE",
         manual,
-        manual && !st.remove_tool,
+        manual && !st.tool_off && !st.remove_tool,
         "slice",
     ) {
         acts.push(sact(SamplingAct::RemoveTool(false)));
@@ -2236,7 +2251,7 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)),
         "REMOVE",
         manual,
-        manual && st.remove_tool,
+        manual && !st.tool_off && st.remove_tool,
         "remove",
     ) {
         acts.push(sact(SamplingAct::RemoveTool(true)));

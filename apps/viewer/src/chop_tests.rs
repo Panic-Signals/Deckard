@@ -621,3 +621,27 @@ fn slice_prehear_respects_mute_and_choke_groups() {
     app.choke_prehear_for_pad(0, 1);
     assert!(app.prehear_from.is_none(), "pad in same choke group cuts active slice prehear");
 }
+
+/// SLICE and REMOVE (the software's mouse tools, in Manual): a tool's button clicked
+/// again turns it off, and with neither on a click plays the slice under it.
+#[test]
+fn a_slice_tool_clicked_again_is_off_and_a_click_plays() {
+    let (mut app, _tmp) = app();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    let st = |app: &crate::App| (app.sampling.click_tool(false), app.sampling.click_tool(true));
+    assert_eq!(st(&app), (Some(false), None), "SLICE to begin with; ALT plays");
+    app.sampling_act(S::RemoveTool(true));
+    assert_eq!(st(&app), (Some(true), None), "REMOVE");
+    app.sampling_act(S::RemoveTool(true));
+    assert_eq!(st(&app), (None, None), "REMOVE again: neither");
+    app.sampling_act(S::RemoveTool(false));
+    assert_eq!(st(&app), (Some(false), None), "SLICE on from neither");
+    app.sampling_act(S::RemoveTool(false));
+    assert_eq!(st(&app), (None, None), "SLICE again: neither");
+    app.sampling_act(S::RemoveTool(true));
+    assert_eq!(st(&app), (Some(true), None), "REMOVE on from neither");
+    // Out of Manual there are no tools: a click plays.
+    app.sampling_act(S::SliceMode(1));
+    assert_eq!(st(&app), (None, None));
+}

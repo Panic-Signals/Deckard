@@ -10563,7 +10563,7 @@ impl App {
                 self.sampling.zero_x = on;
                 self.compute_slices();
             }
-            S::RemoveTool(on) => self.sampling.remove_tool = on,
+            S::RemoveTool(on) => self.sampling.pick_tool(on),
             S::SliceAt(f) => {
                 if self.sampling.slice_mode == 3 && !self.sampling.slices.contains(&f) {
                     self.sampling.slices.push(f);
