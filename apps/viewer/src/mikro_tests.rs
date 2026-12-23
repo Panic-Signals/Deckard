@@ -89,9 +89,12 @@ fn mikro_pad_hits_focus_sounds() {
     run(&mut app, vec![Event::PadOn(3, 0.8), Event::PadOff(3)]);
     assert_eq!(app.sound, 2, "focused sound should be 0-based index 2 (sound 3)");
 
-    // Hitting empty pad 5 must NOT change focus away from sound 3.
+    // Empty slots follow On Trigger too, so the next load goes to the struck pad.
     run(&mut app, vec![Event::PadOn(5, 0.8), Event::PadOff(5)]);
-    assert_eq!(app.sound, 2, "empty pad hit must not focus sound");
+    assert_eq!(app.sound, 4);
+    app.settings.focus_pinned = true;
+    run(&mut app, vec![Event::PadOn(6, 0.8), Event::PadOff(6)]);
+    assert_eq!(app.sound, 4, "Pinned leaves the target alone");
 }
 
 #[test]
@@ -369,9 +372,9 @@ fn mikro_empty_pads_are_off_and_loaded_pads_flash_then_settle() {
         assert_eq!(leds.get(&format!("LED_PAD_{pad}")), Some(0), "empty pad {pad} must be dark");
     }
 
-    // Hitting empty pad 5 does NOT select sound 5 or light/flash pad 5.
+    // Empty pads take focus without flashing like loaded sounds.
     let (leds, _screen, _route) = run(&mut app, vec![Event::PadOn(5, 0.8)]);
-    assert_eq!(app.sound, 0);
+    assert_eq!(app.sound, 4);
     assert_eq!(leds.get("LED_PAD_5"), Some(0));
     run(&mut app, vec![Event::PadOff(5)]);
 
@@ -743,6 +746,47 @@ fn mikro_stop_led_and_solo_sound_and_group() {
         ],
     );
     assert!(doc.borrow().project().groups.iter().all(|g| !g.muted), "second group solo tap unmutes all groups");
+}
+
+#[test]
+fn mikro_octave_pads_shift_the_live_keyboard_only_in_keyboard_mode() {
+    let mut app = app();
+    let doc = app.doc.clone().unwrap();
+    doc.borrow_mut().add_pattern(0, 0, "P").unwrap();
+    doc.borrow_mut()
+        .add_note(
+            0,
+            0,
+            deckard_model::Note {
+                sound: 0,
+                position: 0,
+                length: 240,
+                pitch: 60,
+                velocity: 100,
+                probability: 100,
+                ratchet: Default::default(),
+                expr: None,
+            },
+        )
+        .unwrap();
+    let shift_pad = |app: &mut crate::App, pad| {
+        run(
+            app,
+            vec![Event::Button("BUTTON_SHIFT", true), Event::PadOn(pad, 0.8), Event::PadOff(pad), Event::Button("BUTTON_SHIFT", false)],
+        )
+        .2
+    };
+    press(&mut app, "BUTTON_KEYBOARD");
+    for (pad, pitch) in [(15, 48), (15, 36), (15, 24), (15, 24), (16, 36)] {
+        let route = shift_pad(&mut app, pad);
+        assert_eq!(route.pads[24].as_slice(), &[(0, 0, pitch)]);
+        assert_eq!(doc.borrow().project().groups[0].patterns[0].notes[0].pitch, 60);
+    }
+    press(&mut app, "BUTTON_PAD_MODE");
+    shift_pad(&mut app, 15);
+    assert_eq!(doc.borrow().project().groups[0].patterns[0].notes[0].pitch, 48);
+    shift_pad(&mut app, 16);
+    assert_eq!(doc.borrow().project().groups[0].patterns[0].notes[0].pitch, 60);
 }
 
 #[test]

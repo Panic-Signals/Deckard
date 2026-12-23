@@ -839,7 +839,7 @@ fn mikro_mk2_solo_and_mute_latches_are_exclusive() {
 }
 
 #[test]
-fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_and_unselectable() {
+fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_but_selectable() {
     use deckard_mikro::leds::{SHADE_BRIGHT, SHADE_DIM, SHADE_FLASH, colour};
 
     let mut d = mikro();
@@ -865,9 +865,9 @@ fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_and_unselectable() {
     d.pad(c2, r2, false, &v, now);
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_DIM)));
 
-    // Empty pad 8: stays OFF even if struck/held or even if v.sound points to it, and striking must NOT select it.
+    // Empty pad 8 takes focus without lighting up.
     let (c8, r8) = pad_rc(8);
-    assert!(actions(d.pad(c8, r8, true, &v, now)).is_empty(), "empty pad hit must not focus sound");
+    assert_eq!(actions(d.pad(c8, r8, true, &v, now)), vec![Action::FocusSound(7)]);
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_8"), Some(0), "held empty pad stays off");
     d.pad(c8, r8, false, &v, now);
     v.sound = 4;
@@ -901,12 +901,26 @@ fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_and_unselectable() {
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_FLASH)));
     v.groups[0].sounds[1].playing = false;
     v.groups[0].sounds[1].muted = true;
+    assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_3"), Some(colour(0, SHADE_BRIGHT)), "unfocused and unmuted");
+    v.groups[0].sounds[1].playing = true; // stale playback must not override mute
+    v.sound = 1;
+    assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_DIM)), "even the focused pad dims");
     d.button("BUTTON_MUTE", true, &v, now);
     let leds = d.mikro_leds(&v, now);
     assert_eq!(leds.get("LED_PAD_1"), Some(colour(0, SHADE_BRIGHT)));
     assert_eq!(leds.get("LED_PAD_2"), Some(colour(0, SHADE_DIM)));
     assert_eq!(leds.get("LED_PAD_4"), Some(0), "empty pad stays off in MUTE mode");
     d.button("BUTTON_MUTE", false, &v, now);
+    let released = d.mikro_leds(&v, now);
+    assert_eq!(released.get("LED_PAD_2"), Some(colour(0, SHADE_DIM)));
+    assert_eq!(released.get("LED_PAD_3"), Some(colour(0, SHADE_BRIGHT)));
+    assert_eq!(released.get("LED_PAD_4"), Some(0));
+    v.groups[0].sounds[1].playing = false;
+    v.groups[0].sounds[1].muted = false;
+    v.groups[0].sounds[3].muted = true; // empty slot
+    let normal = d.mikro_leds(&v, now);
+    assert_eq!(normal.get("LED_PAD_2"), Some(colour(0, SHADE_BRIGHT)));
+    assert_eq!(normal.get("LED_PAD_3"), Some(colour(0, SHADE_DIM)), "focus lighting returns");
 }
 
 #[test]
