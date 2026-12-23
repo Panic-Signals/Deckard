@@ -165,7 +165,7 @@ impl crate::App {
             }
             Err(e) => {
                 // Internal DnD still works; only show error for real external-drag attempts.
-                if e.contains("copied file URI") {
+                if e.contains("copied file URI") || e.contains("exported —") {
                     self.status = e;
                 } else if e.contains("drop target did not accept file drag")
                     || e.contains("no X11 drop target")
@@ -190,9 +190,39 @@ fn system(files: &[PathBuf]) -> Result<(), String> {
     linux::start(files)
 }
 
-#[cfg(all(not(target_os = "macos"), not(target_os = "linux")))]
+#[cfg(target_os = "windows")]
+fn system(files: &[PathBuf]) -> Result<(), String> {
+    windows_drag::start(files)
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_os = "linux"), not(target_os = "windows")))]
 fn system(_files: &[PathBuf]) -> Result<(), String> {
     Err("dragging out is not supported on this platform yet".into())
+}
+
+#[cfg(target_os = "windows")]
+mod windows_drag {
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+
+    /// Windows handoff: export is already done; open Explorer with the file selected
+    /// so the user can drag it from Explorer (real OLE DoDragDrop source not implemented).
+    pub fn start(files: &[PathBuf]) -> Result<(), String> {
+        let Some(file) = files.first() else {
+            return Err("nothing to drag".into());
+        };
+        let arg = format!("/select,{}", file.display());
+        Command::new("explorer.exe")
+            .arg(&arg)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .or_else(|_| Command::new("explorer").arg(&arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn())
+            .map_err(|e| format!("could not open Explorer: {e}"))?;
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Err(format!("slice exported — drag it from Explorer ({name})"))
+    }
 }
 
 #[cfg(target_os = "linux")]
