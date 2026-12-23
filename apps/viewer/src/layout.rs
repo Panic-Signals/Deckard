@@ -216,6 +216,46 @@ fn shade(a: u8) -> Color32 {
     if brighter(d.ink, d.s00) { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) }
 }
 
+/// Whether the window is light: dark writing on a bright field.
+fn light_window() -> bool {
+    let d = desk();
+    !brighter(d.ink, d.s00)
+}
+
+/// The piano roll's keys: (white key, black key). A light window keeps them a
+/// keyboard: white keys brighter than its field, black keys most of the way to its writing.
+fn key_fills() -> (Color32, Color32) {
+    if light_window() { (deeper(s00(), ink(), 0.4), grey(0xE0)) } else { (grey(0x9B), s00()) }
+}
+
+/// A key's label: on a black key, or on a white or lit one.
+fn key_label(on_black: bool) -> Color32 {
+    match (on_black, light_window()) {
+        (true, false) => white(170),
+        (true, true) => deeper(s00(), ink(), 0.2),
+        (false, _) => Color32::BLACK,
+    }
+}
+
+/// Relative luminance (WCAG) of an opaque colour.
+fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// `c` (a group's, sound's or scene's colour) as writing on the window's field: as it
+/// is on a dark window; on a light one, darkened until it reads (4.5 : 1).
+pub(crate) fn on_field(c: Color32) -> Color32 {
+    if !light_window() {
+        return c;
+    }
+    let field = luminance(s00()) + 0.05;
+    (0..=20).map(|i| dim(c, 1.0 - i as f32 / 20.0)).find(|&w| field / (luminance(w) + 0.05) >= 4.5).unwrap_or(Color32::BLACK)
+}
+
 /// Whether `a` is the brighter of the two.
 fn brighter(a: Color32, b: Color32) -> bool {
     let y = |c: Color32| 0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b());
@@ -4584,7 +4624,7 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
         let end = (*i..next).rev().find(|&m| params.get(m).and_then(|x| x.as_ref()).is_some()).map_or(*i + 1, |m| m + 1);
         let (x0, x1) = (slot_x(*i), slot_x(end) - 13.0);
         let y = header.bottom() + 9.0;
-        let t = painter.text(Pos2::new(x0, y), Align2::LEFT_CENTER, name.as_ref(), font(10.0), gcol);
+        let t = painter.text(Pos2::new(x0, y), Align2::LEFT_CENTER, name.as_ref(), font(10.0), on_field(gcol));
         if t.right() + 6.0 < x1 {
             painter.hline((t.right() + 6.0)..=x1, y, Stroke::new(1.0, white(40)));
         }
@@ -5764,7 +5804,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let pat = pattern_ref(p, app.group, editor_pattern);
     // The Sampling view replaces the pattern editor; the sound list stays.
     if app.sampling_open {
-        label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
+        label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, on_field(gcol));
         pad_view::title_buttons(ui, app, col, acts);
         let list = Rect::from_min_max(Pos2::new(col.left(), col.top() + 57.0), col.max);
         painter.hline(col.x_range(), list.top() - 0.5, Stroke::new(1.0, Color32::BLACK));
@@ -5807,7 +5847,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     }
 
     // Titles: sound list 57 = editor header 38 + timeline 19.
-    label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
+    label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, on_field(gcol));
     pad_view::title_buttons(ui, app, col, acts);
     let header = Rect::from_min_size(ed.min, Vec2::new(ed.width(), 38.0));
     let bar = p.bar_length().max(1);
@@ -5818,7 +5858,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             let sep = |p: &Painter, x: f32| {
                 p.vline(x, (y - 8.0)..=(y + 8.0), Stroke::new(1.0, s02()));
             };
-            let r = painter.text(Pos2::new(header.left() + 10.0, y), Align2::LEFT_CENTER, name, font(15.0), gcol);
+            let r = painter.text(Pos2::new(header.left() + 10.0, y), Align2::LEFT_CENTER, name, font(15.0), on_field(gcol));
             let mut x = r.right() + 14.0;
             sep(&painter, x);
             x += 14.0;
@@ -6502,15 +6542,16 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             }
             // The keyboard: white and black keys, C labelled; a click plays the pitch.
             let key = Rect::from_min_size(Pos2::new(keys.left(), y), Vec2::new(keys.width(), row_h));
-            kp.rect_filled(key, 0.0, if black_key { s00() } else { grey(0x9B) });
+            let (white_key, black_key_fill) = key_fills();
+            kp.rect_filled(key, 0.0, if black_key { black_key_fill } else { white_key });
             // The focused Sound's colour is the quiet key tint. Root notes are
             // full colour; notes outside the scale are dulled relative to them.
             kp.rect_filled(key, 0.0, with_alpha(sound_colour, if root_note { 255 } else { 26 }));
             if !in_scale {
-                kp.rect_filled(key, 0.0, black(if root_note { 22 } else { 82 }));
+                kp.rect_filled(key, 0.0, shade(if root_note { 22 } else { 82 }));
             }
             if !working_octave {
-                kp.rect_filled(key, 0.0, black(110));
+                kp.rect_filled(key, 0.0, shade(110));
             }
             if pitch_active {
                 kp.rect_filled(key, 0.0, sound_colour);
@@ -6518,7 +6559,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             kp.hline(key.x_range(), key.bottom() - 0.5, Stroke::new(1.0, s00()));
             // Each octave's lowest key is named (C); folded, every key with room is.
             if octave_base || (app.settings.scale_fold && row_h >= 10.0) {
-                let ink = if black_key && !pitch_active && !root_note { white(170) } else { Color32::BLACK };
+                let ink = key_label(black_key && !pitch_active && !root_note);
                 label(&kp, key, 4.0, &note_name(pitch), 9.0, ink);
             }
             // Sounds on press, not release, as an instrument should.

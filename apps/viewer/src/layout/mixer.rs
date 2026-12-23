@@ -731,7 +731,7 @@ fn group_tabs(ui: &mut Ui, app: &App, p: &deckard_model::Project, painter: &Pain
             let on = super::lcd_readable(col).unwrap_or(black(245));
             (on, on)
         } else {
-            (col, white(200))
+            (crate::layout::on_field(col), white(200))
         };
         let text = clip.with_clip_rect(inner.intersect(tabs));
         text.text(Pos2::new(inner.left() + 6.0, inner.center().y), Align2::LEFT_CENTER, group_id(g), font(12.0), id_ink);
@@ -785,10 +785,12 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
             let on = super::lcd_readable(mute_col).unwrap_or(Color32::from_black_alpha(245));
             (mute_col, on, on)
         }
-        (false, true, true) => (s02(), mute_col, white(190)),
-        (false, true, false) => (s02(), st.color, white(255)),
-        (false, false, true) => (if sounds { s00() } else { s05() }, mute_col, white(142)),
-        (false, false, false) => (if matches!(st.ch, Channel::Sound(..)) { s00() } else { s05() }, st.color, white(245)),
+        (false, true, true) => (s02(), crate::layout::on_field(mute_col), white(190)),
+        (false, true, false) => (s02(), crate::layout::on_field(st.color), white(255)),
+        (false, false, true) => (if sounds { s00() } else { s05() }, crate::layout::on_field(mute_col), white(142)),
+        (false, false, false) => {
+            (if matches!(st.ch, Channel::Sound(..)) { s00() } else { s05() }, crate::layout::on_field(st.color), white(245))
+        }
     };
     painter.rect_filled(head, 0.0, bg);
     if st.selected && !st.focused && !master && extra.is_none() {

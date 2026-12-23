@@ -806,7 +806,13 @@ pub fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut Vec<Act
             acts.push(sact(SamplingAct::Audition(z.root_key)));
         }
         let name = z.sample.path.rsplit(['/', '\\']).next().unwrap_or("");
-        let t = painter.text(Pos2::new(play.right() + 6.0, info.center().y), Align2::LEFT_CENTER, name, font(12.0), gcol);
+        let t = painter.text(
+            Pos2::new(play.right() + 6.0, info.center().y),
+            Align2::LEFT_CENTER,
+            name,
+            font(12.0),
+            crate::layout::on_field(gcol),
+        );
         // Out of the window, as a file: onto another sampler, a track, the Finder.
         let grip = Rect::from_min_size(Pos2::new(t.right() + 8.0, info.top() + 1.0), Vec2::new(40.0, 14.0));
         let resp = ui.interact(grip, ui.id().with("samp-drag-out"), Sense::drag()).on_hover_text(
