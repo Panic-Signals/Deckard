@@ -599,6 +599,7 @@ fn main() {
             layout::style(&cc.egui_ctx);
             let mut app = App {
                 midi_devices: midi_devices::MidiDevices::new(menu::settings_dir().map(|d| d.join("controller"))),
+                desktop: drop_pos::Desktop::new(cc),
                 screenshot,
                 scripts,
                 model,
@@ -1802,7 +1803,7 @@ pub struct App {
     /// Where audio files dragged from the desktop are over the window, and those
     /// dropped this frame (they go to the sound row there: `drop_samples`).
     file_drag: Option<egui::Pos2>,
-    dropped_samples: Vec<PathBuf>,
+    desktop: drop_pos::Desktop,
     /// The focused sound's Audio plug-in take in focus (group, sound, take): its frames
     /// and rate (for its tempo).
     take_info: Option<((usize, usize, usize), usize, u32)>,
@@ -3831,6 +3832,10 @@ impl App {
             ui.label("Sound colors");
             ui.checkbox(&mut self.settings.group_sound_auto_color, "Group sound auto color")
                 .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
+            ui.end_row();
+            ui.label("Piano roll");
+            ui.checkbox(&mut self.settings.preview_note_drag, "Preview notes while dragging")
+                .on_hover_text("With Audition on, hear each new pitch as you drag a note up or down.");
             ui.end_row();
             ui.label("Small screens");
             ui.checkbox(&mut self.settings.small_screen_workarounds, "Small Screen Workarounds")
@@ -15482,6 +15487,7 @@ impl eframe::App for App {
 
     /// Leave the MK3 dark, as it was before DECKARD started.
     fn on_exit(&mut self) {
+        self.desktop = Default::default();
         self.end_session();
         // A session recording is finalized here (the app leaves without running destructors,
         // and the file would be short of what was written since its last flush).
@@ -15649,24 +15655,7 @@ impl App {
             });
             self.lane = saved.unwrap_or_default();
         }
-        // Files from the desktop: samples go to the sound they're dropped on (after the
-        // rows are drawn, below), anything else is opened.
-        let (hovering, dropped) = ctx.input(|i| {
-            let dropped: Vec<PathBuf> =
-                i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect();
-            (i.raw.hovered_files.iter().any(|f| f.path.as_deref().is_some_and(is_sample_file)), dropped)
-        });
-        let (samples, other): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| is_sample_file(p));
-        self.file_drag = if hovering || !samples.is_empty() { drop_pos::pointer(ctx) } else { None };
-        if hovering {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-        ctx.data_mut(|d| d.remove::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS)));
-        ctx.data_mut(|d| d.remove::<Vec<egui::Rect>>(egui::Id::new(layout::sampling::layers::LANE_RECTS)));
-        self.dropped_samples = samples;
-        if let Some(path) = other.into_iter().next() {
-            self.open_file(path);
-        }
+        self.desktop_files(ctx);
         if let Some(out) = self.screenshot.clone() {
             self.frames += 1;
             let wait = self.shot_wait.unwrap_or(if self.pending_launch.is_some() || self.playing.is_some() { 2.0 } else { 0.0 });
@@ -15983,8 +15972,8 @@ impl App {
         }
         self.update_slot_view();
         self.follow_edits();
-        if !self.dropped_samples.is_empty() {
-            let files = std::mem::take(&mut self.dropped_samples);
+        if !self.desktop.samples.is_empty() {
+            let files = std::mem::take(&mut self.desktop.samples);
             // On a lane of the LAYERS tab: a layer there.
             let lanes =
                 ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new(layout::sampling::layers::LANE_RECTS))).unwrap_or_default();

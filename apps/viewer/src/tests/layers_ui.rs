@@ -451,3 +451,24 @@ fn the_header_has_sampler() {
         h.render().unwrap().save(std::path::Path::new(&dir).join("sampler-mode.png")).unwrap();
     }
 }
+
+#[test]
+fn desktop_wav_and_mp3_land_on_the_pad_under_the_pointer() {
+    let mut h = blank_harness(false);
+    a_pattern(&mut h);
+    h.state_mut().settings.pad_view = true;
+    h.run_steps(3);
+    let tmp = tempfile::tempdir().unwrap();
+    let wav = tone(tmp.path(), "New sound.wav", 220.0);
+    let mp3 = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/engine/testdata/tone.mp3"));
+    let pad: egui::Rect = h.ctx.data(|d| d.get_temp(layout::header_rect("pad 6"))).unwrap();
+    drop_on(&mut h, pad.center(), &[wav.clone(), mp3.clone()]);
+    let project = project_of(&h);
+    let sounds = &project.groups[0].sounds;
+    assert!(sounds[0].audio.is_none());
+    assert_eq!(h.state().sound, 5);
+    for (s, file) in [(5, wav), (6, mp3)] {
+        let audio = sounds[s].audio.as_ref().expect("loop on the target pad");
+        assert_eq!(Path::new(&audio.takes[0].sample.path), file);
+    }
+}

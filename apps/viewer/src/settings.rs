@@ -193,6 +193,8 @@ pub struct Settings {
     /// The pattern editor's Audition (the speaker over the sound list): clicking a
     /// sound plays it, and so does selecting a note.
     pub audition: bool,
+    /// With Audition on, play each new pitch while moving a piano-roll note.
+    pub preview_note_drag: bool,
     /// The pattern editor shows the Pad view in place of the sound list.
     pub pad_view: bool,
     /// The piano roll is folded to the scale: only its notes' rows (and any the sound
@@ -571,6 +573,7 @@ impl Default for Settings {
             metronome_volume: 100,
             focus_follows: true,
             audition: true,
+            preview_note_drag: true,
             pad_view: false,
             scale_fold: false,
             focus_pinned: false,
@@ -840,6 +843,7 @@ impl Settings {
                 }
                 "focus_follows" => s.focus_follows = v != "false",
                 "audition" => s.audition = v != "false",
+                "preview_note_drag" => s.preview_note_drag = v != "false",
                 "pad_view" => s.pad_view = v == "true",
                 "scale_fold" => s.scale_fold = v == "true",
                 "focus_pinned" => s.focus_pinned = v == "true",
@@ -1236,6 +1240,7 @@ impl Settings {
         out += &format!("mikro_mk2_enabled = {}\n", self.mikro_mk2_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("audition = {}\n", self.audition);
+        out += &format!("preview_note_drag = {}\n", self.preview_note_drag);
         out += &format!("pad_view = {}\n", self.pad_view);
         out += &format!("scale_fold = {}\n", self.scale_fold);
         out += &format!("focus_pinned = {}\n", self.focus_pinned);

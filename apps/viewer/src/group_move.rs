@@ -10,12 +10,12 @@ impl App {
     pub(crate) fn move_group(&mut self, from: usize, to: usize) -> Result<(), String> {
         let Some(doc) = self.doc.clone() else { return Ok(()) };
         let n = doc.borrow().project().groups.len();
-        if from >= n || to >= n || from.abs_diff(to) != 1 {
+        if from >= n || to >= n || from == to {
             return Ok(());
         }
         self.end_mod_take();
         self.follow_group_moves();
-        doc.borrow_mut().swap_groups(from, to)?;
+        doc.borrow_mut().move_group(from, to)?;
         self.follow_group_moves();
         Ok(())
     }
