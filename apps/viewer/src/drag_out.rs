@@ -776,6 +776,25 @@ mod mac {
 }
 
 impl crate::App {
+    pub(crate) fn flash_sound_target(&self, ctx: &eframe::egui::Context, g: usize, s: usize) {
+        let t = ctx.input(|i| i.time);
+        let color = self
+            .doc
+            .as_ref()
+            .map(|d| {
+                let pdoc = d.borrow();
+                let pdoc = pdoc.project();
+                if self.settings.group_sound_auto_color {
+                    crate::layout::sound_colors::auto_color(s)
+                } else {
+                    crate::layout::sound_color(pdoc, g, s)
+                }
+            })
+            .unwrap_or(eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c));
+        ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new(("slice-drop-flash-pad", g, s)), (t, color)));
+        ctx.request_repaint();
+    }
+
     pub(crate) fn flash_slice_drop_target(&self, ctx: &eframe::egui::Context, group: Option<usize>) {
         let t = ctx.input(|i| i.time);
         let color = self
@@ -802,6 +821,11 @@ impl crate::App {
         };
         ctx.data_mut(|d| d.insert_temp(id, (t, color)));
         ctx.request_repaint();
+    }
+
+    pub(crate) fn flash_and_drop_samples(&mut self, ctx: &eframe::egui::Context, target: (usize, usize), files: &[std::path::PathBuf]) {
+        self.flash_sound_target(ctx, target.0, target.1);
+        self.drop_samples(target, files);
     }
 
     pub(crate) fn drag_out_dir_preference(&mut self, ui: &mut eframe::egui::Ui) {
