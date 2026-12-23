@@ -19,7 +19,6 @@ local screen = require("screen")
 local M = {}
 
 local WHITE = 16
-local IDLE = 1  -- palette shade between muted ("dim", 0) and selected ("on", 2)
 local TAP_RESET = 2.0
 local POPUP_DURATION = 1.5
 local taps = {}
@@ -1450,21 +1449,26 @@ function M.leds()
         deckard.pad_led(i, spal, shade)
       end
     else
+      -- Keep the same contrast after releasing MUTE. Adjacent low shades
+      -- are hard to distinguish on the Mikro. Empty slots don't count.
+      local show_mutes = muting
+      for _, sound in ipairs(sounds) do
+        if sound.used and sound.muted then
+          show_mutes = true
+          break
+        end
+      end
       for i = 1, 16 do
         local sound = sounds[i]
-        local held = st.held_pads[i]
         if not sound or not sound.used then
           deckard.pad_led(i, "off")
-        elseif muting then
-          if sound.playing and not held then
-            deckard.pad_led(i, sound.palette or WHITE, "flash")
-          else
-            deckard.pad_led(i, sound.palette or WHITE, (not sound.muted) and "on" or "dim")
-          end
+        elseif sound.muted then
+          deckard.pad_led(i, sound.palette or WHITE, "dim")
         else
-          local chosen = sound.selected or i == s.sound
-          local shade = (held or sound.playing) and "flash" or (sound.muted and "dim") or (chosen and "on" or IDLE)
-          deckard.pad_led(i, sound.palette or WHITE, shade)
+          local held = st.held_pads[i]
+          local flash = (held and not muting) or (sound.playing and not held)
+          local bright = show_mutes or sound.selected or i == s.sound
+          deckard.pad_led(i, sound.palette or WHITE, flash and "flash" or (bright and "on" or "dim"))
         end
       end
     end

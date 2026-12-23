@@ -846,17 +846,16 @@ fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_but_selectable() {
     let mut v = mikro_view(); // group 0 color=2; sounds 0..3 used=true color=0; sounds 3..16 used=false
     let now = Instant::now();
 
-    const IDLE: u8 = 1;
-    // Sound 1 (index 0, used) is focused: pad 1 bright, pads 2..3 idle, pads 4..16 OFF (0).
+    // Sound 1 (index 0, used) is focused: pad 1 bright, pads 2..3 dim, pads 4..16 OFF (0).
     let leds = d.mikro_leds(&v, now);
     assert_eq!(leds.get("LED_PAD_1"), Some(colour(0, SHADE_BRIGHT)));
-    assert_eq!(leds.get("LED_PAD_2"), Some(colour(0, IDLE)));
-    assert_eq!(leds.get("LED_PAD_3"), Some(colour(0, IDLE)));
+    assert_eq!(leds.get("LED_PAD_2"), Some(colour(0, SHADE_DIM)));
+    assert_eq!(leds.get("LED_PAD_3"), Some(colour(0, SHADE_DIM)));
     for pad in 4..=16 {
         assert_eq!(leds.get(&format!("LED_PAD_{pad}")), Some(0), "empty pad {pad} must be off");
     }
 
-    // Holding loaded pad 2 flashes SHADE_FLASH and returns to IDLE on release (after focus).
+    // Holding loaded pad 2 flashes SHADE_FLASH and returns to SHADE_DIM on release (after focus).
     let (c2, r2) = pad_rc(2);
     let pinned = View { focus_pinned: true, ..v.clone() };
     assert!(actions(d.pad(c2, r2, true, &pinned, now)).is_empty(), "Pinned (the app's Focus mode): a pad leaves the focus");
@@ -864,7 +863,7 @@ fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_but_selectable() {
     assert_eq!(actions(d.pad(c2, r2, true, &v, now)), vec![Action::FocusSound(1)]);
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_FLASH)));
     d.pad(c2, r2, false, &v, now);
-    assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, IDLE)));
+    assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_DIM)));
 
     // Empty pad 8 takes focus without lighting up.
     let (c8, r8) = pad_rc(8);
@@ -902,7 +901,8 @@ fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_but_selectable() {
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_FLASH)));
     v.groups[0].sounds[1].playing = false;
     v.groups[0].sounds[1].muted = true;
-    assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_DIM)), "dimmer than an idle pad");
+    assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_3"), Some(colour(0, SHADE_BRIGHT)), "unfocused and unmuted");
+    v.groups[0].sounds[1].playing = true; // stale playback must not override mute
     v.sound = 1;
     assert_eq!(d.mikro_leds(&v, now).get("LED_PAD_2"), Some(colour(0, SHADE_DIM)), "even the focused pad dims");
     d.button("BUTTON_MUTE", true, &v, now);
@@ -911,6 +911,16 @@ fn mikro_pad_mode_leds_flash_loaded_and_keep_empty_dark_but_selectable() {
     assert_eq!(leds.get("LED_PAD_2"), Some(colour(0, SHADE_DIM)));
     assert_eq!(leds.get("LED_PAD_4"), Some(0), "empty pad stays off in MUTE mode");
     d.button("BUTTON_MUTE", false, &v, now);
+    let released = d.mikro_leds(&v, now);
+    assert_eq!(released.get("LED_PAD_2"), Some(colour(0, SHADE_DIM)));
+    assert_eq!(released.get("LED_PAD_3"), Some(colour(0, SHADE_BRIGHT)));
+    assert_eq!(released.get("LED_PAD_4"), Some(0));
+    v.groups[0].sounds[1].playing = false;
+    v.groups[0].sounds[1].muted = false;
+    v.groups[0].sounds[3].muted = true; // empty slot
+    let normal = d.mikro_leds(&v, now);
+    assert_eq!(normal.get("LED_PAD_2"), Some(colour(0, SHADE_BRIGHT)));
+    assert_eq!(normal.get("LED_PAD_3"), Some(colour(0, SHADE_DIM)), "focus lighting returns");
 }
 
 #[test]

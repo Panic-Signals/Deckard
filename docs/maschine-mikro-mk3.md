@@ -123,7 +123,7 @@ Pads 1–16 correspond to Sounds 1–16 in the focused Group.
 | Strike | Play sound at recorded velocity (12-bit pressure → velocity curve) |
 | Strike + hold | Sustain; aftertouch pressure sent as channel pressure |
 | FIXED VEL | Force velocity to 100 regardless of strike pressure |
-| Pad LED color | Sound color, bright when selected, dimmest when muted, flashing on a hit |
+| Pad LED color | Normally the selected Sound is bright and the others dim. While any loaded Sound is muted, unmuted Sounds stay bright and muted Sounds stay dim, even after releasing MUTE. |
 | Empty Sound | Stays dark. A strike selects the slot unless Focus is Pinned. |
 
 ### Keyboard Mode
