@@ -189,6 +189,39 @@ fn play_range_start_and_end_turn_finely_with_shift() {
     }
 }
 
+/// TUNE (a zone's, a layer's) turns by semitones, onto a whole one from wherever it was;
+/// with SHIFT by cents.
+#[test]
+fn tune_turns_by_semitones_and_with_shift_by_cents() {
+    for (tab, key, turn) in [(3, "Zone.Tune", 1.0 / 1200.0), (4, "Layer.Tune", 1.0 / 200.0)] {
+        let (mut s, mut v) = (Surface::new(), if tab == 4 { layered(4, 2, 0) } else { sampled(tab) });
+        let tune = SamplingKnob {
+            key: key.into(),
+            name: "TUNE".into(),
+            text: "+4.03".into(),
+            value: 4.03,
+            min: -36.0,
+            max: 36.0,
+            step: 0.01,
+            turn,
+        };
+        v.sampling.pages[tab] = vec![KnobPage { name: "TUNE".into(), knobs: vec![tune] }];
+        let now = Instant::now();
+        press(&mut s, &v, "BUTTON_SAMPLE");
+        let sent = |a: Vec<Action>| match a[..] {
+            [Action::SamplingKnob { page: 0, knob: 0, value }] => value,
+            _ => panic!("{key}: {a:?}"),
+        };
+        assert!(s.event(&Event::Knob(0, 0.005), &v, now).is_empty(), "{key}: not a semitone's turn yet");
+        assert_eq!(sent(s.event(&Event::Knob(0, 0.01), &v, now)), 5.0, "{key}: up a semitone");
+        assert_eq!(sent(s.event(&Event::Knob(0, 0.014), &v, now)), 6.0, "{key}: and another");
+        assert_eq!(sent(s.event(&Event::Knob(0, -0.03), &v, now)), 4.0, "{key}: two down");
+        s.event(&Event::Button("BUTTON_SHIFT", true), &v, now);
+        let cents = sent(s.event(&Event::Knob(0, 12.0 * turn), &v, now));
+        assert!((cents - 4.01).abs() < 1e-9, "{key}: a cent with SHIFT, {cents}");
+    }
+}
+
 #[test]
 fn knobs_5_and_6_zoom_and_scroll_the_sample() {
     let (mut s, mut v) = (Surface::new(), sampled(1));
