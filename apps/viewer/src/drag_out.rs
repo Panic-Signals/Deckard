@@ -165,18 +165,18 @@ impl crate::App {
         let exported = self.drag_file_for_sample(&sample, &file, start_frame, end_frame, false);
         #[cfg(target_os = "windows")]
         {
-            if self.settings.drag_out_dir.is_none() {
-                if let Some(p) = rfd::FileDialog::new().set_title("Choose folder for dragged samples").pick_folder() {
-                    self.settings.drag_out_dir = Some(p);
+            match exported {
+                Ok(f) => {
+                    if self.settings.drag_out_dir.is_none() {
+                        self.status = format!("Saved {} (set Dragged samples folder in Preferences ▸ General)", f.display());
+                        self.prefs = Some(7);
+                    } else {
+                        self.status = format!("Saved {}", f.display());
+                    }
                 }
+                Err(e) => self.status = format!("can't export slice: {e}"),
             }
-            if self.settings.drag_out_dir.is_some() {
-                match exported {
-                    Ok(f) => self.status = format!("Saved {}", f.display()),
-                    Err(e) => self.status = format!("can't export slice: {e}"),
-                }
-                return;
-            }
+            return;
         }
         match exported.and_then(|f| start(std::slice::from_ref(&f)).map(|()| f)) {
             Ok(f) => {
