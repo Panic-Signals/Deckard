@@ -303,6 +303,32 @@ fn a_turn_frame_carries_the_encoders_turn() {
 }
 
 #[test]
+fn browser_turn_expiry_preserves_the_full_led_snapshot() {
+    let (mut server, port) = Server::start(Some(0)).expect("the server binds");
+    let mut ws = connect(port);
+    let mut leds = Leds::default();
+    assert!(leds.set("play", deckard_jam::deckard::leds::BRIGHT));
+    server.show(&leds, Vec::new());
+    let (_, _, lit) = read_frame(&mut ws, WAIT).expect("the full snapshot arrives");
+    assert!(lights_of(&lit)["BUTTON_PLAY"].is_array());
+
+    ws.send(Message::from(r#"{"type":"wheel","steps":1}"#)).unwrap();
+    let (_, _, turn) = read_frame(&mut ws, WAIT).expect("the browser turn arrives");
+    assert_eq!(lights_of(&turn)["turns"]["BUTTON_WHEEL"]["dir"], 1);
+    let (_, _, expiry) = read_frame(&mut ws, WAIT).expect("the browser turn expires");
+    assert_eq!(lights_of(&expiry), serde_json::json!({"turns": {}}));
+
+    let mut late = connect(port);
+    let (_, _, retained) = read_frame(&mut late, WAIT).expect("the retained LEDs arrive");
+    assert_eq!(retained, lit);
+    server.show(&Leds::default(), Vec::new());
+    let (_, _, dark) = read_frame(&mut ws, WAIT).expect("the all-off snapshot arrives");
+    let lights = lights_of(&dark);
+    assert!(lights.get("BUTTON_PLAY").is_none());
+    assert!(lights["strip_a"].as_array().unwrap().iter().all(serde_json::Value::is_null));
+}
+
+#[test]
 fn closing_the_socket_releases_what_it_held() {
     let (mut server, port) = Server::start(None).expect("the server binds");
     let mut ws = connect(port);

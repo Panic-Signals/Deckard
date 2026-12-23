@@ -297,7 +297,10 @@ function releaseAllFingers() {
   }
   fingers.clear();
   for (const el of new Set(touchEls.values())) {
-    if (el !== null) el.classList.remove("touched");
+    if (el !== null) {
+      el.classList.remove("touched");
+      access.pointer(el);
+    }
   }
   touchEls.clear();
 }

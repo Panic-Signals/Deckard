@@ -389,16 +389,21 @@ fn run(
                 screen = Some((n, framed));
             }
         }
-        if led_update.is_some() || !turns.is_empty() {
-            let json = lights_json(led_update.as_ref(), &turns, Instant::now());
-            let framed = frame(count, KIND_LIGHTS, &json);
+        let now = Instant::now();
+        if let Some(leds) = &led_update {
+            // Keep a full snapshot for new clients, including an empty one when all LEDs are off.
+            let framed = frame(count, KIND_LIGHTS, &lights_json(Some(leds), &[], now));
             broadcast(&mut clients, &mut panels, &inbox, &framed);
             lights = Some((count, framed));
+        }
+        if !turns.is_empty() {
+            let framed = frame(count, KIND_LIGHTS, &lights_json(None, &turns, now));
+            broadcast(&mut clients, &mut panels, &inbox, &framed);
         }
         poll_clients(&mut clients, &mut panels, &inbox);
         // Each tablet's own drags light its own rims: a frame goes out only when
         // the showing set changes, so a held turn neither spams the socket nor
-        // freezes mid-gesture. Joins see the shared trail through the retained frame.
+        // freezes mid-gesture. The retained frame above covers only the LEDs.
         {
             let now = Instant::now();
             let count = lights.as_ref().map(|(n, _)| *n).unwrap_or(0);
@@ -834,7 +839,8 @@ fn lights_json(leds: Option<&Leds>, turns: &[crate::TurnWire], now: Instant) -> 
             }
         }
     }
-    if !turns.is_empty() {
+    // A turn-only update has a turns field even when the last trail expires.
+    if leds.is_none() || !turns.is_empty() {
         let mut wire = serde_json::Map::new();
         for t in turns {
             wire.insert(

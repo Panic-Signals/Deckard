@@ -746,7 +746,8 @@ fn lights_json(leds: Option<&Leds>, turns: &[crate::TurnWire]) -> Vec<u8> {
             }
         }
     }
-    if !turns.is_empty() {
+    // A turn-only update has a turns field even when the last trail expires.
+    if leds.is_none() || !turns.is_empty() {
         let mut wire = serde_json::Map::new();
         for t in turns {
             wire.insert(

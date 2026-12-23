@@ -66,7 +66,10 @@ every colour from a light message.
 - `kind = 1`: `payload` is the PNG of the 960 × 272 screens (both screens
   side by side; each canvas takes the half matching its table order).
 - `kind = 2`: `payload` is JSON lights: one object mapping each lit
-  control's id to its `[r, g, b]`, off controls absent.
+  control's id to its `[r, g, b]`, off controls absent. An empty object is
+  a full snapshot with every LED off. Encoder trails use a separate object
+  whose only key is `turns`. An empty `turns` map clears the trails and
+  leaves the LEDs as they were.
 
 `count` is the screens' change counter, carried by both kinds, so a client
 tells a repeated frame from a new one and paints only what moved. A client
