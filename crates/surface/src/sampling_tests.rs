@@ -372,6 +372,29 @@ fn the_slice_pads_pick_slices_and_the_buttons_edit_them() {
     assert_eq!(s.event(&Event::Knob(1, 0.01), &v, now), [Action::SamplingKnob { page: 0, knob: 1, value: 1.0 }]);
 }
 
+/// A slice's START and END stop at the slices beside it, and turn back from there at
+/// once: a turn past the neighbour is not counted.
+#[test]
+fn a_slice_edge_turned_past_its_neighbour_turns_back_at_once() {
+    let (mut s, mut v) = (Surface::new(), sampled(2));
+    let now = Instant::now();
+    press(&mut s, &v, "BUTTON_SAMPLE");
+    s.event(&Event::PadOn(2, 0.8), &v, now);
+    press(&mut s, &v, "BUTTON_RIGHT");
+    // (Slice 2's END is the third marker, a frame before the fourth already.)
+    v.sampling.sample.as_mut().unwrap().slices[2] = 33_074;
+    for _ in 0..3 {
+        assert!(s.event(&Event::Knob(3, 0.01), &v, now).is_empty(), "END is at the next slice");
+    }
+    assert_eq!(s.event(&Event::Knob(3, -0.01), &v, now), [Action::SamplingCall(SamplingCall::MoveSlice(2, 33_074 - 441))]);
+    // START the same, against the slice before.
+    v.sampling.sample.as_mut().unwrap().slices[1] = 1;
+    for _ in 0..3 {
+        assert!(s.event(&Event::Knob(2, -0.01), &v, now).is_empty(), "START is at the slice before");
+    }
+    assert_eq!(s.event(&Event::Knob(2, 0.01), &v, now), [Action::SamplingCall(SamplingCall::MoveSlice(1, 1 + 441))]);
+}
+
 #[test]
 fn the_slice_pads_catch_keep_and_key_shift() {
     let (mut s, mut v) = (Surface::new(), sampled(2));

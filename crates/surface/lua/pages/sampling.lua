@@ -566,7 +566,10 @@ function page.knob(n, amount)
     slice = math.max(1, math.min(count, (slice or 0) + step))
   elseif k.move then
     local s = v.sample
-    local t = { key = "Slice.Move" .. k.move, value = k.frame, min = 0, max = s.frames - 1, step = 1, turn = 1 / math.max(100, s.view[2] - s.view[1]) }
+    -- (Between the slices beside it, where the app holds it: a turn past one isn't counted.)
+    local lo = k.move > 1 and s.slices[k.move - 1] + 1 or 0
+    local hi = (s.slices[k.move + 1] or s.frames) - 1
+    local t = { key = "Slice.Move" .. k.move, value = k.frame, min = lo, max = hi, step = 1, turn = 1 / math.max(100, s.view[2] - s.view[1]) }
     turn(t, amount, function(to) deckard.sampling_call("move_slice", k.move, to) end)
   elseif k.key then
     local knob, kpage = n, pn
