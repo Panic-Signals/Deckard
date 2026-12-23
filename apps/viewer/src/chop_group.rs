@@ -14,7 +14,9 @@ impl App {
     /// APPLY to pads: `slices` (of `s`, the last ending at `end`) each on a pad of new
     /// groups at the end of the group list, sixteen a group. A pad is a copy of the sliced
     /// sound without its notes, the slice its only zone, at its root on every key. The
-    /// group sliced, the slicer and the focus stay as they are. One undo step.
+    /// group sliced and its slicer stay as they are; the focus goes to the first new
+    /// group's first pad, on EDIT, so the pads play the slices at once (as Maschine
+    /// does). One undo step.
     pub(crate) fn apply_slices_to_pads(&mut self, s: &Sample, slices: &[(usize, usize)], end: usize) {
         self.apply_slices_to_pads_in_scene(s, slices, end, self.scene, None);
     }
@@ -53,6 +55,7 @@ impl App {
         let bar = p.bar_length().max(1);
         let label = "Apply Slices to Pads";
         let mut made = Vec::new();
+        let mut first = None;
         let done = doc.borrow_mut().transaction(label, |d| {
             let clip = d.copy_sound(g, snd)?.without_notes();
             for k in 0..groups {
@@ -60,6 +63,9 @@ impl App {
                     (0, Some(g)) => (g, false),
                     _ => (d.add_group()?, true),
                 };
+                if rename {
+                    first.get_or_insert(ng);
+                }
                 let group_name = if groups > 1 { format!("{name} {}", k + 1) } else { name.clone() };
                 if rename {
                     d.rename(deckard_doc::Target::Group(ng), &group_name)?;
@@ -142,6 +148,11 @@ impl App {
             }
             Ok(())
         });
+        if let (Ok(()), Some(ng)) = (&done, first) {
+            self.focus_group(ng);
+            self.zone = 0;
+            self.sampling.tab = 1;
+        }
         self.status = match done {
             Ok(()) => format!("{} slices are on the pads of {}", slices.len(), made.join(", ")),
             Err(e) => format!("can't apply the slices: {e}"),
