@@ -117,8 +117,21 @@ impl crate::App {
             if drop_out.is_some_and(|r| r.contains(p)) {
                 if let Some(dragged) = eframe::egui::DragAndDrop::take_payload::<crate::layout::sampling::DraggedSlice>(ctx) {
                     let t = ctx.input(|i| i.time);
+                    let color = self
+                        .doc
+                        .as_ref()
+                        .map(|d| {
+                            let p = d.borrow();
+                            let p = p.project();
+                            if self.settings.group_sound_auto_color {
+                                crate::layout::sound_colors::auto_color(self.sound)
+                            } else {
+                                crate::layout::sound_color(p, self.group, self.sound)
+                            }
+                        })
+                        .unwrap_or(eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c));
                     ctx.data_mut(|d| {
-                        d.insert_temp(eframe::egui::Id::new("slice-dropout-flash"), (t, eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c)));
+                        d.insert_temp(eframe::egui::Id::new("slice-dropout-flash"), (t, color));
                     });
                     ctx.request_repaint();
                     self.drag_out_slice(dragged.start, dragged.end);

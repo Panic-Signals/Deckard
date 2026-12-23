@@ -414,7 +414,7 @@ fn inherit(c: Color, parent: Color32) -> Color32 {
     if c == Color::Default { parent } else { palette(c, 0) }
 }
 
-fn sound_color(p: &Project, g: usize, s: usize) -> Color32 {
+pub(crate) fn sound_color(p: &Project, g: usize, s: usize) -> Color32 {
     let parent = group_color(p, g);
     p.groups[g].sounds.get(s).map_or(parent, |x| inherit(x.color, parent))
 }
