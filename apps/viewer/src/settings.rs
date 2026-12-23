@@ -79,6 +79,8 @@ pub struct Settings {
     pub scrolling_drop_audio: bool,
     /// The browser's FILES tab: folders pinned to its top.
     pub favorite_folders: Vec<PathBuf>,
+    /// Windows/external drag handoff: when set, dragged slices/samples are exported here.
+    pub drag_out_dir: Option<PathBuf>,
     /// The browser's `+ ROUTING` and `+ PATTERNS`: loading a group brings its routing
     /// and its patterns (both on by default; kept between sessions).
     pub load_group_routing: bool,
@@ -500,6 +502,7 @@ impl Default for Settings {
             use_vst2: true,
             use_au: true,
             favorite_folders: Vec::new(),
+            drag_out_dir: None,
             load_group_routing: true,
             load_group_patterns: true,
             library_folders: Vec::new(),
@@ -718,6 +721,11 @@ impl Settings {
                 "scrolling_drop_audio" => s.scrolling_drop_audio = v != "false",
                 "dir" => dirs.push(PathBuf::from(v)),
                 "favorite_folder" => s.favorite_folders.push(PathBuf::from(v)),
+
+                "drag_out_dir" => {
+                    let p = PathBuf::from(v.trim());
+                    s.drag_out_dir = (!v.trim().is_empty()).then_some(p);
+                }
                 "load_group_routing" => s.load_group_routing = v != "false",
                 "load_group_patterns" => s.load_group_patterns = v != "false",
                 "ni_wine_prefix" => s.ni_wine_prefixes.push(PathBuf::from(v)),
@@ -1165,6 +1173,9 @@ impl Settings {
         }
         for d in &self.favorite_folders {
             out += &format!("favorite_folder = {}\n", d.display());
+        }
+        if let Some(d) = &self.drag_out_dir {
+            out += &format!("drag_out_dir = {}\n", d.display());
         }
         if !self.load_group_routing {
             out += "load_group_routing = false\n";

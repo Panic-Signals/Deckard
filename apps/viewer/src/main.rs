@@ -3845,7 +3845,7 @@ impl App {
             ui.checkbox(&mut self.settings.small_screen_workarounds, "Small Screen Workarounds")
                 .on_hover_text("Layout fixes for a short window. Plug-in and instrument menus scroll either way.");
             ui.end_row();
-            self.dma_latency_preference(ui);
+            self.drag_out_dir_preference(ui);
             ui.label("Stems");
             ui.vertical(|ui| {
                 ui.checkbox(&mut self.settings.stems_as_samplers, "Export stems as Samplers").on_hover_text(

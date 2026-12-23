@@ -67,7 +67,7 @@ impl crate::App {
         if all && original.is_file() {
             return Ok(original);
         }
-        let dir = self.sample_dir("Samples").join("Dragged");
+        let dir = self.settings.drag_out_dir.clone().unwrap_or_else(|| self.sample_dir("Samples").join("Dragged"));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let stem = original.file_stem().map_or("Sample".to_string(), |s| s.to_string_lossy().into_owned());
         let seconds = |f: usize| f as f64 / f64::from(sample.rate);
@@ -155,10 +155,23 @@ impl crate::App {
             return;
         };
         let file = self.sampling.sample_key.as_ref().map(|k| k.3.clone()).unwrap_or_default();
-        match self
-            .drag_file_for_sample(&sample, &file, start_frame, end_frame, false)
-            .and_then(|f| start(std::slice::from_ref(&f)).map(|()| f))
+        let exported = self.drag_file_for_sample(&sample, &file, start_frame, end_frame, false);
+        #[cfg(target_os = "windows")]
         {
+            if self.settings.drag_out_dir.is_none() {
+                if let Some(p) = rfd::FileDialog::new().set_title("Choose folder for dragged samples").pick_folder() {
+                    self.settings.drag_out_dir = Some(p);
+                }
+            }
+            if self.settings.drag_out_dir.is_some() {
+                match exported {
+                    Ok(f) => self.status = format!("Saved {}", f.display()),
+                    Err(e) => self.status = format!("can't export slice: {e}"),
+                }
+                return;
+            }
+        }
+        match exported.and_then(|f| start(std::slice::from_ref(&f)).map(|()| f)) {
             Ok(f) => {
                 self.status = format!("Dragging {}", f.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
                 self.drag_release = true;
@@ -725,5 +738,32 @@ mod mac {
         view.beginDraggingSessionWithItems_event_source(&NSArray::from_retained_slice(&items), &event, ProtocolObject::from_ref(&*source));
         SOURCE.with(|s| *s.borrow_mut() = Some(source));
         Ok(())
+    }
+}
+
+impl crate::App {
+    pub(crate) fn drag_out_dir_preference(&mut self, ui: &mut eframe::egui::Ui) {
+        ui.label("Dragged samples");
+        ui.vertical(|ui| {
+            let shown =
+                self.settings.drag_out_dir.as_ref().map_or("Project folder (Samples/Dragged)".to_string(), |p| p.display().to_string());
+            ui.label(shown);
+            ui.horizontal(|ui| {
+                if ui.button("Choose…").clicked()
+                    && let Some(p) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.settings.drag_out_dir = Some(p);
+                }
+                if ui.add_enabled(self.settings.drag_out_dir.is_some(), eframe::egui::Button::new("Clear")).clicked() {
+                    self.settings.drag_out_dir = None;
+                }
+            });
+            ui.add(
+                eframe::egui::Label::new(eframe::egui::RichText::new("On Windows, FILE DROP exports the slice WAV to this folder.").weak())
+                    .wrap(),
+            );
+        });
+        ui.end_row();
+        self.dma_latency_preference(ui);
     }
 }
