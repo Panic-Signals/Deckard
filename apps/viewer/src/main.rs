@@ -366,9 +366,6 @@ mod settings_interface_tests;
 mod settings_paired_tests;
 #[cfg(test)]
 mod settings_save_tests;
-mod slice_edit;
-#[cfg(test)]
-mod slice_edit_tests;
 mod song_ui;
 #[cfg(test)]
 mod song_ui_tests;
@@ -602,7 +599,6 @@ fn main() {
             layout::style(&cc.egui_ctx);
             let mut app = App {
                 midi_devices: midi_devices::MidiDevices::new(menu::settings_dir().map(|d| d.join("controller"))),
-                desktop: drop_pos::Desktop::new(cc),
                 screenshot,
                 scripts,
                 model,
@@ -1806,7 +1802,7 @@ pub struct App {
     /// Where audio files dragged from the desktop are over the window, and those
     /// dropped this frame (they go to the sound row there: `drop_samples`).
     file_drag: Option<egui::Pos2>,
-    desktop: drop_pos::Desktop,
+    dropped_samples: Vec<PathBuf>,
     /// The focused sound's Audio plug-in take in focus (group, sound, take): its frames
     /// and rate (for its tempo).
     take_info: Option<((usize, usize, usize), usize, u32)>,
@@ -2944,23 +2940,25 @@ impl App {
             C::Quit => self.quit(ctx),
             C::Undo(n) => {
                 for _ in 0..n {
-                    self.undo_asked();
+                    self.undo();
                 }
             }
             C::Redo(n) => {
                 for _ in 0..n {
-                    self.redo_asked();
+                    self.redo();
                 }
             }
             C::UndoStep => {
                 self.lock_end_morph();
-                if let Some(doc) = self.doc.clone() {
-                    let ok = doc.borrow_mut().undo_step();
-                    if !ok && !self.back_to_replaced() {
-                        self.status = "nothing to undo".into();
+                if !self.undo_slice_edit() {
+                    if let Some(doc) = self.doc.clone() {
+                        let ok = doc.borrow_mut().undo_step();
+                        if !ok && !self.back_to_replaced() {
+                            self.status = "nothing to undo".into();
+                        }
                     }
+                    self.lock_hosted_sync();
                 }
-                self.lock_hosted_sync();
             }
             C::RedoStep => {
                 self.lock_end_morph();
@@ -3141,8 +3139,15 @@ impl App {
         let mut cmds: Vec<menu::Command> = std::mem::take(&mut self.menu_commands);
         #[cfg(target_os = "macos")]
         cmds.extend(menu::native::take());
-        if !ctx.egui_wants_keyboard_input() {
-            cmds.extend(menu::shortcuts(ctx, &menus));
+        let wants_kbd = ctx.egui_wants_keyboard_input();
+        let sc = menu::shortcuts(ctx, &menus);
+        if wants_kbd {
+            // Keep undo/redo available even when a stale text field holds focus.
+            cmds.extend(sc.into_iter().filter(|c| {
+                matches!(c, menu::Command::Undo(_) | menu::Command::Redo(_) | menu::Command::UndoStep | menu::Command::RedoStep)
+            }));
+        } else {
+            cmds.extend(sc);
         }
         for c in cmds {
             self.run_command(ctx, c);
@@ -3835,10 +3840,6 @@ impl App {
             ui.label("Sound colors");
             ui.checkbox(&mut self.settings.group_sound_auto_color, "Group sound auto color")
                 .on_hover_text("Colours each sound's row with one of the 16 palette colours, by its position in the group.");
-            ui.end_row();
-            ui.label("Piano roll");
-            ui.checkbox(&mut self.settings.preview_note_drag, "Preview notes while dragging")
-                .on_hover_text("With Audition on, hear each new pitch as you drag a note up or down.");
             ui.end_row();
             ui.label("Small screens");
             ui.checkbox(&mut self.settings.small_screen_workarounds, "Small Screen Workarounds")
@@ -5350,6 +5351,18 @@ impl App {
                 _ => {}
             }
         }
+        match &act {
+            Act::ApplySlicesToNewScene => {
+                self.apply_slices_drag_to_new_scene();
+                return;
+            }
+            Act::ApplySlicesToScene(scene) => {
+                let scene = *scene;
+                self.apply_slices_drag_to_scene(scene, None);
+                return;
+            }
+            _ => {}
+        }
         let mut arm_after: Option<(usize, usize, bool)> = None;
         let mut grow_ideas_notes: Option<(i64, Vec<Note>)> = None;
         let editor_pattern = self.editor_pattern();
@@ -6686,7 +6699,10 @@ impl App {
                 controller::Request::Recording(on, count_in) => self.set_recording(on, count_in),
                 controller::Request::Restart => self.restart(),
                 controller::Request::Sampling(true) => self.sample_focused_sound(),
-                controller::Request::Sampling(false) => self.sampling_open = false,
+                controller::Request::Sampling(false) => {
+                    self.sampling_open = false;
+                    self.sampling.clear_slice_undo();
+                }
                 controller::Request::Record(toggle) => self.record_press(toggle),
                 controller::Request::Loop(on) => self.set_looping(on),
                 controller::Request::Metronome(on) => self.set_metronome(on),
@@ -9469,6 +9485,9 @@ impl App {
 
     fn undo(&mut self) {
         self.lock_end_morph();
+        if self.undo_slice_edit() {
+            return;
+        }
         let Some(doc) = self.doc.clone() else { return };
         self.forget_replaced_presets(doc.borrow().undo_label());
         let ok = doc.borrow_mut().undo();
@@ -9480,6 +9499,9 @@ impl App {
 
     fn redo(&mut self) {
         self.lock_end_morph();
+        if self.redo_slice_edit() {
+            return;
+        }
         if let Some(doc) = self.doc.clone() {
             self.forget_replaced_presets(doc.borrow().redo_label());
             let ok = doc.borrow_mut().redo();
@@ -9758,11 +9780,7 @@ impl App {
             }
             None => {
                 self.sampling.clear_sample();
-                // (An empty New Sampler has its LAYERS.)
-                let layers = self.sampling.tab == 4 && layers::can_layer(doc.borrow().project(), self.group, self.sound);
-                if self.sampling.tab != 0 && !layers {
-                    self.sampling.tab = 0;
-                }
+                // Keep the last-used tab; an empty New Sampler may still use LAYERS.
             }
         }
         // LAYERS: every layer's waveform, where each plays, where the morph is.
@@ -10382,6 +10400,9 @@ impl App {
     fn sampling_act(&mut self, a: layout::sampling::SamplingAct) {
         use deckard_engine::edit;
         use layout::sampling::{EditOp, RecordAct, SamplingAct as S};
+        if !matches!(a, S::Open(false)) {
+            self.sampling_open = true;
+        }
         // A take on no layer has no zone: only what works on its file, the recorder and
         // the layers.
         if self.shown_take().is_some() {
@@ -10415,15 +10436,18 @@ impl App {
                 // (The question is the open page's.)
                 if !on {
                     self.sampler_ask = None;
+                    self.sampling.clear_slice_undo();
                 }
             }
             S::Tab(i) => {
+                self.sampling_open = true;
                 self.sampling.tab = i;
                 if i == 2 && self.sampling.slices.is_empty() {
                     // A sample already sliced shows its slices (Manual keeps them).
                     match self.chops() {
                         Some((_, starts, _)) => {
-                            self.sampling.slices = starts;
+                            let end = self.slice_range().map_or(self.sampling.len(), |r| r.1);
+                            self.sampling.slices = layout::sampling::contiguous_slices(&starts, end);
                             self.sampling.slice_mode = 3;
                             self.sampling.kept.clear();
                         }
@@ -10458,6 +10482,9 @@ impl App {
             S::Lane(k, act) => self.lane_act(k, act),
             S::LanesMix(on) => self.sampling.lanes_mix = on,
             S::DragOut(lane, whole) => self.drag_out(lane, whole),
+            S::DragOutSlice(_start, _end) => {
+                // External handoff is handled by FILE DROP zone / window-leave handoff.
+            }
             S::LaneHear(lane, root, tempo) => self.hear_lane(lane, root, tempo),
             S::Edit(op) => {
                 let (Some(s), Some(r)) = (self.sampling.sample.clone(), self.edit_range()) else { return };
@@ -10527,75 +10554,37 @@ impl App {
             S::SetStretch(sx) => self.sampling.stretch = Some(sx),
             S::StretchApply => self.stretch_apply(),
             S::StretchHear => self.stretch_hear(),
-            S::SliceMode(m) => {
-                let fresh_manual = m == 3 && self.sampling.slice_mode != 3;
-                if fresh_manual {
-                    // Manual chopping starts a fresh pass. Its markers are deliberately
-                    // transient until Apply, so do not inherit automatic/persisted cuts.
-                    self.sampling.slices.clear();
-                    self.sampling.kept.clear();
-                }
-                self.sampling.slice_mode = m;
-                // Manual starts with only the range start as its required first boundary;
-                // all inherited automatic/user markers have been cleared above.
-                self.compute_slices();
+            S::SliceMode(_)
+            | S::SplitCount(_)
+            | S::FindCount(_)
+            | S::RandomCount(_)
+            | S::Reroll
+            | S::KeepSlice(_)
+            | S::Catch(_)
+            | S::GridDiv(_)
+            | S::Sensitivity(_)
+            | S::ZeroX(_)
+            | S::RemoveTool(_)
+            | S::ClearSlices => {
+                let _ = self.slice_sampling_edit_act(&a);
             }
-            S::SplitCount(i) => {
-                self.sampling.split = i;
-                self.compute_slices();
-            }
-            S::FindCount(i) => {
-                self.sampling.find = i.min(layout::sampling::FIND_COUNTS.len() - 1);
-                self.compute_slices();
-            }
-            S::RandomCount(i) => {
-                self.sampling.random = i.min(layout::sampling::FIND_COUNTS.len() - 1);
-                self.compute_slices();
-            }
-            S::Reroll => {
-                self.sampling.seed = self.sampling.seed.wrapping_add(1);
-                self.compute_slices();
-            }
-            S::KeepSlice(i) => self.keep_slice(i),
             S::KeyShift(i) => self.key_shift(i),
-            S::GridDiv(i) => {
-                self.sampling.grid = i;
-                self.compute_slices();
+            S::SliceAt(_)
+            | S::PlaySliceAt(_)
+            | S::RemoveSliceAt(_)
+            | S::MoveSliceStart(_, _)
+            | S::MoveSliceEnd(_, _)
+            | S::MoveSliceBoundary(_, _) => {
+                let _ = self.slice_marker_act(&a);
             }
-            S::Sensitivity(v) => {
-                self.sampling.sensitivity = v;
-                self.compute_slices();
+            S::PatternMode(_) | S::ApplyTo(_) | S::NoteOrder(_) | S::SliceToEnd(_) => {
+                let _ = self.slice_sampling_edit_act(&a);
             }
-            S::ZeroX(on) => {
-                self.sampling.zero_x = on;
-                self.compute_slices();
-            }
-            S::RemoveTool(on) => self.sampling.pick_tool(on),
-            a @ (S::SliceAt(_) | S::RemoveSliceAt(_) | S::MoveSlice(..) | S::ClearSlices | S::Catch(_) | S::PickSlice(_)) => {
-                self.edit_slices(a)
-            }
-            S::PlaySliceAt(f) => {
-                // To the next slice, or the end of what is being sliced.
-                let s = &self.sampling.slices;
-                if let Some(i) = s.iter().rposition(|&a| a <= f) {
-                    let selection = self.sampling.selection.take();
-                    let end = self.edit_range().map_or(self.sampling.len(), |r| r.1);
-                    self.sampling.selection = selection;
-                    let (a, b) = (s[i], s.get(i + 1).copied().unwrap_or(end));
-                    if b > a {
-                        self.sampling_call(deckard_lua_host::state::SamplingCall::Prehear(a, b));
-                    }
-                }
-            }
-            S::PatternMode(m) => self.sampling.pattern_mode = m,
-            S::ApplyTo(k) => self.sampling.apply_to = k.min(1),
-            S::NoteOrder(on) => self.sampling.shuffle = on,
             S::ExportSlices => self.export_slices(),
-            S::SliceToEnd(on) => self.sampling.slice_to_end = Some(on),
             S::ApplySlices => self.apply_slices(),
-            S::FocusZone(i) => self.zone = i,
-            S::ZoneMap(on) => self.sampling.zone_map = on,
-            S::ZoneList(on) => self.sampling.zone_list = on,
+            S::FocusZone(_) | S::ZoneMap(_) | S::ZoneList(_) => {
+                let _ = self.slice_sampling_edit_act(&a);
+            }
             S::AddZones => self.add_zones(),
             S::Meta(meta) => {
                 let Some(doc) = self.doc.clone() else { return };
@@ -10929,7 +10918,7 @@ impl App {
                 }
             }
         };
-        self.sampling.slices = slices;
+        self.sampling.slices = layout::sampling::contiguous_slices(&slices, r.1.min(s.frames.len()));
     }
 
     /// The focused sound's zones of the focused zone's file, when there's more than one
@@ -11040,8 +11029,12 @@ impl App {
         const SLICE_KEY: usize = 60;
         let Some(doc) = self.doc.clone() else { return };
         let Some(s) = self.sampling.sample.clone() else { return };
-        let end = self.slice_range().map_or(s.frames.len(), |r| r.1);
-        let slices = deckard_engine::edit::slices_from(&self.sampling.slices, end);
+        let end = self.slice_range().map_or(s.frames.len(), |r| r.1).min(s.frames.len());
+        let slices: Vec<(usize, usize)> = if self.sampling.slices.is_empty() {
+            vec![(0, end)]
+        } else {
+            self.sampling.slices.iter().map(|sl| (sl.start, sl.end.min(end).max(sl.start + 1))).collect()
+        };
         if slices.len() < 2 {
             return;
         }
@@ -11698,14 +11691,39 @@ impl App {
             C::CancelStems if self.stems.is_some() => S::Edit(EditOp::Stems),
             C::Stems | C::CancelStems => return,
             // Splitting or removing a slice by hand makes the slicing manual.
-            C::SplitSlice(i) => return self.split_slice(i),
-            C::RemoveSlice(i) => return self.remove_slice(i),
+            C::SplitSlice(i) => {
+                let s = &mut self.sampling.slices;
+                if let Some(sl) = s.get(i).copied() {
+                    if sl.end > sl.start + 1 {
+                        let mid = sl.start + (sl.end - sl.start) / 2;
+                        s[i].end = mid;
+                        s.insert(i + 1, layout::sampling::SliceMark { start: mid, end: sl.end });
+                        self.sampling.slice_mode = 3;
+                        self.sampling.kept.clear();
+                    }
+                }
+                return;
+            }
+            C::RemoveSlice(i) => {
+                let s = &mut self.sampling.slices;
+                if i > 0 && i < s.len() {
+                    let gone = s.remove(i);
+                    if let Some(prev) = s.get_mut(i - 1) {
+                        if prev.end == gone.start {
+                            prev.end = gone.end;
+                        }
+                    }
+                    self.sampling.slice_mode = 3;
+                    self.sampling.kept.clear();
+                }
+                return;
+            }
             C::ClearSlices => S::ClearSlices,
             C::CatchSlice(free) => S::Catch(free),
             C::KeepSlice(i) => S::KeepSlice(i),
             C::KeyShift(i) => S::KeyShift(i),
             C::Reroll => S::Reroll,
-            C::MoveSlice(i, f) => S::MoveSlice(i, f),
+            C::MoveSlice(i, f) => S::MoveSliceBoundary(i, f),
             C::ApplySlices => S::ApplySlices,
             C::RemoveZone(i) => S::RemoveZone(i),
             C::FocusZone(i) => S::FocusZone(i),
@@ -11951,7 +11969,6 @@ impl App {
                     let labels = d.undo_labels();
                     self.take_steps.insert(path.clone(), (labels.len(), labels[0].to_string(), base.unwrap_or(before)));
                 }
-                self.sampling.tab = 0;
             }
             recorder::Finished::Auto { done, focus } => self.finish_auto(done, focus),
         }
@@ -12338,7 +12355,7 @@ impl App {
             .and_then(|x| x.sounds.get(s))
             .and_then(|x| x.sampler.as_ref())
             .is_none_or(|x| x.zones.is_empty());
-        if empty {
+        if empty && self.sampling.tab == 4 {
             self.sampling.tab = 0;
         }
         self.sampling_open = true;
@@ -15445,7 +15462,6 @@ impl eframe::App for App {
 
     /// Leave the MK3 dark, as it was before DECKARD started.
     fn on_exit(&mut self) {
-        self.desktop = Default::default();
         self.end_session();
         // A session recording is finalized here (the app leaves without running destructors,
         // and the file would be short of what was written since its last flush).
@@ -15613,7 +15629,24 @@ impl App {
             });
             self.lane = saved.unwrap_or_default();
         }
-        self.desktop_files(ctx);
+        // Files from the desktop: samples go to the sound they're dropped on (after the
+        // rows are drawn, below), anything else is opened.
+        let (hovering, dropped) = ctx.input(|i| {
+            let dropped: Vec<PathBuf> =
+                i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect();
+            (i.raw.hovered_files.iter().any(|f| f.path.as_deref().is_some_and(is_sample_file)), dropped)
+        });
+        let (samples, other): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| is_sample_file(p));
+        self.file_drag = if hovering || !samples.is_empty() { drop_pos::pointer(ctx) } else { None };
+        if hovering {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        ctx.data_mut(|d| d.remove::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS)));
+        ctx.data_mut(|d| d.remove::<Vec<egui::Rect>>(egui::Id::new(layout::sampling::layers::LANE_RECTS)));
+        self.dropped_samples = samples;
+        if let Some(path) = other.into_iter().next() {
+            self.open_file(path);
+        }
         if let Some(out) = self.screenshot.clone() {
             self.frames += 1;
             let wait = self.shot_wait.unwrap_or(if self.pending_launch.is_some() || self.playing.is_some() { 2.0 } else { 0.0 });
@@ -15930,8 +15963,8 @@ impl App {
         }
         self.update_slot_view();
         self.follow_edits();
-        if !self.desktop.samples.is_empty() {
-            let files = std::mem::take(&mut self.desktop.samples);
+        if !self.dropped_samples.is_empty() {
+            let files = std::mem::take(&mut self.dropped_samples);
             // On a lane of the LAYERS tab: a layer there.
             let lanes =
                 ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new(layout::sampling::layers::LANE_RECTS))).unwrap_or_default();
@@ -15953,52 +15986,86 @@ impl App {
         // (`take_payload` empties the payload whatever its type: only the right one.)
         if ctx.input(|i| i.pointer.any_released())
             && egui::DragAndDrop::has_payload_of_type::<layout::browser::Dragged>(ctx)
-            && let Some(dragged) = egui::DragAndDrop::take_payload::<layout::browser::Dragged>(ctx)
-            && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
+            && let Some(p) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
         {
             let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
-            let sample = self.browser_sample(dragged.0);
-            if !self.browser_drop_on_lane(ctx, p, sample)
-                && let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p))
-            {
-                self.browse(browser::BrowseAct::Load(dragged.0, Some(gs)));
+            if let Some(dragged) = egui::DragAndDrop::take_payload::<layout::browser::Dragged>(ctx) {
+                let sample = self.browser_sample(dragged.0);
+                if !self.browser_drop_on_lane(ctx, p, sample)
+                    && let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p))
+                {
+                    self.browse(browser::BrowseAct::Load(dragged.0, Some(gs)));
+                }
             }
         }
         // A recorded take dragged from RECORD's list onto a sound's row.
         // (`take_payload` empties the payload whatever its type: only the right one.)
         if ctx.input(|i| i.pointer.any_released())
             && egui::DragAndDrop::has_payload_of_type::<layout::sampling::DraggedTake>(ctx)
-            && let Some(dragged) = egui::DragAndDrop::take_payload::<layout::sampling::DraggedTake>(ctx)
-            && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
+            && let Some(p) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
         {
             let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
             if let Some(&(_, (g, s))) = rows.iter().find(|(r, _)| r.contains(p)) {
-                self.place_take(g, s, &dragged.0);
+                if let Some(dragged) = egui::DragAndDrop::take_payload::<layout::sampling::DraggedTake>(ctx) {
+                    self.place_take(g, s, &dragged.0);
+                }
             }
         }
         // (`take_payload` empties the payload whatever its type: only the right one.)
         if ctx.input(|i| i.pointer.any_released())
             && egui::DragAndDrop::has_payload_of_type::<layout::browser::DraggedFile>(ctx)
-            && let Some(dragged) = egui::DragAndDrop::take_payload::<layout::browser::DraggedFile>(ctx)
-            && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
+            && let Some(p) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
         {
             let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
-            if !self.browser_drop_on_lane(ctx, p, Some(dragged.0.clone()))
-                && let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p))
-            {
-                self.browse(browser::BrowseAct::LoadFile(dragged.0.clone(), Some(gs)));
+            let lane_hit = self.browser_drop_on_lane(ctx, p, None);
+            let row = rows.iter().find(|(r, _)| r.contains(p)).map(|(_, gs)| *gs);
+            if lane_hit || row.is_some() {
+                if let Some(dragged) = egui::DragAndDrop::take_payload::<layout::browser::DraggedFile>(ctx) {
+                    if !self.browser_drop_on_lane(ctx, p, Some(dragged.0.clone())) {
+                        if let Some(gs) = row {
+                            self.browse(browser::BrowseAct::LoadFile(dragged.0.clone(), Some(gs)));
+                        }
+                    }
+                }
             }
         }
         if ctx.input(|i| i.pointer.any_released())
             && egui::DragAndDrop::has_payload_of_type::<scrolling_sampler::DraggedSelection>(ctx)
-            && let Some(dragged) = egui::DragAndDrop::take_payload::<scrolling_sampler::DraggedSelection>(ctx)
-            && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
+            && let Some(p) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
         {
             let rows = ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
             if let Some(&(_, (g, s))) = rows.iter().find(|(r, _)| r.contains(p)) {
-                self.drop_scrolling_sample(g, s, &dragged.0);
+                if let Some(dragged) = egui::DragAndDrop::take_payload::<scrolling_sampler::DraggedSelection>(ctx) {
+                    self.drop_scrolling_sample(g, s, &dragged.0);
+                }
             }
         }
+        // Slices dragged from the Sampler's Slice section onto groups / group "+".
+        if ctx.input(|i| i.pointer.any_released())
+            && egui::DragAndDrop::has_payload_of_type::<layout::sampling::DraggedSlices>(ctx)
+            && let Some(p) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
+        {
+            let add = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("deckard-group-add")));
+            let group_count = self.doc.as_ref().map_or(0, |d| d.borrow().project().groups.len());
+            let group = (0..group_count)
+                .find(|g| ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-group-tile", *g)))).is_some_and(|r| r.contains(p)));
+            if add.is_some_and(|r| r.contains(p)) || group.is_some() {
+                let _dragged = egui::DragAndDrop::take_payload::<layout::sampling::DraggedSlices>(ctx);
+                if add.is_some_and(|r| r.contains(p)) {
+                    self.apply_slices_drag_to_scene(self.scene, None);
+                } else if let Some(group) = group {
+                    self.apply_slices_drag_to_scene(self.scene, Some(group));
+                }
+            }
+        }
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.sampling.slice_move_undo_armed = false;
+        }
+        // A slice body dragged from SLICE tab onto a sound row or FILE DROP zone.
+        self.handle_slice_drop(ctx);
+        layout::sampling_ghost::paint_slice_drag_ghost(ctx, self);
+        #[cfg(target_os = "linux")]
+        self.maybe_external_drag_handoff(ctx);
         project_save::show(self, ctx);
         self.script_workshop_window(ctx);
         if self.save_dialog.is_some() {

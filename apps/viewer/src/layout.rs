@@ -17,7 +17,6 @@ mod centred_knob;
 pub(crate) mod channel;
 pub(crate) mod expr_lane;
 mod group_badge;
-mod group_drag;
 mod header;
 pub use header::header;
 mod ideas_grid;
@@ -27,8 +26,6 @@ pub use channel::{GrooveButton, Level, RouteSet};
 pub mod browser;
 mod lfo_panel;
 pub(crate) mod lfo_trace;
-#[cfg(test)]
-mod light_window_tests;
 pub(crate) mod matrix_panel;
 mod mixer;
 mod note_brush;
@@ -42,6 +39,7 @@ pub(crate) mod other_clips;
 #[cfg(test)]
 mod sampler_tune_tests;
 pub mod sampling;
+pub mod sampling_ghost;
 pub mod save_dialog;
 mod song;
 pub(crate) mod song_menus;
@@ -96,7 +94,7 @@ impl Desk {
             s02: step(PLAIN.s02),
             s03: step(PLAIN.s03),
             focus_row: step(PLAIN.focus_row),
-            lane: deeper(paper, ink, f32::from(PLAIN.lane.r()) / ground),
+            lane: dim(paper, f32::from(PLAIN.lane.r()) / ground),
             ink,
         }
     }
@@ -134,7 +132,7 @@ fn lane_fill() -> Color32 {
     desk().lane
 }
 /// A grey of the ordinary window as the theme has it: below the ground it is the
-/// field made deeper, above it the field on its way to the writing.
+/// field darkened, above it the field on its way to the writing.
 pub(crate) fn grey(v: u8) -> Color32 {
     let d = desk();
     if d == PLAIN {
@@ -143,7 +141,7 @@ pub(crate) fn grey(v: u8) -> Color32 {
     let ground = f32::from(PLAIN.s00.r());
     let v = f32::from(v);
     if v <= ground {
-        return deeper(d.s00, d.ink, v / ground);
+        return dim(d.s00, v / ground);
     }
     let t = (v - ground) / (255.0 - ground);
     let m = |p: u8, i: u8| (f32::from(p) + (f32::from(i) - f32::from(p)) * t).round().clamp(0.0, 255.0) as u8;
@@ -210,75 +208,6 @@ fn black(a: u8) -> Color32 {
     Color32::from_black_alpha(a)
 }
 
-/// A shade over the field, `a` strong: black on a dark window, white on a light one,
-/// so what lies under it goes deeper without turning toward the writing.
-fn shade(a: u8) -> Color32 {
-    let d = desk();
-    if brighter(d.ink, d.s00) { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) }
-}
-
-/// Whether the window is light: dark writing on a bright field.
-fn light_window() -> bool {
-    let d = desk();
-    !brighter(d.ink, d.s00)
-}
-
-/// The piano roll's keys: (white key, black key). A light window keeps them a
-/// keyboard: white keys brighter than its field, black keys most of the way to its writing.
-fn key_fills() -> (Color32, Color32) {
-    if light_window() { (deeper(s00(), ink(), 0.4), grey(0xE0)) } else { (grey(0x9B), s00()) }
-}
-
-/// A key's label: on a black key, or on a white or lit one.
-fn key_label(on_black: bool) -> Color32 {
-    match (on_black, light_window()) {
-        (true, false) => white(170),
-        (true, true) => deeper(s00(), ink(), 0.2),
-        (false, _) => Color32::BLACK,
-    }
-}
-
-/// Relative luminance (WCAG) of an opaque colour.
-fn luminance(c: Color32) -> f32 {
-    let lin = |v: u8| {
-        let c = f32::from(v) / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
-}
-
-/// `c` (a group's, sound's or scene's colour) as writing on the window's field: as it
-/// is on a dark window; on a light one, darkened until it reads (4.5 : 1).
-pub(crate) fn on_field(c: Color32) -> Color32 {
-    on_fill(c, s00())
-}
-
-/// `c` as writing on `fill`, a light window's panel or tab: darkened until it reads
-/// there (4.5 : 1). On a dark window, `c` as it is.
-pub(crate) fn on_fill(c: Color32, fill: Color32) -> Color32 {
-    if !light_window() {
-        return c;
-    }
-    let ground = luminance(fill) + 0.05;
-    (0..=20).map(|i| dim(c, 1.0 - i as f32 / 20.0)).find(|&w| ground / (luminance(w) + 0.05) >= 4.5).unwrap_or(Color32::BLACK)
-}
-
-/// Whether `a` is the brighter of the two.
-fn brighter(a: Color32, b: Color32) -> bool {
-    let y = |c: Color32| 0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b());
-    y(a) >= y(b)
-}
-
-/// The field `paper` deeper by `f` (1: as it is): darker under light writing, as
-/// the ordinary window's greys are; lighter under dark writing.
-fn deeper(paper: Color32, ink: Color32, f: f32) -> Color32 {
-    if brighter(ink, paper) {
-        return dim(paper, f);
-    }
-    let m = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * (1.0 - f)).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgb(m(paper.r()), m(paper.g()), m(paper.b()))
-}
-
 fn with_alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
@@ -315,8 +244,6 @@ fn desktop_look(theme: &str, mode: &str) -> Option<([u8; 3], [u8; 3])> {
         "deep" => Some(([0x00, 0x00, 0x00], [0xee, 0xf2, 0xf6])),
         // Palenight on its blue-grey field.
         "palenight_blue_green" => Some(([0x0f, 0x11, 0x1a], [0xee, 0xff, 0xff])),
-        // The desktop's own ground and text, while it gives them.
-        "system" => deckard_surface::system_theme::current().map(|p| (p.background(), p.foreground())),
         _ => None,
     }
 }
@@ -939,6 +866,10 @@ pub enum Act {
     AddScene,
     /// Create a new scene and immediately place it in the Song arrangement.
     AddSceneToSong,
+    /// Apply sampler slices to pads in new groups and assign their patterns to scene `.0`.
+    ApplySlicesToScene(usize),
+    /// Create a new scene, then apply sampler slices to pads in new groups there.
+    ApplySlicesToNewScene,
     /// A new empty group after the last one (the "+" after the groups), focused.
     AddGroup,
     /// Strips for plug-in extra outputs just heard: added outside the undo history.
@@ -1288,6 +1219,8 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
         match a {
             Act::Exact(_) => unreachable!(),
             Act::LaunchScene(s) => app.launch_scene(s),
+            Act::ApplySlicesToNewScene => app.apply_slices_drag_to_new_scene(),
+            Act::ApplySlicesToScene(s) => app.apply_slices_drag_to_scene(s, None),
             Act::SetSceneTempo(s, bpm) => {
                 let Some(doc) = app.doc.clone() else { return };
                 if let Err(e) = doc.borrow_mut().set_scene_tempo(s, bpm) {
@@ -2858,7 +2791,8 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             painter.rect_stroke(inner, 2.0, Stroke::new(1.0, col), StrokeKind::Inside);
             ui.ctx().request_repaint_after(crate::BACKGROUND_PACE);
         }
-        let text = if focused && !blink { black(245) } else { on_fill(col, fill) };
+
+        let text = if focused && !blink { black(245) } else { col };
         let mut text_rect = inner;
         note_rect(ui, &format!("scene-tab-{s}"), inner);
         // Its own tempo: a metronome in the corner.
@@ -2917,7 +2851,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
     painter.rect_filled(cells, 0.0, s05());
     painter.rect_filled(tiles, 0.0, s05());
     let columns = Rect::from_min_max(cells.min, tiles.max);
-    let gx = group_drag::scroll(ui, "idea-columns", columns, tiles, p.groups.len() as f32 * IDEA_W + 27.0);
+    let gx = hscroll(ui, "idea-columns", columns, p.groups.len() as f32 * IDEA_W + 27.0);
     // A row per place; one more than the last pattern, for a new one.
     let most = p.groups.iter().filter_map(|g| g.patterns.last()).map(|x| x.slot + 1).max().unwrap_or(0);
     let gy = scroll(ui, "idea-cells", cells, (most + 1) as f32 * ROW + 8.0);
@@ -3043,8 +2977,9 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         }
         // Group tile.
         let tile = Rect::from_min_size(Pos2::new(x, tiles.top()), Vec2::new(IDEA_W - 1.0, TILE_H)).shrink(1.0);
-        let resp = ui.interact(tile.intersect(tiles), ui.id().with(("tile", g)), Sense::click_and_drag());
+        let resp = ui.interact(tile.intersect(tiles), ui.id().with(("tile", g)), Sense::click());
         note_rect(ui, &format!("group tile {g}"), tile);
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(("deckard-group-tile", g)), tile.intersect(tiles)));
         let gcol = if group.muted { grey(0x7D) } else { group_color(p, g) };
         let focused = g == app.group;
         let tp = painter.with_clip_rect(tiles);
@@ -3052,6 +2987,9 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             tp.rect_filled(tile, 2.0, gcol);
         } else if resp.hovered() {
             tp.rect_filled(tile, 2.0, white(20));
+        }
+        if egui::DragAndDrop::has_payload_of_type::<sampling::DraggedSlices>(ui.ctx()) && ui.rect_contains_pointer(tile.intersect(tiles)) {
+            tp.rect_stroke(tile, 2.0, Stroke::new(1.0, ink()), StrokeKind::Inside);
         }
         let letter = Pos2::new(tile.center().x, tile.top() + 12.0);
         let area = group_badge::on_tile(letter);
@@ -3062,7 +3000,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         } else if focused {
             lcd_readable(gcol).unwrap_or(black(245))
         } else {
-            on_fill(gcol, s05())
+            gcol
         };
         let id = group_tab(g);
         tp.text(letter, Align2::CENTER_CENTER, &id, bold_font(ui.ctx(), 16.0), ink);
@@ -3097,22 +3035,27 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             }
         }
         // (Its badge mutes and solos it; renaming is in its menu.)
-        if !badge.clicked && (resp.clicked() || resp.secondary_clicked()) {
+        let slice_drop =
+            egui::DragAndDrop::has_payload_of_type::<sampling::DraggedSlices>(ui.ctx()) && ui.rect_contains_pointer(tile.intersect(tiles));
+        if !badge.clicked && !slice_drop && (resp.clicked() || resp.secondary_clicked()) {
             acts.push(Act::FocusGroup(g));
-        }
-        if app.renaming != Some(Target::Group(g)) {
-            group_drag::tile(ui, &resp, g, tile, tiles, acts);
-            resp.clone().on_hover_text("Drag left or right to move this group");
         }
         resp.menu_on_right_click(|ui| group_menu(ui, app, p, g, acts));
     }
     // "+" after the last group: a new empty group (MK3 manual, "Creating Groups").
     let plus = Rect::from_min_size(Pos2::new(tiles.left() + p.groups.len() as f32 * IDEA_W - gx, tiles.top()), Vec2::new(27.0, TILE_H));
+    let plus_r = plus.intersect(tiles);
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-group-add"), plus_r));
     if plus.intersects(tiles) {
-        let resp = ui.interact(plus.intersect(tiles), ui.id().with("add-group"), Sense::click());
-        painter.rect_filled(plus.shrink(1.0).intersect(tiles), 2.0, if resp.hovered() { s03() } else { s01() });
-        plus_glyph(&painter.with_clip_rect(tiles), plus.center(), 16.0, white(if resp.hovered() { 245 } else { 142 }));
-        if resp.on_hover_text("New group").clicked() {
+        let resp = ui.interact(plus_r, ui.id().with("add-group"), Sense::click());
+        let drag_slices = egui::DragAndDrop::has_payload_of_type::<sampling::DraggedSlices>(ui.ctx());
+        let drop_hover = drag_slices && ui.rect_contains_pointer(plus.shrink(1.0).intersect(tiles));
+        painter.rect_filled(plus.shrink(1.0).intersect(tiles), 2.0, if drop_hover || resp.hovered() { s03() } else { s01() });
+        plus_glyph(&painter.with_clip_rect(tiles), plus.center(), 16.0, white(if drop_hover || resp.hovered() { 245 } else { 142 }));
+        if drop_hover {
+            painter.rect_stroke(plus.shrink(1.0).intersect(tiles), 2.0, Stroke::new(1.0, ink()), StrokeKind::Inside);
+        }
+        if !drop_hover && resp.on_hover_text("New group (or drop slices here to create sounds)").clicked() {
             acts.push(Act::AddGroup);
         }
     }
@@ -3165,7 +3108,6 @@ fn scene_menu(ui: &mut Ui, p: &Project, s: usize, tempo_available: bool, acts: &
         }
     });
     ui.data_mut(|d| d.insert_temp(id, name));
-    item(ui, "Unique", p.shared_scene_patterns(s).next().is_some(), || Act::Song(song_menus::SongAct::UniqueScene(s)), acts);
     ui.separator();
     color_menu(ui, p.scenes[s].color, vec![Target::Scene(s)], acts);
     // Scene Tempo: on, from the song's tempo; the scene's own from then on.
@@ -3325,9 +3267,10 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
                 && (egui::DragAndDrop::payload::<crate::layout::browser::Dragged>(ui.ctx()).is_some()
                     || egui::DragAndDrop::payload::<crate::layout::browser::DraggedFile>(ui.ctx()).is_some()
                     || egui::DragAndDrop::payload::<crate::layout::sampling::DraggedTake>(ui.ctx()).is_some()
+                    || egui::DragAndDrop::payload::<crate::layout::sampling::DraggedSlice>(ui.ctx()).is_some()
                     || egui::DragAndDrop::payload::<crate::scrolling_sampler::DraggedSelection>(ui.ctx()).is_some());
         if over {
-            ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, ink()), StrokeKind::Inside);
+            ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
         }
     }
     let key = ui.id().with(("row", format!("{target:?}")));
@@ -4637,7 +4580,7 @@ fn chain_area(ui: &mut Ui, app: &App, doc: &deckard_doc::Document, rect: Rect, a
         let end = (*i..next).rev().find(|&m| params.get(m).and_then(|x| x.as_ref()).is_some()).map_or(*i + 1, |m| m + 1);
         let (x0, x1) = (slot_x(*i), slot_x(end) - 13.0);
         let y = header.bottom() + 9.0;
-        let t = painter.text(Pos2::new(x0, y), Align2::LEFT_CENTER, name.as_ref(), font(10.0), on_field(gcol));
+        let t = painter.text(Pos2::new(x0, y), Align2::LEFT_CENTER, name.as_ref(), font(10.0), gcol);
         if t.right() + 6.0 < x1 {
             painter.hline((t.right() + 6.0)..=x1, y, Stroke::new(1.0, white(40)));
         }
@@ -5817,7 +5760,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     let pat = pattern_ref(p, app.group, editor_pattern);
     // The Sampling view replaces the pattern editor; the sound list stays.
     if app.sampling_open {
-        label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, on_field(gcol));
+        label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
         pad_view::title_buttons(ui, app, col, acts);
         let list = Rect::from_min_max(Pos2::new(col.left(), col.top() + 57.0), col.max);
         painter.hline(col.x_range(), list.top() - 0.5, Stroke::new(1.0, Color32::BLACK));
@@ -5860,7 +5803,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     }
 
     // Titles: sound list 57 = editor header 38 + timeline 19.
-    label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, on_field(gcol));
+    label(&painter, Rect::from_min_size(col.min, Vec2::new(COLUMN, 38.0)), 8.0, &group_name(p, app.group), 15.0, gcol);
     pad_view::title_buttons(ui, app, col, acts);
     let header = Rect::from_min_size(ed.min, Vec2::new(ed.width(), 38.0));
     let bar = p.bar_length().max(1);
@@ -5871,7 +5814,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             let sep = |p: &Painter, x: f32| {
                 p.vline(x, (y - 8.0)..=(y + 8.0), Stroke::new(1.0, s02()));
             };
-            let r = painter.text(Pos2::new(header.left() + 10.0, y), Align2::LEFT_CENTER, name, font(15.0), on_field(gcol));
+            let r = painter.text(Pos2::new(header.left() + 10.0, y), Align2::LEFT_CENTER, name, font(15.0), gcol);
             let mut x = r.right() + 14.0;
             sep(&painter, x);
             x += 14.0;
@@ -6544,7 +6487,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 gp.rect_filled(band, 0.0, with_alpha(sound_colour, 32));
             }
             if !working_octave {
-                gp.rect_filled(band, 0.0, shade(48));
+                gp.rect_filled(band, 0.0, black(48));
             }
             if pitch_active {
                 active_lane_painter.rect_filled(band, 0.0, with_alpha(sound_colour, 51));
@@ -6555,16 +6498,15 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             }
             // The keyboard: white and black keys, C labelled; a click plays the pitch.
             let key = Rect::from_min_size(Pos2::new(keys.left(), y), Vec2::new(keys.width(), row_h));
-            let (white_key, black_key_fill) = key_fills();
-            kp.rect_filled(key, 0.0, if black_key { black_key_fill } else { white_key });
+            kp.rect_filled(key, 0.0, if black_key { s00() } else { grey(0x9B) });
             // The focused Sound's colour is the quiet key tint. Root notes are
             // full colour; notes outside the scale are dulled relative to them.
             kp.rect_filled(key, 0.0, with_alpha(sound_colour, if root_note { 255 } else { 26 }));
             if !in_scale {
-                kp.rect_filled(key, 0.0, shade(if root_note { 22 } else { 82 }));
+                kp.rect_filled(key, 0.0, black(if root_note { 22 } else { 82 }));
             }
             if !working_octave {
-                kp.rect_filled(key, 0.0, shade(110));
+                kp.rect_filled(key, 0.0, black(110));
             }
             if pitch_active {
                 kp.rect_filled(key, 0.0, sound_colour);
@@ -6572,7 +6514,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
             kp.hline(key.x_range(), key.bottom() - 0.5, Stroke::new(1.0, s00()));
             // Each octave's lowest key is named (C); folded, every key with room is.
             if octave_base || (app.settings.scale_fold && row_h >= 10.0) {
-                let ink = key_label(black_key && !pitch_active && !root_note);
+                let ink = if black_key && !pitch_active && !root_note { white(170) } else { Color32::BLACK };
                 label(&kp, key, 4.0, &note_name(pitch), 9.0, ink);
             }
             // Sounds on press, not release, as an instrument should.
@@ -6653,10 +6595,10 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     }
     // Outside the span: dimmed (notes there don't play).
     if start > 0 && clip_bounds.is_none() {
-        gp.rect_filled(Rect::from_min_max(grid.min, Pos2::new(x_of(start as f64), grid.bottom())), 0.0, shade(80));
+        gp.rect_filled(Rect::from_min_max(grid.min, Pos2::new(x_of(start as f64), grid.bottom())), 0.0, black(80));
     }
     if end < view && clip_bounds.is_none() {
-        gp.rect_filled(Rect::from_min_max(Pos2::new(x_of(end as f64), grid.top()), grid.max), 0.0, shade(80));
+        gp.rect_filled(Rect::from_min_max(Pos2::new(x_of(end as f64), grid.top()), grid.max), 0.0, black(80));
     }
     // The grid; Shift snaps a quarter as fine.
     let snap = if ui.input(|i| i.modifiers.shift) { (app.grid / 4).max(1) } else { app.grid.max(1) };
@@ -7010,16 +6952,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 let rel = anchor.position;
                 let target = (rel + ((pos.x - origin.x) / scale) as i64).div_euclid(snap) * snap;
                 *ticks = target - rel;
-                let delta = row_at(pos.y) - row_at(origin.y);
-                if *rows != delta && app.piano_roll && app.settings.audition && app.settings.preview_note_drag {
-                    // Match the edit: a selection hitting either end stays on its original rows.
-                    let pitch = |offset| roll.selection_pitch(ns, anchor.pitch, offset);
-                    let next = pitch(delta);
-                    if next != pitch(*rows) {
-                        acts.push(Act::HoldPitch(app.group, anchor.sound, next));
-                    }
-                }
-                *rows = delta;
+                *rows = row_at(pos.y) - row_at(origin.y);
             }
             NoteDrag::Resize { anchor, length, .. } => {
                 let rel = anchor.position;

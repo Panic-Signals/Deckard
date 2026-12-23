@@ -163,9 +163,10 @@ fn pad_input(ui: &mut Ui, app: &App, p: &Project, r: Rect, sound: usize, acts: &
             && (egui::DragAndDrop::payload::<super::browser::Dragged>(ui.ctx()).is_some()
                 || egui::DragAndDrop::payload::<super::browser::DraggedFile>(ui.ctx()).is_some()
                 || egui::DragAndDrop::payload::<super::sampling::DraggedTake>(ui.ctx()).is_some()
+                || egui::DragAndDrop::payload::<super::sampling::DraggedSlice>(ui.ctx()).is_some()
                 || egui::DragAndDrop::payload::<crate::scrolling_sampler::DraggedSelection>(ui.ctx()).is_some());
     if over {
-        ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, super::ink()), StrokeKind::Inside);
+        ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
     }
     let resp = ui.interact(r, ui.id().with(("pad", sound)), Sense::click());
     if resp.clicked() || resp.secondary_clicked() {

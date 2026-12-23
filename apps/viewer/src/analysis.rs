@@ -577,7 +577,8 @@ mod app_tests {
         app.doc.as_ref().unwrap().borrow_mut().set_tempo(90.0).unwrap();
         (app.sampling.slice_mode, app.sampling.grid) = (1, 0);
         app.compute_slices();
-        assert_eq!(app.sampling.slices, [0, 24_000, 48_000, 72_000]);
+        let starts: Vec<usize> = app.sampling.slices.iter().map(|s| s.start).collect();
+        assert_eq!(starts, [0, 24_000, 48_000, 72_000]);
         // The controller's MATCH KEY: a root of A1, 12 cents flat, in a song in C
         // plays at C2 (up 3, its cents back).
         let zone = |app: &App| app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].sampler.as_ref().unwrap().zones[0].clone();
@@ -629,7 +630,7 @@ mod app_tests {
         let envelope = |app: &App| app.doc.as_ref().unwrap().borrow().project().groups[0].sounds[0].sampler.as_ref().unwrap().envelope_type;
         let ranges = |app: &App| zones(app).iter().map(|z| z.play_range).collect::<Vec<_>>();
         let last = 95_999;
-        app.sampling.slices = vec![0, 24_000, 48_000, 72_000];
+        app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 24_000, 48_000, 72_000], 96_000);
         app.sampling.pattern_mode = 2;
         app.sampling_act(crate::layout::sampling::SamplingAct::SliceToEnd(false));
         app.apply_slices();
@@ -641,7 +642,7 @@ mod app_tests {
         // while its pad is held (the notes end it: not a one-shot any more).
         app.sampling.slice_to_end = None;
         app.zone = 0;
-        app.sampling.slices = vec![0, 24_000, 48_000, 72_000];
+        app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 24_000, 48_000, 72_000], 96_000);
         app.apply_slices();
         assert_eq!(ranges(&app), [(0, last), (24_000, last), (48_000, last), (72_000, last)], "{}", app.status);
         assert_eq!(envelope(&app), 2);

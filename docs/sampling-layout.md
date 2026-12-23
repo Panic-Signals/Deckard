@@ -431,6 +431,11 @@ Auto/Manual), `Adjust`, `Mouse Mode` (Slice/Remove tool), `Zero-X`, `Show Focus 
   - the editor switches to Keyboard view.
 - The **dragger** onto a **group** puts the first 16 slices into sound slots 1–16, one
   Sampler each.
+- **DECKARD:** a slice body can be dragged onto a sound row/pad to load that slice range
+  into the target sound. The SLICE toolbar also has a **FILE DROP** zone: drop a slice
+  there to hand it off to the OS/file manager (useful in fullscreen). Internal slice drag
+  keeps slice markers and does not paint a selection rectangle. Slice edits (add/move/remove/clear)
+  support local undo/redo while the sampler is open.
 - **Mono** sets Voice 1 and the choke group when slicing to a group.
 - **Pattern:** "Create Pattern" or "Replace Pattern" writes a pattern with one note per
   slice at its position (at the BPM). "No Pattern" doesn't.
