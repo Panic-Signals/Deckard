@@ -2,7 +2,7 @@
 //! under the notes, the grid past a pattern's ends) stays on the field's side of the
 //! writing, so the writing still reads on it. On the dark window those go darker.
 
-use super::{Color32, DESK, Desk, PLAIN, grey, key_fills, key_label, lane_fill, on_field, s00, shade};
+use super::{Color32, DESK, Desk, PLAIN, grey, key_fills, key_label, lane_fill, on_field, on_fill, s00, s01, s05, shade};
 
 /// How far apart two colours are (sum of channel differences).
 fn apart(a: Color32, b: Color32) -> u32 {
@@ -85,6 +85,11 @@ fn coloured_writing_reads_on_a_light_window() {
         let w = on_field(c);
         assert!(contrast(w, s00()) >= 4.5, "{c:?} became {w:?}");
         assert!(w.r() <= c.r() && w.g() <= c.g() && w.b() <= c.b(), "{c:?} only darkens: {w:?}");
+        // On the scene tabs and the group tiles' ground too.
+        for fill in [s01(), s05()] {
+            let w = on_fill(c, fill);
+            assert!(contrast(w, fill) >= 4.5, "{c:?} on {fill:?} became {w:?}");
+        }
     }
     for desk in [PLAIN, Desk::themed(Color32::from_rgb(0x0f, 0x11, 0x1a), Color32::from_rgb(0xee, 0xff, 0xff))] {
         DESK.with(|d| d.set(desk));

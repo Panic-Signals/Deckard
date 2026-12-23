@@ -249,11 +249,17 @@ fn luminance(c: Color32) -> f32 {
 /// `c` (a group's, sound's or scene's colour) as writing on the window's field: as it
 /// is on a dark window; on a light one, darkened until it reads (4.5 : 1).
 pub(crate) fn on_field(c: Color32) -> Color32 {
+    on_fill(c, s00())
+}
+
+/// `c` as writing on `fill`, a light window's panel or tab: darkened until it reads
+/// there (4.5 : 1). On a dark window, `c` as it is.
+pub(crate) fn on_fill(c: Color32, fill: Color32) -> Color32 {
     if !light_window() {
         return c;
     }
-    let field = luminance(s00()) + 0.05;
-    (0..=20).map(|i| dim(c, 1.0 - i as f32 / 20.0)).find(|&w| field / (luminance(w) + 0.05) >= 4.5).unwrap_or(Color32::BLACK)
+    let ground = luminance(fill) + 0.05;
+    (0..=20).map(|i| dim(c, 1.0 - i as f32 / 20.0)).find(|&w| ground / (luminance(w) + 0.05) >= 4.5).unwrap_or(Color32::BLACK)
 }
 
 /// Whether `a` is the brighter of the two.
@@ -2849,7 +2855,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             painter.rect_stroke(inner, 2.0, Stroke::new(1.0, col), StrokeKind::Inside);
             ui.ctx().request_repaint_after(crate::BACKGROUND_PACE);
         }
-        let text = if focused && !blink { black(245) } else { col };
+        let text = if focused && !blink { black(245) } else { on_fill(col, fill) };
         let mut text_rect = inner;
         note_rect(ui, &format!("scene-tab-{s}"), inner);
         // Its own tempo: a metronome in the corner.
@@ -3053,7 +3059,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         } else if focused {
             lcd_readable(gcol).unwrap_or(black(245))
         } else {
-            gcol
+            on_fill(gcol, s05())
         };
         let id = group_tab(g);
         tp.text(letter, Align2::CENTER_CENTER, &id, bold_font(ui.ctx(), 16.0), ink);
