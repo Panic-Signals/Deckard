@@ -2615,6 +2615,8 @@ mod launchpad_tests;
 #[cfg(test)]
 mod mikro_tests;
 #[cfg(test)]
+mod mute_mark_tests;
+#[cfg(test)]
 mod naming_tests;
 #[cfg(test)]
 mod ni_page_tests;
@@ -2628,6 +2630,8 @@ mod sampling_tests;
 mod screen_pace_tests;
 #[cfg(test)]
 mod settings_page_tests;
+#[cfg(test)]
+mod solo_pulse_tests;
 #[cfg(test)]
 mod step_velocity_tests;
 #[cfg(test)]
