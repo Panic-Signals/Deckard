@@ -168,6 +168,14 @@ fn pad_input(ui: &mut Ui, app: &App, p: &Project, r: Rect, sound: usize, acts: &
     if over {
         ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
     }
+    let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(egui::Id::new(("slice-drop-flash-pad", app.group, sound))));
+    let dt = flash.map(|(t0, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
+    let progress = (dt >= 0.0 && dt < 0.45).then(|| (dt / 0.45).clamp(0.0, 1.0));
+    if let (Some((_, col)), Some(p)) = (flash, progress) {
+        let fill = Rect::from_min_max(r.min, Pos2::new(r.min.x + r.width() * p, r.max.y));
+        ui.painter().rect_filled(fill.shrink(1.0), 2.0, col.gamma_multiply(0.28));
+        ui.ctx().request_repaint();
+    }
     let resp = ui.interact(r, ui.id().with(("pad", sound)), Sense::click());
     if resp.clicked() || resp.secondary_clicked() {
         acts.push(Act::KeyFocus(KeyFocus::Sounds));

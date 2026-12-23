@@ -138,6 +138,22 @@ impl crate::App {
                 }
             } else if let Some(&(_, (g, s))) = rows.iter().find(|(r, _)| r.contains(p)) {
                 if let Some(dragged) = eframe::egui::DragAndDrop::take_payload::<crate::layout::sampling::DraggedSlice>(ctx) {
+                    let t = ctx.input(|i| i.time);
+                    let color = self
+                        .doc
+                        .as_ref()
+                        .map(|d| {
+                            let pdoc = d.borrow();
+                            let pdoc = pdoc.project();
+                            if self.settings.group_sound_auto_color {
+                                crate::layout::sound_colors::auto_color(s)
+                            } else {
+                                crate::layout::sound_color(pdoc, g, s)
+                            }
+                        })
+                        .unwrap_or(eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c));
+                    ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new(("slice-drop-flash-pad", g, s)), (t, color)));
+                    ctx.request_repaint();
                     self.drop_slice_to_sound(*dragged, g, s);
                 }
             }
