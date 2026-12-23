@@ -484,13 +484,21 @@ local function turn(k, amount, send)
     each = each / step
     step = 1
   end
+  -- TUNE (a zone's, a layer's): a semitone a step over its 72, onto a whole one; SHIFT
+  -- keeps its cents. (Each has its own count of the turn.)
+  local semitones = not shift and k.key:match("%.Tune$") ~= nil
+  local count = k.key
+  if semitones then
+    step, each, count = 1, 1 / 72, k.key .. ".Semitones"
+  end
   local fine = shift and 0.1 or 1
-  local g = (turns[k.key] or 0) + amount * fine
+  local g = (turns[count] or 0) + amount * fine
   local steps = g >= 0 and math.floor(g / each + 1e-9) or -math.floor(-g / each + 1e-9)
-  turns[k.key] = g - steps * each
+  turns[count] = g - steps * each
   if steps == 0 then return end
   local a = asked[k.key]
   local from = (a and a.shown == k.value) and a.value or k.value
+  if semitones then from = math.floor(from + 0.5) end
   local to = math.max(k.min, math.min(k.max, from + steps * step))
   if to == from then return end
   asked[k.key] = { value = to, shown = k.value }
