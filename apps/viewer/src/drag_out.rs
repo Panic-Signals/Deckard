@@ -116,6 +116,13 @@ impl crate::App {
             let drop_out = ctx.data(|d| d.get_temp::<eframe::egui::Rect>(eframe::egui::Id::new("deckard-slice-dropout-zone")));
             if drop_out.is_some_and(|r| r.contains(p)) {
                 if let Some(dragged) = eframe::egui::DragAndDrop::take_payload::<crate::layout::sampling::DraggedSlice>(ctx) {
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            eframe::egui::Id::new("slice-dropout-flash"),
+                            (ctx.input(|i| i.time), eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c)),
+                        )
+                    });
+                    ctx.request_repaint();
                     self.drag_out_slice(dragged.start, dragged.end);
                 }
             } else if let Some(&(_, (g, s))) = rows.iter().find(|(r, _)| r.contains(p)) {

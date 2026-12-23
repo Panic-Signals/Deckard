@@ -2601,25 +2601,36 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("deckard-slice-dropout-zone"), drop_out));
     let has_slice_drag = ui.ctx().dragged_id().is_some() && egui::DragAndDrop::payload::<DraggedSlice>(ui.ctx()).is_some();
     let over = has_slice_drag && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| drop_out.contains(p)));
+    let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(egui::Id::new("slice-dropout-flash")));
+    let dt = flash.map(|(t0, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
+    let progress = (dt >= 0.0 && dt < 0.45).then(|| (dt / 0.45).clamp(0.0, 1.0));
     painter.rect_stroke(
         drop_out,
         2.0,
         Stroke::new(if over { 2.0 } else { 1.0 }, if over { Color32::WHITE } else { white(45) }),
         StrokeKind::Inside,
     );
+    if let (Some((_, col)), Some(p)) = (flash, progress) {
+        painter.rect_filled(
+            Rect::from_min_max(drop_out.min, Pos2::new(drop_out.min.x + drop_out.width() * p, drop_out.max.y)).shrink(1.0),
+            2.0,
+            col.gamma_multiply(0.28),
+        );
+        ui.ctx().request_repaint();
+    }
     painter.text(
         drop_out.center() - egui::vec2(0.0, 6.0),
         Align2::CENTER_CENTER,
         "FILE DROP",
         font(10.0),
-        if over { Color32::WHITE } else { white(150) },
+        if over || progress.is_some() { Color32::WHITE } else { white(150) },
     );
     painter.text(
         drop_out.center() + egui::vec2(0.0, 7.0),
         Align2::CENTER_CENTER,
-        "drag slice here",
+        if progress.is_some() { "saving..." } else { "drag slice here" },
         font(8.0),
-        if over { white(220) } else { white(90) },
+        if over || progress.is_some() { white(220) } else { white(90) },
     );
     ui.interact(drop_out, ui.id().with("slice-dropout-zone"), Sense::hover())
         .on_hover_text("Drag a slice onto this box to hand it off to your file manager (useful in fullscreen).");
