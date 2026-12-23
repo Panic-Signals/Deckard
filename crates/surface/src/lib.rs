@@ -995,7 +995,7 @@ pub struct KnobView {
 
 pub use deckard_model::sampling_view::{KnobPage, RecordPress, RecordState, SampleView, SamplingCall, SamplingKnob, StemsRun};
 
-/// What [`Action::Color`] colours.
+/// What [`Action::Color`] colours (and [`Action::Rename`] renames).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorOf {
     Pattern,
@@ -1204,6 +1204,9 @@ pub enum Action {
         input: bool,
         channel: usize,
     },
+    /// Rename the focused pattern, scene, group or sound, as the page typed it
+    /// ([`Surface::take_rename`]).
+    Rename(ColorOf),
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),
@@ -1572,6 +1575,8 @@ pub(crate) struct Shared {
     pub files_password: Option<String>,
     /// The name for [`Action::ChannelName`], until the app takes it.
     pub channel_name: Option<String>,
+    /// The name for [`Action::Rename`], until the app takes it.
+    pub rename: Option<String>,
     /// What the scripts keep across a reload (`deckard.remember`, `deckard.recall`): a
     /// new theme reloads them, and a page stays as it was.
     pub memo: Rc<RefCell<HashMap<String, String>>>,
@@ -1739,6 +1744,11 @@ impl Surface {
     /// The name for the last [`Action::ChannelName`] (once).
     pub fn take_channel_name(&self) -> Option<String> {
         self.run.as_ref().and_then(|r| r.shared.borrow_mut().channel_name.take())
+    }
+
+    /// The name for the last [`Action::Rename`] (once).
+    pub fn take_rename(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().rename.take())
     }
 
     /// The password for the last [`Action::Ssh`] (once).
@@ -2521,6 +2531,7 @@ fn start(
         ssh_password: None,
         files_password: None,
         channel_name: None,
+        rename: None,
         memo,
     }));
     api::install(&lua, &shared)?;
@@ -2622,6 +2633,8 @@ mod ni_page_tests;
 mod pad_pictures_tests;
 #[cfg(test)]
 mod pitch_rows_tests;
+#[cfg(test)]
+mod rename_tests;
 #[cfg(test)]
 mod sampling_tests;
 #[cfg(test)]

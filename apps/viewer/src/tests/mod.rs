@@ -8,6 +8,7 @@ use egui_kittest::kittest::Queryable;
 
 mod audio_takes;
 mod controller_pages;
+mod controller_rename;
 mod dialogs_and_menus;
 mod ideas_and_panels;
 mod ideas_grid;

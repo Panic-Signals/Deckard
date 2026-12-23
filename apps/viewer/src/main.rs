@@ -388,6 +388,7 @@ mod surface_mixer_tests;
 mod surface_pace;
 #[cfg(test)]
 mod surface_pace_tests;
+mod surface_rename;
 #[cfg(test)]
 mod surface_repeat_tests;
 mod surface_sampling;
@@ -8234,6 +8235,7 @@ impl App {
             A::JamShare(on) => self.jam_share_set(on),
             A::Ni(what) => self.wifi.ni.act(what),
             A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),
+            A::Rename(of) => self.rename_from_controller(of),
             A::WifiConnect => self.wifi_connect_typed(),
             A::WifiHotspot(on) => self.wifi.hotspot(on),
             A::WifiDisconnect => self.wifi.disconnect(),

@@ -15,7 +15,7 @@
 -- (`naming.saved` goes up), and the page goes back.
 --
 -- `name.text` types other text the same way (Settings ▸ WI-FI's password), with a
--- row more of symbols.
+-- row more of symbols; `name.rename` renames a pattern, scene, group or sound.
 
 local widgets = require("lib.widgets")
 local back = require("lib.back")
@@ -70,6 +70,21 @@ function name.text(opts)
   ask, mode, after, waiting, opened = opts, "text", opts.after or "back", nil, true
   text, row, col = (opts.text or ""):sub(1, MAX), 1, 1
   deckard.show_page("name")
+end
+
+-- Rename the focused pattern, scene, group or sound (`what`, as `deckard.rename`),
+-- `current` its name now; the page `after` is shown once it's done or cancelled.
+function name.rename(what, current, after)
+  name.text({
+    title = "RENAME",
+    field = "NAME FOR THE " .. what:upper(),
+    text = current,
+    ok = "SAVE",
+    info = "Rename the " .. what,
+    min = 1,
+    after = after,
+    done = function(text) deckard.rename(what, text) end,
+  })
 end
 
 local function short()

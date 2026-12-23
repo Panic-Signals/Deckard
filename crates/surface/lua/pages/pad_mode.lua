@@ -2,9 +2,11 @@
 -- on two pages of knobs, and the focused group's pads, each with its sound's picture:
 -- its sample and where that's playing, or the signal it's making.
 --
+--   SHIFT + 2         RENAME the focused group (as the Maschine+)
 --   display 3 / 4     the previous / next bank of groups
 --   SHIFT + 3 / 4     move the Group one slot left / right
 --   display 5 / 6     the base key down / up an octave
+--   SHIFT + 5         RENAME the focused sound (as the Maschine+)
 --   display 7 / 8     the base key down / up a semitone
 --   LEFT / RIGHT      the knobs' pages:
 --     1/2  knobs 1-4  Choke group and mode, Link group and mode
@@ -16,6 +18,7 @@ local pads = require("lib.pads")
 local widgets = require("lib.widgets")
 local knobs = require("lib.knobs")
 local paged = require("lib.paged")
+local name_page = require("pages.name")
 
 local page = {}
 
@@ -42,7 +45,15 @@ function page.button(name, down)
   if not down then return end
   local s = deckard.state()
   local steps = { SCREEN_5 = -12, SCREEN_6 = 12, SCREEN_7 = -1, SCREEN_8 = 1 }
-  if steps[name] then
+  local shift = deckard.held("SHIFT")
+  if shift and (name == "SCREEN_2" or name == "SCREEN_5") then
+    local g, snd = s.groups[s.group], select(2, sound())
+    if name == "SCREEN_2" and g then
+      name_page.rename("group", g.name, deckard.page())
+    elseif name == "SCREEN_5" and snd then
+      name_page.rename("sound", snd.name, deckard.page())
+    end
+  elseif steps[name] then
     pads.move_base_key(s.group, s.sound, steps[name])
   elseif paged.button(pages, name) then
     return true
@@ -124,12 +135,12 @@ function page.draw(screen, theme)
   local tiles, bank = widgets.group_bank(s, function(g) return g == s.group end)
   widgets.buttons(screen, theme, {
     { text = "PAD MODE", selected = true },
-    nil,
+    deckard.held("SHIFT") and { text = "RENAME" } or nil,
     { arrows = true, text = deckard.held("SHIFT") and "MOVE" or "BANK " .. bank,
       left = deckard.held("SHIFT") and s.group > 1 or (not deckard.held("SHIFT") and bank > 1),
       right = deckard.held("SHIFT") and s.group < #s.groups or (not deckard.held("SHIFT") and bank <= #s.groups // 8) },
     nil,
-    { text = "OCTAVE-" },
+    { text = deckard.held("SHIFT") and "RENAME" or "OCTAVE-" },
     { text = "OCTAVE+" },
     { text = "SEMITONE-" },
     { text = "SEMITONE+" },

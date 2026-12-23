@@ -420,6 +420,24 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "rename",
+            lua.create_function(move |_, (what, name): (String, String)| {
+                let of = match what.as_str() {
+                    "pattern" => ColorOf::Pattern,
+                    "scene" => ColorOf::Scene,
+                    "group" => ColorOf::Group,
+                    "sound" => ColorOf::Sound,
+                    _ => return Err(mlua::Error::runtime(format!("rename what? \"{what}\" (pattern, scene, group, sound)"))),
+                };
+                sh.borrow_mut().rename = Some(name);
+                act(&sh, Action::Rename(of));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "pad_touch",
             lua.create_function(move |_, (name, value): (String, i64)| {
                 let (field, max) = match name.as_str() {
