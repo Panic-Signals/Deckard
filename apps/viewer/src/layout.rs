@@ -28,7 +28,6 @@ mod lfo_panel;
 pub(crate) mod lfo_trace;
 pub(crate) mod matrix_panel;
 mod mixer;
-mod mute_mark;
 mod note_brush;
 mod pad_view;
 pub(crate) mod scale_fold;
@@ -3022,10 +3021,6 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             None => {
                 tp.rect_filled(strip, 0.0, if focused { black(61) } else { s01() });
             }
-        }
-        if group.muted {
-            let glyph = Rect::from_min_size(Pos2::new(tile.right() - 24.0, tile.top() + 3.0), Vec2::splat(20.0));
-            mute_mark::paint(ui, &tp, tile, 2.0, glyph, &format!("muted group tile {g}"));
         }
         // (Its badge mutes and solos it; renaming is in its menu.)
         if !badge.clicked && (resp.clicked() || resp.secondary_clicked()) {

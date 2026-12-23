@@ -124,7 +124,7 @@ pub(super) fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut 
         let color = sound_color(p, app.group, i);
         let fill = match sound {
             _ if lit => lighter(if used { color } else { grey(0x9B) }),
-            Some(s) if s.muted && used => color.gamma_multiply(0.5),
+            Some(s) if s.muted && used => grey(0x40),
             Some(_) if used && selected => color,
             Some(_) if used => color.gamma_multiply(0.5),
             _ => white(12),
@@ -133,15 +133,7 @@ pub(super) fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut 
         if selected && !used {
             painter.rect_stroke(r, 2.0, Stroke::new(1.0, white(142)), StrokeKind::Inside);
         }
-        let muted = used && sound.is_some_and(|s| s.muted);
-        if muted {
-            let side = (r.width() * 0.5).min(r.height() * 0.85);
-            // (In the middle, or right of the pad's number where the pad is short.)
-            let at = Pos2::new(r.center().x.max(r.left() + 22.0 + side / 2.0).min(r.right() - side / 2.0), r.center().y);
-            super::mute_mark::paint(ui, &painter, r, 2.0, Rect::from_center_size(at, Vec2::splat(side)), &format!("muted pad {}", i + 1));
-        }
-        let ink =
-            if muted { white(200) } else { lcd_readable(fill).filter(|_| used || lit).unwrap_or(white(if selected { 245 } else { 142 })) };
+        let ink = lcd_readable(fill).filter(|_| used || lit).unwrap_or(white(if selected { 245 } else { 142 }));
         painter.text(r.left_bottom() + Vec2::new(4.0, -3.0), Align2::LEFT_BOTTOM, (i + 1).to_string(), font(11.0), ink);
         let target = deckard_doc::Target::Sound(app.group, i);
         if let Some(s) = sound.filter(|_| app.renaming == Some(target)) {

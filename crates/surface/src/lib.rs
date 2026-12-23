@@ -2615,6 +2615,8 @@ mod launchpad_tests;
 #[cfg(test)]
 mod mikro_tests;
 #[cfg(test)]
+mod mute_mark_tests;
+#[cfg(test)]
 mod naming_tests;
 #[cfg(test)]
 mod ni_page_tests;
