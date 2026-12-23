@@ -3272,6 +3272,16 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         if over {
             ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
         }
+        let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(egui::Id::new(("slice-drop-flash-pad", g, s))));
+        let dt = flash.map(|(t0, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
+        let progress = (dt >= 0.0 && dt < 0.45).then(|| (dt / 0.45).clamp(0.0, 1.0));
+        if let (Some((_, col)), Some(prog)) = (flash, progress) {
+            let nr = name_rect(row).intersect(clip);
+            let bar = Rect::from_min_max(Pos2::new(nr.min.x, nr.max.y - 3.0), Pos2::new(nr.max.x, nr.max.y - 1.0));
+            let fill = Rect::from_min_max(bar.min, Pos2::new(bar.min.x + bar.width() * prog, bar.max.y));
+            ui.painter().rect_filled(fill, 0.0, col.gamma_multiply(0.55));
+            ui.ctx().request_repaint();
+        }
     }
     let key = ui.id().with(("row", format!("{target:?}")));
     if let Target::Group(g) = target {
