@@ -172,8 +172,11 @@ local function in_layers(v)
 end
 
 -- (A take on no layer in Layers: RECORD, EDIT, and LAYERS to go back to.)
+-- With no sample there is only RECORD, which makes one (Layers keeps LAYERS: a layer is
+-- made there too).
 local function tab_count(v)
   if v.sample and v.sample.take then return in_layers(v) and 3 or 2 end
+  if not v.sample and not in_layers(v) then return 1 end
   return #TABS
 end
 

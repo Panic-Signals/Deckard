@@ -530,6 +530,29 @@ fn a_sound_with_no_sample_says_so() {
     assert!(!text.iter().any(|t| t == "NOT A SAMPLE"), "{text:?}");
 }
 
+/// With no sample there is only RECORD to go to: EDIT, SLICE and ZONE aren't on the
+/// tab bar and their buttons do nothing (as Maschine has it). A tab left open still
+/// says why it is empty.
+#[test]
+fn a_sound_with_no_sample_has_record_only() {
+    let mut s = Surface::new();
+    let mut v = sampled(1);
+    v.sampling.sample = None;
+    v.sampling.no_sample = Some(NoSample { title: "NO SAMPLE".into(), detail: "Record or load one".into() });
+    press(&mut s, &v, "BUTTON_SAMPLE");
+    let text = s.screen_text(&v);
+    assert!(text.iter().any(|t| t == "RECORD"), "{text:?}");
+    assert!(!text.iter().any(|t| t == "EDIT" || t == "SLICE" || t == "ZONE"), "{text:?}");
+    assert!(text.iter().any(|t| t == "NO SAMPLE"), "{text:?}");
+    for b in ["BUTTON_SCREEN_2", "BUTTON_SCREEN_3", "BUTTON_SCREEN_4"] {
+        assert!(press(&mut s, &v, b).is_empty(), "{b}");
+    }
+    assert_eq!(press(&mut s, &v, "BUTTON_SCREEN_1"), [Action::SamplingTab(0)]);
+    for led in ["LED_SCREEN_2", "LED_SCREEN_3", "LED_SCREEN_4"] {
+        assert_eq!(s.leds(&v).get(led), s.leds(&v).get("LED_SCREEN_6"), "{led} is dark, as an empty button");
+    }
+}
+
 /// `sampled(tab)` with `n` layers, the LAYERS tab's pages, and layer `focus` focused.
 fn layered(tab: usize, n: usize, focus: usize) -> View {
     use deckard_model::sampling_view::{LayerView, MorphView};
