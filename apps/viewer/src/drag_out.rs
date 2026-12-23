@@ -776,6 +776,34 @@ mod mac {
 }
 
 impl crate::App {
+    pub(crate) fn flash_slice_drop_target(&self, ctx: &eframe::egui::Context, group: Option<usize>) {
+        let t = ctx.input(|i| i.time);
+        let color = self
+            .doc
+            .as_ref()
+            .map(|d| {
+                let pdoc = d.borrow();
+                let pdoc = pdoc.project();
+                match group {
+                    Some(g) => crate::layout::group_color(pdoc, g),
+                    None => {
+                        if self.settings.group_sound_auto_color {
+                            crate::layout::sound_colors::auto_color(self.sound)
+                        } else {
+                            crate::layout::sound_color(pdoc, self.group, self.sound)
+                        }
+                    }
+                }
+            })
+            .unwrap_or(eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c));
+        let id = match group {
+            Some(g) => eframe::egui::Id::new(("slice-drop-flash-group", g)),
+            None => eframe::egui::Id::new("slice-drop-flash-group-add"),
+        };
+        ctx.data_mut(|d| d.insert_temp(id, (t, color)));
+        ctx.request_repaint();
+    }
+
     pub(crate) fn drag_out_dir_preference(&mut self, ui: &mut eframe::egui::Ui) {
         ui.label("Dragged samples");
         ui.vertical(|ui| {
