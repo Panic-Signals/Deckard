@@ -117,7 +117,7 @@ impl UserIndex {
         let mut seen = HashSet::new();
         self.db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
         let result = (|| {
-            for root in roots {
+            for root in roots.iter().filter(|root| !root.path.as_os_str().is_empty()) {
                 let mut files = Vec::new();
                 walk(&root.path, &mut files, 0, self.reader.is_some() && !root.factory);
                 for f in files {
@@ -134,7 +134,7 @@ impl UserIndex {
                 let mut st = self.db.prepare("SELECT path FROM items").map_err(|e| e.to_string())?;
                 let paths = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
                 for p in paths.flatten() {
-                    let under = roots.iter().any(|r| Path::new(&p).starts_with(&r.path));
+                    let under = roots.iter().any(|r| !r.path.as_os_str().is_empty() && Path::new(&p).starts_with(&r.path));
                     if under && !seen.contains(&p) {
                         gone.push(p);
                     }
@@ -173,6 +173,9 @@ impl UserIndex {
 
     /// Drop everything under `dir` (a library folder no longer listed).
     pub fn forget(&mut self, dir: &Path) -> Result<(), String> {
+        if dir.as_os_str().is_empty() {
+            return Ok(());
+        }
         let mut st = self.db.prepare("SELECT path FROM items").map_err(|e| e.to_string())?;
         let gone: Vec<String> = st
             .query_map([], |r| r.get::<_, String>(0))

@@ -8,6 +8,16 @@ fn native_prefix_preferences_round_trip() {
     assert_eq!(s.ni_wine_prefixes, restored.ni_wine_prefixes);
     assert_eq!(s.library_folders, restored.library_folders);
 }
+
+#[test]
+fn a_trailing_blank_library_folder_is_ignored() {
+    let settings = Settings::parse("library_folder = /samples/First folder\nlibrary_folder = /samples/Second folder\nlibrary_folder = \n");
+    assert_eq!(
+        settings.library_folders,
+        [std::path::PathBuf::from("/samples/First folder"), std::path::PathBuf::from("/samples/Second folder")]
+    );
+}
+
 #[test]
 fn native_index_reaches_browser_and_knob_touch_facets() {
     let t = tempfile::tempdir().unwrap();
