@@ -34,7 +34,15 @@ fn legacy_factory_parameters_replace_only_the_active_parameter_map() {
     // Float32 and boolean values must reach the plug-in in their original representation.
     let saved = map(&[("freq", &map(&[("value", &[0xca, 0x3f, 0x00, 0x00, 0x00])])), ("dcshift", &map(&[("value", &[0xc3])]))]);
     let defaults = map(&[("freq", &map(&[("value", &[0x01])]))]);
-    for (magic, name) in [(b"Ni$M", "Bite"), (b"Ni$L", "Dirt"), (b"Ni$I", "Choral"), (b"Ni$Q", "Raum")] {
+    for (magic, name) in [
+        (b"Ni$M", "Bite"),
+        (b"Ni$L", "Dirt"),
+        (b"Ni$I", "Choral"),
+        (b"Ni$Q", "Raum"),
+        (b"Ni$K", "Flair"),
+        (b"Ni$N", "Freak"),
+        (b"Ni$J", "Phasis"),
+    ] {
         let preset = legacy(&saved);
         let mut current = versioned(magic, 2, &defaults);
         current.component.push(0);

@@ -394,6 +394,7 @@ fn effect_settings_glide() {
     };
     let mut chain = FxChain {
         units: vec![Unit::new(unit, 1, Vec::new(), true)],
+        notes: None,
         gain: (1.0, 1.0),
         l: vec![0.0; MAX_BLOCK],
         r: vec![0.0; MAX_BLOCK],

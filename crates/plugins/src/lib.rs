@@ -14,6 +14,7 @@ pub mod kontakt;
 pub mod module;
 pub mod native;
 mod ni_effect_state;
+mod nifx;
 pub mod nks;
 mod reaktor_factory;
 #[cfg(windows)]
@@ -217,6 +218,7 @@ struct Vst3 {
     sample_rate: f64,
     /// Samples processed so far.
     clock: i64,
+    has_note_input: bool,
     held: [bool; 128],
     /// The parameter each MIDI controller drives (0..=127, then 128 aftertouch, 129
     /// pitch bend), from the plug-in's `IMidiMapping`: VST3 has no MIDI controller
@@ -578,6 +580,15 @@ impl Plugin {
         each!(self, p => p.has_sidechain())
     }
 
+    fn has_note_input(&self) -> bool {
+        match &self.kind {
+            Kind::Vst3(p) => p.has_note_input,
+            Kind::Native(p) => p.has_note_input(),
+            #[cfg(target_os = "macos")]
+            Kind::AudioUnit(_) => false,
+        }
+    }
+
     /// Run the plug-in for `frames` frames (at most [`MAX_BLOCK`]); returns its main
     /// output (left, right).
     pub fn process(&mut self, frames: usize, transport: &Transport) -> (&[f32], &[f32]) {
@@ -823,7 +834,8 @@ impl Vst3 {
         };
         let (_, inputs) = buses(input);
         let (output_names, outputs) = buses(output);
-        if unsafe { component.getBusCount(event, input) } > 0 {
+        let has_note_input = unsafe { component.getBusCount(event, input) } > 0;
+        if has_note_input {
             unsafe { component.activateBus(event, input, 0, 1) };
         }
         let mut setup = ProcessSetup {
@@ -872,6 +884,7 @@ impl Vst3 {
             in_buses: Vec::new(),
             out_buses: Vec::new(),
             sample_rate,
+            has_note_input,
             clock: 0,
             held: [false; 128],
             midi_map,
@@ -1664,6 +1677,8 @@ pub struct Host {
     modules: Vec<Arc<Module>>,
     /// Bundles that failed to load (path → why).
     broken: HashMap<std::path::PathBuf, String>,
+    /// Default NI effect states, read once per class and never placed in the audio chain.
+    nifx_references: HashMap<[u8; 16], State>,
     instances: HashMap<Slot, Shared>,
 }
 
@@ -1848,30 +1863,15 @@ impl Host {
     }
 
     /// The loaded module that has class `cid`, loading it if needed: first bundles that
-    /// declare it, then ones named like the plug-in, then any others that don't
-    /// declare their classes.
+    /// the scan found or that declare it, then ones named like the plug-in, then
+    /// other bundles that don't declare their classes.
     fn module_for(&mut self, cid: &[u8; 16], name: &str) -> Option<Arc<Module>> {
         if let Some(m) = self.modules.iter().find(|m| m.has(cid)) {
             return Some(m.clone());
         }
         let loaded: Vec<_> = self.modules.iter().map(|m| m.path.clone()).collect();
-        let lname = name.to_lowercase();
-        let mut candidates: Vec<(u8, std::path::PathBuf)> = module::bundles()
-            .into_iter()
-            .filter(|b| !loaded.contains(b) && !self.broken.contains_key(b))
-            .filter_map(|b| {
-                let declared = module::declared_classes(&b);
-                let rank = match declared {
-                    Some(d) if d.iter().any(|c| module::same_class(c, cid)) => 0,
-                    Some(_) => return None,
-                    None if b.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == lname) => 1,
-                    None => 2,
-                };
-                Some((rank, b))
-            })
-            .collect();
-        candidates.sort();
-        for (_, b) in candidates {
+        let paths = module::bundles().into_iter().filter(|b| !loaded.contains(b) && !self.broken.contains_key(b));
+        for b in module::rank_bundles(paths, cid, name, &module::scanned_bundles_for(cid)) {
             match Module::load(&b) {
                 Ok(m) => {
                     let m = Arc::new(m);

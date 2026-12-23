@@ -471,11 +471,16 @@ impl Document {
     /// Load a preset (`.mxinst`, `.mxfx`) into slot `slot` of sound `s`'s chain, in place
     /// of what's there or (`slot` = the chain's length) after the last. One undo step.
     pub fn load_slot_file(&mut self, g: usize, s: usize, slot: usize, bytes: &[u8]) -> Result<(), String> {
+        self.load_slot_file_in(crate::Chain::Sound(g, s), slot, bytes)
+    }
+
+    /// Load a slot preset into the given chain.
+    pub fn load_slot_file_in(&mut self, target: crate::Chain, slot: usize, bytes: &[u8]) -> Result<(), String> {
         let root = self.file_root(bytes, *b"SLOT")?;
         let new = self.fresh_obj(root, *b"SLOT", "NI::MASCOMMON::DATA::Slot")?;
         self.note_classes(&new);
         let (item, qb) = self.build(|b| Ok((b.shared(SLOT, new), Value::Obj(b.blank(QUICK_BROWSE)?))))?;
-        let chain_path = self.chain_path(g, s)?;
+        let chain_path = self.chain_of(target)?;
         let Some(Value::Obj(mut chain)) = self.tree.at(&chain_path).cloned() else { return Err("the sound has no chain".into()) };
         let slots = crate::build::obj_mut(&mut chain, "slots")?;
         let objs = crate::build::obj_mut(slots, "objects")?;

@@ -990,6 +990,86 @@ fn mk3_surface_browse_load_button_and_wheel_load_one_shots() {
 }
 
 #[test]
+fn mk3_surface_browse_load_appends_factory_effect_to_the_selected_chain() {
+    use deckard_doc::Chain;
+    use deckard_mk3::Event;
+    use deckard_plugins::{nks, scan, state};
+
+    let (_tmp, dir) = temp();
+    let cid = "101112131415161718191A1B1C1D1E1F";
+    let uid = Some([0x10111213, 0x14151617, 0x18191a1b, 0x1c1d1e1f]);
+    let path = dir.join("Hall.nksfx");
+    std::fs::write(&path, nks::fixture(uid, 0, "Verb", b"saved hall settings")).unwrap();
+    let ni = deckard_library::testing::fixture(&dir);
+    let db = rusqlite::Connection::open(&ni).unwrap();
+    db.execute(
+        "INSERT INTO k_sound_info (id, name, content_path_id, file_name) VALUES (40, 'Hall', 1, ?1)",
+        [path.to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO p_sound_info_Effect_2 (id, name, entry1, content_path_id) VALUES (40, 'Hall', 'Verb', 1)", []).unwrap();
+    drop(db);
+
+    for (tab, chain, existing) in [
+        (crate::layout::ChainTab::Group, Chain::Group(0), false),
+        (crate::layout::ChainTab::Master, Chain::Master, false),
+        (crate::layout::ChainTab::Sound, Chain::Sound(0, 0), false),
+        (crate::layout::ChainTab::Sound, Chain::Sound(0, 0), true),
+    ] {
+        let mut app = App::default();
+        app.new_project();
+        app.catalog.entries = vec![scan::Entry {
+            kind: scan::Kind::Vst3,
+            vendor: "Vendor".into(),
+            name: "Verb".into(),
+            instrument: false,
+            location: String::new(),
+            cid: cid.into(),
+        }];
+        app.chain_tab = tab;
+        let doc = app.doc.clone().unwrap();
+        assert!(doc.borrow().chain_slots(chain).unwrap().is_empty());
+        if existing {
+            let effect = deckard_doc::NewModule::Plugin { id: format!("Vendor:VST3:FX:{cid}"), name: "Verb".into(), chunk: Vec::new() };
+            doc.borrow_mut().add_slot_in(chain, 0, &effect).unwrap();
+        }
+        let before = doc.borrow().chain_slots(chain).unwrap().to_vec();
+        let sound_before = doc.borrow().chain_slots(Chain::Sound(0, 0)).unwrap().to_vec();
+        app.browser.connect(Some(ni.clone()), dir.join("effect-library.db3"), None);
+        app.browse(BrowseAct::Kind(Kind::Effect));
+        let mut reqs = Vec::new();
+        app.mk3_events(vec![Event::Button("BUTTON_BROWSE", true), Event::Button("BUTTON_BROWSE", false)], &mut reqs);
+        assert_eq!(app.surface.page(), "browse");
+        app.browser.wait();
+        app.browse(BrowseAct::Focus(0));
+        let item = app.browser.selected_item().expect("the indexed factory effect");
+        assert_eq!(item.path, path);
+        assert!(!item.user);
+        app.mk3_events(vec![Event::Button("BUTTON_SCREEN_8", true), Event::Button("BUTTON_SCREEN_8", false)], &mut reqs);
+        assert!(app.item_load.is_some(), "missing load overlay on {chain:?}: {}", app.status);
+        app.poll_item_load();
+        app.poll_item_load();
+
+        let d = doc.borrow();
+        let slots = d.chain_slots(chain).unwrap();
+        assert_eq!(slots.len(), before.len() + 1, "Load must append to {chain:?}");
+        assert_eq!(&slots[..before.len()], &before);
+        let restored = slots.last().unwrap().plugin.as_ref().unwrap();
+        assert_eq!(restored.id, format!("Vendor:VST3:FX:{cid}"));
+        assert_eq!(state::unwrap_chunk(&restored.chunk, state::Format::Vst3).unwrap().component, b"saved hall settings");
+        assert_eq!(app.chain(), chain);
+        assert_eq!(app.slot, Some(slots.len() - 1));
+        if chain == Chain::Sound(0, 0) && before.is_empty() {
+            let key = deckard_plugins::Slot::Chain { group: 0, sound: 0, slot: 0 };
+            assert_eq!(app.plugin_slot_key(chain, 0), key);
+            assert!(app.wanted_plugins().iter().any(|(slot, _)| *slot == key));
+        } else if chain != Chain::Sound(0, 0) {
+            assert_eq!(d.chain_slots(Chain::Sound(0, 0)).unwrap(), sound_before);
+        }
+    }
+}
+
+#[test]
 fn many_types_and_characters_keep_results_on_screen() {
     use deckard_library::{BrowserProjection, BrowserResults, FacetChoice, Item, TypeFacet};
     use egui_kittest::kittest::Queryable;

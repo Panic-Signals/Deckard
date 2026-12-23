@@ -13,6 +13,9 @@ pub(crate) fn translate(id: &PluginId, incoming: &State, current: impl FnOnce() 
         b"VSTNi$Ldirt\0\0\0\0\0" => b"L$iN\x02\0\0\0",
         b"VSTNi$Ichoral\0\0\0" => b"I$iN\x02\0\0\0",
         b"VSTNi$Qraum\0\0\0\0\0" => b"Q$iN\x02\0\0\0",
+        b"VSTNi$Kflair\0\0\0\0" => b"K$iN\x02\0\0\0",
+        b"VSTNi$Nfreak\0\0\0\0" => b"N$iN\x02\0\0\0",
+        b"VSTNi$Jphasis\0\0\0" => b"J$iN\x02\0\0\0",
         _ => return None,
     };
     let mut reader = Reader { b: &incoming.component, at: 0 };

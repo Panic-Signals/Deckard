@@ -1407,6 +1407,7 @@ impl Catalog {
         if let Some(text) = file("plugins.txt").and_then(|f| std::fs::read_to_string(f).ok()) {
             c.entries = without_repeats(text.lines().filter(|l| !l.starts_with('#')).filter_map(Entry::from_line).collect());
         }
+        deckard_plugins::module::set_scanned_classes(&c.entries);
         if c.entries.is_empty() || settings.scan_on_start {
             c.rescan(settings);
         }
@@ -1495,6 +1496,7 @@ impl Catalog {
                     } else {
                         format!("{} plug-ins, {scanned} scanned", entries.len())
                     };
+                    deckard_plugins::module::set_scanned_classes(&entries);
                     self.entries = entries;
                     self.scanning = None;
                     changed = true;

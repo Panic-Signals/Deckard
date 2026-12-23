@@ -329,6 +329,13 @@ impl Player {
                 }
                 if let (Some(new), Some(o)) = (fresh.chain.as_mut(), old.chain.as_mut()) {
                     new.adopt(o);
+                } else if let Some(o) = &old.chain {
+                    o.release_notes();
+                }
+                if fresh.muted
+                    && let Some(chain) = &fresh.chain
+                {
+                    chain.release_notes();
                 }
                 if fresh.muted && fresh.inst.is_none() {
                     if let Some(smp) = fresh.smp.as_mut() {
@@ -395,21 +402,20 @@ impl Player {
                     if inst.muted || skip > 0.0 {
                         return;
                     }
-                    if let Ok(mut pl) = inst.plugin.try_audio() {
-                        pl.note_on(pitch, velocity);
-                        self.offs.retain(|o| o.2 != pitch);
-                        if let Some(g) = gate {
-                            self.offs.push((pos + g, 0, pitch));
-                        }
-                    }
+                    let Ok(mut pl) = inst.plugin.try_audio() else { return };
+                    pl.note_on(pitch, velocity);
+                    self.offs.retain(|o| o.2 != pitch);
                 } else if let Some(smp) = p.smp.as_mut() {
                     // (A note joined late comes live, but is its pattern's.)
                     smp.from_timeline = !live || skip > 0.0;
                     smp.note_on_at(id, pitch, velocity.clamp(0, 127), &Context { tempo: self.position.3, beats, live: played_live }, skip);
                     smp.from_timeline = false;
-                    if let Some(g) = gate {
-                        self.offs.push((pos + g, id, pitch));
-                    }
+                }
+                let effect = p.chain.as_mut().is_some_and(|chain| chain.note_on(pitch, velocity, id));
+                if (p.inst.is_some() || p.smp.is_some() || effect)
+                    && let Some(g) = gate
+                {
+                    self.offs.push((pos + g, id, pitch));
                 }
             }
             Ev::FadeLongPatternVoices => {
@@ -424,6 +430,9 @@ impl Player {
                 if let Some(inst) = &p.inst {
                     inst.plugin.audio_note_off(pitch);
                 }
+                if let Some(chain) = &p.chain {
+                    chain.note_off(pitch, None);
+                }
                 self.offs.retain(|o| o.2 != pitch);
             }
             Ev::Cue(take, origin) => {
@@ -432,6 +441,11 @@ impl Player {
                 }
             }
             Ev::Control(kind) => {
+                if kind == crate::pads::CHOKE
+                    && let Some(chain) = &p.chain
+                {
+                    chain.release_notes();
+                }
                 if let Some(smp) = p.smp.as_mut() {
                     smp.control(kind);
                 }
@@ -446,6 +460,9 @@ impl Player {
                 }
                 if let Some(inst) = &p.inst {
                     inst.plugin.audio_all_notes_off();
+                }
+                if let Some(chain) = &p.chain {
+                    chain.release_notes();
                 }
                 self.offs.clear();
             }
@@ -462,6 +479,9 @@ impl Player {
                 self.offs.retain(|&(at, id, pitch)| {
                     if at > pos {
                         return true;
+                    }
+                    if let Some(chain) = &p.chain {
+                        chain.note_off(pitch, Some(id));
                     }
                     if let Some(smp) = p.smp.as_mut() {
                         smp.note_off(id, pitch);
@@ -638,9 +658,12 @@ impl Driver {
                 }
                 // Replaced: notes the players' plug-ins hold end (the next engine may
                 // play the same instances).
-                for p in &players {
-                    if let Some(inst) = p.parts.as_ref().and_then(|x| x.inst.as_ref()) {
+                for parts in players.iter().filter_map(|p| p.parts.as_ref()) {
+                    if let Some(inst) = &parts.inst {
                         inst.plugin.audio_all_notes_off();
+                    }
+                    if let Some(chain) = &parts.chain {
+                        chain.release_notes();
                     }
                 }
             })

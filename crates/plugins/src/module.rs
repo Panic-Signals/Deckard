@@ -156,6 +156,49 @@ pub fn bundles() -> Vec<PathBuf> {
     crate::scan::vst3_bundles(&search_paths())
 }
 
+type ScannedClasses = Vec<([u8; 16], PathBuf)>;
+static SCANNED_CLASSES: std::sync::Mutex<ScannedClasses> = std::sync::Mutex::new(Vec::new());
+
+/// Use the last scan as bundle hints, including bundles without moduleinfo.json.
+/// The host still checks the factory and searches the configured folders if a hint is stale.
+pub fn set_scanned_classes(entries: &[crate::scan::Entry]) {
+    if let Ok(mut scanned) = SCANNED_CLASSES.lock() {
+        *scanned = entries
+            .iter()
+            .filter(|entry| entry.kind == crate::scan::Kind::Vst3)
+            .filter_map(|entry| Some((crate::state::hex16(&entry.cid)?, PathBuf::from(&entry.location))))
+            .collect();
+    }
+}
+
+pub(crate) fn scanned_bundles_for(cid: &[u8; 16]) -> Vec<PathBuf> {
+    SCANNED_CLASSES.lock().map_or_else(
+        |_| Vec::new(),
+        |scanned| scanned.iter().filter(|(class, _)| same_class(class, cid)).map(|(_, path)| path.clone()).collect(),
+    )
+}
+
+pub(crate) fn rank_bundles(paths: impl IntoIterator<Item = PathBuf>, cid: &[u8; 16], name: &str, known: &[PathBuf]) -> Vec<PathBuf> {
+    let lname = name.to_lowercase();
+    let mut candidates: Vec<_> = paths
+        .into_iter()
+        .filter_map(|path| {
+            if known.contains(&path) {
+                return Some((0, path));
+            }
+            let rank = match declared_classes(&path) {
+                Some(classes) if classes.iter().any(|class| same_class(class, cid)) => 0,
+                Some(_) => return None,
+                None if path.file_stem().is_some_and(|stem| stem.to_string_lossy().to_lowercase() == lname) => 1,
+                None => 2,
+            };
+            Some((rank, path))
+        })
+        .collect();
+    candidates.sort();
+    candidates.into_iter().map(|(_, path)| path).collect()
+}
+
 /// Class ids a bundle declares in its `moduleinfo.json`, if it has one (read without
 /// loading the plug-in).
 pub fn declared_classes(bundle: &Path) -> Option<Vec<[u8; 16]>> {

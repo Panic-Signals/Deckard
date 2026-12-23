@@ -71,6 +71,7 @@ pub struct SharedPlugin {
     /// change while it runs).
     output_count: usize,
     has_sidechain: bool,
+    has_note_input: bool,
     /// Its sample rate, as made (a new rate makes a new instance).
     sample_rate: f64,
     /// Threads parking it or holding it parked ([`SharedPlugin::park`]), and why the last
@@ -106,6 +107,7 @@ impl Plugin {
         };
         let output_count = self.output_count();
         let has_sidechain = self.has_sidechain();
+        let has_note_input = self.has_note_input();
         let chunk_fp = Arc::clone(&self.chunk_fp);
         let sample_rate = self.sample_rate();
         let shared = Arc::new(SharedPlugin {
@@ -127,6 +129,7 @@ impl Plugin {
             holder: AtomicPtr::new(std::ptr::null_mut()),
             output_count,
             has_sidechain,
+            has_note_input,
             sample_rate,
             parks: AtomicU32::new(0),
             parked_why: AtomicU8::new(0),
@@ -141,6 +144,11 @@ impl Plugin {
 }
 
 impl SharedPlugin {
+    /// Whether this instance has a note input that an effect chain can use.
+    pub fn has_note_input(&self) -> bool {
+        self.has_note_input
+    }
+
     #[track_caller]
     fn held<'a>(&'a self, guard: MutexGuard<'a, Plugin>, why: Option<Why>) -> Held<'a> {
         let at = Location::caller();
