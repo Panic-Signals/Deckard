@@ -2631,6 +2631,8 @@ mod screen_pace_tests;
 #[cfg(test)]
 mod settings_page_tests;
 #[cfg(test)]
+mod solo_pulse_tests;
+#[cfg(test)]
 mod step_velocity_tests;
 #[cfg(test)]
 mod tests;
