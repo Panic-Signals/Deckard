@@ -2201,4 +2201,15 @@ mod overlay_tests {
         assert!(!Settings::parse(&s.to_text()).show_overlay);
         assert!(Settings::parse("").show_overlay, "and on for anyone who never set it");
     }
+
+    #[test]
+    fn drag_out_dir_round_trips() {
+        let mut s = Settings::default();
+        assert!(s.drag_out_dir.is_none());
+        s.drag_out_dir = Some(std::path::PathBuf::from("/tmp/slices"));
+        let t = s.to_text();
+        assert!(t.contains("drag_out_dir = /tmp/slices\n"));
+        assert_eq!(Settings::parse(&t).drag_out_dir, Some(std::path::PathBuf::from("/tmp/slices")));
+        assert_eq!(Settings::parse("").drag_out_dir, None);
+    }
 }
