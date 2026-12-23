@@ -26,6 +26,8 @@ pub use channel::{GrooveButton, Level, RouteSet};
 pub mod browser;
 mod lfo_panel;
 pub(crate) mod lfo_trace;
+#[cfg(test)]
+mod light_window_tests;
 pub(crate) mod matrix_panel;
 mod mixer;
 mod note_brush;
@@ -93,7 +95,7 @@ impl Desk {
             s02: step(PLAIN.s02),
             s03: step(PLAIN.s03),
             focus_row: step(PLAIN.focus_row),
-            lane: dim(paper, f32::from(PLAIN.lane.r()) / ground),
+            lane: deeper(paper, ink, f32::from(PLAIN.lane.r()) / ground),
             ink,
         }
     }
@@ -131,7 +133,7 @@ fn lane_fill() -> Color32 {
     desk().lane
 }
 /// A grey of the ordinary window as the theme has it: below the ground it is the
-/// field darkened, above it the field on its way to the writing.
+/// field made deeper, above it the field on its way to the writing.
 pub(crate) fn grey(v: u8) -> Color32 {
     let d = desk();
     if d == PLAIN {
@@ -140,7 +142,7 @@ pub(crate) fn grey(v: u8) -> Color32 {
     let ground = f32::from(PLAIN.s00.r());
     let v = f32::from(v);
     if v <= ground {
-        return dim(d.s00, v / ground);
+        return deeper(d.s00, d.ink, v / ground);
     }
     let t = (v - ground) / (255.0 - ground);
     let m = |p: u8, i: u8| (f32::from(p) + (f32::from(i) - f32::from(p)) * t).round().clamp(0.0, 255.0) as u8;
@@ -205,6 +207,29 @@ pub(crate) fn white(a: u8) -> Color32 {
 
 fn black(a: u8) -> Color32 {
     Color32::from_black_alpha(a)
+}
+
+/// A shade over the field, `a` strong: black on a dark window, white on a light one,
+/// so what lies under it goes deeper without turning toward the writing.
+fn shade(a: u8) -> Color32 {
+    let d = desk();
+    if brighter(d.ink, d.s00) { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) }
+}
+
+/// Whether `a` is the brighter of the two.
+fn brighter(a: Color32, b: Color32) -> bool {
+    let y = |c: Color32| 0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b());
+    y(a) >= y(b)
+}
+
+/// The field `paper` deeper by `f` (1: as it is): darker under light writing, as
+/// the ordinary window's greys are; lighter under dark writing.
+fn deeper(paper: Color32, ink: Color32, f: f32) -> Color32 {
+    if brighter(ink, paper) {
+        return dim(paper, f);
+    }
+    let m = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * (1.0 - f)).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(m(paper.r()), m(paper.g()), m(paper.b()))
 }
 
 fn with_alpha(c: Color32, a: u8) -> Color32 {
@@ -6466,7 +6491,7 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 gp.rect_filled(band, 0.0, with_alpha(sound_colour, 32));
             }
             if !working_octave {
-                gp.rect_filled(band, 0.0, black(48));
+                gp.rect_filled(band, 0.0, shade(48));
             }
             if pitch_active {
                 active_lane_painter.rect_filled(band, 0.0, with_alpha(sound_colour, 51));
@@ -6574,10 +6599,10 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
     }
     // Outside the span: dimmed (notes there don't play).
     if start > 0 && clip_bounds.is_none() {
-        gp.rect_filled(Rect::from_min_max(grid.min, Pos2::new(x_of(start as f64), grid.bottom())), 0.0, black(80));
+        gp.rect_filled(Rect::from_min_max(grid.min, Pos2::new(x_of(start as f64), grid.bottom())), 0.0, shade(80));
     }
     if end < view && clip_bounds.is_none() {
-        gp.rect_filled(Rect::from_min_max(Pos2::new(x_of(end as f64), grid.top()), grid.max), 0.0, black(80));
+        gp.rect_filled(Rect::from_min_max(Pos2::new(x_of(end as f64), grid.top()), grid.max), 0.0, shade(80));
     }
     // The grid; Shift snaps a quarter as fine.
     let snap = if ui.input(|i| i.modifiers.shift) { (app.grid / 4).max(1) } else { app.grid.max(1) };
