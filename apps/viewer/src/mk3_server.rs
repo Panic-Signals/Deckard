@@ -33,6 +33,8 @@ use crate::mk3_sink::Mk3Sink;
 use crate::onscreen_mk3::Panel;
 use crate::serve_pairing::Session;
 use deckard_mk3::Event;
+mod display;
+
 use deckard_mk3::leds::Leds;
 use std::collections::HashMap;
 use std::io;
@@ -52,6 +54,7 @@ const SCREEN_H: u32 = 272;
 const KIND_SCREEN: u8 = 1;
 /// A light change's kind byte on the wire.
 const KIND_LIGHTS: u8 = 2;
+const KIND_DISPLAY: u8 = 3;
 /// Frames the server thread may lag behind by before `show` drops instead of
 /// waiting: a slow client is a dropped frame, not a stalled app.
 const OUTBOX_CAP: usize = 4;
@@ -96,7 +99,7 @@ const PANEL_FONT: &[u8] = include_bytes!("../../../crates/surface/fonts/Roboto-B
 /// the screen counter the light message carries even when the screens did not move.
 struct ToServer {
     leds: Option<Leds>,
-    screens: Option<(u64, Vec<[u8; 4]>)>,
+    screens: Option<(u64, crate::mk3_io::ScreenFrame)>,
     turns: Vec<crate::TurnWire>,
     count: u64,
 }
@@ -111,6 +114,7 @@ pub struct Server {
     inbox: Arc<Mutex<Vec<Event>>>,
     last_leds: Option<Leds>,
     last_screen: Option<u64>,
+    pending_screen: Option<(u64, crate::mk3_io::ScreenFrame)>,
     /// The view's secrets: the token and code upgrades check, burned on stop. Shared with
     /// the handshake threads, so a burn lands on every live socket.
     session: Arc<Mutex<Session>>,
@@ -190,7 +194,7 @@ impl Server {
         let clients: Arc<AtomicUsize> = Arc::default();
         let watching = Arc::clone(&clients);
         std::thread::Builder::new().name("mk3-server".into()).spawn(move || run(listener, rx, serving, thread_session, watching))?;
-        Ok((Server { tx, inbox, last_leds: None, last_screen: None, session, addr: local, clients }, bound))
+        Ok((Server { tx, inbox, last_leds: None, last_screen: None, pending_screen: None, session, addr: local, clients }, bound))
     }
 
     /// The pairing token upgrades must carry, if pairing is on. Owned: the live session
@@ -252,24 +256,29 @@ impl Mk3Sink for Server {
     /// showing — and return at once in every case, including a full channel:
     /// `try_send` drops instead of waiting.
     fn show(&mut self, out: &Mk3Out) {
-        let screen_moved = out.screens.as_ref().is_some_and(|(n, _)| Some(*n) != self.last_screen);
+        if let Some((n, _)) = &out.screens
+            && Some(*n) != self.last_screen
+        {
+            self.pending_screen = out.screens.clone();
+        }
         let leds_moved = Some(&out.leds) != self.last_leds.as_ref();
-        if !screen_moved && !leds_moved && out.turns.is_empty() {
+        if self.pending_screen.is_none() && !leds_moved && out.turns.is_empty() {
             return;
         }
-        if let Some((n, _)) = &out.screens {
-            self.last_screen = Some(*n);
-        }
-        if leds_moved {
-            self.last_leds = Some(out.leds.clone());
-        }
+        let count = self.pending_screen.as_ref().map(|(n, _)| *n).or(self.last_screen);
         let msg = ToServer {
             leds: leds_moved.then(|| out.leds.clone()),
-            screens: screen_moved.then(|| out.screens.as_ref().map(|(n, f)| (*n, f.clone().into_pixels()))).flatten(),
+            screens: self.pending_screen.clone(),
             turns: out.turns.clone(),
-            count: self.last_screen.unwrap_or(0),
+            count: count.unwrap_or(0),
         };
-        let _ = self.tx.try_send(msg);
+        if self.tx.try_send(msg).is_ok() {
+            self.pending_screen = None;
+            self.last_screen = count;
+            if leds_moved {
+                self.last_leds = Some(out.leds.clone());
+            }
+        }
     }
 
     /// Input the server thread decoded since the last frame.
@@ -321,6 +330,8 @@ fn run(
     // redraws gets the current picture at once, never a blank page.
     let mut screen: Option<(u64, Vec<u8>)> = None;
     let mut lights: Option<(u64, Vec<u8>)> = None;
+    let mut display: Option<(u64, Vec<u8>)> = None;
+    let mut previous_display = Vec::new();
     // Handshakes in flight: each new connect is classified on its own thread, so a
     // silent socket never holds the loop; an established socket comes back over
     // `ready` and joins non-blockingly with the retained frame.
@@ -331,30 +342,24 @@ fn run(
         while let Ok(done) = ready_rx.try_recv() {
             pending = pending.saturating_sub(1);
             if let Some(ws) = done {
-                admit(ws, &mut clients, &mut panels, &mut next_id, &screen, &lights);
+                admit(ws, &mut clients, &mut panels, &mut next_id, [&display, &screen, &lights]);
             }
         }
-        // Drain the outbox: encode off the frame thread, retain, broadcast.
+        // A busy display may produce continuously. Take at most one queue's worth
+        // per poll, and only paint the newest screen. Socket accepts and input
+        // must still run even when the UI refills the outbox as we drain it.
         let mut dropped = false;
-        loop {
+        let mut screen_update = None;
+        let mut led_update = None;
+        let mut turns = Vec::new();
+        let mut count = 0;
+        for _ in 0..OUTBOX_CAP {
             match rx.try_recv() {
                 Ok(msg) => {
-                    if let Some((n, px)) = msg.screens
-                        && let Some(png) = encode_png(&px)
-                    {
-                        let framed = frame(n, KIND_SCREEN, &png);
-                        broadcast(&mut clients, &mut panels, &inbox, &framed);
-                        screen = Some((n, framed));
-                    }
-                    // Either half may travel alone: a turn-only frame still paints the rims, and a
-                    // lights-only frame still paints the caps. The retained frame is the whole
-                    // message, so a client that joins mid-turn sees the trail too.
-                    if msg.leds.is_some() || !msg.turns.is_empty() {
-                        let json = lights_json(msg.leds.as_ref(), &msg.turns, Instant::now());
-                        let framed = frame(msg.count, KIND_LIGHTS, &json);
-                        broadcast(&mut clients, &mut panels, &inbox, &framed);
-                        lights = Some((msg.count, framed));
-                    }
+                    screen_update = msg.screens.or(screen_update);
+                    led_update = msg.leds.or(led_update);
+                    turns = msg.turns;
+                    count = msg.count;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -362,6 +367,33 @@ fn run(
                     break;
                 }
             }
+        }
+        if let Some((n, picture)) = screen_update {
+            let description = match &picture {
+                crate::mk3_io::ScreenFrame::Picture(picture) => Some(display::Display::from_ops(&picture.ops)),
+                crate::mk3_io::ScreenFrame::Pixels(_) if display.is_some() => Some(display::Display::default()),
+                crate::mk3_io::ScreenFrame::Pixels(_) => None,
+            };
+            if let Some(description) = description
+                && let Ok(json) = serde_json::to_vec(&description.json())
+                && json != previous_display
+            {
+                let framed = frame(n, KIND_DISPLAY, &json);
+                broadcast(&mut clients, &mut panels, &inbox, &framed);
+                display = Some((n, framed));
+                previous_display = json;
+            }
+            if let Some(png) = encode_png(&picture.into_pixels()) {
+                let framed = frame(n, KIND_SCREEN, &png);
+                broadcast(&mut clients, &mut panels, &inbox, &framed);
+                screen = Some((n, framed));
+            }
+        }
+        if led_update.is_some() || !turns.is_empty() {
+            let json = lights_json(led_update.as_ref(), &turns, Instant::now());
+            let framed = frame(count, KIND_LIGHTS, &json);
+            broadcast(&mut clients, &mut panels, &inbox, &framed);
+            lights = Some((count, framed));
         }
         poll_clients(&mut clients, &mut panels, &inbox);
         // Each tablet's own drags light its own rims: a frame goes out only when
@@ -500,22 +532,14 @@ fn admit(
     clients: &mut Vec<Client>,
     panels: &mut HashMap<usize, Panel>,
     next_id: &mut usize,
-    screen: &Option<(u64, Vec<u8>)>,
-    lights: &Option<(u64, Vec<u8>)>,
+    retained: [&Option<(u64, Vec<u8>)>; 3],
 ) {
     let mut client = Client { id: *next_id, ws, active: Instant::now(), turns: Vec::new() };
     client.ws.get_mut().set_read_timeout(None).ok();
     if client.ws.get_mut().set_nonblocking(true).is_err() {
         return;
     }
-    let mut alive = true;
-    if let Some((_, framed)) = screen {
-        alive &= push(&mut client.ws, framed);
-    }
-    if alive && let Some((_, framed)) = lights {
-        alive &= push(&mut client.ws, framed);
-    }
-    if alive {
+    if retained.into_iter().filter_map(Option::as_ref).all(|(_, framed)| push(&mut client.ws, framed)) {
         let id = client.id;
         clients.push(client);
         panels.insert(id, Panel::default());
@@ -647,6 +671,10 @@ fn serve_http(stream: TcpStream) {
         Some("/both") => ("200 OK", "text/html; charset=utf-8", BOTH_HTML.replace("{{OWN}}", "mk3").into_bytes()),
         Some("/both.css") => ("200 OK", "text/css; charset=utf-8", BOTH_CSS.as_bytes().to_vec()),
         Some("/both.js") => ("200 OK", "application/javascript; charset=utf-8", BOTH_JS.as_bytes().to_vec()),
+        Some("/controller-access.js") => {
+            ("200 OK", "application/javascript; charset=utf-8", include_bytes!("../assets/controller-access.js").to_vec())
+        }
+        Some("/controller-access.css") => ("200 OK", "text/css; charset=utf-8", include_bytes!("../assets/controller-access.css").to_vec()),
         Some("/touch.js") => ("200 OK", "application/javascript; charset=utf-8", TOUCH_JS.as_bytes().to_vec()),
         Some("/manifest.webmanifest") => ("200 OK", "application/manifest+json", MANIFEST.as_bytes().to_vec()),
         path => match path.and_then(crate::web_icon::png) {
@@ -765,6 +793,11 @@ fn decode_input(text: &str, panel: &mut Panel) {
         "up" => {
             if let Some(finger) = v.get("finger").and_then(|n| n.as_u64()) {
                 panel.pointer_up(finger as usize);
+            }
+        }
+        "turn" => {
+            if let (Some(id), Some(steps)) = (v.get("id").and_then(|n| n.as_str()), v.get("steps").and_then(|n| n.as_i64())) {
+                panel.turn_browser_encoder(id, steps.clamp(-32, 32) as i32);
             }
         }
         "wheel" => {

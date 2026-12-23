@@ -407,6 +407,20 @@ impl Panel {
         self.out.push(Event::Button("BUTTON_SHIFT", down));
     }
 
+    /// Turn a browser's named encoder via the same drag and detent logic as a touch.
+    pub(crate) fn turn_browser_encoder(&mut self, id: &str, steps: i32) {
+        let Some(control) = mk3_layout::control(id).filter(|c| matches!(c.kind, Kind::Knob | Kind::Jog)) else { return };
+        if steps == 0 {
+            return;
+        }
+        let finger = (0..=usize::MAX).rev().find(|f| !self.down.contains_key(f)).unwrap();
+        let centre = control.rect.center();
+        let delta = (DEAD_ZONE_PX + (steps.unsigned_abs() as f32 + 0.25) * PIXELS_PER_STEP) * steps.signum() as f32;
+        self.pointer_down(finger, centre, None);
+        self.pointer_move(finger, centre + egui::vec2(delta, 0.0));
+        self.pointer_up(finger);
+    }
+
     /// A mouse-wheel tick over the panel: steps clockwise, the jog's own event.
     pub fn wheel(&mut self, steps: i32) {
         if steps != 0 {

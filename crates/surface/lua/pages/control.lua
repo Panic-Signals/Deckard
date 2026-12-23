@@ -635,7 +635,7 @@ function control.draw(screen, theme, opts)
     -- Browse.
     if not shift_layer and not z and not opts.no_browse then
       -- (A magnifying glass: Quick Browse, lit while its list shows.)
-      widgets.buttons(screen, theme, { [8] = { text = " ", selected = c.quick_browse } })
+      widgets.buttons(screen, theme, { [8] = { text = " ", accessible_name = "Quick Browse", selected = c.quick_browse } })
       local cx, cy = widgets.button_x(8) + 57, 16
       local ink = c.quick_browse and (theme.colors.selected_text or theme.colors.on_colour) or theme.colors.text
       screen:circle(cx - 3, cy - 2, 5, ink, 1.8)

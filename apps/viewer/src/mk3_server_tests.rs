@@ -804,3 +804,39 @@ fn the_home_screen_icon_is_served() {
     let (head, _) = http_get(port, "/icon-64.png");
     assert!(head.starts_with("HTTP/1.1 404"), "only the sizes the pages name: {head}");
 }
+
+#[test]
+fn browser_gets_current_load_state_and_focused_preset() {
+    use deckard_surface::{Surface, View};
+    let (mut server, port) = Server::start(Some(0)).expect("the server binds");
+    let mut ws = connect(port);
+    let mut surface = Surface::new();
+    let mut view = View::default();
+    view.browser.kind = 6;
+    surface.event(&Event::Button("BUTTON_BROWSE", true), &view, Instant::now());
+    let mut out = test_frame(0, [0, 0, 0, 255]);
+    for (busy, ready) in [(false, false), (true, false), (false, true)] {
+        view.browser.busy = busy;
+        if busy || ready {
+            view.browser.results = vec![("Bright & Wide".into(), false)];
+        }
+        let (count, picture) = surface.screen_picture(&view).expect("the browser picture changes");
+        out.screens = Some((count, crate::mk3_io::ScreenFrame::Picture(std::sync::Arc::new(picture))));
+        server.show(&out);
+        let (_, payload) = read_kind(&mut ws, 3, Duration::from_secs(3)).expect("screen semantics arrive with the picture");
+        let text: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(text["buttons"][7]["title"], "LOAD");
+        assert_eq!(text["buttons"][7]["disabled"], !ready);
+        if ready {
+            assert_eq!(text["result"], "Bright & Wide");
+        }
+    }
+    let mut late = connect(port);
+    let (_, payload) = read_kind(&mut late, 3, Duration::from_secs(3)).expect("late join gets the current semantics");
+    let text: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(text["result"], "Bright & Wide");
+
+    ws.send(Message::from(r#"{"type":"turn","id":"knob8","steps":-1}"#)).unwrap();
+    let got = drain_until(&mut server, Duration::from_secs(2), |events| !events.is_empty());
+    assert!(matches!(got.as_slice(), [Event::Knob(7, value)] if *value < 0.0), "{got:?}");
+}

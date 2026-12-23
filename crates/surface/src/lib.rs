@@ -33,7 +33,7 @@ mod sources_watch;
 pub mod theme_file;
 pub mod widget;
 
-pub use screen::{FONTS, HEIGHT as SCREEN_HEIGHT, PICTURE_ALPHA, Picture, WIDTH as SCREEN_WIDTH};
+pub use screen::{DrawOp, FONTS, HEIGHT as SCREEN_HEIGHT, PICTURE_ALPHA, Picture, WIDTH as SCREEN_WIDTH};
 pub use sources::SHIPPED;
 
 /// How the last save under a typed name went (the naming page, FILE ▸ SAVE AS and SAVE

@@ -61,6 +61,12 @@ function place(el, r, scale) {
   el.style.height = r.h * scale + "px";
 }
 
+const access = new window.ControllerAccess(surface, "Jam", (type, finger, at) => {
+  if (finger === null) finger = nextFinger++;
+  send({ type, finger, ...at });
+  return finger;
+}, (_, steps) => send({ type: "wheel", steps }));
+
 function fitSurface() {
   // Both panels are drawn on one canvas — the MK3's stage. The Jam's own stage is a
   // little shorter, so the spare height below it is moulding, never a stretch of
@@ -218,6 +224,7 @@ function buildSurface(table) {
         labels.push({ span: sub, baseU: table.dressing.subSize, roomU: null, floorPx: null, place: null });
       }
     }
+    access.add(el, c);
     surface.appendChild(el);
     built.push({ el: el, id: c.id, rect: c.rect, kind: c.kind });
   }
@@ -250,6 +257,7 @@ function onDown(e) {
   if (hit !== null) hit.classList.add("touched");
   const at = tablePoint(e);
   send({ type: "down", finger: finger, x: at.x, y: at.y });
+  access.pointer(hit, at);
 }
 
 function onMove(e) {
@@ -259,6 +267,7 @@ function onMove(e) {
   e.preventDefault();
   const at = tablePoint(e);
   send({ type: "move", finger: fingers.get(e.pointerId), x: at.x, y: at.y });
+  access.pointer(touchEls.get(e.pointerId), at);
 }
 
 function onUp(e) {
@@ -270,7 +279,10 @@ function onUp(e) {
   const el = touchEls.get(e.pointerId);
   touchEls.delete(e.pointerId);
   // Another finger may still hold the same control: only the last lift clears it.
-  if (el !== undefined && el !== null && ![...touchEls.values()].includes(el)) el.classList.remove("touched");
+  if (el && ![...touchEls.values()].includes(el)) {
+    el.classList.remove("touched");
+    access.pointer(el);
+  }
 }
 
 // A touch that never lifts must not hold a modifier forever: a held SELECT
@@ -279,6 +291,7 @@ function onUp(e) {
 // everything it still tracks on the way out. A reconnect is a new client with
 // a fresh panel anyway, so nothing real is lost.
 function releaseAllFingers() {
+  access.release();
   for (const finger of fingers.values()) {
     send({ type: "up", finger: finger });
   }
@@ -313,6 +326,7 @@ surface.addEventListener(
 // strength, and a dark cap is simply absent. A strip's entry is eleven of those
 // (or null), one per segment of its row. Nothing here decodes a byte.
 function paintLights(lights) {
+  access.lights(lights);
   for (const b of built) {
     const light = lights[b.id];
     const pill = dpadPills.get(b.id);
@@ -484,7 +498,7 @@ function onWire(ev) {
     // turn-only frame carries no lights, and painting it as one would unlight
     // every cap (a missing LED reads as a dark one).
     if (msg.turns !== undefined) paintTurns(msg.turns);
-    if (Object.keys(msg).some((k) => k !== "turns")) paintLights(msg);
+    if (msg.turns === undefined || Object.keys(msg).some((k) => k !== "turns")) paintLights(msg);
   } catch {
     // guard: a frame the page cannot parse is dropped, never fatal — the socket must
     // survive one bad payload because the next frame repairs the picture.
@@ -507,6 +521,7 @@ function openSocket() {
   socket.binaryType = "arraybuffer";
   socket.onmessage = onWire;
   socket.onopen = () => {
+    access.connection(true);
     fails = 0;
     pendingCode = null;
 
@@ -516,6 +531,8 @@ function openSocket() {
     keepToken(token);
   };
   socket.onclose = () => {
+    releaseAllFingers();
+    access.connection(false);
     // A refused join is an answer: say so and wait for the next tap, never hammer.
     if (joining) {
       joining = false;
