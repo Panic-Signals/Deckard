@@ -2993,7 +2993,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         }
         let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(egui::Id::new(("slice-drop-flash-group", g))));
         let dt = flash.map(|(t0, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-        let progress = (dt >= 0.0 && dt < 0.45).then(|| (dt / 0.45).clamp(0.0, 1.0));
+        let progress = (dt >= 0.0 && dt < 0.8).then(|| (dt / 0.8).clamp(0.0, 1.0));
         if let Some(prog) = progress {
             let fill = Rect::from_min_max(tile.min, Pos2::new(tile.min.x + tile.width() * prog, tile.max.y));
             tp.rect_filled(fill.shrink(1.0), 2.0, Color32::from_black_alpha(102));
@@ -3062,7 +3062,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         painter.rect_filled(plus_fill, 2.0, if drop_hover || resp.hovered() { s03() } else { s01() });
         let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(egui::Id::new("slice-drop-flash-group-add")));
         let dt = flash.map(|(t0, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-        let progress = (dt >= 0.0 && dt < 0.45).then(|| (dt / 0.45).clamp(0.0, 1.0));
+        let progress = (dt >= 0.0 && dt < 0.8).then(|| (dt / 0.8).clamp(0.0, 1.0));
         if let (Some((_, col)), Some(prog)) = (flash, progress) {
             let fill = Rect::from_min_max(plus_fill.min, Pos2::new(plus_fill.min.x + plus_fill.width() * prog, plus_fill.max.y));
             painter.rect_filled(fill.intersect(tiles), 2.0, col.gamma_multiply(0.35));
@@ -3291,7 +3291,7 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         }
         let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(egui::Id::new(("slice-drop-flash-pad", g, s))));
         let dt = flash.map(|(t0, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-        let progress = (dt >= 0.0 && dt < 0.45).then(|| (dt / 0.45).clamp(0.0, 1.0));
+        let progress = (dt >= 0.0 && dt < 0.8).then(|| (dt / 0.8).clamp(0.0, 1.0));
         if let (Some((_, col)), Some(prog)) = (flash, progress) {
             let nr = name_rect(row).intersect(clip);
             let bar = Rect::from_min_max(Pos2::new(nr.min.x, nr.max.y - 3.0), Pos2::new(nr.max.x, nr.max.y - 1.0));

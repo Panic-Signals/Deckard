@@ -16052,8 +16052,8 @@ impl App {
             if add.is_some_and(|r| r.contains(p)) || group.is_some() {
                 let _dragged = egui::DragAndDrop::take_payload::<layout::sampling::DraggedSlices>(ctx);
                 let target = if add.is_some_and(|r| r.contains(p)) { None } else { group };
-                self.flash_slice_drop_target(ctx, target);
                 self.apply_slices_drag_to_scene(self.scene, target);
+                self.flash_slice_drop_target(ctx, target);
             }
         }
         if ctx.input(|i| i.pointer.any_released()) {
