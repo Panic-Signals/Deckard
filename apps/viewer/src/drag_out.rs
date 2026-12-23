@@ -131,7 +131,7 @@ impl crate::App {
                         })
                         .unwrap_or(eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c));
                     ctx.data_mut(|d| {
-                        d.insert_temp(eframe::egui::Id::new("slice-dropout-flash"), (t, color));
+                        d.insert_temp(eframe::egui::Id::new("slice-dropout-flash"), (t, color, 0.45f32));
                     });
                     ctx.request_repaint();
                     self.drag_out_slice(dragged.start, dragged.end);
@@ -827,7 +827,7 @@ impl crate::App {
             Some(g) => eframe::egui::Id::new(("slice-drop-flash-group", g)),
             None => eframe::egui::Id::new("slice-drop-flash-group-add"),
         };
-        ctx.data_mut(|d| d.insert_temp(id, (t, color)));
+        ctx.data_mut(|d| d.insert_temp(id, (t, color, 2.0f32)));
         ctx.request_repaint();
     }
 
