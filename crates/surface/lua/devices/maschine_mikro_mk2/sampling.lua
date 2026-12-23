@@ -48,6 +48,8 @@ function S.tab_sequence(sm)
   if is_layers(sm) then
     return { 1, 2, 5, 4 }
   end
+  -- With no sample there is only RECORD, which makes one (as on the MK3).
+  if not samp then return { 1 } end
   return { 1, 2, 3, 4 }
 end
 

@@ -2613,6 +2613,8 @@ mod jam_tests;
 #[cfg(test)]
 mod launchpad_tests;
 #[cfg(test)]
+mod mikro_sampling_tabs_tests;
+#[cfg(test)]
 mod mikro_tests;
 #[cfg(test)]
 mod naming_tests;
