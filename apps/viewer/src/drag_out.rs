@@ -842,14 +842,27 @@ impl crate::App {
                 let pulse = if needs_pick { (ui.input(|i| i.time) * 3.5).sin() as f32 * 0.5 + 0.5 } else { 0.0 };
                 let choose = if needs_pick {
                     let fill = eframe::egui::Color32::from_rgba_unmultiplied(242, 162, 60, (70.0 + pulse * 140.0) as u8);
-                    let stroke = eframe::egui::Stroke::new(1.5 + pulse * 1.5, eframe::egui::Color32::from_rgb(255, 220, 140));
+                    let stroke = eframe::egui::Stroke::new(
+                        1.5,
+                        eframe::egui::Color32::from_rgba_unmultiplied(255, 220, 140, (140.0 + pulse * 115.0) as u8),
+                    );
                     eframe::egui::Button::new(eframe::egui::RichText::new("Choose…").color(eframe::egui::Color32::WHITE).strong())
                         .fill(fill)
                         .stroke(stroke)
                 } else {
                     eframe::egui::Button::new("Choose…")
                 };
-                if ui.add(choose).clicked()
+                let resp = ui.add(choose);
+                if needs_pick {
+                    let glow = eframe::egui::Color32::from_rgba_unmultiplied(255, 190, 90, (25.0 + pulse * 80.0) as u8);
+                    ui.painter().rect_stroke(
+                        resp.rect.expand(2.0 + pulse * 2.0),
+                        4.0,
+                        eframe::egui::Stroke::new(2.0, glow),
+                        eframe::egui::StrokeKind::Outside,
+                    );
+                }
+                if resp.clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()
                 {
                     self.settings.drag_out_dir = Some(p);
