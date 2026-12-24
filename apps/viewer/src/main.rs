@@ -2943,12 +2943,12 @@ impl App {
             C::Quit => self.quit(ctx),
             C::Undo(n) => {
                 for _ in 0..n {
-                    self.undo();
+                    self.undo_asked();
                 }
             }
             C::Redo(n) => {
                 for _ in 0..n {
-                    self.redo();
+                    self.redo_asked();
                 }
             }
             C::UndoStep => {
@@ -9463,9 +9463,6 @@ impl App {
     }
 
     fn undo(&mut self) {
-        if self.undo_slice() {
-            return;
-        }
         self.lock_end_morph();
         let Some(doc) = self.doc.clone() else { return };
         self.forget_replaced_presets(doc.borrow().undo_label());
@@ -9477,9 +9474,6 @@ impl App {
     }
 
     fn redo(&mut self) {
-        if self.redo_slice() {
-            return;
-        }
         self.lock_end_morph();
         if let Some(doc) = self.doc.clone() {
             self.forget_replaced_presets(doc.borrow().redo_label());
@@ -11699,25 +11693,8 @@ impl App {
             C::CancelStems if self.stems.is_some() => S::Edit(EditOp::Stems),
             C::Stems | C::CancelStems => return,
             // Splitting or removing a slice by hand makes the slicing manual.
-            C::SplitSlice(i) => {
-                let len = self.sampling.len();
-                let s = &mut self.sampling.slices;
-                let (Some(&a), end) = (s.get(i), s.get(i + 1).copied().unwrap_or(len)) else { return };
-                if end > a + 1 {
-                    s.insert(i + 1, (a + end) / 2);
-                    self.sampling.slice_mode = 3;
-                    self.sampling.kept.clear();
-                }
-                return;
-            }
-            C::RemoveSlice(i) => {
-                if i > 0 && i < self.sampling.slices.len() {
-                    self.sampling.slices.remove(i);
-                    self.sampling.slice_mode = 3;
-                    self.sampling.kept.clear();
-                }
-                return;
-            }
+            C::SplitSlice(i) => return self.split_slice(i),
+            C::RemoveSlice(i) => return self.remove_slice(i),
             C::ClearSlices => S::ClearSlices,
             C::CatchSlice(free) => S::Catch(free),
             C::KeepSlice(i) => S::KeepSlice(i),

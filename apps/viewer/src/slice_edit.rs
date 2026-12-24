@@ -125,10 +125,55 @@ impl App {
             S::PickSlice(f) => self.sampling.picked_slice = f,
             _ => {}
         }
+        self.slices_edited(before, moved, label);
+    }
+
+    /// The slices were `before`: an undo step, if they changed.
+    fn slices_edited(&mut self, before: Cut, moved: Option<usize>, label: &'static str) {
         let after = self.cut();
         if after != before {
             let doc = self.doc_steps();
             self.sampling.slice_history.record(before, after, doc, moved, label);
+        }
+    }
+
+    /// A controller's SPLIT: slice `i` cut in half. Splitting or removing a slice by
+    /// hand makes the slicing manual.
+    pub(crate) fn split_slice(&mut self, i: usize) {
+        let before = self.cut();
+        let len = self.sampling.len();
+        let s = &mut self.sampling.slices;
+        let (Some(&a), end) = (s.get(i), s.get(i + 1).copied().unwrap_or(len)) else { return };
+        if end > a + 1 {
+            s.insert(i + 1, (a + end) / 2);
+            self.sampling.slice_mode = 3;
+            self.sampling.kept.clear();
+        }
+        self.slices_edited(before, None, "Split Slice");
+    }
+
+    /// A controller's REMOVE: slice `i` joins the one before it.
+    pub(crate) fn remove_slice(&mut self, i: usize) {
+        let before = self.cut();
+        if i > 0 && i < self.sampling.slices.len() {
+            self.sampling.slices.remove(i);
+            self.sampling.slice_mode = 3;
+            self.sampling.kept.clear();
+        }
+        self.slices_edited(before, None, "Remove Slice");
+    }
+
+    /// Undo, asked for by the user (the Edit menu and its key): the last slice edit if
+    /// that is the latest thing done, else the project's last step.
+    pub(crate) fn undo_asked(&mut self) {
+        if !self.undo_slice() {
+            self.undo();
+        }
+    }
+
+    pub(crate) fn redo_asked(&mut self) {
+        if !self.redo_slice() {
+            self.redo();
         }
     }
 
@@ -170,6 +215,7 @@ impl App {
         }
         let step = h.undo.pop().expect("there is a last step");
         (self.sampling.slices, self.sampling.kept) = step.before.clone();
+        self.status = format!("undo: {}", step.label);
         self.sampling.slice_history.redo.push(step);
         true
     }
@@ -190,6 +236,7 @@ impl App {
         // (Not merged into: a move after a redo is its own step.)
         step.at = Instant::now() - MERGE_WINDOW;
         (self.sampling.slices, self.sampling.kept) = step.after.clone();
+        self.status = format!("redo: {}", step.label);
         self.sampling.slice_history.undo.push(step);
         true
     }

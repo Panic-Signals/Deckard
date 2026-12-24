@@ -16,17 +16,17 @@ fn undo_takes_back_the_last_manual_slice_and_redo_makes_it_again() {
     assert_eq!(app.sampling.slices, [0]);
     app.sampling_act(S::SliceAt(10_000));
     app.sampling_act(S::SliceAt(20_000));
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, [0, 10_000], "the last slice only");
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, [0]);
-    app.redo();
-    app.redo();
+    app.redo_asked();
+    app.redo_asked();
     assert_eq!(app.sampling.slices, [0, 10_000, 20_000]);
     // A new edit after an undo: nothing left to redo.
-    app.undo();
+    app.undo_asked();
     app.sampling_act(S::SliceAt(30_000));
-    app.redo();
+    app.redo_asked();
     assert_eq!(app.sampling.slices, [0, 10_000, 30_000]);
 }
 
@@ -37,11 +37,11 @@ fn undo_brings_back_a_removed_slice_and_all_of_them_cleared() {
     app.sampling_act(S::SliceAt(20_000));
     app.sampling_act(S::RemoveSliceAt(15_000));
     assert_eq!(app.sampling.slices, [0, 20_000]);
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, [0, 10_000, 20_000]);
     app.sampling_act(S::ClearSlices);
     assert!(app.sampling.slices.is_empty());
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, [0, 10_000, 20_000]);
 }
 
@@ -53,9 +53,9 @@ fn a_drag_of_a_slice_is_one_undo_step() {
         app.sampling_act(S::MoveSlice(1, f));
     }
     assert_eq!(app.sampling.slices, [0, 10_300]);
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, [0, 10_000], "back where the drag began");
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, [0]);
 }
 
@@ -68,10 +68,10 @@ fn a_later_project_edit_is_undone_first() {
     let steps = doc.borrow().undo_labels().len();
     doc.borrow_mut().set_tempo(97.0).unwrap();
     assert_eq!(doc.borrow().undo_labels().len(), steps + 1);
-    app.undo();
+    app.undo_asked();
     assert_eq!(doc.borrow().undo_labels().len(), steps, "the project's edit");
     assert_eq!(app.sampling.slices, [0, 10_000]);
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, [0]);
     assert_eq!(doc.borrow().undo_labels().len(), steps, "the slice, not the project");
 }
@@ -83,7 +83,7 @@ fn slices_found_anew_are_not_undone_as_manual_ones() {
     app.sampling_act(S::SliceAt(10_000));
     app.sampling_act(S::SliceMode(1));
     let found = app.sampling.slices.clone();
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, found);
 }
 
@@ -129,7 +129,7 @@ fn the_selected_slice_moves_and_is_removed() {
     assert_eq!(app.sampling.picked(), Some(2));
     app.sampling_act(S::RemoveSliceAt(21_000));
     assert_eq!((app.sampling.picked(), app.sampling.slices.clone()), (None, vec![0, 12_000]));
-    app.undo();
+    app.undo_asked();
     assert_eq!(app.sampling.slices, [0, 12_000, 21_000]);
     app.sampling_act(S::PickSlice(None));
     assert_eq!(app.sampling.picked(), None);
@@ -170,4 +170,25 @@ fn the_edit_menu_offers_undo_for_a_manual_slice() {
     assert_eq!(item(&app, redo), ("Redo Add Slice".to_string(), true));
     app.run_command(&ctx, Command::Redo(1));
     assert_eq!(app.sampling.slices, [0, 10_000]);
+}
+
+/// A controller's SPLIT and REMOVE are undo steps too, and its undo (SHIFT + a pad)
+/// takes them back as the Edit menu's does.
+#[test]
+fn a_controllers_split_and_remove_are_undone_by_its_undo() {
+    use deckard_lua_host::state::SamplingCall as C;
+    let (mut app, _tmp) = manual();
+    app.sampling_call(C::SplitSlice(0));
+    assert_eq!(app.sampling.slices, [0, 22_050]);
+    app.sampling_call(C::SplitSlice(1));
+    assert_eq!(app.sampling.slices, [0, 22_050, 33_075]);
+    app.sampling_call(C::RemoveSlice(1));
+    assert_eq!(app.sampling.slices, [0, 33_075]);
+    app.surface_edit("undo");
+    assert_eq!(app.sampling.slices, [0, 22_050, 33_075]);
+    app.surface_edit("undo");
+    app.surface_edit("undo");
+    assert_eq!(app.sampling.slices, [0]);
+    app.surface_edit("redo");
+    assert_eq!(app.sampling.slices, [0, 22_050]);
 }
