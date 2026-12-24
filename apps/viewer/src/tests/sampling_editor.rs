@@ -650,3 +650,52 @@ fn zone_tune_drags_at_tenths_of_a_semitone() {
     let tune = project_of(&h).groups[0].sounds[0].sampler.as_ref().unwrap().zones[0].tune;
     assert!(tune >= 0.45 && tune <= 0.65, "ZONE TUNE drag moves ~0.1 st/step (got {tune})");
 }
+
+/// SLICE in Manual, with the mouse and the keys: a click cuts a slice and the Edit
+/// menu's Undo key takes it back; a click on a slice's line selects it (no slice beside
+/// it) and DEL removes it.
+#[test]
+fn a_manual_slice_is_undone_selected_and_deleted() {
+    use layout::sampling::SamplingAct as S;
+    let mut h = blank_harness(false);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Tone.wav");
+    let tone = deckard_engine::sample::Sample { rate: 44_100, frames: (0..44_100).map(|i| [(i as f32 * 0.03).sin() * 0.5; 2]).collect() };
+    deckard_engine::edit::write_wav(&path, &tone).unwrap();
+    h.state_mut().load_take(0, 0, &path, tone.frames.len());
+    for a in [S::Open(true), S::Tab(2), S::SliceMode(3)] {
+        h.state_mut().arrange_act(layout::Act::Sampling(a));
+        h.run_steps(3);
+    }
+    assert_eq!(h.state().sampling.slices, [0]);
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).expect("waveform drawn");
+    let at = |part: f32| egui::pos2(wave.left() + wave.width() * part, wave.center().y);
+    click(&mut h, at(0.5));
+    let cut = h.state().sampling.slices.clone();
+    assert_eq!(cut.len(), 2, "{cut:?}");
+    // ⌘Z, then ⌘Y.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().sampling.slices, [0], "undone");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+    h.run_steps(3);
+    assert_eq!(h.state().sampling.slices, cut, "redone");
+    // Its line clicked, a little to the right: selected, and no slice more.
+    click(&mut h, at(0.5) + egui::vec2(2.0, 0.0));
+    assert_eq!((h.state().sampling.slices.clone(), h.state().sampling.picked()), (cut.clone(), Some(1)));
+    // Elsewhere: a slice, and none selected.
+    click(&mut h, at(0.75));
+    assert_eq!((h.state().sampling.slices.len(), h.state().sampling.picked()), (3, None));
+    // The first one selected again, and DEL.
+    click(&mut h, at(0.5));
+    assert_eq!(h.state().sampling.picked(), Some(1));
+    let sound = project_of(&h).groups[0].sounds[0].clone();
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert_eq!(h.state().sampling.slices.len(), 2);
+    assert!(!h.state().sampling.slices.contains(&cut[1]));
+    assert_eq!(project_of(&h).groups[0].sounds[0], sound, "DEL took the slice, not the sound");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().sampling.slices.len(), 3, "and back");
+}

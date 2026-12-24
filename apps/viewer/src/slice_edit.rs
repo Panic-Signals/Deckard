@@ -21,6 +21,8 @@ struct Step {
     /// The slice moved, by a move.
     moved: Option<usize>,
     at: Instant,
+    /// What the Edit menu calls it.
+    label: &'static str,
 }
 
 /// The slice edits that can be undone and redone, latest last.
@@ -31,7 +33,7 @@ pub struct SliceHistory {
 }
 
 impl SliceHistory {
-    fn record(&mut self, before: Cut, after: Cut, doc: usize, moved: Option<usize>) {
+    fn record(&mut self, before: Cut, after: Cut, doc: usize, moved: Option<usize>, label: &'static str) {
         self.redo.clear();
         let now = Instant::now();
         match self.undo.last_mut() {
@@ -39,7 +41,7 @@ impl SliceHistory {
                 last.after = after;
                 last.at = now;
             }
-            _ => self.undo.push(Step { before, after, doc, moved, at: now }),
+            _ => self.undo.push(Step { before, after, doc, moved, at: now, label }),
         }
     }
 }
@@ -80,6 +82,12 @@ impl App {
     pub(crate) fn edit_slices(&mut self, a: S) {
         let before = self.cut();
         let mut moved = None;
+        let label = match a {
+            S::RemoveSliceAt(_) => "Remove Slice",
+            S::MoveSlice(..) => "Move Slice",
+            S::ClearSlices => "Delete All Slices",
+            _ => "Add Slice",
+        };
         match a {
             S::SliceAt(f) => {
                 if self.sampling.slice_mode == 3 && !self.sampling.slices.contains(&f) {
@@ -120,8 +128,29 @@ impl App {
         let after = self.cut();
         if after != before {
             let doc = self.doc_steps();
-            self.sampling.slice_history.record(before, after, doc, moved);
+            self.sampling.slice_history.record(before, after, doc, moved, label);
         }
+    }
+
+    /// The slice edits Undo takes back next, latest first, for the Edit menu (which only
+    /// offers Undo when there is something to undo).
+    pub(crate) fn slice_undo_labels(&self) -> Vec<&'static str> {
+        let (now, doc) = (self.cut(), self.doc_steps());
+        let steps = &self.sampling.slice_history.undo;
+        if !self.sampling_open || steps.last().is_none_or(|s| s.after != now) {
+            return Vec::new();
+        }
+        steps.iter().rev().take_while(|s| s.doc == doc).map(|s| s.label).collect()
+    }
+
+    /// The slice edits Redo makes again next, next first.
+    pub(crate) fn slice_redo_labels(&self) -> Vec<&'static str> {
+        let (now, doc) = (self.cut(), self.doc_steps());
+        let steps = &self.sampling.slice_history.redo;
+        if !self.sampling_open || steps.last().is_none_or(|s| s.before != now) {
+            return Vec::new();
+        }
+        steps.iter().rev().take_while(|s| s.doc == doc).map(|s| s.label).collect()
     }
 
     /// Undo the last slice edit, if that is the latest thing done: the Sampling page is

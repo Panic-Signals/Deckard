@@ -134,3 +134,40 @@ fn the_selected_slice_moves_and_is_removed() {
     app.sampling_act(S::PickSlice(None));
     assert_eq!(app.sampling.picked(), None);
 }
+
+/// The Edit menu's Undo and Redo: off with nothing to undo, and on (and named) for a
+/// slice made by hand when the project itself has no step, with frames going by.
+#[test]
+fn the_edit_menu_offers_undo_for_a_manual_slice() {
+    use crate::menu::{Command, Item};
+    let (mut app, _tmp) = manual();
+    // (Nothing of the project's to undo, as in one just opened.)
+    let doc = app.doc.clone().unwrap();
+    while doc.borrow_mut().undo() {}
+    app.update_sampling();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    let item = |app: &crate::App, of: fn(&Command) -> bool| {
+        let menus = crate::menu::menus(app);
+        let edit = &menus.iter().find(|(name, _)| *name == "Edit").expect("the Edit menu").1;
+        edit.iter()
+            .find_map(|i| match i {
+                Item::Command { label, cmd, enabled, .. } if of(cmd) => Some((label.clone(), *enabled)),
+                _ => None,
+            })
+            .expect("the item")
+    };
+    let undo = |c: &Command| matches!(c, Command::Undo(1));
+    let redo = |c: &Command| matches!(c, Command::Redo(1));
+    assert_eq!(item(&app, undo), ("Undo".to_string(), false));
+    app.sampling_act(S::SliceAt(10_000));
+    app.update_sampling();
+    assert_eq!(item(&app, undo), ("Undo Add Slice".to_string(), true));
+    let ctx = eframe::egui::Context::default();
+    app.run_command(&ctx, Command::Undo(1));
+    app.update_sampling();
+    assert_eq!(app.sampling.slices, [0]);
+    assert_eq!(item(&app, redo), ("Redo Add Slice".to_string(), true));
+    app.run_command(&ctx, Command::Redo(1));
+    assert_eq!(app.sampling.slices, [0, 10_000]);
+}

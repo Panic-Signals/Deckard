@@ -183,7 +183,15 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         }
         undo_count += 1;
     }
-    let (redo, redo_count) = doc.as_ref().map_or((Vec::new(), 0), |d| listed(d.redo_labels()));
+    let (mut redo, mut redo_count) = doc.as_ref().map_or((Vec::new(), 0), |d| listed(d.redo_labels()));
+    // Before the project's steps: the slices edited by hand on the Sampling page.
+    for (list, count, slices) in
+        [(&mut undo, &mut undo_count, app.slice_undo_labels()), (&mut redo, &mut redo_count, app.slice_redo_labels())]
+    {
+        *count += slices.len();
+        list.splice(0..0, slices.into_iter().map(String::from));
+        list.truncate(HISTORY);
+    }
     let notes = doc
         .as_ref()
         .and_then(|d| d.project().groups.get(app.group)?.patterns.get(app.pattern).map(|p| !p.notes.is_empty()))
