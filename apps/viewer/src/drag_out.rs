@@ -1,18 +1,14 @@
-//! Files dragged out of the window onto another application (a sampler plug-in, a
-//! track, the Finder): the system's own drag, begun from the mouse press egui saw. The
-//! windowing layer has no such thing, so the system is asked (macOS only for now).
+//! Files exported from the window for use in another application (a sampler plug-in,
+//! a track, or the Finder). macOS uses the system drag session; Windows and Linux
+//! export the file to the configured dragged-samples folder.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-fn url_escape_path(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => out.push(b as char),
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
+static DRAG_OUT_DIR_PICK_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn clear_drag_out_dir_pick_request() {
+    DRAG_OUT_DIR_PICK_REQUESTED.store(false, Ordering::Relaxed);
 }
 
 /// Begin dragging `files` (each there on disk) from where the pointer is. The system
@@ -87,7 +83,13 @@ impl crate::App {
                 self.status = format!("Dragging {}", f.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
                 self.drag_release = true;
             }
-            Err(e) => self.status = format!("can't drag it out: {e}"),
+            Err(e) => {
+                if e.contains("exported —") || e.contains("slice exported —") {
+                    self.status = e;
+                } else {
+                    self.status = format!("can't drag it out: {e}");
+                }
+            }
         }
     }
 
@@ -131,10 +133,10 @@ impl crate::App {
                         })
                         .unwrap_or(eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c));
                     ctx.data_mut(|d| {
-                        d.insert_temp(eframe::egui::Id::new("slice-dropout-flash"), (t, color, 0.45f32));
+                        d.insert_temp(eframe::egui::Id::new("slice-dropout-flash"), (t, color, 0.225f32));
                     });
                     ctx.request_repaint();
-                    self.drag_out_slice(dragged.start, dragged.end);
+                    self.drag_out_slice(ctx, dragged.start, dragged.end);
                 }
             } else if let Some(&(_, (g, s))) = rows.iter().find(|(r, _)| r.contains(p)) {
                 if let Some(dragged) = eframe::egui::DragAndDrop::take_payload::<crate::layout::sampling::DraggedSlice>(ctx) {
@@ -152,7 +154,7 @@ impl crate::App {
                             }
                         })
                         .unwrap_or(eframe::egui::Color32::from_rgb(0xf2, 0xa2, 0x3c));
-                    ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new(("slice-drop-flash-pad", g, s)), (t, color, 0.45f32)));
+                    ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new(("slice-drop-flash-pad", g, s)), (t, color, 0.225f32)));
                     ctx.request_repaint();
                     self.drop_slice_to_sound(*dragged, g, s);
                 }
@@ -175,7 +177,7 @@ impl crate::App {
                 let drag = *drag;
                 ctx.data_mut(|d| d.insert_temp(id, true));
                 eframe::egui::DragAndDrop::clear_payload(ctx);
-                self.drag_out_slice(drag.start, drag.end);
+                self.drag_out_slice(ctx, drag.start, drag.end);
             }
         } else {
             ctx.data_mut(|d| d.remove::<bool>(id));
@@ -183,19 +185,20 @@ impl crate::App {
     }
 
     /// Start external drag for a slice range.
-    pub(crate) fn drag_out_slice(&mut self, start_frame: usize, end_frame: usize) {
+    pub(crate) fn drag_out_slice(&mut self, ctx: &eframe::egui::Context, start_frame: usize, end_frame: usize) {
         let Some(sample) = self.sampling.sample.clone() else {
             self.status = "no sample to drag".into();
             return;
         };
         let file = self.sampling.sample_key.as_ref().map(|k| k.3.clone()).unwrap_or_default();
         let exported = self.drag_file_for_sample(&sample, &file, start_frame, end_frame, false);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             match exported {
                 Ok(f) => {
                     if self.settings.drag_out_dir.is_none() {
                         self.status = format!("Saved {} (set Dragged samples folder in Preferences ▸ General)", f.display());
+                        DRAG_OUT_DIR_PICK_REQUESTED.store(true, Ordering::Relaxed);
                         self.prefs = Some(7);
                     } else {
                         self.status = format!("Saved {}", f.display());
@@ -205,20 +208,15 @@ impl crate::App {
             }
             return;
         }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         match exported.and_then(|f| start(std::slice::from_ref(&f)).map(|()| f)) {
             Ok(f) => {
                 self.status = format!("Dragging {}", f.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
                 self.drag_release = true;
             }
             Err(e) => {
-                // Internal DnD still works; only show error for real external-drag attempts.
                 if e.contains("copied file URI") || e.contains("exported —") {
                     self.status = e;
-                } else if e.contains("drop target did not accept file drag")
-                    || e.contains("no X11 drop target")
-                    || e.contains("drag cancelled")
-                {
-                    // Likely an internal drag or cancelled drag; don't spam status.
                 } else if !e.contains("only on macOS") && !e.contains("not supported") {
                     self.status = format!("can't drag it out: {e}");
                 }
@@ -234,7 +232,11 @@ fn system(files: &[PathBuf]) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn system(files: &[PathBuf]) -> Result<(), String> {
-    linux::start(files)
+    let Some(file) = files.first() else {
+        return Err("nothing to drag".into());
+    };
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Err(format!("exported — {name} is in the Dragged samples folder"))
 }
 
 #[cfg(target_os = "windows")]
@@ -269,420 +271,6 @@ mod windows_drag {
             .map_err(|e| format!("could not open Explorer: {e}"))?;
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Err(format!("slice exported — drag it from Explorer ({name})"))
-    }
-}
-
-#[cfg(target_os = "linux")]
-mod linux {
-    use std::path::PathBuf;
-    use std::process::{Command, Stdio};
-
-    pub fn start(files: &[PathBuf]) -> Result<(), String> {
-        let uris = files
-            .iter()
-            .map(|p| {
-                let p = p.canonicalize().unwrap_or_else(|_| p.clone());
-                format!("file://{}", super::url_escape_path(&p.to_string_lossy()))
-            })
-            .collect::<Vec<_>>();
-
-        let forced = std::env::var("WINIT_UNIX_BACKEND").ok();
-        let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-        let has_x11 = std::env::var_os("DISPLAY").is_some();
-        let prefer_x11 = forced.as_deref() == Some("x11");
-        let prefer_wayland = forced.as_deref() == Some("wayland");
-
-        if prefer_x11 {
-            if has_x11 {
-                let _ = start_xdnd(&uris);
-                // Also show a real GTK4 drag window (user drags from it to file manager).
-                if start_gtk4_drag_window(files).is_ok() {
-                    return Ok(());
-                }
-                return copy_uri_list_to_clipboard(&uris, ClipboardKind::X11);
-            }
-            return Err("WINIT_UNIX_BACKEND=x11 but DISPLAY is not set".into());
-        }
-        if prefer_wayland {
-            if has_wayland {
-                if start_gtk4_drag_window(files).is_ok() {
-                    return Ok(());
-                }
-                return copy_uri_list_to_clipboard(&uris, ClipboardKind::WaylandOrX11);
-            }
-            return Err("WINIT_UNIX_BACKEND=wayland but WAYLAND_DISPLAY is not set".into());
-        }
-
-        // Default: try X11 XDND opportunistically; also show GTK4 drag window for real DnD.
-        if has_x11 || has_wayland {
-            let _ = start_xdnd(&uris);
-            if start_gtk4_drag_window(files).is_ok() {
-                return Ok(());
-            }
-            return copy_uri_list_to_clipboard(&uris, if has_wayland { ClipboardKind::WaylandOrX11 } else { ClipboardKind::X11 });
-        }
-        Err("no Linux display (WAYLAND_DISPLAY/DISPLAY missing)".into())
-    }
-
-    fn start_wayland(_files: &[PathBuf], uris: &[String]) -> Result<(), String> {
-        // Real Wayland data-device needs window handle+serial; use clipboard URI fallback for now.
-        copy_uri_list_to_clipboard(uris, ClipboardKind::WaylandOrX11)
-    }
-
-    #[derive(Clone, Copy)]
-    enum ClipboardKind {
-        X11,
-        WaylandOrX11,
-    }
-
-    fn copy_uri_list_to_clipboard(uris: &[String], kind: ClipboardKind) -> Result<(), String> {
-        let text = uris.join("\r\n") + "\r\n";
-        let try_wl = matches!(kind, ClipboardKind::WaylandOrX11);
-        if try_wl {
-            if clipboard_cmd("wl-copy", &["--type", "text/uri-list"], &text).is_ok() {
-                return Err("Native file drag unavailable; copied file URI to clipboard (Ctrl+V in file manager)".into());
-            }
-        }
-        // X11 clipboard fallback.
-        if clipboard_cmd("xclip", &["-selection", "clipboard", "-t", "text/uri-list"], &text).is_ok() {
-            return Err("Native file drag unavailable; copied file URI to clipboard (Ctrl+V in file manager)".into());
-        }
-        Err("Native file drag unavailable (and clipboard fallback failed: install wl-copy or xclip)".into())
-    }
-
-    fn clipboard_cmd(cmd: &str, args: &[&str], text: &str) -> Result<(), String> {
-        let mut c = Command::new(cmd);
-        c.args(args);
-        c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-        let mut child = c.spawn().map_err(|e| e.to_string())?;
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write;
-            stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        }
-        let ok = child.wait().map(|s| s.success()).unwrap_or(false);
-        if ok { Ok(()) } else { Err("failed".into()) }
-    }
-
-    fn start_gtk4_drag_window(files: &[PathBuf]) -> Result<(), String> {
-        // Real native file drag via GTK4 window (Wayland/X11). Shows a small drag handle window.
-        let py = r#"
-import sys, os, urllib.parse, pathlib
-paths = sys.argv[1:]
-try:
-    import gi
-    gi.require_version('Gtk', '4.0')
-    from gi.repository import Gtk, Gdk, GLib
-except Exception as e:
-    print('no-gtk4:' + str(e))
-    sys.exit(2)
-
-uris = ['file://' + urllib.parse.quote(str(pathlib.Path(p).resolve())) for p in paths]
-name = pathlib.Path(paths[0]).name if paths else 'sample.wav'
-
-class App(Gtk.Application):
-    def __init__(self):
-        super().__init__(application_id='org.deckard.dragout.helper')
-    def do_activate(self):
-        win = Gtk.ApplicationWindow(application=self)
-        win.set_title('Deckard Drag')
-        win.set_decorated(False)
-        win.set_resizable(False)
-        win.set_default_size(220, 56)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.set_margin_top(10); box.set_margin_bottom(10); box.set_margin_start(12); box.set_margin_end(12)
-        lbl = Gtk.Label(label='Drag to file manager')
-        lbl2 = Gtk.Label(label=name)
-        lbl2.set_ellipsize(3)
-        box.append(lbl); box.append(lbl2)
-        win.set_child(box)
-
-        css = Gtk.CssProvider()
-        css.load_from_data(b"window { background: #1a1a1a; color: white; border: 2px solid white; border-radius: 10px; } label { color: white; }")
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-
-        drag = Gtk.DragSource()
-        drag.set_actions(Gdk.DragAction.COPY)
-        content = Gdk.ContentProvider.new_union([
-            Gdk.ContentProvider.new_for_bytes('text/uri-list', GLib.Bytes.new(('\r\n'.join(uris)+'\r\n').encode('utf-8'))),
-            Gdk.ContentProvider.new_for_bytes('text/plain;charset=utf-8', GLib.Bytes.new(('\n'.join(paths)).encode('utf-8'))),
-        ])
-        drag.set_content(content)
-        def on_drag_end(source, drag_obj, delete_data):
-            GLib.timeout_add(50, lambda: (win.destroy(), self.quit(), False)[2])
-        drag.connect('drag-end', on_drag_end)
-        box.add_controller(drag)
-
-        win.present()
-        # Auto-close if not used.
-        GLib.timeout_add(15000, lambda: (win.destroy(), self.quit(), False)[2])
-
-app = App()
-app.run(None)
-"#;
-        let mut cmd = Command::new("python3");
-        cmd.arg("-c").arg(py);
-        cmd.args(files.iter().map(|p| p.as_os_str()));
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("python3 launch failed: {e}"))?;
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            let mut err = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                use std::io::Read;
-                let _ = stderr.read_to_string(&mut err);
-            }
-            let err = err.trim();
-            if err.contains("no-gtk4") {
-                return Err("Linux file drag needs python3-gi (GTK4)".into());
-            }
-            if !status.success() {
-                return Err(if err.is_empty() { "GTK4 drag helper failed".into() } else { err.lines().next().unwrap_or(err).to_string() });
-            }
-        }
-        std::mem::forget(child);
-        Ok(())
-    }
-
-    fn start_xdnd(uris: &[String]) -> Result<(), String> {
-        // Native XDND (X11/XWayland). Runs in a worker thread.
-        let uri_text = uris.join("\r\n") + "\r\n";
-        std::thread::spawn(move || {
-            if let Err(e) = x11_xdnd::run(&uri_text) {
-                eprintln!("[dragout] x11 xdnd: {e}");
-            }
-        });
-        Ok(())
-    }
-
-    mod x11_xdnd {
-        use x11rb::connection::Connection;
-        use x11rb::protocol::Event;
-        use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, EventMask, PropMode, WindowClass};
-        use x11rb::wrapper::ConnectionExt;
-
-        pub fn run(uri_text: &str) -> Result<(), String> {
-            let (conn, screen_num) = x11rb::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
-            let screen = &conn.setup().roots[screen_num];
-            let root = screen.root;
-
-            let win = conn.generate_id().map_err(|e| e.to_string())?;
-            conn.create_window(
-                x11rb::COPY_DEPTH_FROM_PARENT,
-                win,
-                root,
-                0,
-                0,
-                1,
-                1,
-                0,
-                WindowClass::INPUT_OUTPUT,
-                screen.root_visual,
-                &xproto::CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-            )
-            .map_err(|e| e.to_string())?;
-
-            let atom = |name: &[u8]| -> Result<xproto::Atom, String> {
-                conn.intern_atom(false, name).map_err(|e| e.to_string())?.reply().map(|r| r.atom).map_err(|e| e.to_string())
-            };
-            let xdnd_aware = atom(b"XdndAware")?;
-            let xdnd_selection = atom(b"XdndSelection")?;
-            let xdnd_enter = atom(b"XdndEnter")?;
-            let xdnd_position = atom(b"XdndPosition")?;
-            let xdnd_status = atom(b"XdndStatus")?;
-            let xdnd_action_copy = atom(b"XdndActionCopy")?;
-            let xdnd_drop = atom(b"XdndDrop")?;
-            let xdnd_leave = atom(b"XdndLeave")?;
-            let xdnd_finished = atom(b"XdndFinished")?;
-            let xdnd_type_list = atom(b"XdndTypeList")?;
-            let uri_list = atom(b"text/uri-list")?;
-            let text_plain = atom(b"text/plain;charset=utf-8")?;
-            let utf8_string = atom(b"UTF8_STRING")?;
-            let targets = atom(b"TARGETS")?;
-
-            conn.change_property32(PropMode::REPLACE, win, xdnd_aware, AtomEnum::ATOM, &[5]).map_err(|e| e.to_string())?;
-            conn.change_property32(PropMode::REPLACE, win, xdnd_type_list, AtomEnum::ATOM, &[uri_list, text_plain, utf8_string])
-                .map_err(|e| e.to_string())?;
-            conn.set_selection_owner(win, xdnd_selection, x11rb::CURRENT_TIME).map_err(|e| e.to_string())?;
-            conn.flush().map_err(|e| e.to_string())?;
-
-            let mut target: Option<xproto::Window> = None;
-            let mut last_target: Option<xproto::Window> = None;
-            let mut accepted = false;
-            let mut sent_enter = false;
-            let mut saw_press = false;
-            let start = std::time::Instant::now();
-
-            // Poll pointer because the source app may still own the grab.
-            loop {
-                while let Some(ev) = conn.poll_for_event().map_err(|e| e.to_string())? {
-                    match ev {
-                        Event::ClientMessage(cm) => {
-                            if cm.type_ == xdnd_status {
-                                accepted = (cm.data.as_data32()[1] & 1) != 0;
-                            } else if cm.type_ == xdnd_finished {
-                                return Ok(());
-                            }
-                        }
-                        Event::SelectionRequest(sr) => {
-                            handle_selection(&conn, &sr, uri_text, targets, uri_list, text_plain, utf8_string)?;
-                        }
-                        _ => {}
-                    }
-                }
-
-                let pointer = conn.query_pointer(root).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
-                let button1 = pointer.mask.contains(xproto::KeyButMask::BUTTON1);
-                let x = pointer.root_x;
-                let y = pointer.root_y;
-                if button1 {
-                    saw_press = true;
-                }
-
-                // Give the user a moment to drag out/release; only treat release as drop after press was seen.
-                if !button1 && (saw_press || start.elapsed() > std::time::Duration::from_millis(700)) {
-                    if let Some(t) = target.or(last_target) {
-                        if accepted {
-                            let data = [win as u32, 0, x11rb::CURRENT_TIME, 0, 0];
-                            send_client(&conn, t, xdnd_drop, data)?;
-                            conn.flush().map_err(|e| e.to_string())?;
-                            // Wait briefly for selection request / finished.
-                            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                            while std::time::Instant::now() < deadline {
-                                if let Some(ev) = conn.poll_for_event().map_err(|e| e.to_string())? {
-                                    match ev {
-                                        Event::SelectionRequest(sr) => {
-                                            handle_selection(&conn, &sr, uri_text, targets, uri_list, text_plain, utf8_string)?
-                                        }
-                                        Event::ClientMessage(cm) if cm.type_ == xdnd_finished => return Ok(()),
-                                        _ => {}
-                                    }
-                                } else {
-                                    std::thread::sleep(std::time::Duration::from_millis(10));
-                                }
-                            }
-                            return Ok(());
-                        } else {
-                            let _ = send_client(&conn, t, xdnd_leave, [win as u32, 0, 0, 0, 0]);
-                            let _ = conn.flush();
-                            return Err("drop target did not accept file drag".into());
-                        }
-                    }
-                    if start.elapsed() > std::time::Duration::from_secs(4) {
-                        return Err(format!("no X11 drop target (last_target={:?} saw_press={saw_press} pos={x},{y})", last_target));
-                    }
-                }
-
-                let t = find_xdnd_aware(&conn, root, x, y, xdnd_aware).unwrap_or(None);
-                if t != target {
-                    if let Some(prev) = target {
-                        let _ = send_client(&conn, prev, xdnd_leave, [win as u32, 0, 0, 0, 0]);
-                    }
-                    if let Some(tt) = t {
-                        eprintln!("[dragout] x11 xdnd: target window {tt}");
-                    }
-                    target = t;
-                    sent_enter = false;
-                    if let Some(t) = t {
-                        last_target = Some(t);
-                    }
-                }
-                if let Some(t) = target {
-                    if !sent_enter {
-                        let data = [win as u32, (5u32 << 24) | 1, uri_list, 0, 0];
-                        send_client(&conn, t, xdnd_enter, data)?;
-                        sent_enter = true;
-                    }
-                    let pos = ((x as u16 as u32) << 16) | (y as u16 as u32);
-                    let data = [win as u32, 0, pos, x11rb::CURRENT_TIME, xdnd_action_copy];
-                    send_client(&conn, t, xdnd_position, data)?;
-                    conn.flush().map_err(|e| e.to_string())?;
-                }
-
-                std::thread::sleep(std::time::Duration::from_millis(16));
-            }
-        }
-
-        fn handle_selection(
-            conn: &impl Connection,
-            sr: &xproto::SelectionRequestEvent,
-            uri_text: &str,
-            targets: xproto::Atom,
-            uri_list: xproto::Atom,
-            text_plain: xproto::Atom,
-            utf8_string: xproto::Atom,
-        ) -> Result<(), String> {
-            let prop = if sr.property == 0 { sr.target } else { sr.property };
-            let mut ok = false;
-            if sr.target == targets {
-                let atoms: [u32; 3] = [uri_list, text_plain, utf8_string];
-                conn.change_property32(PropMode::REPLACE, sr.requestor, prop, AtomEnum::ATOM, &atoms).map_err(|e| e.to_string())?;
-                ok = true;
-            } else if sr.target == uri_list || sr.target == text_plain || sr.target == utf8_string {
-                conn.change_property8(PropMode::REPLACE, sr.requestor, prop, sr.target, uri_text.as_bytes()).map_err(|e| e.to_string())?;
-                ok = true;
-            } else {
-                let _ = conn.change_property8(PropMode::REPLACE, sr.requestor, prop, AtomEnum::NONE, &[] as &[u8]);
-            }
-            let notify = xproto::SelectionNotifyEvent {
-                response_type: xproto::SELECTION_NOTIFY_EVENT,
-                sequence: 0,
-                time: sr.time,
-                requestor: sr.requestor,
-                selection: sr.selection,
-                target: sr.target,
-                property: if ok { prop } else { x11rb::NONE },
-            };
-            conn.send_event(false, sr.requestor, EventMask::NO_EVENT, notify).map_err(|e| e.to_string())?;
-            conn.flush().map_err(|e| e.to_string())?;
-            Ok(())
-        }
-
-        fn find_xdnd_aware(
-            conn: &impl Connection,
-            root: xproto::Window,
-            x: i16,
-            y: i16,
-            xdnd_aware: xproto::Atom,
-        ) -> Result<Option<xproto::Window>, String> {
-            let mut win = root;
-            let mut last_aware = None;
-            let mut cur_x = x;
-            let mut cur_y = y;
-            loop {
-                // Check current window
-                let prop = conn
-                    .get_property(false, win, xdnd_aware, AtomEnum::ATOM, 0, 1)
-                    .map_err(|e| e.to_string())?
-                    .reply()
-                    .map_err(|e| e.to_string())?;
-                if prop.value_len > 0 {
-                    last_aware = Some(win);
-                }
-                let q = conn.query_pointer(win).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
-                let child = q.child;
-                cur_x = q.win_x;
-                cur_y = q.win_y;
-                if child == x11rb::NONE || child == win {
-                    break;
-                }
-                win = child;
-            }
-            let _ = (cur_x, cur_y);
-            Ok(last_aware)
-        }
-
-        fn send_client(conn: &impl Connection, window: xproto::Window, type_: xproto::Atom, data: [u32; 5]) -> Result<(), String> {
-            let event = xproto::ClientMessageEvent {
-                response_type: xproto::CLIENT_MESSAGE_EVENT,
-                format: 32,
-                sequence: 0,
-                window,
-                type_,
-                data: xproto::ClientMessageData::from(data),
-            };
-            conn.send_event(false, window, EventMask::NO_EVENT, event).map_err(|e| e.to_string())?;
-            Ok(())
-        }
     }
 }
 
@@ -777,11 +365,11 @@ mod mac {
 
 impl crate::App {
     pub(crate) fn flash_sound_target(&self, ctx: &eframe::egui::Context, g: usize, s: usize) {
-        self.flash_sound_target_dur(ctx, g, s, 0.45);
+        self.flash_sound_target_dur(ctx, g, s, 0.225);
     }
 
     pub(crate) fn flash_sound_target_fast(&self, ctx: &eframe::egui::Context, g: usize, s: usize) {
-        self.flash_sound_target_dur(ctx, g, s, 0.22);
+        self.flash_sound_target_dur(ctx, g, s, 0.11);
     }
 
     pub(crate) fn flash_sound_target_dur(&self, ctx: &eframe::egui::Context, g: usize, s: usize, dur: f32) {
@@ -827,7 +415,7 @@ impl crate::App {
             Some(g) => eframe::egui::Id::new(("slice-drop-flash-group", g)),
             None => eframe::egui::Id::new("slice-drop-flash-group-add"),
         };
-        ctx.data_mut(|d| d.insert_temp(id, (t, color, 2.0f32)));
+        ctx.data_mut(|d| d.insert_temp(id, (t, color, 1.0f32)));
         ctx.request_repaint();
     }
 
@@ -838,7 +426,11 @@ impl crate::App {
                 self.settings.drag_out_dir.as_ref().map_or("Project folder (Samples/Dragged)".to_string(), |p| p.display().to_string());
             ui.label(shown);
             ui.horizontal(|ui| {
-                let needs_pick = self.settings.drag_out_dir.is_none();
+                let requested = DRAG_OUT_DIR_PICK_REQUESTED.load(Ordering::Relaxed);
+                let needs_pick = requested && self.settings.drag_out_dir.is_none();
+                if requested && !needs_pick {
+                    DRAG_OUT_DIR_PICK_REQUESTED.store(false, Ordering::Relaxed);
+                }
                 let pulse = if needs_pick { (ui.input(|i| i.time) * 3.5).sin() as f32 * 0.5 + 0.5 } else { 0.0 };
                 let choose = if needs_pick {
                     let fill = eframe::egui::Color32::from_rgba_unmultiplied(242, 162, 60, (70.0 + pulse * 140.0) as u8);
@@ -861,22 +453,26 @@ impl crate::App {
                         eframe::egui::Stroke::new(2.0, glow),
                         eframe::egui::StrokeKind::Outside,
                     );
+                    ui.ctx().request_repaint();
                 }
                 if resp.clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()
                 {
                     self.settings.drag_out_dir = Some(p);
+                    DRAG_OUT_DIR_PICK_REQUESTED.store(false, Ordering::Relaxed);
                 }
                 if ui.add_enabled(self.settings.drag_out_dir.is_some(), eframe::egui::Button::new("Clear")).clicked() {
                     self.settings.drag_out_dir = None;
                 }
-                if needs_pick {
-                    ui.ctx().request_repaint();
-                }
             });
             ui.add(
-                eframe::egui::Label::new(eframe::egui::RichText::new("On Windows, FILE DROP exports the slice WAV to this folder.").weak())
-                    .wrap(),
+                eframe::egui::Label::new(
+                    eframe::egui::RichText::new(
+                        "FILE DROP exports sliced samples to this folder. If unset, Deckard uses the project Samples/Dragged folder.",
+                    )
+                    .weak(),
+                )
+                .wrap(),
             );
         });
         ui.end_row();

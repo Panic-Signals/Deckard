@@ -4331,7 +4331,6 @@ impl App {
         }
         if let Some((dir, on)) = library_change {
             if !self.browser.started() {
-                // Started now, so the change is listed.
                 self.browse(browser::BrowseAct::Toggle);
                 self.browse(browser::BrowseAct::Toggle);
             }
@@ -15994,7 +15993,7 @@ impl App {
                 if !self.browser_drop_on_lane(ctx, p, sample)
                     && let Some(&(_, gs)) = rows.iter().find(|(r, _)| r.contains(p))
                 {
-                    self.flash_sound_target(ctx, gs.0, gs.1);
+                    self.flash_sound_target_fast(ctx, gs.0, gs.1);
                     self.browse(browser::BrowseAct::Load(dragged.0, Some(gs)));
                 }
             }
@@ -16025,7 +16024,7 @@ impl App {
                     if !self.browser_drop_on_lane(ctx, p, Some(dragged.0.clone()))
                         && let Some(gs) = row
                     {
-                        self.flash_sound_target(ctx, gs.0, gs.1);
+                        self.flash_sound_target_fast(ctx, gs.0, gs.1);
                         self.browse(browser::BrowseAct::LoadFile(dragged.0.clone(), Some(gs)));
                     }
                 }

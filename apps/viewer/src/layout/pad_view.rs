@@ -170,7 +170,7 @@ fn pad_input(ui: &mut Ui, app: &App, p: &Project, r: Rect, sound: usize, acts: &
     }
     let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new(("slice-drop-flash-pad", app.group, sound))));
     let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-    let dur = flash.map(|(_, _, d)| d).unwrap_or(0.45);
+    let dur = flash.map(|(_, _, d)| d).unwrap_or(0.225);
     let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
     if let (Some((_, col, _)), Some(prog)) = (flash, progress) {
         let bar = Rect::from_min_max(Pos2::new(r.min.x + 2.0, r.max.y - 6.0), Pos2::new(r.max.x - 2.0, r.max.y - 2.0));

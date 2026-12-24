@@ -701,7 +701,7 @@ fn drag_file_for_slice_exports_wav() {
 fn drag_out_slice_without_sample_sets_status() {
     let (mut app, _tmp) = app();
     app.sampling.sample = None;
-    app.drag_out_slice(0, 10);
+    app.drag_out_slice(&eframe::egui::Context::default(), 0, 10);
     assert!(app.status.contains("no sample"));
 }
 

@@ -2603,7 +2603,7 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
     let over = has_slice_drag && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| drop_out.contains(p)));
     let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new("slice-dropout-flash")));
     let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-    let dur = flash.map(|(_, _, d)| d).unwrap_or(0.45);
+    let dur = flash.map(|(_, _, d)| d).unwrap_or(0.225);
     let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
     painter.rect_stroke(
         drop_out,

@@ -2993,7 +2993,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         }
         let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new(("slice-drop-flash-group", g))));
         let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-        let dur = flash.map(|(_, _, d)| d).unwrap_or(2.0);
+        let dur = flash.map(|(_, _, d)| d).unwrap_or(1.0);
         let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
         if let (Some((_, col, _)), Some(prog)) = (flash, progress) {
             let fill = Rect::from_min_max(tile.min, Pos2::new(tile.min.x + tile.width() * prog, tile.max.y));
@@ -3063,7 +3063,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         painter.rect_filled(plus_fill, 2.0, if drop_hover || resp.hovered() { s03() } else { s01() });
         let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new("slice-drop-flash-group-add")));
         let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-        let dur = flash.map(|(_, _, d)| d).unwrap_or(2.0);
+        let dur = flash.map(|(_, _, d)| d).unwrap_or(1.0);
         let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
         if let (Some((_, col, _)), Some(prog)) = (flash, progress) {
             let fill = Rect::from_min_max(plus_fill.min, Pos2::new(plus_fill.min.x + plus_fill.width() * prog, plus_fill.max.y));
@@ -3293,7 +3293,7 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
         }
         let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new(("slice-drop-flash-pad", g, s))));
         let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-        let dur = flash.map(|(_, _, d)| d).unwrap_or(0.45);
+        let dur = flash.map(|(_, _, d)| d).unwrap_or(0.225);
         let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
         if let (Some((_, col, _)), Some(prog)) = (flash, progress) {
             let nr = name_rect(row).intersect(clip);
