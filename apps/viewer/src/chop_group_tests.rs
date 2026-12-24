@@ -318,6 +318,7 @@ fn pads_of_one_sample_cut_each_other_off() {
 fn drag_slices_to_another_scene_puts_patterns_there() {
     let (mut app, _tmp) = sliced(4);
     let scene1 = app.doc.as_ref().unwrap().borrow_mut().add_scene().unwrap();
+    app.sampling.tab = 2;
     app.sampling_act(S::ApplyTo(1));
     app.sampling_act(S::PatternMode(0));
     app.apply_slices_drag_to_scene(scene1, None);
@@ -326,6 +327,17 @@ fn drag_slices_to_another_scene_puts_patterns_there() {
     assert!(p.scenes[scene1].patterns.contains(&(ng, 0)), "patterns in target scene: {:?}", p.scenes[scene1].patterns);
     assert!(!p.scenes[0].patterns.iter().any(|(g, _)| *g == ng), "not in focused scene: {:?}", p.scenes[0].patterns);
     assert_eq!(app.scene, scene1);
+    assert_eq!(app.sampling.tab, 2, "scene slice drops preserve the SLICE tab");
+}
+
+#[test]
+fn drag_slices_to_existing_group_focuses_that_group() {
+    let (mut app, _tmp) = sliced(4);
+    let target = app.doc.as_ref().unwrap().borrow_mut().add_group().unwrap();
+    app.sampling.tab = 2;
+    app.apply_slices_drag_to_scene(app.scene, Some(target));
+    assert_eq!(app.group, target);
+    assert_eq!(app.sampling.tab, 2, "existing-group slice drops preserve the SLICE tab");
 }
 
 #[test]

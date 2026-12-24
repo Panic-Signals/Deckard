@@ -2991,13 +2991,29 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         if egui::DragAndDrop::has_payload_of_type::<sampling::DraggedSlices>(ui.ctx()) && ui.rect_contains_pointer(tile.intersect(tiles)) {
             tp.rect_stroke(tile, 2.0, Stroke::new(1.0, ink()), StrokeKind::Inside);
         }
-        let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new(("slice-drop-flash-group", g))));
-        let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-        let dur = flash.map(|(_, _, d)| d).unwrap_or(1.0);
-        let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
-        if let (Some((_, col, _)), Some(prog)) = (flash, progress) {
+        // The flash is painted after the group's normal colour/highlight, so it is the
+        // visible top layer. A negative timestamp means release was handled before this
+        // target was painted; initialize it here so layout work cannot consume part of
+        // the animation before its first visible frame. Replacing this temp value on a
+        // later drop restarts the animation, regardless of group order.
+        let flash_id = egui::Id::new(("slice-drop-flash-group", g));
+        let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(flash_id));
+        let now = ui.input(|i| i.time);
+        let start = flash.map(|(t0, _)| t0).map(|t0| {
+            if t0 < 0.0 {
+                ui.ctx().data_mut(|d| d.insert_temp(flash_id, (now, flash.unwrap().1)));
+                now
+            } else {
+                t0
+            }
+        });
+        let dt = start.map(|t0| (now - t0) as f32).unwrap_or(-1.0);
+        // Group and `+` slice-drop feedback lasts two seconds. While active, request
+        // another frame; this is a non-blocking animation, not a sleep or busy loop.
+        let progress = (dt >= 0.0 && dt < 2.0).then(|| (dt / 2.0).clamp(0.0, 1.0));
+        if let Some(prog) = progress {
             let fill = Rect::from_min_max(tile.min, Pos2::new(tile.min.x + tile.width() * prog, tile.max.y));
-            tp.rect_filled(fill.shrink(1.0), 2.0, col.gamma_multiply(0.35));
+            tp.rect_filled(fill.shrink(1.0), 2.0, Color32::from_black_alpha(102));
             ui.ctx().request_repaint();
         }
         let letter = Pos2::new(tile.center().x, tile.top() + 12.0);
@@ -3061,13 +3077,25 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         let drop_hover = drag_slices && ui.rect_contains_pointer(plus.shrink(1.0).intersect(tiles));
         let plus_fill = plus.shrink(1.0).intersect(tiles);
         painter.rect_filled(plus_fill, 2.0, if drop_hover || resp.hovered() { s03() } else { s01() });
-        let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new("slice-drop-flash-group-add")));
-        let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
-        let dur = flash.map(|(_, _, d)| d).unwrap_or(1.0);
-        let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
-        if let (Some((_, col, _)), Some(prog)) = (flash, progress) {
+        // `+` uses the same first-visible-paint clock and repaint-driven, non-blocking
+        // progress as an existing group. Its state has a separate ID so either target
+        // can be dropped repeatedly without affecting the other.
+        let flash_id = egui::Id::new("slice-drop-flash-group-add");
+        let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(flash_id));
+        let now = ui.input(|i| i.time);
+        let flash = flash.map(|(t0, col)| {
+            if t0 < 0.0 {
+                ui.ctx().data_mut(|d| d.insert_temp(flash_id, (now, col)));
+                (now, col)
+            } else {
+                (t0, col)
+            }
+        });
+        let dt = flash.map(|(t0, _)| (now - t0) as f32).unwrap_or(-1.0);
+        let progress = (dt >= 0.0 && dt < 2.0).then(|| (dt / 2.0).clamp(0.0, 1.0));
+        if let (Some((_, col)), Some(prog)) = (flash, progress) {
             let fill = Rect::from_min_max(plus_fill.min, Pos2::new(plus_fill.min.x + plus_fill.width() * prog, plus_fill.max.y));
-            painter.rect_filled(fill.intersect(tiles), 2.0, col.gamma_multiply(0.45));
+            painter.rect_filled(fill.intersect(tiles), 2.0, col.gamma_multiply(0.35));
             ui.ctx().request_repaint();
         }
         plus_glyph(&painter.with_clip_rect(tiles), plus.center(), 16.0, white(if drop_hover || resp.hovered() { 245 } else { 142 }));

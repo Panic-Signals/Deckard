@@ -24,6 +24,37 @@ pub fn start(files: &[PathBuf]) -> Result<(), String> {
 }
 
 impl crate::App {
+    /// Recognize a scene-level slice drop before the body paints.
+    ///
+    /// The group rectangles are the rectangles saved by the previous body paint. That
+    /// lets release handling consume the payload and queue the mutation before this
+    /// frame's paint. The group renderer then sees the new flash state and paints it
+    /// over the target's normal highlight. The actual document mutation is applied by
+    /// `apply_pending_slice_drop` after `layout::body` returns, so the first visible
+    /// frame still shows the pre-drop target.
+    ///
+    /// This is entirely event-loop driven: it stores a timestamp/sentinel, requests a
+    /// repaint, and returns. It never sleeps or waits for the animation to finish.
+    pub(crate) fn queue_scene_slice_drop(&mut self, ctx: &eframe::egui::Context) {
+        if !ctx.input(|i| i.pointer.any_released())
+            || !eframe::egui::DragAndDrop::has_payload_of_type::<crate::layout::sampling::DraggedSlices>(ctx)
+        {
+            return;
+        }
+        let Some(p) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos())) else { return };
+        let add = ctx.data(|d| d.get_temp::<eframe::egui::Rect>(eframe::egui::Id::new("deckard-group-add")));
+        let count = self.doc.as_ref().map_or(0, |d| d.borrow().project().groups.len());
+        let group = (0..count).find(|g| {
+            ctx.data(|d| d.get_temp::<eframe::egui::Rect>(eframe::egui::Id::new(("deckard-group-tile", *g)))).is_some_and(|r| r.contains(p))
+        });
+        if add.is_some_and(|r| r.contains(p)) || group.is_some() {
+            let _ = eframe::egui::DragAndDrop::take_payload::<crate::layout::sampling::DraggedSlices>(ctx);
+            let target = if add.is_some_and(|r| r.contains(p)) { None } else { group };
+            self.flash_slice_drop_target(ctx, target);
+            self.sampling.pending_slice_drop = Some((self.scene, target));
+        }
+    }
+
     /// The file a drag out of the Sampling view gives: the focused zone's sample, or its
     /// stem lane `lane`. The part selected, else the part the zone plays, written as a
     /// WAV in the project's `Samples/Dragged` (once: the same part again is the same
@@ -392,7 +423,9 @@ impl crate::App {
     }
 
     pub(crate) fn flash_slice_drop_target(&self, ctx: &eframe::egui::Context, group: Option<usize>) {
-        let t = ctx.input(|i| i.time);
+        // Group tiles initialize this sentinel when they first paint the flash. That
+        // keeps release-to-paint work from consuming the beginning of the animation.
+        let t = -1.0;
         let color = self
             .doc
             .as_ref()
@@ -415,7 +448,7 @@ impl crate::App {
             Some(g) => eframe::egui::Id::new(("slice-drop-flash-group", g)),
             None => eframe::egui::Id::new("slice-drop-flash-group-add"),
         };
-        ctx.data_mut(|d| d.insert_temp(id, (t, color, 1.0f32)));
+        ctx.data_mut(|d| d.insert_temp(id, (t, color)));
         ctx.request_repaint();
     }
 

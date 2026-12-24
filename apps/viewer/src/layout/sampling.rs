@@ -192,6 +192,7 @@ pub struct SamplingState {
     slice_undo: Vec<(Vec<SliceMark>, Vec<usize>)>,
     slice_redo: Vec<(Vec<SliceMark>, Vec<usize>)>,
     pub(crate) slice_move_undo_armed: bool,
+    pub(crate) pending_slice_drop: Option<(usize, Option<usize>)>,
     peaks: Vec<[(f32, f32); 2]>,
     /// Where the focused zone plays (frames).
     pub playhead: Option<usize>,
@@ -229,6 +230,7 @@ impl Default for SamplingState {
             slice_undo: Vec::new(),
             slice_redo: Vec::new(),
             slice_move_undo_armed: false,
+            pending_slice_drop: None,
             split: 1,
             grid: 2,
             sensitivity: 0.5,
@@ -1502,9 +1504,8 @@ fn wave(
             painter.galley(at, g, warp_col);
         }
     }
-    // Slice markers.
     let mut hovered_slice: Option<usize> = None;
-    if slices {
+    if slices && egui::DragAndDrop::payload::<DraggedSlices>(ui.ctx()).is_none() {
         let sticky_id = ui.id().with("slice-hover-sticky");
         let fresh_press = ui.input(|i| i.pointer.any_pressed());
         let grab_id = ui.id().with("sample-wave-drag");

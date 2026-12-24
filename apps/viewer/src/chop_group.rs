@@ -11,6 +11,12 @@ use std::path::Path;
 const PADS: usize = 16;
 
 impl App {
+    pub(crate) fn apply_pending_slice_drop(&mut self) {
+        if let Some((scene, target)) = self.sampling.pending_slice_drop.take() {
+            self.apply_slices_drag_to_scene(scene, target);
+        }
+    }
+
     /// APPLY to pads: `slices` (of `s`, the last ending at `end`) each on a pad of new
     /// groups at the end of the group list, sixteen a group. A pad is a copy of the sliced
     /// sound without its notes, the slice its only zone, at its root on every key. The
@@ -221,6 +227,7 @@ impl App {
     /// Drag/drop of slices onto groups: apply slices as new sounds (pads) in the scene.
     /// `target_group`: when set, place the first 16 slices into that group instead of creating a new one.
     pub(crate) fn apply_slices_drag_to_scene(&mut self, scene: usize, target_group: Option<usize>) {
+        let sampling_tab = self.sampling.tab;
         let Some((s, slices)) = self.cut_slices() else { return };
         if slices.len() < 2 {
             return;
@@ -231,7 +238,13 @@ impl App {
             return;
         }
         self.apply_slices_to_pads_in_scene(&s, &slices, end, scene, target_group);
+        self.sampling.tab = sampling_tab;
         self.focus_scene(scene);
+        if let Some(group) = target_group {
+            if self.doc.as_ref().is_some_and(|doc| group < doc.borrow().project().groups.len()) {
+                self.focus_group(group);
+            }
+        }
         self.sync_controller();
     }
 

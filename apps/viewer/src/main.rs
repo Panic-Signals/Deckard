@@ -15942,7 +15942,12 @@ impl App {
                 self.dock_dirty = false;
             }
         }
+        // Scene slice drops are recognized before layout paints, then applied after it.
+        // This gives the target one frame in its pre-drop state with the flash on top;
+        // applying the slices never blocks the repaint-driven animation.
+        self.queue_scene_slice_drop(ctx);
         layout::body(self, ui);
+        self.apply_pending_slice_drop();
         if self.jam_shot
             && let Some((page, rows)) = &shown
         {
@@ -15977,7 +15982,11 @@ impl App {
                 let rows =
                     ctx.data(|d| d.get_temp::<Vec<(egui::Rect, (usize, usize))>>(egui::Id::new(layout::DROP_ROWS))).unwrap_or_default();
                 let at = self.file_drag.and_then(|p| rows.iter().find(|(r, _)| r.contains(p)).map(|&(_, gs)| gs));
-                self.drop_samples(at.unwrap_or((self.group, self.sound)), &files);
+                let target = at.unwrap_or((self.group, self.sound));
+                // Native file-manager drops do not use egui's typed payload path, so
+                // start their sound-row flash explicitly before loading the samples.
+                self.flash_sound_target(ctx, target.0, target.1);
+                self.drop_samples(target, &files);
             }
             self.file_drag = None;
         }
@@ -16039,22 +16048,6 @@ impl App {
                 if let Some(dragged) = egui::DragAndDrop::take_payload::<scrolling_sampler::DraggedSelection>(ctx) {
                     self.drop_scrolling_sample(g, s, &dragged.0);
                 }
-            }
-        }
-        // Slices dragged from the Sampler's Slice section onto groups / group "+".
-        if ctx.input(|i| i.pointer.any_released())
-            && egui::DragAndDrop::has_payload_of_type::<layout::sampling::DraggedSlices>(ctx)
-            && let Some(p) = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
-        {
-            let add = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("deckard-group-add")));
-            let group_count = self.doc.as_ref().map_or(0, |d| d.borrow().project().groups.len());
-            let group = (0..group_count)
-                .find(|g| ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("deckard-group-tile", *g)))).is_some_and(|r| r.contains(p)));
-            if add.is_some_and(|r| r.contains(p)) || group.is_some() {
-                let _dragged = egui::DragAndDrop::take_payload::<layout::sampling::DraggedSlices>(ctx);
-                let target = if add.is_some_and(|r| r.contains(p)) { None } else { group };
-                self.apply_slices_drag_to_scene(self.scene, target);
-                self.flash_slice_drop_target(ctx, target);
             }
         }
         if ctx.input(|i| i.pointer.any_released()) {
