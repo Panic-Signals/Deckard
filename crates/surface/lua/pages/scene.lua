@@ -107,9 +107,8 @@ end
 
 function scene.draw(screen, theme)
   local s = deckard.state()
-  widgets.pin_tabs(screen, theme, pin.on(), { "SCENE", "UNIQUE" }, 1)
+  widgets.pin_tabs(screen, theme, pin.on(), { "SCENE", deckard.held("SHIFT") and "RENAME" or "UNIQUE" }, 1)
   widgets.buttons(screen, theme, {
-    [2] = deckard.held("SHIFT") and { text = "RENAME" } or nil,
     [3] = { text = "APPEND" },
     [4] = { text = "DUPLICATE" },
     [5] = { text = "CREATE" },

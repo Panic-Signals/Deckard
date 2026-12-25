@@ -24,6 +24,7 @@ mod scale_fold;
 mod scrolling_sampler;
 mod small_screen;
 mod song_coverage;
+mod sound_move;
 mod stems;
 mod tribe;
 mod window_and_transport;

@@ -132,6 +132,46 @@ fn an_edit_while_stopped_does_not_start_a_loop() {
     assert!(after < 1e-6, "silent after the edit: {after}");
 }
 
+/// A pad held on a Loop-mode sound plays its take from the start while the pattern
+/// isn't playing it (the song stopped), and lets go of it with the pad.
+#[test]
+fn a_held_pad_plays_a_loop_the_pattern_isnt_playing() {
+    for engine in [deckard_model::AudioEngine::Stretch, deckard_model::AudioEngine::Repitch] {
+        let (_tmp, p) = audio_project(engine);
+        let at = |frames: usize| frames / 256;
+        let out = render_with(&p, None, 256, 3.0, |k, e, _| {
+            if k == 0 {
+                e.stop();
+            }
+            if k == at(24_000) {
+                e.play_live(Live::NoteOn { group: 0, sound: 0, pitch: 60, velocity: 100, length: HELD });
+            }
+            if k == at(96_000) {
+                e.play_live(Live::NoteRelease { group: 0, sound: 0, pitch: 60 });
+            }
+        });
+        let energy = |from: usize, to: usize| out[2 * from..2 * to].iter().map(|v| v * v).sum::<f32>();
+        assert!(energy(0, 23_000) < 1e-6, "{engine:?}: stopped, it's silent: {}", energy(0, 23_000));
+        assert!(energy(30_000, 54_000) > 1.0, "{engine:?}: the pad plays it: {}", energy(30_000, 54_000));
+        // Its second half-second, not the first again: it runs on though the song stands.
+        assert!(energy(60_000, 90_000) > 1.0, "{engine:?}: and on while held: {}", energy(60_000, 90_000));
+        assert!(energy(110_000, 140_000) < 1e-6, "{engine:?}: let go, it stops: {}", energy(110_000, 140_000));
+    }
+}
+
+/// The pattern playing its loop, the pad adds nothing: one loop, not two.
+#[test]
+fn a_pad_leaves_a_playing_loop_as_it_is() {
+    let (_tmp, p) = audio_project(deckard_model::AudioEngine::Repitch);
+    let plain = render_with(&p, None, 256, 2.0, |_, _, _| {});
+    let pressed = render_with(&p, None, 256, 2.0, |k, e, _| {
+        if k == 48_000 / 256 {
+            e.play_live(Live::NoteOn { group: 0, sound: 0, pitch: 60, velocity: 100, length: HELD });
+        }
+    });
+    assert_eq!(plain, pressed);
+}
+
 /// A sound that becomes an Audio plug-in in the edit that cues it is heard at once.
 #[test]
 fn a_sound_made_audio_by_the_edit_is_heard_at_once() {

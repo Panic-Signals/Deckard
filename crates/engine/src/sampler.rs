@@ -1767,6 +1767,10 @@ impl SamplerRt {
         if let Some(a) = self.audio.as_mut() {
             a.set_song(ctx.beats, ctx.tempo);
             a.note_on(id, note);
+            // (A pad's note, not the pattern's: a Loop-mode take is heard while it's held.)
+            if !self.from_timeline {
+                a.audition();
+            }
             return;
         }
         if let Some((_, s, ..)) = self.synth.as_mut() {

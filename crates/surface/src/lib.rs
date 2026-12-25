@@ -178,6 +178,13 @@ pub struct AskView {
     pub revert: bool,
 }
 
+/// A bounce the app is asking about or running (the Bounce page shows over the others).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BounceView {
+    /// How far it is (0..1) once allowed; `None` while its question waits.
+    pub progress: Option<f64>,
+}
+
 /// What the layer shows of the app, filled by the app each frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
@@ -242,6 +249,8 @@ pub struct View {
     pub recent: Vec<String>,
     /// The question about unsaved changes that waits for its answer, if one does.
     pub ask: Option<AskView>,
+    /// The bounce asked about or running, if one is.
+    pub bounce: Option<BounceView>,
     /// The project has a file: SAVE saves it there (else it's named first).
     pub project_file: bool,
     pub wifi: WifiView,
@@ -1207,6 +1216,11 @@ pub enum Action {
     /// Rename the focused pattern, scene, group or sound, as the page typed it
     /// ([`Surface::take_rename`]).
     Rename(ColorOf),
+    /// Bounce a sound in place (Pad mode's SHIFT + BOUNCE; the app asks first).
+    Bounce {
+        group: usize,
+        sound: usize,
+    },
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
     Grid(&'static str, i64),
@@ -1444,6 +1458,15 @@ pub enum Action {
     },
     /// Move a Group one slot, exchanging places with its neighbour.
     MoveGroup {
+        from: usize,
+        to: usize,
+    },
+    /// The answer to [`View::bounce`]'s question (`no`, `once`, `always`), or `cancel`
+    /// for the bounce running.
+    BounceAnswer(&'static str),
+    /// Move a Sound of `group` one slot, exchanging places with its neighbour.
+    MoveSound {
+        group: usize,
         from: usize,
         to: usize,
     },
@@ -1983,7 +2006,13 @@ impl Surface {
         let page = {
             let sh = run.shared.borrow();
             // (Saving a new project from the question names it first, over the question.)
-            if sh.view.ask.is_some() && sh.page != "name" { "ask".to_string() } else { sh.page.clone() }
+            if sh.view.ask.is_some() && sh.page != "name" {
+                "ask".to_string()
+            } else if sh.view.bounce.is_some() {
+                "bounce".to_string()
+            } else {
+                sh.page.clone()
+            }
         };
         let mut out = Vec::new();
         match page_table(&run.lua, &page) {
@@ -2606,6 +2635,8 @@ fn pad_setup(t: &Table) -> mlua::Result<PadSetup> {
 #[cfg(test)]
 mod audio_page_tests;
 #[cfg(test)]
+mod bounce_page_tests;
+#[cfg(test)]
 mod browse_gesture_tests;
 #[cfg(test)]
 mod chain_strip_tests;
@@ -2631,6 +2662,8 @@ mod naming_tests;
 mod ni_page_tests;
 #[cfg(test)]
 mod pad_pictures_tests;
+#[cfg(test)]
+mod pad_shift_tests;
 #[cfg(test)]
 mod pitch_rows_tests;
 #[cfg(test)]

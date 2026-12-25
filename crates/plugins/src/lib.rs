@@ -17,6 +17,7 @@ pub mod nks;
 mod reaktor_factory;
 #[cfg(windows)]
 mod reaktor_preset;
+mod sound_move;
 pub mod spectrum;
 pub mod tuner;
 mod vinyl_emulation;

@@ -369,6 +369,7 @@ mod settings_save_tests;
 mod song_ui;
 #[cfg(test)]
 mod song_ui_tests;
+mod sound_move;
 mod splash;
 mod splice;
 mod ssh;
@@ -7308,6 +7309,7 @@ impl App {
         };
         let mut v = View {
             ask: self.confirm_question().map(|(question, revert)| deckard_surface::AskView { question, revert }),
+            bounce: self.bounce_view(),
             recent: self.recent.iter().map(|p| p.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned())).collect(),
             settings: self.surface_settings.clone(),
             // (The strip hides while this is open, so a script declines an ENCODER press there.)
@@ -8236,6 +8238,9 @@ impl App {
             A::Ni(what) => self.wifi.ni.act(what),
             A::ChannelName { input, channel } => self.channel_name_from_controller(input, channel),
             A::Rename(of) => self.rename_from_controller(of),
+            A::Bounce { group, sound } => self.request_bounce(group, sound),
+            A::BounceAnswer(what) => self.bounce_answer_from_controller(what),
+            A::MoveSound { group, from, to } => self.move_sound_from_controller(group, from, to),
             A::WifiConnect => self.wifi_connect_typed(),
             A::WifiHotspot(on) => self.wifi.hotspot(on),
             A::WifiDisconnect => self.wifi.disconnect(),
@@ -9197,6 +9202,7 @@ impl App {
     fn follow_edits(&mut self) {
         self.lock_hosted_sync();
         self.follow_group_moves();
+        self.follow_sound_moves();
         let Some(doc) = self.doc.clone() else { return };
         // A group gone moves the numbers of those after it, and plug-ins go by number.
         let groups = doc.borrow().project().groups.len();

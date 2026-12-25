@@ -67,6 +67,9 @@ mod session;
 mod slot_tags;
 #[cfg(test)]
 mod slot_tags_tests;
+mod sound_move;
+#[cfg(test)]
+mod sound_move_tests;
 
 /// The document as the app's parts share it (all on the UI thread).
 pub type Shared = Rc<RefCell<Document>>;

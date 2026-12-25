@@ -83,6 +83,9 @@ pub struct LoopRt {
     last_cued: Option<(usize, f64)>,
     /// Gate mode's held notes `(id, pitch)` in order of trigger; the pitch wheel (−1…1).
     gates: Vec<(u64, i64)>,
+    /// A held pad playing the focused take (Loop mode, not cued): where in the take's
+    /// range it is, in frames. It runs by itself: the song may stand still.
+    audition: Option<f64>,
     bend: f64,
     /// The loudness now and where it's going (fades between).
     gain: f32,
@@ -109,6 +112,7 @@ impl LoopRt {
             cued: None,
             last_cued: None,
             gates: Vec::with_capacity(16),
+            audition: None,
             bend: 0.0,
             gain: 0.0,
             stretch,
@@ -136,8 +140,20 @@ impl LoopRt {
                 self.synced = false;
             }
             self.last_cued = Some((t, o));
+            self.audition = None;
         }
         self.cued = cue;
+    }
+
+    /// A pad's own note just went on ([`Self::note_on`]): in Loop mode, with the
+    /// pattern not playing the loop, the focused take plays from its start while the
+    /// pad is held (the loop is heard without starting the song).
+    pub fn audition(&mut self) {
+        if self.settings.mode == AudioMode::Loop && self.cued.is_none() && !self.takes.is_empty() {
+            self.audition = Some(0.0);
+            self.last_cued = None;
+            self.synced = false;
+        }
     }
 
     /// The take playing, if any.
@@ -253,8 +269,9 @@ impl LoopRt {
 
     fn render_chunk(&mut self, out: &mut [f32], n: usize) {
         // How loud: open while cued (Loop), or during a note (Gate); fades between.
+        let auditioned = self.audition.filter(|_| self.settings.mode == AudioMode::Loop && self.cued.is_none());
         let open = match self.settings.mode {
-            AudioMode::Loop => self.cued.is_some(),
+            AudioMode::Loop => self.cued.is_some() || (auditioned.is_some() && !self.gates.is_empty()),
             AudioMode::Gate => !self.takes.is_empty() && !self.gates.is_empty(),
         };
         let fade_s = if self.settings.mode == AudioMode::Gate { (self.settings.fade * FADE_MAX).max(EDGE_FADE) } else { LOOP_FADE };
@@ -262,21 +279,22 @@ impl LoopRt {
         let target = if open { 1.0 } else { 0.0 };
         if self.gain == 0.0 && target == 0.0 {
             self.last_cued = None;
+            self.audition = None;
             self.synced = false;
             out.fill(0.0);
             return;
         }
-        let Some((ti, origin)) = self
-            .cued
-            .or(self.last_cued)
-            .or_else(|| (!self.takes.is_empty()).then(|| (self.settings.focused.min(self.takes.len() - 1), 0.0)))
-        else {
+        let focused = (!self.takes.is_empty()).then(|| (self.settings.focused.min(self.takes.len() - 1), 0.0));
+        let Some((ti, origin)) = (if auditioned.is_some() { focused } else { self.cued.or(self.last_cued).or(focused) }) else {
             out.fill(0.0);
             return;
         };
         let Some(take) = self.takes.get(ti) else { return };
         let rate = self.rate(take);
-        let at = self.place(take, origin, self.beats);
+        let at = auditioned.unwrap_or_else(|| self.place(take, origin, self.beats));
+        if let Some(from) = auditioned {
+            self.audition = Some((from + n as f64 * rate).rem_euclid((take.len() as f64).max(1.0)));
+        }
         match self.settings.engine {
             AudioEngine::Repitch => {
                 for f in 0..n {
@@ -296,6 +314,7 @@ impl LoopRt {
         }
         if self.gain == 0.0 && target == 0.0 {
             self.last_cued = None;
+            self.audition = None;
             self.synced = false;
         }
     }

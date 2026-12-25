@@ -37,6 +37,8 @@ fn rename_from(s: &mut Surface, v: &View, button: &'static str) {
     hold(s, v, button, true);
     hold(s, v, "BUTTON_SHIFT", true);
     assert!(shows(s, v, "RENAME"), "SHIFT shows RENAME: {:?}", s.screen_text(v));
+    let other = if button == "BUTTON_PATTERN" { "CLIP" } else { "UNIQUE" };
+    assert!(!shows(s, v, other), "RENAME takes {other}'s place: {:?}", s.screen_text(v));
     assert!(press(s, v, "BUTTON_SCREEN_2").is_empty(), "nothing renamed yet");
     hold(s, v, "BUTTON_SHIFT", false);
     hold(s, v, button, false);
