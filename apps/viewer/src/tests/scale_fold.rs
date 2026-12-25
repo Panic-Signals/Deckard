@@ -81,3 +81,13 @@ fn fold_to_scale_is_off_unless_switched_on() {
     s.scale_fold = true;
     assert!(settings::Settings::parse(&s.to_text()).scale_fold);
 }
+
+#[test]
+fn drag_preview_tracks_the_grabbed_note_and_respects_selection_limits() {
+    let rows = Rows::new(true, MAJOR, []);
+    let notes = [Note { pitch: 60, ..Default::default() }, Note { pitch: 64, ..Default::default() }];
+    assert_eq!(rows.selection_pitch(&notes, 60, -1), 62);
+    assert_eq!(rows.selection_pitch(&notes, 64, -1), 65);
+    let top = [notes[0], Note { pitch: 127, ..Default::default() }];
+    assert_eq!(rows.selection_pitch(&top, 60, -1), 60);
+}

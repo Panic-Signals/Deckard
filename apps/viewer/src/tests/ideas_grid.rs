@@ -55,3 +55,45 @@ fn the_ideas_view_outlines_every_place_of_the_groups_there_are() {
     let next = last.translate(egui::vec2(last.width() + 1.0, 0.0));
     assert!(!outlined(&drawn, next), "no column past the last group");
 }
+
+#[test]
+fn dragging_a_group_shifts_the_intervening_tiles_in_one_undo_step() {
+    let mut h = blank_harness(false);
+    let doc = h.state().doc.clone().unwrap();
+    for _ in 0..2 {
+        doc.borrow_mut().add_group().unwrap();
+    }
+    h.run_steps(3);
+    let before = doc.borrow().group_ids();
+    let rect = |name| h.ctx.data(|d| d.get_temp::<egui::Rect>(layout::header_rect(name))).unwrap();
+    let first = rect("group tile 0").center();
+    let last = rect("group tile 2").center();
+    let badge = rect("group badge 2").center();
+    let rev = doc.borrow().revision();
+    drag(&mut h, first, last - egui::vec2(0.0, 70.0));
+    assert_eq!(doc.borrow().revision(), rev, "releasing outside cancels");
+    drag(&mut h, first, badge);
+    assert_eq!(doc.borrow().group_ids(), [before[1], before[2], before[0]]);
+    assert_eq!(h.state().group, 2);
+    assert!(project_of(&h).groups.iter().all(|g| !g.muted));
+    assert!(doc.borrow_mut().undo());
+    h.run_steps(3);
+    assert_eq!(doc.borrow().group_ids(), before);
+    assert_eq!(h.state().group, 0);
+    drag(&mut h, last, first);
+    assert_eq!(doc.borrow().group_ids(), [before[2], before[0], before[1]]);
+    assert_eq!(h.state().group, 1);
+}
+
+#[test]
+fn mixer_tabs_move_groups_too() {
+    let mut h = blank_harness(false);
+    let doc = h.state().doc.clone().unwrap();
+    doc.borrow_mut().add_group().unwrap();
+    h.state_mut().mixer = true;
+    h.run_steps(3);
+    let before = doc.borrow().group_ids();
+    let tabs: Vec<(usize, egui::Rect, bool)> = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-mixer-tabs"))).unwrap();
+    drag(&mut h, tabs[0].1.center(), tabs[1].1.center());
+    assert_eq!(doc.borrow().group_ids(), [before[1], before[0]]);
+}

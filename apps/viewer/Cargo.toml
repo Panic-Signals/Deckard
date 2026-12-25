@@ -42,6 +42,11 @@ image = { version = "0.25", default-features = false, features = ["png", "gif", 
 qrcode = { version = "0.15.0", default-features = false }
 mdns-sd = { version = "0.22.0", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+wayland-client = { version = "0.31", features = ["system", "dlopen"] }
+url = "2"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

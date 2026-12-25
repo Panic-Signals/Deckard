@@ -49,6 +49,11 @@ impl Rows {
         self.pitch(self.row(pitch)? as i64 + rows)
     }
 
+    /// The grabbed note's pitch when the whole selection moves together.
+    pub(crate) fn selection_pitch(&self, notes: &[Note], pitch: i64, rows: i64) -> i64 {
+        if notes.iter().all(|n| self.moved(n.pitch, rows).is_some()) { self.moved(pitch, rows).unwrap_or(pitch) } else { pitch }
+    }
+
     /// Whether a row is the lowest shown of its octave: the octave's line is under it
     /// and its key is named.
     pub(crate) fn octave_base(&self, row: usize) -> bool {

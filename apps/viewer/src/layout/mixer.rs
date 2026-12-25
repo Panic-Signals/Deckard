@@ -694,7 +694,7 @@ fn group_tabs(ui: &mut Ui, app: &App, p: &deckard_model::Project, painter: &Pain
     painter.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, Color32::BLACK));
     let n = p.groups.len();
     let tabs = row.shrink2(Vec2::new(4.0, 0.0));
-    let mut off = hscroll(ui, "mixer-tabs", tabs, n as f32 * TAB_W);
+    let mut off = super::group_drag::scroll(ui, "mixer-tabs", tabs, tabs, n as f32 * TAB_W);
     // The focus moved (or the level did): its tab into view.
     let seen_id = ui.id().with("mixer-tabs-seen");
     let now = (app.group, app.mixer_sounds);
@@ -715,8 +715,8 @@ fn group_tabs(ui: &mut Ui, app: &App, p: &deckard_model::Project, painter: &Pain
         }
         let selected = app.mixer_sounds && g == app.group;
         let resp = ui
-            .interact(r.intersect(tabs), ui.id().with(("mixer-tab", g)), Sense::click())
-            .on_hover_text(format!("{}\nClick: show the group's sounds. Double-click: show the groups", group_name(p, g)));
+            .interact(r.intersect(tabs), ui.id().with(("mixer-tab", g)), Sense::click_and_drag())
+            .on_hover_text(format!("{}\nClick: show the group's sounds. Double-click: show the groups. Drag to reorder", group_name(p, g)));
         let col = group_color(p, g);
         let inner = r.shrink2(Vec2::new(1.0, 4.0));
         let fill = if selected {
@@ -744,6 +744,7 @@ fn group_tabs(ui: &mut Ui, app: &App, p: &deckard_model::Project, painter: &Pain
             acts.push(Act::FocusGroup(g));
             acts.push(Act::MixerSounds(true));
         }
+        super::group_drag::tile(ui, &resp, g, r, tabs, acts);
         drawn.push((g, r, selected));
     }
     ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-mixer-tabs"), drawn));

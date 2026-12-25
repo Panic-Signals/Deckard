@@ -19,42 +19,46 @@ impl Document {
     /// Trade two complete Groups in one undoable edit. Names and custom colours
     /// travel with their content. No objects are copied or re-identified.
     pub fn swap_groups(&mut self, a: usize, b: usize) -> Result<(), String> {
+        self.reorder_groups(a, b, [(a, b)])
+    }
+
+    /// Insert a group at its final index, shifting the intervening groups one place.
+    pub fn move_group(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let steps = (0..from.abs_diff(to)).map(|i| if from < to { (from + i, from + i + 1) } else { (from - i, from - i - 1) });
+        self.reorder_groups(from, to, steps)
+    }
+
+    /// Apply the whole permutation before rebuilding the project or fixing triggers.
+    fn reorder_groups(&mut self, from: usize, to: usize, swaps: impl IntoIterator<Item = (usize, usize)>) -> Result<(), String> {
         let n = self.project().groups.len();
-        if a >= n || b >= n {
+        if from >= n || to >= n {
             return Err("no such group".into());
         }
-        if a == b {
+        if from == to {
             return Ok(());
         }
         let song = self.addresses.song.clone().ok_or("no song")?;
         let path = self.field_path(&song, &["groups", "objects", "items"])?;
         let mut items = self.items(&path)?;
-        items.swap(a, b);
         let qb = self.field_path(&song, &["quick_browse"])?;
         let mut handles = self.tree.at(&qb).cloned().ok_or("no browser handles")?;
-        if let Value::Obj(o) = &mut handles {
-            let ia = o.fields.iter().position(|(k, _)| k == &format!("group_{a}"));
-            let ib = o.fields.iter().position(|(k, _)| k == &format!("group_{b}"));
-            if let (Some(ia), Some(ib)) = (ia, ib) {
-                let va = o.fields[ia].1.clone();
-                o.fields[ia].1 = o.fields[ib].1.clone();
-                o.fields[ib].1 = va;
+        let mut order: Vec<_> = (0..n).collect();
+        for (a, b) in swaps {
+            items.swap(a, b);
+            order.swap(a, b);
+            if let Value::Obj(o) = &mut handles {
+                let ia = o.fields.iter().position(|(k, _)| k == &format!("group_{a}"));
+                let ib = o.fields.iter().position(|(k, _)| k == &format!("group_{b}"));
+                if let (Some(ia), Some(ib)) = (ia, ib) {
+                    let va = o.fields[ia].1.clone();
+                    o.fields[ia].1 = o.fields[ib].1.clone();
+                    o.fields[ib].1 = va;
+                }
             }
         }
         self.transaction("Move Group", |d| {
             d.apply("Move Group", vec![Op::Set { path, value: Value::List(items) }, Op::Set { path: qb, value: handles }])?;
-            d.fix_lfo_triggers(|g, s| {
-                Some((
-                    if g == a {
-                        b
-                    } else if g == b {
-                        a
-                    } else {
-                        g
-                    },
-                    s,
-                ))
-            })
+            d.fix_lfo_triggers(|g, s| Some((order.iter().position(|&old| old == g).unwrap_or(g), s)))
         })
     }
 }
