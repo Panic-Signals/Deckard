@@ -50,6 +50,9 @@ mod controller;
 #[cfg(test)]
 mod controller_quality_tests;
 mod controller_timing;
+mod regions_ui;
+#[cfg(test)]
+mod regions_ui_tests;
 mod dma_latency;
 #[cfg(test)]
 mod dma_latency_tests;
@@ -2079,6 +2082,7 @@ impl App {
     fn open(&mut self, path: &Path) {
         self.path = Some(path.to_path_buf());
         self.show_document(Document::open(path));
+        self.say_missing_regions();
     }
 
     /// File › New: the default project's content when one is set and there (BUGS #10),
@@ -2168,6 +2172,7 @@ impl App {
     /// Let go of what belongs to the open document (playback, caches, plug-in views).
     /// Whether an engine ran for it.
     fn leave_document(&mut self) -> bool {
+        regions_ui::forget();
         self.sound_selection.clear();
         self.sound_anchor = None;
         self.zone_of = None;

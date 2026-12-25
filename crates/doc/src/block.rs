@@ -16,8 +16,9 @@ pub(crate) const FRAME: u32 = u32::from_be_bytes(*b"DKRD");
 /// routes), 3 (before PROB LOCK), 4 (before the screen), 5 (before LFOs), 6 (before
 /// CC routes), 7 (before scene settings), 8 (before extra outputs), 9 (before the
 /// app's view), 10 (before CV routes), 11 (before audio offsets), 12 (before ratchets)
-/// 13 (before sounds' Groove settings) and 14 (before the New Sampler) still read.
-const VERSION: u32 = 15;
+/// 13 (before sounds' Groove settings), 14 (before the New Sampler) and 15 (before
+/// audio regions) still read.
+const VERSION: u32 = 16;
 
 /// Where the project was left when saved: the focus, and the controller's page and pad
 /// mode, so it reopens there (BUGS #6). Not part of the song: setting it is no edit.
@@ -108,6 +109,9 @@ pub(crate) struct Block {
     pub new_samplers: Vec<(usize, usize, String)>,
     /// Zones' analysis (group, sound, zone, meta as text) (version 15).
     pub zone_metas: Vec<(usize, usize, usize, String)>,
+    /// Sounds' audio regions (group, sound, as [`deckard_model::region::to_text`]),
+    /// those with any (version 16).
+    pub regions: Vec<(usize, usize, String)>,
 }
 
 /// Every pattern of the project with its index (clips as `CLIP + k`).
@@ -388,6 +392,14 @@ pub(crate) fn encode_as(b: &Block, version: u32) -> Vec<u8> {
     if version >= 15 {
         write_new_samplers(&mut w, b);
     }
+    if version >= 16 {
+        w.u32(b.regions.len());
+        for (g, s, t) in &b.regions {
+            w.u32(*g);
+            w.u32(*s);
+            write_text(&mut w, t);
+        }
+    }
     w.0
 }
 
@@ -540,6 +552,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Block, String> {
         ratchets(&mut r, &mut b)?;
         grooves(&mut r, &mut b)?;
         new_samplers(&mut r, &mut b)?;
+    }
+    if version >= 16 {
+        for _ in 0..r.count(12)? {
+            let (g, s) = (r.u32()?, r.u32()?);
+            let mut text = Vec::new();
+            for _ in 0..r.count(1)? {
+                text.push(r.u8()?);
+            }
+            b.regions.push((g, s, String::from_utf8_lossy(&text).into_owned()));
+        }
     }
     Ok(b)
 }
@@ -759,6 +781,9 @@ impl Document {
                         b.zone_metas.push((g, s, z, m.to_text()));
                     }
                 }
+                if !snd.regions.is_empty() {
+                    b.regions.push((g, s, deckard_model::region::to_text(&snd.regions)));
+                }
             }
         }
         let payload = (!b.patterns.is_empty()
@@ -776,7 +801,8 @@ impl Document {
             || !b.ratchets.is_empty()
             || !b.grooves.is_empty()
             || !b.new_samplers.is_empty()
-            || !b.zone_metas.is_empty())
+            || !b.zone_metas.is_empty()
+            || !b.regions.is_empty())
         .then(|| encode(&b));
         payload
     }
@@ -891,6 +917,12 @@ impl Document {
             if let Some(m) = deckard_model::new_sampler::ZoneMeta::from_text(&t)
                 && let Ok(ops) = self.zone_meta_ops(g, s, z, Some(&m))
             {
+                let _ = self.run(&ops);
+            }
+        }
+        for (g, s, t) in b.regions {
+            // A sound that isn't there: dropped.
+            if let Ok(ops) = self.region_ops(g, s, &deckard_model::region::from_text(&t)) {
                 let _ = self.run(&ops);
             }
         }

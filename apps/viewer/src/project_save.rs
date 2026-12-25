@@ -108,7 +108,13 @@ impl App {
     pub(crate) fn save_copy_to(&mut self, path: &Path) {
         let Some(doc) = self.doc.clone() else { return };
         self.store_plugin_states();
-        let r = doc.borrow().to_bytes().and_then(|b| std::fs::write(path, b).map_err(|e| format!("{}: {e}", path.display())));
+        let d = doc.borrow();
+        // (The arranger's clips go along, beside the copy.)
+        let r = d
+            .copy_region_files_for(path)
+            .and_then(|()| d.to_bytes())
+            .and_then(|b| std::fs::write(path, b).map_err(|e| format!("{}: {e}", path.display())));
+        drop(d);
         match r {
             Ok(()) => self.status = format!("saved a copy as {}", path.display()),
             Err(e) => self.save_failed(path, e, true, path.parent().is_some_and(Path::is_dir)),

@@ -249,6 +249,7 @@ impl Document {
         if let (Some(i), Some(seq)) = (new.fields.iter().position(|(f, _)| f == "sequences"), old.get("sequences")) {
             new.fields[i].1 = seq.clone();
         }
+        crate::regions::carry_regions(&old, &mut new);
         self.note_classes(&new);
         self.apply("Load Sound", vec![Op::Set { path, value: Value::Obj(new) }])?;
         self.prune_extra_outs()
@@ -299,7 +300,10 @@ impl Document {
                 }
                 new_s.oid = old_s.oid;
                 new_s.export = old_s.export.clone();
-                if !patterns {
+                if patterns {
+                    new_s.fields.retain(|(f, _)| f != deckard_model::region::FIELD);
+                } else {
+                    crate::regions::carry_regions(old_s, new_s);
                     copy_field(old_s, new_s, "sequences");
                     if let Some(Value::Obj(m)) = new_s.find_mut("modulators") {
                         empty_object_vector(m);

@@ -18,6 +18,8 @@ mod mute_playing;
 mod playback;
 mod plugin_song_position;
 mod preset_swap;
+mod region_export;
+mod region_rt;
 mod sampler_playing;
 mod scenes_and_loops;
 

@@ -76,6 +76,7 @@ impl App {
                 // editor context. It happens after group focus so scene focus
                 // cannot overwrite it with a scene pattern.
                 self.clip = Some((g, c));
+                crate::regions_ui::deselect();
                 Ok(())
             }
             ClipAct::Move(to) => doc.borrow_mut().set_clip(g, c, to, clip.length),

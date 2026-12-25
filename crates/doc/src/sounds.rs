@@ -146,6 +146,7 @@ impl Document {
             d.rename(t, &format!("Sound {}", s + 1))?;
             d.set_color(&[t], Color::Default)?;
             d.clear_sound_events(g, s)?;
+            d.set_regions(g, s, Vec::new(), "Reset Sound")?;
             d.fix_lfo_triggers(|x, y| ((x, y) != (g, s)).then_some((x, y)))
         })
     }

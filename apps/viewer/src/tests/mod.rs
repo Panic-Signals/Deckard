@@ -23,6 +23,8 @@ mod scale_fold;
 mod scrolling_sampler;
 mod small_screen;
 mod song_coverage;
+mod song_regions;
+mod song_rows;
 mod stems;
 mod tribe;
 mod window_and_transport;
