@@ -2654,6 +2654,8 @@ mod pad_pictures_tests;
 #[cfg(test)]
 mod pitch_rows_tests;
 #[cfg(test)]
+mod sampling_mikro_tune_tests;
+#[cfg(test)]
 mod sampling_tests;
 #[cfg(test)]
 mod screen_pace_tests;
