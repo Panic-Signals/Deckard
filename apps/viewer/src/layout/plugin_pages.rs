@@ -159,7 +159,7 @@ pub(super) fn empty_slot(
     }
     let title = if learning { if blink { "LEARNING" } else { "" } } else { "" };
     if !title.is_empty() {
-        painter.text(Pos2::new(r.center().x, r.top() + 8.0), Align2::CENTER_CENTER, title, font(10.0), gcol);
+        painter.text(Pos2::new(r.center().x, r.top() + 8.0), Align2::CENTER_CENTER, title, font(10.0), crate::layout::on_field(gcol));
     }
     let stroke = if learning { gcol } else { white(30) };
     painter.circle_stroke(Pos2::new(r.center().x, r.top() + 42.0), 18.0, Stroke::new(1.0, stroke));
