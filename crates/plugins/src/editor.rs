@@ -150,6 +150,13 @@ impl Editor {
         Vst3Editor::open_window(plugin, title, false).map(Editor::Vst3)
     }
 
+    /// The X11 window containing the plug-in's editor.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn x11_window(&self) -> u32 {
+        let Editor::Vst3(e) = self;
+        e.window.id
+    }
+
     /// The editor's window.
     #[cfg(windows)]
     pub fn hwnd(&self) -> windows_sys::Win32::Foundation::HWND {

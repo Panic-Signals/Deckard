@@ -433,11 +433,19 @@ pub fn native_preset_at(path: &std::path::Path, bytes: &[u8], installed: &[Entry
 
 /// [`native_preset_at`], and for a Kontakt snapshot, or an instrument DECKARD can't build
 /// a state for (encrypted, library-bound, or with a Kontakt 7 file list), the state
-/// Kontakt saves once it has opened the file itself, sent Maschine's load-by-path command
-/// ([`crate::kontakt::state_opened_by_kontakt`]).
-/// That makes a throwaway Kontakt and takes about a second or two: for loading a file the
-/// user picked, on the main thread, not for scanning a library.
+/// Kontakt saves once it has opened the file itself. Windows uses Kontakt's load-by-path
+/// command. On Linux, snapshots are dropped on the bridged Kontakt editor through X11.
+/// This makes a throwaway Kontakt on the main thread, only for a file the user picked.
 pub fn native_preset_or_open(path: &std::path::Path, bytes: &[u8], installed: &[Entry]) -> Option<Result<Resolved, String>> {
+    #[cfg(target_os = "linux")]
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("nksn")) {
+        return Some((|| {
+            let entry = latest_kontakt(installed).ok_or("Kontakt isn't installed as VST3")?;
+            let id = entry.maschine_id().ok_or("the plug-in has no id")?;
+            let chunk = crate::kontakt::linux::open_snapshot(path, bytes, entry, &id)?;
+            Ok(Resolved { id, name: entry.name.clone(), chunk, pages: parse_dsiny(bytes) })
+        })());
+    }
     let resolved = native_preset_at(path, bytes, installed)?;
     #[cfg(windows)]
     {
@@ -1613,3 +1621,7 @@ mod tests {
         assert!(native_preset_file(std::path::Path::new("Kit.mxfx"), None, true, &[]).is_none());
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "kontakt_browser_tests.rs"]
+mod kontakt_browser_tests;
