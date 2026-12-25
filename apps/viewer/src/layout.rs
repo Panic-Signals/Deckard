@@ -17,6 +17,7 @@ mod centred_knob;
 pub(crate) mod channel;
 pub(crate) mod expr_lane;
 mod group_badge;
+mod group_drag;
 mod header;
 pub use header::header;
 mod ideas_grid;
@@ -206,6 +207,15 @@ pub(crate) fn white(a: u8) -> Color32 {
 
 fn black(a: u8) -> Color32 {
     Color32::from_black_alpha(a)
+}
+
+/// A group/sound colour suitable for text on the desktop field.
+pub(crate) fn on_field(c: Color32) -> Color32 {
+    let lum = |x: u8| f32::from(x) / 255.0;
+    let background = desk().s00;
+    let bg = 0.2126 * lum(background.r()) + 0.7152 * lum(background.g()) + 0.0722 * lum(background.b());
+    let fg = 0.2126 * lum(c.r()) + 0.7152 * lum(c.g()) + 0.0722 * lum(c.b());
+    if (fg + 0.05) / (bg + 0.05) >= 2.5 || (bg + 0.05) / (fg + 0.05) >= 2.5 { c } else { ink() }
 }
 
 fn with_alpha(c: Color32, a: u8) -> Color32 {

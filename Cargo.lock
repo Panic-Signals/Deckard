@@ -2198,7 +2198,6 @@ dependencies = [
  "vst3",
  "wayland-client",
  "windows-sys 0.59.0",
- "x11rb",
 ]
 
 [[package]]
