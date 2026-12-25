@@ -589,6 +589,10 @@ fn serve_http(stream: TcpStream) {
         Some("/both") => ("200 OK", "text/html; charset=utf-8", BOTH_HTML.replace("{{OWN}}", "jam").into_bytes()),
         Some("/both.css") => ("200 OK", "text/css; charset=utf-8", BOTH_CSS.as_bytes().to_vec()),
         Some("/both.js") => ("200 OK", "application/javascript; charset=utf-8", BOTH_JS.as_bytes().to_vec()),
+        Some("/controller-access.js") => {
+            ("200 OK", "application/javascript; charset=utf-8", include_bytes!("../assets/controller-access.js").to_vec())
+        }
+        Some("/controller-access.css") => ("200 OK", "text/css; charset=utf-8", include_bytes!("../assets/controller-access.css").to_vec()),
         Some("/touch.js") => ("200 OK", "application/javascript; charset=utf-8", TOUCH_JS.as_bytes().to_vec()),
         Some("/manifest.webmanifest") => ("200 OK", "application/manifest+json", MANIFEST.as_bytes().to_vec()),
         path => match path.and_then(crate::web_icon::png) {
@@ -742,7 +746,8 @@ fn lights_json(leds: Option<&Leds>, turns: &[crate::TurnWire]) -> Vec<u8> {
             }
         }
     }
-    if !turns.is_empty() {
+    // A turn-only update has a turns field even when the last trail expires.
+    if leds.is_none() || !turns.is_empty() {
         let mut wire = serde_json::Map::new();
         for t in turns {
             wire.insert(

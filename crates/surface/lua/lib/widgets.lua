@@ -158,6 +158,7 @@ end
 --                                    two buttons (i and i + 1) stepping through a list
 --   { text = "LOAD", disabled = true }   a button that does nothing now
 --   { star = true }                  a ★ for its label (with selected / disabled)
+--   { text = " ", accessible_name = "Quick Browse" }   an icon with its own name
 --   { dx = 4, ... }                  moved right (a page whose buttons sit apart)
 function widgets.buttons(screen, theme, specs)
   local skip = {}
@@ -165,8 +166,17 @@ function widgets.buttons(screen, theme, specs)
     local b = specs[i]
     local x = widgets.button_x(i) + (b and b.dx or 0)
     if b and not skip[i] then
+      if not b.arrows then
+        local title = b.accessible_name or b.text or (b.star and "Favorites") or ""
+        if title ~= "" then
+          screen:display_button(i, title, not not (b.disabled or b.inert), b.selected)
+        end
+      end
       if b.arrows then
         skip[i + 1] = true
+        local action = b.action or b.text or "option"
+        screen:display_button(i, "Previous " .. action, not b.left)
+        screen:display_button(i + 1, "Next " .. action, not b.right)
         local w = 2 * BUTTON_W + 4
         screen:frame(x, BUTTON_Y, w, BUTTON_H, "button", theme.corner)
         screen:triangle(x + 8, 11, 8, 10, "left", b.left and "text" or "arrow_off")
@@ -193,6 +203,7 @@ function widgets.pin_tabs(screen, theme, on, names, pinned)
   for i, name in ipairs(names) do
     local x = 4 + (i - 1) * 117
     local lit = i == pinned and on
+    screen:display_button(i, name, false, i == pinned)
     if i == pinned then screen:rect(x, BUTTON_Y, 117, BUTTON_H, lit and "button_selected" or "button", theme.corner) end
     if lit then widgets.chase(screen, theme, x, BUTTON_Y, 117, BUTTON_H) end
     screen:label(x, BUTTON_Y + 1, 117, label_h(theme), name, style(theme, lit and "head_selected" or "head"))

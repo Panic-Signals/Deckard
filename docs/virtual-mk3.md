@@ -66,7 +66,10 @@ every colour from a light message.
 - `kind = 1`: `payload` is the PNG of the 960 × 272 screens (both screens
   side by side; each canvas takes the half matching its table order).
 - `kind = 2`: `payload` is JSON lights: one object mapping each lit
-  control's id to its `[r, g, b]`, off controls absent.
+  control's id to its `[r, g, b]`, off controls absent. An empty object is
+  a full snapshot with every LED off. Encoder trails use a separate object
+  whose only key is `turns`. An empty `turns` map clears the trails and
+  leaves the LEDs as they were.
 
 `count` is the screens' change counter, carried by both kinds, so a client
 tells a repeated frame from a new one and paints only what moved. A client
@@ -87,6 +90,24 @@ Coordinates are in the table's surface space; `p` (pressure, 0–1) is optional
 and rides as the pad's velocity. Unknown types are ignored, never a
 disconnect. A closed socket releases whatever it still held — a tab closed
 mid-pad leaves no stuck note and no stuck light.
+
+## Named browser controls
+
+Both browser panels expose named buttons, relative encoder actions and touch
+strip sliders. Use Enter or Space to activate a focused button. The encoder
+actions turn by one detent. Use the arrow keys to move a strip by 5%, Page Up
+or Page Down by 25%, and Home or End to reach either end. A strip value
+reports the last touch position. The indicator describes the controller's
+current lights, which may represent a different parameter in each mode.
+
+The MK3 also sends an additive WebSocket frame with `kind = 3`. The payload
+is JSON containing both screens' text, the eight display buttons' current
+labels and states, encoder captions, and the focused Browser result when
+present. The browser uses that data to name context-dependent buttons such
+as LOAD, expose unavailability, and make the display readable as text.
+Optional Maschine scripts that supply only display pixels lack this text
+and continue to use numbered display buttons. Clients that only use the
+PNG and lights can ignore the new frame.
 
 ## Deliberately not there
 
