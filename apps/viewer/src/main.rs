@@ -15635,11 +15635,7 @@ impl App {
             (i.raw.hovered_files.iter().any(|f| f.path.as_deref().is_some_and(is_sample_file)), dropped)
         });
         let (samples, other): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| is_sample_file(p));
-        self.file_drag = if hovering || !samples.is_empty() {
-            ctx.input(|i| i.pointer.latest_pos())
-        } else {
-            None
-        };
+        self.file_drag = if hovering || !samples.is_empty() { ctx.input(|i| i.pointer.latest_pos()) } else { None };
         if hovering {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
