@@ -2424,6 +2424,7 @@ dependencies = [
  "png",
  "serde_json",
  "tempfile",
+ "zbus",
 ]
 
 [[package]]

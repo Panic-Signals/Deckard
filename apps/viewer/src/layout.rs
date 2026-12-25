@@ -243,6 +243,8 @@ fn desktop_look(theme: &str, mode: &str) -> Option<([u8; 3], [u8; 3])> {
         "deep" => Some(([0x00, 0x00, 0x00], [0xee, 0xf2, 0xf6])),
         // Palenight on its blue-grey field.
         "palenight_blue_green" => Some(([0x0f, 0x11, 0x1a], [0xee, 0xff, 0xff])),
+        // The desktop's own ground and text, while it gives them.
+        "system" => deckard_surface::system_theme::current().map(|p| (p.background(), p.foreground())),
         _ => None,
     }
 }
