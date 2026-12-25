@@ -2861,7 +2861,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
     painter.rect_filled(cells, 0.0, s05());
     painter.rect_filled(tiles, 0.0, s05());
     let columns = Rect::from_min_max(cells.min, tiles.max);
-    let gx = hscroll(ui, "idea-columns", columns, p.groups.len() as f32 * IDEA_W + 27.0);
+    let gx = group_drag::scroll(ui, "idea-columns", columns, tiles, p.groups.len() as f32 * IDEA_W + 27.0);
     // A row per place; one more than the last pattern, for a new one.
     let most = p.groups.iter().filter_map(|g| g.patterns.last()).map(|x| x.slot + 1).max().unwrap_or(0);
     let gy = scroll(ui, "idea-cells", cells, (most + 1) as f32 * ROW + 8.0);
@@ -2987,7 +2987,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         }
         // Group tile.
         let tile = Rect::from_min_size(Pos2::new(x, tiles.top()), Vec2::new(IDEA_W - 1.0, TILE_H)).shrink(1.0);
-        let resp = ui.interact(tile.intersect(tiles), ui.id().with(("tile", g)), Sense::click());
+        let resp = ui.interact(tile.intersect(tiles), ui.id().with(("tile", g)), Sense::click_and_drag());
         note_rect(ui, &format!("group tile {g}"), tile);
         ui.data_mut(|d| d.insert_temp(egui::Id::new(("deckard-group-tile", g)), tile.intersect(tiles)));
         let gcol = if group.muted { grey(0x7D) } else { group_color(p, g) };
@@ -3074,6 +3074,10 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             egui::DragAndDrop::has_payload_of_type::<sampling::DraggedSlices>(ui.ctx()) && ui.rect_contains_pointer(tile.intersect(tiles));
         if !badge.clicked && !slice_drop && (resp.clicked() || resp.secondary_clicked()) {
             acts.push(Act::FocusGroup(g));
+        }
+        if app.renaming != Some(Target::Group(g)) {
+            group_drag::tile(ui, &resp, g, tile, tiles, acts);
+            resp.clone().on_hover_text("Drag left or right to move this group");
         }
         resp.menu_on_right_click(|ui| group_menu(ui, app, p, g, acts));
     }
@@ -7020,7 +7024,16 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 let rel = anchor.position;
                 let target = (rel + ((pos.x - origin.x) / scale) as i64).div_euclid(snap) * snap;
                 *ticks = target - rel;
-                *rows = row_at(pos.y) - row_at(origin.y);
+                let delta = row_at(pos.y) - row_at(origin.y);
+                if *rows != delta && app.piano_roll && app.settings.audition && app.settings.preview_note_drag {
+                    // Match the edit: a selection hitting either end stays on its original rows.
+                    let pitch = |offset| roll.selection_pitch(ns, anchor.pitch, offset);
+                    let next = pitch(delta);
+                    if next != pitch(*rows) {
+                        acts.push(Act::HoldPitch(app.group, anchor.sound, next));
+                    }
+                }
+                *rows = delta;
             }
             NoteDrag::Resize { anchor, length, .. } => {
                 let rel = anchor.position;
