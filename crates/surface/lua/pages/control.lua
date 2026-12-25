@@ -653,7 +653,7 @@ function control.draw(screen, theme, opts)
     -- not over the right screen's own picture of a built-in effect. A choice's list
     -- goes over the right screen's picture (drawn after it, on its own background)
     -- rather than taking it away.
-    local own = slot and (c.tuner or c.eq or c.filter or c.picture)
+    local own = slot and (c.tuner or c.looper or c.eq or c.filter or c.picture)
     local right_free, left_free = true, true
     -- (The knobs whose cells hold a list of choices: a picture goes beside them, whole, or
     -- not at all, never under a list's box.)
@@ -702,6 +702,9 @@ function control.draw(screen, theme, opts)
         local t = c.tuner
         screen:label(490, 36, 300, 24, t.reference .. (t.muted and "  ·  Muted" or ""), "default", "left", "center")
         zhora.dial(screen, t)
+      elseif c.looper then
+        -- The Looper: its cassette, turning with the loop.
+        screen:widget("cassette", 488, widgets.BAND_Y, 456, widgets.BAND_H, c.looper)
       elseif not right_free then
         -- (The band holds the knobs' pictures.)
       elseif c.eq then eq_curve(screen, theme, c.eq)

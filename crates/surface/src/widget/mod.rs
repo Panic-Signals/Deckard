@@ -21,6 +21,9 @@ use mlua::{Lua, Table, Value};
 use crate::screen::{DrawOp, Paint, Picture, Style};
 
 pub mod band;
+pub mod cassette;
+#[cfg(test)]
+mod cassette_tests;
 pub mod choices;
 pub mod curve;
 pub mod dial;
@@ -780,6 +783,7 @@ pub fn draw_on(kind: &str, c: &mut Canvas, t: &Table) -> mlua::Result<()> {
         "choices" => choices::Choices::from_lua(t)?.draw(c),
         "filter" => filter::Filter::from_lua(t)?.draw(c),
         "band" => band::Band::from_lua(t)?.draw(c),
+        "cassette" => cassette::Cassette::from_lua(t)?.draw(c),
         "eq" => eq::Eq::from_lua(t)?.draw(c),
         "envelope" => envelope::Envelope::from_lua(t)?.draw(c),
         "lfo" => lfo::Lfo::from_lua(t)?.draw(c),

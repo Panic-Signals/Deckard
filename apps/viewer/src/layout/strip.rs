@@ -9,6 +9,8 @@ use deckard_doc::Chain;
 mod drum;
 pub(crate) mod editor;
 mod editors;
+mod looper;
+pub(crate) use looper::drawn_id as looper_drawn;
 mod sampler;
 mod synth_editors;
 
@@ -426,6 +428,7 @@ fn panel_width(slot: &deckard_model::SlotInfo) -> f32 {
         m if slot.plugin.is_none() && crate::drum_ui::is_drum(m) => drum::width(),
         "PolySynth" if slot.plugin.is_none() => drum::poly_width(),
         m if slot.plugin.is_none() && editor::editor(m).is_some() => editor::width(editor::editor(m).unwrap()),
+        _ if looper::is(slot) => 330.0 + looper::WIDTH,
         _ => 330.0,
     }
 }
@@ -613,6 +616,12 @@ fn panel(
     };
     super::mod_routes::set_bases(ui, bases);
     let slot: &deckard_model::SlotInfo = &live;
+    // (A Looper's cassette takes the panel's left; its knobs the rest. It's an instrument:
+    // only a sound's chain has one.)
+    let (body, inner) = match chain {
+        Chain::Sound(g, s) => looper::face(ui, app, painter, slot, (g, s, i), color, body, inner, acts),
+        _ => (body, inner),
+    };
     match (slot.module.as_str(), &slot.plugin, chain) {
         ("Compressor", None, _) => compressor(ui, painter, inner, slot, target, meters, color, acts),
         ("EQ", None, _) => eq(ui, painter, inner, slot, target, color, acts),

@@ -14,6 +14,7 @@ mod ideas_grid;
 mod key_scale;
 mod layers_ui;
 mod loop_handles;
+mod looper_ui;
 mod menus_and_project;
 mod pattern_editor;
 mod plugin_menu;

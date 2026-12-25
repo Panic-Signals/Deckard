@@ -48,6 +48,7 @@ impl App {
     }
 
     pub(crate) fn save(&mut self) {
+        let loops = self.store_loops(None);
         self.store_plugin_states();
         self.store_screen();
         let Some(doc) = self.doc.clone() else { return };
@@ -66,6 +67,7 @@ impl App {
             Ok(()) => self.status = format!("saved {} (previous version: {})", path.display(), backup.display()),
             Err(e) => self.save_failed(&path, e, false, path.parent().is_some_and(Path::is_dir)),
         }
+        self.status += &loops;
     }
 
     /// Save under a new name, which becomes the project's file.
@@ -81,6 +83,7 @@ impl App {
 
     pub(crate) fn save_project_to(&mut self, path: &Path) {
         let Some(doc) = self.doc.clone() else { return };
+        let loops = self.store_loops(Some(path));
         self.store_plugin_states();
         self.store_screen();
         let r = doc.borrow_mut().save_as(path);
@@ -93,6 +96,7 @@ impl App {
             }
             Err(e) => self.save_failed(path, e, false, path.parent().is_some_and(Path::is_dir)),
         }
+        self.status += &loops;
     }
 
     /// Write the project to another file, keeping this one open.
@@ -107,12 +111,14 @@ impl App {
 
     pub(crate) fn save_copy_to(&mut self, path: &Path) {
         let Some(doc) = self.doc.clone() else { return };
+        let loops = self.store_loops(Some(path));
         self.store_plugin_states();
         let r = doc.borrow().to_bytes().and_then(|b| std::fs::write(path, b).map_err(|e| format!("{}: {e}", path.display())));
         match r {
             Ok(()) => self.status = format!("saved a copy as {}", path.display()),
             Err(e) => self.save_failed(path, e, true, path.parent().is_some_and(Path::is_dir)),
         }
+        self.status += &loops;
     }
 }
 

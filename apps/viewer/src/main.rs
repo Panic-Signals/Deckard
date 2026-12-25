@@ -203,6 +203,9 @@ mod lock_tests;
 mod loop_cursor;
 #[cfg(test)]
 mod loop_cursor_tests;
+mod looper;
+#[cfg(test)]
+mod looper_tests;
 mod loops;
 mod lua_highlight;
 #[cfg(test)]
@@ -7301,6 +7304,7 @@ impl App {
             output_spectrum: Vec::new(),
             zhora: None,
             tuner: None,
+            looper: None,
             scope: None,
             euclid: self.euclid_view(c.level, c.page, head),
             random: self.random_view(c.level, c.page, head),
@@ -7388,6 +7392,7 @@ impl App {
             if self.surface.page() == "control" {
                 v.control.zhora = self.zhora_view(p);
                 v.control.tuner = self.tuner_view();
+                v.control.looper = self.focused_cassette();
                 v.control.scope = self.scope_view();
             }
         }
@@ -15397,6 +15402,7 @@ impl App {
     fn background(&mut self, ctx: &egui::Context) {
         self.poll_prehear();
         self.watch_tunes(ctx);
+        self.poll_loopers(ctx);
         self.share_tempo();
         self.follow_engine(ctx, undrawn(ctx, BACKGROUND_PACE));
         self.sync_notes_played();
@@ -15606,6 +15612,7 @@ impl App {
         }
         // Before this frame's edits, so a finished Tune is the step before them.
         self.watch_tunes(ctx);
+        self.poll_loopers(ctx);
         self.share_tempo();
         // A selection belongs to the pattern it was made in.
         if self.selected_in != (self.group, self.editor_pattern()) {
