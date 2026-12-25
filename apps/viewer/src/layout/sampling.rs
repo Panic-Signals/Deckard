@@ -120,6 +120,10 @@ pub struct SamplingState {
     pub clipboard: Option<Sample>,
     /// Slice starts (frames), sorted.
     pub slices: Vec<usize>,
+    /// The slice edits made by hand, for undo.
+    pub slice_history: crate::slice_edit::SliceHistory,
+    /// The slice selected in Manual (its frame): DEL removes it.
+    pub picked_slice: Option<usize>,
     pub slice_mode: usize,
     /// Find's count (`FIND_COUNTS`).
     pub find: usize,
@@ -135,6 +139,8 @@ pub struct SamplingState {
     pub zero_x: bool,
     /// The SLICE tool removes instead of adding.
     pub remove_tool: bool,
+    /// Neither tool is on (its button was clicked again): a click plays the slice.
+    pub tool_off: bool,
     pub pattern_mode: usize,
     /// Where APPLY puts the slices (`APPLY_TO`), and whether its notes play them shuffled.
     pub apply_to: usize,
@@ -182,6 +188,8 @@ impl Default for SamplingState {
             selected: false,
             clipboard: None,
             slices: Vec::new(),
+            slice_history: Default::default(),
+            picked_slice: None,
             slice_mode: 0,
             find: 2,
             random: 2,
@@ -192,6 +200,7 @@ impl Default for SamplingState {
             sensitivity: 0.5,
             zero_x: true,
             remove_tool: false,
+            tool_off: false,
             pattern_mode: 2,
             apply_to: 0,
             shuffle: false,
@@ -260,6 +269,19 @@ fn column_of(frames: &[[f32; 2]], peaks: &[[(f32, f32); 2]], a: usize, b: usize)
 }
 
 impl SamplingState {
+    /// A tool's button clicked (`remove`: REMOVE's, else SLICE's): that tool on, or, the
+    /// one that was on, off.
+    pub fn pick_tool(&mut self, remove: bool) {
+        self.tool_off = !self.tool_off && self.remove_tool == remove;
+        self.remove_tool = remove;
+    }
+
+    /// The tool a click on the waveform uses (`Some(true)`: REMOVE, `Some(false)`:
+    /// SLICE), in Manual with one on. None (also with ALT held): the click plays the slice.
+    pub fn click_tool(&self, alt: bool) -> Option<bool> {
+        (self.slice_mode == 3 && !self.tool_off && !alt).then_some(self.remove_tool)
+    }
+
     /// Show `sample` (for `key`), computing its peak blocks. The part of it shown stays
     /// where it was looked at: a zone come back to shows what it showed, another zone of
     /// the same file (a slice) or of another file the same stretch of frames (as much of
@@ -516,6 +538,8 @@ pub enum SamplingAct {
     SliceAt(usize),
     RemoveSliceAt(usize),
     MoveSlice(usize, usize),
+    /// The slice at this frame selected (Manual), or none.
+    PickSlice(Option<usize>),
     ClearSlices,
     ApplySlices,
     PatternMode(usize),
@@ -1394,8 +1418,11 @@ fn wave(
     if slices {
         for (i, &s) in st.slices.iter().enumerate() {
             let x = fx(s as f64);
-            painter.vline(x, w.y_range(), Stroke::new(1.0, white(164)));
-            painter.text(Pos2::new(x + 3.0, w.top() + 2.0), Align2::LEFT_TOP, (i + 1).to_string(), font(9.0), white(142));
+            let picked = st.picked() == Some(i);
+            let line = if picked { Stroke::new(2.0, crate::layout::ink()) } else { Stroke::new(1.0, white(164)) };
+            painter.vline(x, w.y_range(), line);
+            let number = if picked { crate::layout::ink() } else { white(142) };
+            painter.text(Pos2::new(x + 3.0, w.top() + 2.0), Align2::LEFT_TOP, (i + 1).to_string(), font(9.0), number);
             // A kept slice (it stays through re-rolls): a block on its line.
             if matches!(st.slice_mode, 4 | 5) && st.kept.contains(&s) {
                 painter.rect_filled(Rect::from_min_size(Pos2::new(x - 3.0, w.top() + 15.0), Vec2::splat(7.0)), 1.0, white(230));
@@ -1610,17 +1637,29 @@ fn wave(
     {
         let f = xf(pos.x) as usize;
         if slices {
-            // Manual: the tool chosen cuts or joins (ALT: hear the slice); else a click
-            // plays the slice under it.
-            let tool = st.slice_mode == 3 && !ui.input(|i| i.modifiers.alt);
-            acts.push(sact(match (tool, st.remove_tool) {
-                (true, true) => SamplingAct::RemoveSliceAt(f),
-                (true, false) => SamplingAct::SliceAt(f),
-                _ => SamplingAct::PlaySliceAt(f),
-            }));
+            // Manual: a click on a slice's line selects it, elsewhere the tool chosen
+            // cuts or joins (ALT, or neither tool on: hear the slice); else a click plays
+            // the slice under it.
+            let near = st.slices.iter().position(|&s| (fx(s as f64) - pos.x).abs() < 4.0);
+            let act = st.click_act(f, near, ui.input(|i| i.modifiers.alt));
+            if matches!(act, SamplingAct::PickSlice(_)) {
+                acts.push(Act::KeyFocus(crate::layout::KeyFocus::Events));
+            } else if st.picked_slice.is_some() {
+                acts.push(sact(SamplingAct::PickSlice(None)));
+            }
+            acts.push(sact(act));
         } else {
             acts.push(sact(SamplingAct::Select(None)));
         }
+    }
+    // DEL: the selected slice joins the one before it.
+    if slices
+        && let Some(i) = st.picked()
+        && app.key_focus == crate::layout::KeyFocus::Events
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+    {
+        acts.push(sact(SamplingAct::RemoveSliceAt(st.slices[i])));
     }
     if resp.double_clicked() && !slices {
         acts.push(sact(SamplingAct::Select(Some((lo as usize, hi as usize)))));
@@ -2224,7 +2263,7 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)),
         "SLICE",
         manual,
-        manual && !st.remove_tool,
+        manual && !st.tool_off && !st.remove_tool,
         "slice",
     ) {
         acts.push(sact(SamplingAct::RemoveTool(false)));
@@ -2236,7 +2275,7 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)),
         "REMOVE",
         manual,
-        manual && st.remove_tool,
+        manual && !st.tool_off && st.remove_tool,
         "remove",
     ) {
         acts.push(sact(SamplingAct::RemoveTool(true)));

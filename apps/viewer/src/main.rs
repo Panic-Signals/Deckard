@@ -366,6 +366,9 @@ mod settings_interface_tests;
 mod settings_paired_tests;
 #[cfg(test)]
 mod settings_save_tests;
+mod slice_edit;
+#[cfg(test)]
+mod slice_edit_tests;
 mod song_ui;
 #[cfg(test)]
 mod song_ui_tests;
@@ -2940,12 +2943,12 @@ impl App {
             C::Quit => self.quit(ctx),
             C::Undo(n) => {
                 for _ in 0..n {
-                    self.undo();
+                    self.undo_asked();
                 }
             }
             C::Redo(n) => {
                 for _ in 0..n {
-                    self.redo();
+                    self.redo_asked();
                 }
             }
             C::UndoStep => {
@@ -10549,7 +10552,6 @@ impl App {
                 self.compute_slices();
             }
             S::KeepSlice(i) => self.keep_slice(i),
-            S::Catch(free) => self.catch_slice(free),
             S::KeyShift(i) => self.key_shift(i),
             S::GridDiv(i) => {
                 self.sampling.grid = i;
@@ -10563,12 +10565,9 @@ impl App {
                 self.sampling.zero_x = on;
                 self.compute_slices();
             }
-            S::RemoveTool(on) => self.sampling.remove_tool = on,
-            S::SliceAt(f) => {
-                if self.sampling.slice_mode == 3 && !self.sampling.slices.contains(&f) {
-                    self.sampling.slices.push(f);
-                    self.sampling.slices.sort_unstable();
-                }
+            S::RemoveTool(on) => self.sampling.pick_tool(on),
+            a @ (S::SliceAt(_) | S::RemoveSliceAt(_) | S::MoveSlice(..) | S::ClearSlices | S::Catch(_) | S::PickSlice(_)) => {
+                self.edit_slices(a)
             }
             S::PlaySliceAt(f) => {
                 // To the next slice, or the end of what is being sliced.
@@ -10582,30 +10581,6 @@ impl App {
                         self.sampling_call(deckard_lua_host::state::SamplingCall::Prehear(a, b));
                     }
                 }
-            }
-            S::RemoveSliceAt(f) => {
-                // The slice containing `f` joins the previous one.
-                if let Some(i) = self.sampling.slices.iter().rposition(|&s| s <= f).filter(|&i| i > 0) {
-                    let gone = self.sampling.slices.remove(i);
-                    self.sampling.kept.retain(|k| *k != gone);
-                }
-            }
-            S::MoveSlice(i, f) => {
-                let s = &mut self.sampling.slices;
-                if i > 0 && i < s.len() {
-                    let lo = s[i - 1] + 1;
-                    let hi = s.get(i + 1).map_or(usize::MAX, |n| n - 1);
-                    let was = std::mem::replace(&mut s[i], f.clamp(lo, hi));
-                    // (Kept, it stays kept where it goes.)
-                    let now = s[i];
-                    if let Some(k) = self.sampling.kept.iter_mut().find(|k| **k == was) {
-                        *k = now;
-                    }
-                }
-            }
-            S::ClearSlices => {
-                self.sampling.slices.clear();
-                self.sampling.kept.clear();
             }
             S::PatternMode(m) => self.sampling.pattern_mode = m,
             S::ApplyTo(k) => self.sampling.apply_to = k.min(1),
@@ -11718,25 +11693,8 @@ impl App {
             C::CancelStems if self.stems.is_some() => S::Edit(EditOp::Stems),
             C::Stems | C::CancelStems => return,
             // Splitting or removing a slice by hand makes the slicing manual.
-            C::SplitSlice(i) => {
-                let len = self.sampling.len();
-                let s = &mut self.sampling.slices;
-                let (Some(&a), end) = (s.get(i), s.get(i + 1).copied().unwrap_or(len)) else { return };
-                if end > a + 1 {
-                    s.insert(i + 1, (a + end) / 2);
-                    self.sampling.slice_mode = 3;
-                    self.sampling.kept.clear();
-                }
-                return;
-            }
-            C::RemoveSlice(i) => {
-                if i > 0 && i < self.sampling.slices.len() {
-                    self.sampling.slices.remove(i);
-                    self.sampling.slice_mode = 3;
-                    self.sampling.kept.clear();
-                }
-                return;
-            }
+            C::SplitSlice(i) => return self.split_slice(i),
+            C::RemoveSlice(i) => return self.remove_slice(i),
             C::ClearSlices => S::ClearSlices,
             C::CatchSlice(free) => S::Catch(free),
             C::KeepSlice(i) => S::KeepSlice(i),
