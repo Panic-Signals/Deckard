@@ -17,6 +17,7 @@ mod centred_knob;
 pub(crate) mod channel;
 pub(crate) mod expr_lane;
 mod group_badge;
+mod group_drag;
 mod header;
 pub use header::header;
 mod ideas_grid;
@@ -39,6 +40,7 @@ pub(crate) mod other_clips;
 #[cfg(test)]
 mod sampler_tune_tests;
 pub mod sampling;
+pub mod sampling_ghost;
 pub mod save_dialog;
 mod song;
 pub(crate) mod song_menus;
@@ -207,6 +209,15 @@ fn black(a: u8) -> Color32 {
     Color32::from_black_alpha(a)
 }
 
+/// A group/sound colour suitable for text on the desktop field.
+pub(crate) fn on_field(c: Color32) -> Color32 {
+    let lum = |x: u8| f32::from(x) / 255.0;
+    let background = desk().s00;
+    let bg = 0.2126 * lum(background.r()) + 0.7152 * lum(background.g()) + 0.0722 * lum(background.b());
+    let fg = 0.2126 * lum(c.r()) + 0.7152 * lum(c.g()) + 0.0722 * lum(c.b());
+    if (fg + 0.05) / (bg + 0.05) >= 2.5 || (bg + 0.05) / (fg + 0.05) >= 2.5 { c } else { ink() }
+}
+
 fn with_alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
@@ -362,7 +373,7 @@ fn palette(c: Color, default_slot: usize) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-fn group_color(p: &Project, g: usize) -> Color32 {
+pub(crate) fn group_color(p: &Project, g: usize) -> Color32 {
     palette(p.groups[g].color, g * 2 + 1)
 }
 
@@ -413,7 +424,7 @@ fn inherit(c: Color, parent: Color32) -> Color32 {
     if c == Color::Default { parent } else { palette(c, 0) }
 }
 
-fn sound_color(p: &Project, g: usize, s: usize) -> Color32 {
+pub(crate) fn sound_color(p: &Project, g: usize, s: usize) -> Color32 {
     let parent = group_color(p, g);
     p.groups[g].sounds.get(s).map_or(parent, |x| inherit(x.color, parent))
 }
@@ -865,6 +876,10 @@ pub enum Act {
     AddScene,
     /// Create a new scene and immediately place it in the Song arrangement.
     AddSceneToSong,
+    /// Apply sampler slices to pads in new groups and assign their patterns to scene `.0`.
+    ApplySlicesToScene(usize),
+    /// Create a new scene, then apply sampler slices to pads in new groups there.
+    ApplySlicesToNewScene,
     /// A new empty group after the last one (the "+" after the groups), focused.
     AddGroup,
     /// Strips for plug-in extra outputs just heard: added outside the undo history.
@@ -1214,6 +1229,8 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
         match a {
             Act::Exact(_) => unreachable!(),
             Act::LaunchScene(s) => app.launch_scene(s),
+            Act::ApplySlicesToNewScene => app.apply_slices_drag_to_new_scene(),
+            Act::ApplySlicesToScene(s) => app.apply_slices_drag_to_scene(s, None),
             Act::SetSceneTempo(s, bpm) => {
                 let Some(doc) = app.doc.clone() else { return };
                 if let Err(e) = doc.borrow_mut().set_scene_tempo(s, bpm) {
@@ -2784,6 +2801,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             painter.rect_stroke(inner, 2.0, Stroke::new(1.0, col), StrokeKind::Inside);
             ui.ctx().request_repaint_after(crate::BACKGROUND_PACE);
         }
+
         let text = if focused && !blink { black(245) } else { col };
         let mut text_rect = inner;
         note_rect(ui, &format!("scene-tab-{s}"), inner);
@@ -2843,7 +2861,7 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
     painter.rect_filled(cells, 0.0, s05());
     painter.rect_filled(tiles, 0.0, s05());
     let columns = Rect::from_min_max(cells.min, tiles.max);
-    let gx = hscroll(ui, "idea-columns", columns, p.groups.len() as f32 * IDEA_W + 27.0);
+    let gx = group_drag::scroll(ui, "idea-columns", columns, tiles, p.groups.len() as f32 * IDEA_W + 27.0);
     // A row per place; one more than the last pattern, for a new one.
     let most = p.groups.iter().filter_map(|g| g.patterns.last()).map(|x| x.slot + 1).max().unwrap_or(0);
     let gy = scroll(ui, "idea-cells", cells, (most + 1) as f32 * ROW + 8.0);
@@ -2969,8 +2987,9 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
         }
         // Group tile.
         let tile = Rect::from_min_size(Pos2::new(x, tiles.top()), Vec2::new(IDEA_W - 1.0, TILE_H)).shrink(1.0);
-        let resp = ui.interact(tile.intersect(tiles), ui.id().with(("tile", g)), Sense::click());
+        let resp = ui.interact(tile.intersect(tiles), ui.id().with(("tile", g)), Sense::click_and_drag());
         note_rect(ui, &format!("group tile {g}"), tile);
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(("deckard-group-tile", g)), tile.intersect(tiles)));
         let gcol = if group.muted { grey(0x7D) } else { group_color(p, g) };
         let focused = g == app.group;
         let tp = painter.with_clip_rect(tiles);
@@ -2978,6 +2997,34 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             tp.rect_filled(tile, 2.0, gcol);
         } else if resp.hovered() {
             tp.rect_filled(tile, 2.0, white(20));
+        }
+        if egui::DragAndDrop::has_payload_of_type::<sampling::DraggedSlices>(ui.ctx()) && ui.rect_contains_pointer(tile.intersect(tiles)) {
+            tp.rect_stroke(tile, 2.0, Stroke::new(1.0, ink()), StrokeKind::Inside);
+        }
+        // The flash is painted after the group's normal colour/highlight, so it is the
+        // visible top layer. A negative timestamp means release was handled before this
+        // target was painted; initialize it here so layout work cannot consume part of
+        // the animation before its first visible frame. Replacing this temp value on a
+        // later drop restarts the animation, regardless of group order.
+        let flash_id = egui::Id::new(("slice-drop-flash-group", g));
+        let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(flash_id));
+        let now = ui.input(|i| i.time);
+        let start = flash.map(|(t0, _)| t0).map(|t0| {
+            if t0 < 0.0 {
+                ui.ctx().data_mut(|d| d.insert_temp(flash_id, (now, flash.unwrap().1)));
+                now
+            } else {
+                t0
+            }
+        });
+        let dt = start.map(|t0| (now - t0) as f32).unwrap_or(-1.0);
+        // Group and `+` slice-drop feedback lasts two seconds. While active, request
+        // another frame; this is a non-blocking animation, not a sleep or busy loop.
+        let progress = (dt >= 0.0 && dt < 2.0).then(|| (dt / 2.0).clamp(0.0, 1.0));
+        if let Some(prog) = progress {
+            let fill = Rect::from_min_max(tile.min, Pos2::new(tile.min.x + tile.width() * prog, tile.max.y));
+            tp.rect_filled(fill.shrink(1.0), 2.0, Color32::from_black_alpha(102));
+            ui.ctx().request_repaint();
         }
         let letter = Pos2::new(tile.center().x, tile.top() + 12.0);
         let area = group_badge::on_tile(letter);
@@ -3023,18 +3070,53 @@ fn ideas_view(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Play
             }
         }
         // (Its badge mutes and solos it; renaming is in its menu.)
-        if !badge.clicked && (resp.clicked() || resp.secondary_clicked()) {
+        let slice_drop =
+            egui::DragAndDrop::has_payload_of_type::<sampling::DraggedSlices>(ui.ctx()) && ui.rect_contains_pointer(tile.intersect(tiles));
+        if !badge.clicked && !slice_drop && (resp.clicked() || resp.secondary_clicked()) {
             acts.push(Act::FocusGroup(g));
+        }
+        if app.renaming != Some(Target::Group(g)) {
+            group_drag::tile(ui, &resp, g, tile, tiles, acts);
+            resp.clone().on_hover_text("Drag left or right to move this group");
         }
         resp.menu_on_right_click(|ui| group_menu(ui, app, p, g, acts));
     }
     // "+" after the last group: a new empty group (MK3 manual, "Creating Groups").
     let plus = Rect::from_min_size(Pos2::new(tiles.left() + p.groups.len() as f32 * IDEA_W - gx, tiles.top()), Vec2::new(27.0, TILE_H));
+    let plus_r = plus.intersect(tiles);
+    ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-group-add"), plus_r));
     if plus.intersects(tiles) {
-        let resp = ui.interact(plus.intersect(tiles), ui.id().with("add-group"), Sense::click());
-        painter.rect_filled(plus.shrink(1.0).intersect(tiles), 2.0, if resp.hovered() { s03() } else { s01() });
-        plus_glyph(&painter.with_clip_rect(tiles), plus.center(), 16.0, white(if resp.hovered() { 245 } else { 142 }));
-        if resp.on_hover_text("New group").clicked() {
+        let resp = ui.interact(plus_r, ui.id().with("add-group"), Sense::click());
+        let drag_slices = egui::DragAndDrop::has_payload_of_type::<sampling::DraggedSlices>(ui.ctx());
+        let drop_hover = drag_slices && ui.rect_contains_pointer(plus.shrink(1.0).intersect(tiles));
+        let plus_fill = plus.shrink(1.0).intersect(tiles);
+        painter.rect_filled(plus_fill, 2.0, if drop_hover || resp.hovered() { s03() } else { s01() });
+        // `+` uses the same first-visible-paint clock and repaint-driven, non-blocking
+        // progress as an existing group. Its state has a separate ID so either target
+        // can be dropped repeatedly without affecting the other.
+        let flash_id = egui::Id::new("slice-drop-flash-group-add");
+        let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32)>(flash_id));
+        let now = ui.input(|i| i.time);
+        let flash = flash.map(|(t0, col)| {
+            if t0 < 0.0 {
+                ui.ctx().data_mut(|d| d.insert_temp(flash_id, (now, col)));
+                (now, col)
+            } else {
+                (t0, col)
+            }
+        });
+        let dt = flash.map(|(t0, _)| (now - t0) as f32).unwrap_or(-1.0);
+        let progress = (dt >= 0.0 && dt < 2.0).then(|| (dt / 2.0).clamp(0.0, 1.0));
+        if let (Some((_, col)), Some(prog)) = (flash, progress) {
+            let fill = Rect::from_min_max(plus_fill.min, Pos2::new(plus_fill.min.x + plus_fill.width() * prog, plus_fill.max.y));
+            painter.rect_filled(fill.intersect(tiles), 2.0, col.gamma_multiply(0.35));
+            ui.ctx().request_repaint();
+        }
+        plus_glyph(&painter.with_clip_rect(tiles), plus.center(), 16.0, white(if drop_hover || resp.hovered() { 245 } else { 142 }));
+        if drop_hover {
+            painter.rect_stroke(plus.shrink(1.0).intersect(tiles), 2.0, Stroke::new(1.0, ink()), StrokeKind::Inside);
+        }
+        if !drop_hover && resp.on_hover_text("New group (or drop slices here to create sounds)").clicked() {
             acts.push(Act::AddGroup);
         }
     }
@@ -3247,9 +3329,21 @@ fn row_input(ui: &mut Ui, app: &App, p: &Project, row: Rect, clip: Rect, target:
                 && (egui::DragAndDrop::payload::<crate::layout::browser::Dragged>(ui.ctx()).is_some()
                     || egui::DragAndDrop::payload::<crate::layout::browser::DraggedFile>(ui.ctx()).is_some()
                     || egui::DragAndDrop::payload::<crate::layout::sampling::DraggedTake>(ui.ctx()).is_some()
+                    || egui::DragAndDrop::payload::<crate::layout::sampling::DraggedSlice>(ui.ctx()).is_some()
                     || egui::DragAndDrop::payload::<crate::scrolling_sampler::DraggedSelection>(ui.ctx()).is_some());
         if over {
-            ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, ink()), StrokeKind::Inside);
+            ui.painter().rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+        }
+        let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new(("slice-drop-flash-pad", g, s))));
+        let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
+        let dur = flash.map(|(_, _, d)| d).unwrap_or(0.225);
+        let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
+        if let (Some((_, col, _)), Some(prog)) = (flash, progress) {
+            let nr = name_rect(row).intersect(clip);
+            let bar = Rect::from_min_max(Pos2::new(nr.min.x, nr.max.y - 3.0), Pos2::new(nr.max.x, nr.max.y - 1.0));
+            let fill = Rect::from_min_max(bar.min, Pos2::new(bar.min.x + bar.width() * prog, bar.max.y));
+            ui.painter().rect_filled(fill, 0.0, col.gamma_multiply(0.55));
+            ui.ctx().request_repaint();
         }
     }
     let key = ui.id().with(("row", format!("{target:?}")));
@@ -6931,7 +7025,16 @@ fn group_panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, head: Option<Pla
                 let rel = anchor.position;
                 let target = (rel + ((pos.x - origin.x) / scale) as i64).div_euclid(snap) * snap;
                 *ticks = target - rel;
-                *rows = row_at(pos.y) - row_at(origin.y);
+                let delta = row_at(pos.y) - row_at(origin.y);
+                if *rows != delta && app.piano_roll && app.settings.audition && app.settings.preview_note_drag {
+                    // Match the edit: a selection hitting either end stays on its original rows.
+                    let pitch = |offset| roll.selection_pitch(ns, anchor.pitch, offset);
+                    let next = pitch(delta);
+                    if next != pitch(*rows) {
+                        acts.push(Act::HoldPitch(app.group, anchor.sound, next));
+                    }
+                }
+                *rows = delta;
             }
             NoteDrag::Resize { anchor, length, .. } => {
                 let rel = anchor.position;

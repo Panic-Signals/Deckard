@@ -89,9 +89,12 @@ fn mikro_pad_hits_focus_sounds() {
     run(&mut app, vec![Event::PadOn(3, 0.8), Event::PadOff(3)]);
     assert_eq!(app.sound, 2, "focused sound should be 0-based index 2 (sound 3)");
 
-    // Hitting empty pad 5 must NOT change focus away from sound 3.
+    // Empty slots follow On Trigger too, so the next load goes to the struck pad.
     run(&mut app, vec![Event::PadOn(5, 0.8), Event::PadOff(5)]);
-    assert_eq!(app.sound, 2, "empty pad hit must not focus sound");
+    assert_eq!(app.sound, 4);
+    app.settings.focus_pinned = true;
+    run(&mut app, vec![Event::PadOn(6, 0.8), Event::PadOff(6)]);
+    assert_eq!(app.sound, 4, "Pinned leaves the target alone");
 }
 
 #[test]
@@ -101,19 +104,22 @@ fn mikro_pad_chops_manual_slice_at_playhead() {
     app.sampling.tab = 2;
     app.sampling.slice_mode = 3;
     app.sampling.sample = Some(std::sync::Arc::new(Sample { rate: 1_000, frames: vec![[0.0; 2]; 1_000] }));
-    app.sampling.slices = vec![0];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0], 1_000);
     app.sampling.playhead = Some(237);
 
     run(&mut app, vec![Event::PadOn(1, 0.8)]);
-    assert_eq!(app.sampling.slices, [0, 237]);
+    let starts: Vec<usize> = app.sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0, 237]);
 
     // Pressure and release are playback events, not additional chop triggers.
     run(&mut app, vec![Event::PadPressure(1, 0.9), Event::PadOff(1)]);
-    assert_eq!(app.sampling.slices, [0, 237]);
+    let starts: Vec<usize> = app.sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0, 237]);
 
     // A second press at the same playhead does not duplicate the marker.
     run(&mut app, vec![Event::PadOn(2, 0.8)]);
-    assert_eq!(app.sampling.slices, [0, 237]);
+    let starts: Vec<usize> = app.sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0, 237]);
 }
 
 #[test]
@@ -123,11 +129,12 @@ fn mikro_pads_do_not_chop_outside_manual_slice_mode() {
     app.sampling.tab = 2;
     app.sampling.slice_mode = 0;
     app.sampling.sample = Some(std::sync::Arc::new(Sample { rate: 1_000, frames: vec![[0.0; 2]; 1_000] }));
-    app.sampling.slices = vec![0];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0], 1_000);
     app.sampling.playhead = Some(237);
 
     run(&mut app, vec![Event::PadOn(1, 0.8)]);
-    assert_eq!(app.sampling.slices, [0]);
+    let starts: Vec<usize> = app.sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0]);
 }
 
 #[test]
@@ -137,14 +144,15 @@ fn mikro_stop_ends_chopping_but_preserves_markers() {
     app.sampling.tab = 2;
     app.sampling.slice_mode = 3;
     app.sampling.sample = Some(std::sync::Arc::new(Sample { rate: 1_000, frames: vec![[0.0; 2]; 1_000] }));
-    app.sampling.slices = vec![0, 237];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 237], 1_000);
     app.sampling.playhead = Some(400);
     app.audition = Some((app.group, app.sound, 60));
     app.prehear_from = Some((std::time::Instant::now(), 0, 1_000));
 
     press(&mut app, "BUTTON_TRANSPORT_STOP");
 
-    assert_eq!(app.sampling.slices, [0, 237]);
+    let starts: Vec<usize> = app.sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0, 237]);
     assert!(app.sampling.playhead.is_none());
     assert!(app.audition.is_none());
     assert!(app.prehear_from.is_none());
@@ -369,9 +377,9 @@ fn mikro_empty_pads_are_off_and_loaded_pads_flash_then_settle() {
         assert_eq!(leds.get(&format!("LED_PAD_{pad}")), Some(0), "empty pad {pad} must be dark");
     }
 
-    // Hitting empty pad 5 does NOT select sound 5 or light/flash pad 5.
+    // Empty pads take focus without flashing like loaded sounds.
     let (leds, _screen, _route) = run(&mut app, vec![Event::PadOn(5, 0.8)]);
-    assert_eq!(app.sound, 0);
+    assert_eq!(app.sound, 4);
     assert_eq!(leds.get("LED_PAD_5"), Some(0));
     run(&mut app, vec![Event::PadOff(5)]);
 
@@ -743,6 +751,47 @@ fn mikro_stop_led_and_solo_sound_and_group() {
         ],
     );
     assert!(doc.borrow().project().groups.iter().all(|g| !g.muted), "second group solo tap unmutes all groups");
+}
+
+#[test]
+fn mikro_octave_pads_shift_the_live_keyboard_only_in_keyboard_mode() {
+    let mut app = app();
+    let doc = app.doc.clone().unwrap();
+    doc.borrow_mut().add_pattern(0, 0, "P").unwrap();
+    doc.borrow_mut()
+        .add_note(
+            0,
+            0,
+            deckard_model::Note {
+                sound: 0,
+                position: 0,
+                length: 240,
+                pitch: 60,
+                velocity: 100,
+                probability: 100,
+                ratchet: Default::default(),
+                expr: None,
+            },
+        )
+        .unwrap();
+    let shift_pad = |app: &mut crate::App, pad| {
+        run(
+            app,
+            vec![Event::Button("BUTTON_SHIFT", true), Event::PadOn(pad, 0.8), Event::PadOff(pad), Event::Button("BUTTON_SHIFT", false)],
+        )
+        .2
+    };
+    press(&mut app, "BUTTON_KEYBOARD");
+    for (pad, pitch) in [(15, 48), (15, 36), (15, 24), (15, 24), (16, 36)] {
+        let route = shift_pad(&mut app, pad);
+        assert_eq!(route.pads[24].as_slice(), &[(0, 0, pitch)]);
+        assert_eq!(doc.borrow().project().groups[0].patterns[0].notes[0].pitch, 60);
+    }
+    press(&mut app, "BUTTON_PAD_MODE");
+    shift_pad(&mut app, 15);
+    assert_eq!(doc.borrow().project().groups[0].patterns[0].notes[0].pitch, 48);
+    shift_pad(&mut app, 16);
+    assert_eq!(doc.borrow().project().groups[0].patterns[0].notes[0].pitch, 60);
 }
 
 #[test]

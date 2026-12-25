@@ -16,6 +16,7 @@ function byId(id) {
 // arrive as [u32 LE count][u8 kind][PNG], lights as [u32 LE count][u8 kind][JSON].
 const KIND_SCREEN = 1;
 const KIND_LIGHTS = 2;
+const KIND_DISPLAY = 3;
 
 const surface = byId("surface");
 let layout = null;
@@ -53,6 +54,12 @@ function send(msg) {
     socket.send(JSON.stringify(msg));
   }
 }
+
+const access = new window.ControllerAccess(surface, "MK3", (type, finger, at) => {
+  if (finger === null) finger = nextFinger++;
+  send({ type, finger, ...at });
+  return finger;
+}, (id, steps) => send({ type: "turn", id, steps }));
 
 // Size the surface and every control from the table: the scale derives from
 // the viewport against the table's own width and height.
@@ -204,6 +211,8 @@ function buildSurface(table) {
       }
       trackPress(el);
     }
+    el.dataset.id = c.id;
+    access.add(el, c);
     surface.appendChild(el);
     built.push({ el: el, rect: c.rect, id: c.id });
   }
@@ -236,6 +245,7 @@ function sendContact(type, finger, e) {
     msg.p = e.pressure;
   }
   send(msg);
+  access.pointer(touchEls.get(e.pointerId), msg);
 }
 
 function onDown(e) {
@@ -269,7 +279,10 @@ function onUp(e) {
   const el = touchEls.get(e.pointerId);
   touchEls.delete(e.pointerId);
   // Another finger may still hold the same control: only the last lift clears it.
-  if (el !== undefined && ![...touchEls.values()].includes(el)) el.classList.remove("touched");
+  if (el !== undefined && ![...touchEls.values()].includes(el)) {
+    el.classList.remove("touched");
+    access.pointer(el);
+  }
 }
 
 // A touch that never lifts must not hold a modifier forever: a held SELECT
@@ -278,11 +291,15 @@ function onUp(e) {
 // everything it still tracks on the way out. A reconnect is a new client with
 // a fresh panel anyway, so nothing real is lost.
 function releaseAllFingers() {
+  access.release();
   for (const finger of fingers.values()) {
     send({ type: "up", finger: finger });
   }
   fingers.clear();
-  for (const el of new Set(touchEls.values())) el.classList.remove("touched");
+  for (const el of new Set(touchEls.values())) {
+    el.classList.remove("touched");
+    access.pointer(el);
+  }
   touchEls.clear();
 }
 window.addEventListener("pagehide", releaseAllFingers);
@@ -360,6 +377,7 @@ function paintReadyScreen() {
 // and keeps its dark sheet style so it stays tappable. The flash is resolved
 // server-side: no animation here.
 function paintLights(colours) {
+  access.lights(colours);
   // One layout read per frame, never per control: the scale used to come out of
   // paintLight, which measured the surface for every element it touched.
   const scale = surface.clientWidth / layout.width;
@@ -626,6 +644,12 @@ function onWire(ev) {
       lastScreenCount = count;
       paintScreen(payload);
     }
+  } else if (kind === KIND_DISPLAY) {
+    try {
+      access.display(JSON.parse(new TextDecoder().decode(payload)));
+    } catch {
+      // A malformed frame leaves the last readable display in place.
+    }
   } else if (kind === KIND_LIGHTS) {
     const text = new TextDecoder().decode(payload);
     if (layout === null) {
@@ -638,7 +662,7 @@ function onWire(ev) {
       // turn-only frame carries no lights, and painting it as one would unlight
       // every cap (a missing LED reads as a dark one).
       if (msg.turns !== undefined) paintTurns(msg.turns);
-      if (Object.keys(msg).some((k) => k !== "turns")) paintLights(msg);
+      if (msg.turns === undefined || Object.keys(msg).some((k) => k !== "turns")) paintLights(msg);
     } catch {
     }
   }
@@ -660,6 +684,7 @@ function openSocket() {
   socket.binaryType = "arraybuffer";
   socket.onmessage = onWire;
   socket.onopen = () => {
+    access.connection(true);
     fails = 0;
     pendingCode = null;
     joining = false;
@@ -668,6 +693,8 @@ function openSocket() {
     keepToken(token);
   };
   socket.onclose = () => {
+    releaseAllFingers();
+    access.connection(false);
     // A refused join is an answer: say so and wait for the next tap, never hammer.
     if (joining) {
       joining = false;

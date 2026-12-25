@@ -183,12 +183,14 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
         }
         undo_count += 1;
     }
-    let (redo, redo_count) = doc.as_ref().map_or((Vec::new(), 0), |d| listed(d.redo_labels()));
+    let (mut redo, mut redo_count) = doc.as_ref().map_or((Vec::new(), 0), |d| listed(d.redo_labels()));
     let notes = doc
         .as_ref()
         .and_then(|d| d.project().groups.get(app.group)?.patterns.get(app.pattern).map(|p| !p.notes.is_empty()))
         .unwrap_or(false);
     drop(doc);
+    let has_slice_undo = app.has_slice_undo();
+    let has_slice_redo = app.has_slice_redo();
 
     let mut recent: Vec<Item> = app.recent.iter().map(|p| cmd(recent_label(p), Command::OpenRecent(p.clone()))).collect();
     if recent.is_empty() {
@@ -230,16 +232,18 @@ pub fn menus(app: &App) -> Vec<(&'static str, Vec<Item>)> {
     let edit = vec![
         match undo.first() {
             Some(l) => cmd(format!("Undo {l}"), Command::Undo(1)),
+            None if has_slice_undo => cmd("Undo Slice Edit", Command::Undo(1)),
             None => cmd("Undo", Command::Undo(1)).enabled(false),
         }
         .key(Key::Z, false),
         match redo.first() {
             Some(l) => cmd(format!("Redo {l}"), Command::Redo(1)),
+            None if has_slice_redo => cmd("Redo Slice Edit", Command::Redo(1)),
             None => cmd("Redo", Command::Redo(1)).enabled(false),
         }
         .key(Key::Y, false),
-        cmd("Undo Step", Command::UndoStep).key(Key::Z, true).enabled(!undo.is_empty()),
-        cmd("Redo Step", Command::RedoStep).key(Key::Y, true).enabled(!redo.is_empty()),
+        cmd("Undo Step", Command::UndoStep).key(Key::Z, true).enabled(!undo.is_empty() || has_slice_undo),
+        cmd("Redo Step", Command::RedoStep).key(Key::Y, true).enabled(!redo.is_empty() || has_slice_redo),
         Item::Submenu { label: "Undo History".into(), items: history(&undo, undo_count, Command::Undo) },
         Item::Submenu { label: "Redo History".into(), items: history(&redo, redo_count, Command::Redo) },
         Item::Separator,

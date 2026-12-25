@@ -1073,6 +1073,9 @@ function M.pad(col, row, down)
       deckard.events("transpose", -1); st.popup("SEMITONE -1")
     elseif pad == 14 then
       deckard.events("transpose", 1); st.popup("SEMITONE +1")
+    elseif st.mode == "keyboard" and (pad == 15 or pad == 16) then
+      st.octave = st.clamp(st.octave + (pad == 15 and -1 or 1), -3, 3)
+      st.popup(string.format("OCTAVE: %+d", st.octave))
     elseif pad == 15 then
       deckard.events("transpose", -12); st.popup("OCTAVE -1")
     elseif pad == 16 then
@@ -1094,13 +1097,13 @@ function M.pad(col, row, down)
     end
   end
 
-  -- Base mode pad handling (empty pads in Pad mode must not become selected)
+  -- On Trigger follows empty slots too, ready to load the next Sound.
   if st.mode == "pad" then
     if not st.sixteen_vel then
       local grp = s.groups and s.groups[s.group]
       local snd = grp and grp.sounds and grp.sounds[pad]
       -- (Unless the pads' Focus mode is Pinned: the app's, its Pad view's On Focus.)
-      if snd and snd.used and not s.focus_pinned then
+      if snd and not s.focus_pinned then
         deckard.focus_sound(pad)
       end
     end
@@ -1446,21 +1449,26 @@ function M.leds()
         deckard.pad_led(i, spal, shade)
       end
     else
+      -- Keep the same contrast after releasing MUTE. Adjacent low shades
+      -- are hard to distinguish on the Mikro. Empty slots don't count.
+      local show_mutes = muting
+      for _, sound in ipairs(sounds) do
+        if sound.used and sound.muted then
+          show_mutes = true
+          break
+        end
+      end
       for i = 1, 16 do
         local sound = sounds[i]
-        local held = st.held_pads[i]
         if not sound or not sound.used then
           deckard.pad_led(i, "off")
-        elseif muting then
-          if sound.playing and not held then
-            deckard.pad_led(i, sound.palette or WHITE, "flash")
-          else
-            deckard.pad_led(i, sound.palette or WHITE, (not sound.muted) and "on" or "dim")
-          end
+        elseif sound.muted then
+          deckard.pad_led(i, sound.palette or WHITE, "dim")
         else
-          local chosen = sound.selected or i == s.sound
-          local shade = (held or sound.playing) and "flash" or (chosen and "on" or "dim")
-          deckard.pad_led(i, sound.palette or WHITE, shade)
+          local held = st.held_pads[i]
+          local flash = (held and not muting) or (sound.playing and not held)
+          local bright = show_mutes or sound.selected or i == s.sound
+          deckard.pad_led(i, sound.palette or WHITE, flash and "flash" or (bright and "on" or "dim"))
         end
       end
     end

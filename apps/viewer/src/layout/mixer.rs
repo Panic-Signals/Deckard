@@ -694,7 +694,7 @@ fn group_tabs(ui: &mut Ui, app: &App, p: &deckard_model::Project, painter: &Pain
     painter.hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, Color32::BLACK));
     let n = p.groups.len();
     let tabs = row.shrink2(Vec2::new(4.0, 0.0));
-    let mut off = hscroll(ui, "mixer-tabs", tabs, n as f32 * TAB_W);
+    let mut off = super::group_drag::scroll(ui, "mixer-tabs", tabs, tabs, n as f32 * TAB_W);
     // The focus moved (or the level did): its tab into view.
     let seen_id = ui.id().with("mixer-tabs-seen");
     let now = (app.group, app.mixer_sounds);
@@ -715,8 +715,8 @@ fn group_tabs(ui: &mut Ui, app: &App, p: &deckard_model::Project, painter: &Pain
         }
         let selected = app.mixer_sounds && g == app.group;
         let resp = ui
-            .interact(r.intersect(tabs), ui.id().with(("mixer-tab", g)), Sense::click())
-            .on_hover_text(format!("{}\nClick: show the group's sounds. Double-click: show the groups", group_name(p, g)));
+            .interact(r.intersect(tabs), ui.id().with(("mixer-tab", g)), Sense::click_and_drag())
+            .on_hover_text(format!("{}\nClick: show the group's sounds. Double-click: show the groups. Drag to reorder", group_name(p, g)));
         let col = group_color(p, g);
         let inner = r.shrink2(Vec2::new(1.0, 4.0));
         let fill = if selected {
@@ -731,7 +731,7 @@ fn group_tabs(ui: &mut Ui, app: &App, p: &deckard_model::Project, painter: &Pain
             let on = super::lcd_readable(col).unwrap_or(black(245));
             (on, on)
         } else {
-            (col, white(200))
+            (crate::layout::on_field(col), white(200))
         };
         let text = clip.with_clip_rect(inner.intersect(tabs));
         text.text(Pos2::new(inner.left() + 6.0, inner.center().y), Align2::LEFT_CENTER, group_id(g), font(12.0), id_ink);
@@ -744,6 +744,7 @@ fn group_tabs(ui: &mut Ui, app: &App, p: &deckard_model::Project, painter: &Pain
             acts.push(Act::FocusGroup(g));
             acts.push(Act::MixerSounds(true));
         }
+        super::group_drag::tile(ui, &resp, g, r, tabs, acts);
         drawn.push((g, r, selected));
     }
     ui.data_mut(|d| d.insert_temp(egui::Id::new("deckard-mixer-tabs"), drawn));
@@ -785,10 +786,12 @@ fn strip(ui: &mut Ui, app: &App, painter: &Painter, r: Rect, clip: Rect, st: &St
             let on = super::lcd_readable(mute_col).unwrap_or(Color32::from_black_alpha(245));
             (mute_col, on, on)
         }
-        (false, true, true) => (s02(), mute_col, white(190)),
-        (false, true, false) => (s02(), st.color, white(255)),
-        (false, false, true) => (if sounds { s00() } else { s05() }, mute_col, white(142)),
-        (false, false, false) => (if matches!(st.ch, Channel::Sound(..)) { s00() } else { s05() }, st.color, white(245)),
+        (false, true, true) => (s02(), crate::layout::on_field(mute_col), white(190)),
+        (false, true, false) => (s02(), crate::layout::on_field(st.color), white(255)),
+        (false, false, true) => (if sounds { s00() } else { s05() }, crate::layout::on_field(mute_col), white(142)),
+        (false, false, false) => {
+            (if matches!(st.ch, Channel::Sound(..)) { s00() } else { s05() }, crate::layout::on_field(st.color), white(245))
+        }
     };
     painter.rect_filled(head, 0.0, bg);
     if st.selected && !st.focused && !master && extra.is_none() {

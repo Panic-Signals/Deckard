@@ -631,7 +631,7 @@ fn display_box(ui: &mut Ui, app: &App, p: &Project, acts: &mut Vec<Act>) {
     value(sig, &format!("{}/{}", p.numerator, p.denominator), "SIG");
     egui::Popup::menu(&sig_resp).style(crate::layout::menu_style).show(|ui| time_signature_menu(ui, p, acts));
     painter.text(Pos2::new(position.left() + 8.0, y), Align2::LEFT_CENTER, position_string(p, pos), font(12.0), white(245));
-    label(&painter, scene_cell, 2.0, &scene, 12.0, scene_col);
+    label(&painter, scene_cell, 2.0, &scene, 12.0, crate::layout::on_field(scene_col));
 }
 
 fn time_signature_menu(ui: &mut Ui, p: &Project, acts: &mut Vec<Act>) {

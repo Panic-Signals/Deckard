@@ -353,12 +353,14 @@ fn sampling_edit_and_slice() {
     h.state_mut().arrange_act(layout::Act::Sampling(layout::sampling::SamplingAct::Tab(2)));
     h.run_steps(3);
     let starts: Vec<usize> = zones.iter().map(|z| z.play_range.0 as usize).collect();
-    assert_eq!(h.state().sampling.slices, starts, "the slices it was cut at");
+    let got_starts: Vec<usize> = h.state().sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(got_starts, starts, "the slices it was cut at");
     assert_eq!(h.state().sampling.slice_mode, 3, "kept as set (Manual)");
     // Another slice's pad: they stay.
     h.state_mut().zone = 2;
     h.run_steps(3);
-    assert_eq!(h.state().sampling.slices, starts);
+    let got_starts: Vec<usize> = h.state().sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(got_starts, starts);
     // One taken out and applied again: seven zones, over the same frames.
     h.state_mut().sampling.slices.remove(3);
     let r = tool(&h, "apply");
@@ -395,12 +397,14 @@ fn slice_cue_reroll_and_the_slice_menu() {
     h.run_steps(2);
     assert_eq!(h.state().sampling.playhead, Some(20_000));
     click(&mut h, cue.center());
-    assert_eq!(h.state().sampling.slices, [0, 20_000]);
+    let starts: Vec<usize> = h.state().sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0, 20_000]);
     h.state_mut().prehear_from = Some((soon, 30_000, 44_100));
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
-    assert_eq!(h.state().sampling.slices, [0, 20_000, 30_000], "Enter catches one too");
+    let starts: Vec<usize> = h.state().sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0, 20_000, 30_000], "Enter catches one too");
     h.state_mut().prehear_from = None;
     h.run_steps(2);
     // Random: RE-ROLL moves its picks on; Manual has no such button.
@@ -411,7 +415,7 @@ fn slice_cue_reroll_and_the_slice_menu() {
     assert_eq!(h.state().sampling.seed, 1);
     // Right-click in a slice: kept, then not; and key shifted.
     let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).expect("waveform drawn");
-    h.state_mut().sampling.slices = vec![0, 11_025, 22_050];
+    h.state_mut().sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 11_025, 22_050], 44_100);
     h.run_steps(2);
     let in_second = egui::pos2(wave.left() + wave.width() * 0.4, wave.center().y);
     right_click(&mut h, in_second);
@@ -428,7 +432,8 @@ fn slice_cue_reroll_and_the_slice_menu() {
     let p = project_of(&h);
     let made = p.groups[h.state().group].sounds.iter().find(|x| x.name.ends_with(" keys")).expect("the slice on a new sound");
     assert_eq!(made.sampler.as_ref().unwrap().zones[0].play_range, (11_025, 22_049));
-    assert_eq!(h.state().sampling.slices, [0, 11_025, 22_050], "a right-click adds no slice");
+    let starts: Vec<usize> = h.state().sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0, 11_025, 22_050], "a right-click adds no slice");
 }
 
 /// With several notes selected, resizing one resizes all, and dragging one
@@ -649,4 +654,53 @@ fn zone_tune_drags_at_tenths_of_a_semitone() {
     h.run_steps(2);
     let tune = project_of(&h).groups[0].sounds[0].sampler.as_ref().unwrap().zones[0].tune;
     assert!(tune >= 0.45 && tune <= 0.65, "ZONE TUNE drag moves ~0.1 st/step (got {tune})");
+}
+
+#[test]
+fn slice_undo_survives_same_sound_zone_churn_and_reload() {
+    use crate::layout::sampling::{SamplingState, contiguous_slices};
+    use deckard_engine::sample::Sample;
+    use std::sync::Arc;
+
+    let sample = |n: usize| Arc::new(Sample { rate: 48_000, frames: vec![[0.0; 2]; n] });
+    let key = |z: usize| (0, 0, z, "a.wav".to_string());
+    let mut st = SamplingState::default();
+    st.set_sample(key(0), sample(1000));
+    st.slices = contiguous_slices(&[0, 500], 1000);
+    st.push_slice_undo();
+    st.slices = contiguous_slices(&[0, 250, 500], 1000);
+    st.clear_sample();
+    st.set_sample(key(0), sample(1000));
+    assert!(st.undo_slices());
+    assert_eq!(st.slices.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(), vec![(0, 500), (500, 1000)]);
+
+    st.slices = contiguous_slices(&[0, 250, 500], 1000);
+    st.push_slice_undo();
+    st.slices = contiguous_slices(&[0, 100, 250, 500], 1000);
+    st.set_sample(key(1), sample(1000));
+    assert!(st.undo_slices());
+    assert_eq!(st.slices.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(), vec![(0, 250), (250, 500), (500, 1000)]);
+}
+
+#[test]
+fn slice_undo_survives_take_zone_key_churn() {
+    use crate::layout::sampling::{SamplingState, contiguous_slices};
+    use deckard_engine::sample::Sample;
+    use std::sync::Arc;
+
+    let sample = |n: usize| Arc::new(Sample { rate: 48_000, frames: vec![[0.0; 2]; n] });
+    let mut st = SamplingState::default();
+    let zone_key = (0, 0, 0, "a.wav".to_string());
+    let take_key = (0, 0, usize::MAX, "take.wav".to_string());
+    st.set_sample(zone_key.clone(), sample(1000));
+    st.slices = contiguous_slices(&[0, 500], 1000);
+    st.push_slice_undo();
+    st.slices = contiguous_slices(&[0, 250, 500], 1000);
+
+    // Simulate take/zone focus churn: keep edits and undo.
+    st.set_sample(take_key, sample(1000));
+    st.set_sample(zone_key, sample(1000));
+
+    assert_eq!(st.slices.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(), vec![(0, 250), (250, 500), (500, 1000)]);
+    assert!(st.undo_slices());
 }

@@ -122,3 +122,16 @@ fn velocity_scaling_is_picked_from_a_list() {
     assert_eq!(h.state().settings.velocity_scaling, 2);
     assert!(h.query_by_value("Hard 2").is_some(), "shown as chosen");
 }
+
+#[test]
+fn piano_roll_drag_preview_defaults_on_and_is_saved_independently_of_audition() {
+    let mut h = hardware("M3");
+    h.state_mut().prefs = Some(7);
+    h.run_steps(3);
+    assert!(crate::settings::Settings::parse("").preview_note_drag);
+    assert!(h.state().settings.preview_note_drag);
+    h.get_by_label("Preview notes while dragging").click();
+    h.run_steps(3);
+    let saved = crate::settings::Settings::parse(&h.state().settings.to_text());
+    assert!(!saved.preview_note_drag && saved.audition);
+}

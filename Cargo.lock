@@ -2185,6 +2185,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png",
  "qrcode",
+ "raw-window-handle",
  "rfd",
  "rusqlite",
  "serde_json",
@@ -2193,7 +2194,9 @@ dependencies = [
  "tempfile",
  "tungstenite",
  "ureq",
+ "url",
  "vst3",
+ "wayland-client",
  "windows-sys 0.59.0",
 ]
 
@@ -2424,6 +2427,7 @@ dependencies = [
  "png",
  "serde_json",
  "tempfile",
+ "zbus",
 ]
 
 [[package]]

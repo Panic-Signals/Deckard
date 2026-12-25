@@ -39,6 +39,16 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
              directories TEXT NOT NULL,
              revision INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS missing_manual_roots (
+             path TEXT PRIMARY KEY NOT NULL CHECK (path <> '')
+         );
+         CREATE TABLE IF NOT EXISTS manual_root_visibility (
+             path TEXT PRIMARY KEY NOT NULL CHECK (path <> ''),
+             resolved TEXT,
+             missing INTEGER NOT NULL,
+             alias TEXT,
+             absent TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS browser_ready_catalogs (
              kind TEXT NOT NULL,
              user INTEGER NOT NULL,
@@ -80,6 +90,8 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
         "native_selection",
         "native_items",
         "browser_pending_folders",
+        "missing_manual_roots",
+        "manual_root_visibility",
     ] {
         for operation in ["INSERT", "UPDATE", "DELETE"] {
             let trigger = format!("browser_revision_{table}_{operation}");
@@ -93,6 +105,14 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
                                 OR json_extract(OLD.item,'$.kind') IS NOT json_extract(NEW.item,'$.kind')";
             let (condition, revoke) = match (table, operation) {
                 ("native_items", "INSERT") => (String::new(), String::new()),
+                // Removing a missing-root marker can only admit previously hidden rows.
+                ("missing_manual_roots", "DELETE") => (String::new(), String::new()),
+                ("manual_root_visibility", "INSERT") => ("WHEN NEW.missing OR NEW.absent <> '[]'".into(), format!("{floor};")),
+                ("manual_root_visibility", "DELETE") => ("WHEN OLD.missing OR OLD.absent <> '[]'".into(), String::new()),
+                ("manual_root_visibility", "UPDATE") => (
+                    "WHEN OLD.missing IS NOT NEW.missing OR OLD.alias IS NOT NEW.alias OR OLD.absent IS NOT NEW.absent".into(),
+                    format!("{floor} AND (NEW.missing OR NEW.absent <> '[]');"),
+                ),
                 ("native_items", "UPDATE") => {
                     (format!("WHEN {displaces} OR OLD.item IS NOT NEW.item"), format!("{floor} AND ({displaces});"))
                 }
@@ -124,6 +144,12 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
            UPDATE browser_source_revision SET revision=revision+1 WHERE id=1;
            UPDATE browser_visibility_floor SET revision=(SELECT revision FROM browser_source_revision WHERE id=1) WHERE id=1;
          END;",
+    )
+    .map_err(|error| error.to_string())?;
+    // Keep previously revoked paths hidden until the first refresh updates them.
+    tx.execute_batch(
+        "INSERT OR IGNORE INTO manual_root_visibility SELECT path, NULL, 1, NULL, '[]' FROM missing_manual_roots;
+         DELETE FROM missing_manual_roots;",
     )
     .map_err(|error| error.to_string())?;
     tx.commit().map_err(|error| error.to_string())

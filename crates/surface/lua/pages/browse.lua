@@ -224,6 +224,7 @@ local function buttons(s, shift)
       [4] = group and { text = "+ PATTERNS", selected = b.patterns } or { text = "USER", selected = b.user, inert = true },
       [5] = {
         arrows = true,
+        action = "plug-in slot",
         text = c.slot and c.slot:upper() or "",
         left = c.slots > 0 and (c.slot_index or 1) > 1,
         right = c.slot_index ~= nil and c.slot_index < c.slots,
@@ -233,7 +234,7 @@ local function buttons(s, shift)
     }
   end
   return {
-    [1] = { arrows = true, text = KINDS[b.kind], left = b.kind > 1, right = b.kind < #KINDS },
+    [1] = { arrows = true, action = "category", text = KINDS[b.kind], left = b.kind > 1, right = b.kind < #KINDS },
     [3] = { text = "LOCATE" },
     [4] = { text = "USER", selected = b.user },
     [5] = { text = "PREVIOUS", disabled = n == 0 or b.focus <= 1 },
@@ -447,6 +448,7 @@ local function results(screen, theme, b)
     local i = top + row - 1
     local y = ROW_Y + (row - 1) * ROW_STEP
     local focused = i == b.focus
+    if focused then screen:focused_result(r.name) end
     screen:rect(ROW_X, y, ROW_W - 5, ROW_H, focused and "text" or "browse_row", theme.corner)
     local text = focused and "on_colour" or "text"
     local w = ROW_W - 5 - 14 - (r.favorite and 18 or 0)
@@ -580,7 +582,9 @@ end
 function browse.draw(screen, theme)
   local s = deckard.state()
   local b = lib(s)
-  widgets.buttons(screen, theme, buttons(s, deckard.held("SHIFT")))
+  local shift = deckard.held("SHIFT")
+  widgets.buttons(screen, theme, buttons(s, shift))
+  if b.busy and not shift then screen:display_button(8, "LOAD", true) end
   products(screen, theme, b)
   local n = overlay_shown(b)
   if n then overlay(screen, theme, b, n) else results(screen, theme, b) end

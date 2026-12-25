@@ -13,7 +13,9 @@ fn sliced(n: usize) -> (crate::App, tempfile::TempDir) {
     let (mut app, tmp) = app();
     app.sampling_act(S::Tab(2));
     app.sampling_act(S::SliceMode(3));
-    app.sampling.slices = (0..n).map(|k| k * 44_100 / n).collect();
+    let end = 44_100;
+    let starts: Vec<usize> = (0..n).map(|k| k * end / n).collect();
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&starts, end);
     (app, tmp)
 }
 
@@ -59,7 +61,6 @@ fn seventeen_slices_make_two_groups_of_pads() {
     let (mut app, _tmp) = sliced(17);
     let before = project(&app);
     let (g, s) = (app.group, app.sound);
-    let focus = (g, s, app.zone, app.sampling.tab);
     let name = before.groups[g].sounds[s].name.clone();
     let slices = app.sampling.slices.clone();
     app.sampling_act(S::SliceToEnd(false));
@@ -71,11 +72,11 @@ fn seventeen_slices_make_two_groups_of_pads() {
     assert_eq!((p.groups[n].name.clone(), p.groups[n + 1].name.clone()), (format!("{name} 1"), format!("{name} 2")));
     let used = |gi: usize| p.groups[gi].sounds.iter().filter(|x| !x.slots.is_empty()).count();
     assert_eq!((used(n), used(n + 1)), (16, 1));
-    for (i, &a) in slices.iter().enumerate() {
+    for (i, sl) in slices.iter().enumerate() {
         let snd = &p.groups[n + i / 16].sounds[i % 16];
         let zones = &snd.sampler.as_ref().expect("a sampler on the pad").zones;
         assert_eq!(zones.len(), 1);
-        let b = slices.get(i + 1).copied().unwrap_or(44_100);
+        let (a, b) = (sl.start, sl.end);
         assert_eq!((zones[0].play_range, zones[0].key_range, zones[0].root_key), ((a as i64, b as i64 - 1), (0, 127), 60), "slice {i}");
         assert_eq!(snd.name, format!("{name} {}", i + 1));
         // A Sampler's zone has no tempo: said to play as a sampler does.
@@ -84,7 +85,8 @@ fn seventeen_slices_make_two_groups_of_pads() {
     assert!(p.groups[n].patterns.is_empty(), "No Pattern: none");
     // What was sliced is as it was.
     assert_eq!(format!("{:?}", p.groups[g].sounds), format!("{:?}", before.groups[g].sounds));
-    assert_eq!((app.group, app.sound, app.zone, app.sampling.tab), focus);
+    // The focus is on the first new group's first pad, on EDIT: the pads play the slices.
+    assert_eq!((app.group, app.sound, app.zone, app.sampling.tab), (n, 0, 0, 1));
     assert_eq!(app.sampling.slices, slices);
     assert!(app.status.contains("17 slices"), "{}", app.status);
     // One step back: both groups gone.
@@ -166,7 +168,7 @@ fn a_sync_zone_stays_in_sync_on_its_pad() {
     app.update_sampling();
     app.sampling_act(S::Tab(2));
     app.sampling_act(S::SliceMode(3));
-    app.sampling.slices = vec![0, 22_050];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 22_050], 44_100);
     let n = project(&app).groups.len();
     app.sampling_act(S::ApplyTo(1));
     app.sampling_act(S::ApplySlices);
@@ -195,7 +197,7 @@ fn slices_to_pads_keep_the_mode() {
     app.update_sampling();
     app.sampling_act(S::Tab(2));
     app.sampling_act(S::SliceMode(3));
-    app.sampling.slices = vec![0, 22_050];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 22_050], 44_100);
     let n = project(&app).groups.len();
     app.sampling_act(S::ApplyTo(1));
     app.sampling_act(S::ApplySlices);
@@ -224,7 +226,7 @@ fn export_writes_a_file_per_slice() {
         assert_eq!((s.rate, s.frames.len()), (44_100, 11_025));
     }
     // There already: nothing replaced unless asked.
-    app.sampling.slices = vec![0, 22_050];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 22_050], 44_100);
     let err = app.export_slices_to(&dir, false).unwrap_err();
     assert!(err.contains("Tone 01.wav") && err.contains("there already"), "{err}");
     assert_eq!(deckard_engine::sample::Sample::load(&files[0]).unwrap().frames.len(), 11_025);
@@ -268,7 +270,7 @@ fn a_sync_zones_notes_go_by_its_own_tempo_and_each_slices_length() {
     app.update_sampling();
     app.sampling_act(S::Tab(2));
     app.sampling_act(S::SliceMode(3));
-    app.sampling.slices = vec![0, 11_025, 33_075];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 11_025, 33_075], 44_100);
     let n = project(&app).groups.len();
     app.sampling_act(S::ApplyTo(1));
     app.sampling_act(S::PatternMode(0));
@@ -310,4 +312,45 @@ fn pads_of_one_sample_cut_each_other_off() {
         // The sliced sound is as it was.
         assert_eq!(p.groups[g].sounds[s].channel.choke_group, own);
     }
+}
+
+#[test]
+fn drag_slices_to_another_scene_puts_patterns_there() {
+    let (mut app, _tmp) = sliced(4);
+    let scene1 = app.doc.as_ref().unwrap().borrow_mut().add_scene().unwrap();
+    app.sampling.tab = 2;
+    app.sampling_act(S::ApplyTo(1));
+    app.sampling_act(S::PatternMode(0));
+    app.apply_slices_drag_to_scene(scene1, None);
+    let p = project(&app);
+    let ng = p.groups.len() - 1;
+    assert!(p.scenes[scene1].patterns.contains(&(ng, 0)), "patterns in target scene: {:?}", p.scenes[scene1].patterns);
+    assert!(!p.scenes[0].patterns.iter().any(|(g, _)| *g == ng), "not in focused scene: {:?}", p.scenes[0].patterns);
+    assert_eq!(app.scene, scene1);
+    assert_eq!(app.sampling.tab, 2, "scene slice drops preserve the SLICE tab");
+}
+
+#[test]
+fn drag_slices_to_existing_group_focuses_that_group() {
+    let (mut app, _tmp) = sliced(4);
+    let target = app.doc.as_ref().unwrap().borrow_mut().add_group().unwrap();
+    app.sampling.tab = 2;
+    app.apply_slices_drag_to_scene(app.scene, Some(target));
+    assert_eq!(app.group, target);
+    assert_eq!(app.sampling.tab, 2, "existing-group slice drops preserve the SLICE tab");
+}
+
+#[test]
+fn drag_slices_to_new_scene_creates_scene_and_applies() {
+    let (mut app, _tmp) = sliced(4);
+    let scenes_before = project(&app).scenes.len();
+    app.sampling_act(S::ApplyTo(1));
+    app.sampling_act(S::PatternMode(0));
+    app.apply_slices_drag_to_new_scene();
+    let p = project(&app);
+    assert_eq!(p.scenes.len(), scenes_before + 1);
+    let scene = p.scenes.len() - 1;
+    let ng = p.groups.len() - 1;
+    assert!(p.scenes[scene].patterns.contains(&(ng, 0)), "patterns in new scene: {:?}", p.scenes[scene].patterns);
+    assert_eq!(app.scene, scene);
 }

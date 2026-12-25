@@ -11,11 +11,32 @@ use std::path::Path;
 const PADS: usize = 16;
 
 impl App {
+    pub(crate) fn apply_pending_slice_drop(&mut self) {
+        if let Some((scene, target)) = self.sampling.pending_slice_drop.take() {
+            self.apply_slices_drag_to_scene(scene, target);
+        }
+    }
+
     /// APPLY to pads: `slices` (of `s`, the last ending at `end`) each on a pad of new
     /// groups at the end of the group list, sixteen a group. A pad is a copy of the sliced
     /// sound without its notes, the slice its only zone, at its root on every key. The
-    /// group sliced, the slicer and the focus stay as they are. One undo step.
+    /// group sliced and its slicer stay as they are; the focus goes to the first new
+    /// group's first pad, on EDIT, so the pads play the slices at once (as Maschine
+    /// does). One undo step.
     pub(crate) fn apply_slices_to_pads(&mut self, s: &Sample, slices: &[(usize, usize)], end: usize) {
+        self.apply_slices_to_pads_in_scene(s, slices, end, self.scene, None);
+    }
+
+    /// Like [`Self::apply_slices_to_pads`], but assigns the created patterns to `scene`.
+    /// When `target_group` is set, slices are placed into that group first (no new group for the first 16).
+    pub(crate) fn apply_slices_to_pads_in_scene(
+        &mut self,
+        s: &Sample,
+        slices: &[(usize, usize)],
+        end: usize,
+        scene: usize,
+        target_group: Option<usize>,
+    ) {
         let Some(doc) = self.doc.clone() else { return };
         let (g, snd) = (self.group, self.sound);
         let p = doc.borrow().project().clone();
@@ -37,17 +58,25 @@ impl App {
         let with_notes = self.sampling.pattern_mode < 2;
         let order = chop::note_order(slices.len(), self.sampling.shuffle, self.shuffle_seed());
         let ticks_per_frame = self.slice_ticks_per_frame(&p, s.rate);
-        let scene = self.scene;
         let bar = p.bar_length().max(1);
         let label = "Apply Slices to Pads";
         let mut made = Vec::new();
+        let mut first = None;
         let done = doc.borrow_mut().transaction(label, |d| {
             let clip = d.copy_sound(g, snd)?.without_notes();
             for k in 0..groups {
-                let ng = d.add_group()?;
+                let (ng, rename) = match (k, target_group) {
+                    (0, Some(g)) => (g, false),
+                    _ => (d.add_group()?, true),
+                };
+                if rename {
+                    first.get_or_insert(ng);
+                }
                 let group_name = if groups > 1 { format!("{name} {}", k + 1) } else { name.clone() };
-                d.rename(deckard_doc::Target::Group(ng), &group_name)?;
-                made.push(group_name);
+                if rename {
+                    d.rename(deckard_doc::Target::Group(ng), &group_name)?;
+                }
+                made.push(if rename { group_name } else { d.project().groups.get(ng).map_or(group_name, |g| g.name.clone()) });
                 for (pad, (i, &(a, b))) in slices.iter().enumerate().skip(k * PADS).take(PADS).enumerate() {
                     let zi = zone_of(a);
                     let zone = sampler.zones.get(zi).ok_or("the slice's zone is gone")?;
@@ -125,6 +154,11 @@ impl App {
             }
             Ok(())
         });
+        if let (Ok(()), Some(ng)) = (&done, first) {
+            self.focus_group(ng);
+            self.zone = 0;
+            self.sampling.tab = 1;
+        }
         self.status = match done {
             Ok(()) => format!("{} slices are on the pads of {}", slices.len(), made.join(", ")),
             Err(e) => format!("can't apply the slices: {e}"),
@@ -148,12 +182,16 @@ impl App {
         self.sampling.seed ^ self.sampling.shuffles.wrapping_mul(0x9E37_79B9)
     }
 
-    /// The slices as APPLY cuts them (each to the next), with the sample they are of.
+    /// The slices as APPLY cuts them, with the sample they are of.
     fn cut_slices(&self) -> Option<(std::sync::Arc<Sample>, Vec<(usize, usize)>)> {
         let s = self.sampling.sample.clone()?;
         let r = self.slice_range().unwrap_or((0, s.frames.len()));
-        let starts = if self.sampling.slices.is_empty() { vec![r.0] } else { self.sampling.slices.clone() };
-        let slices = deckard_engine::edit::slices_from(&starts, r.1.min(s.frames.len()));
+        let end = r.1.min(s.frames.len());
+        let slices = if self.sampling.slices.is_empty() {
+            vec![(r.0, end)]
+        } else {
+            self.sampling.slices.iter().map(|sl| (sl.start, sl.end.min(end).max(sl.start + 1))).collect()
+        };
         Some((s, slices))
     }
 
@@ -184,6 +222,50 @@ impl App {
             deckard_engine::edit::write_wav(f, &piece)?;
         }
         Ok(files.len())
+    }
+
+    /// Drag/drop of slices onto groups: apply slices as new sounds (pads) in the scene.
+    /// `target_group`: when set, place the first 16 slices into that group instead of creating a new one.
+    pub(crate) fn apply_slices_drag_to_scene(&mut self, scene: usize, target_group: Option<usize>) {
+        let sampling_tab = self.sampling.tab;
+        let Some((s, slices)) = self.cut_slices() else { return };
+        if slices.len() < 2 {
+            return;
+        }
+        let end = self.slice_range().map_or(s.frames.len(), |r| r.1);
+        let Some(doc) = &self.doc else { return };
+        if scene >= doc.borrow().project().scenes.len() {
+            return;
+        }
+        self.apply_slices_to_pads_in_scene(&s, &slices, end, scene, target_group);
+        self.sampling.tab = sampling_tab;
+        self.focus_scene(scene);
+        if let Some(group) = target_group {
+            if self.doc.as_ref().is_some_and(|doc| group < doc.borrow().project().groups.len()) {
+                self.focus_group(group);
+            }
+        }
+        self.sync_controller();
+    }
+
+    /// Drag/drop of slices onto "new scene": create a scene, then apply slices as new sounds there.
+    pub(crate) fn apply_slices_drag_to_new_scene(&mut self) {
+        let Some((s, slices)) = self.cut_slices() else { return };
+        if slices.len() < 2 {
+            return;
+        }
+        let end = self.slice_range().map_or(s.frames.len(), |r| r.1);
+        let Some(doc) = self.doc.clone() else { return };
+        let scene = match doc.borrow_mut().add_scene() {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = format!("can't create scene: {e}");
+                return;
+            }
+        };
+        self.apply_slices_to_pads_in_scene(&s, &slices, end, scene, None);
+        self.focus_scene(scene);
+        self.sync_controller();
     }
 
     /// EXPORT: asks for a folder (and before replacing files in it), then writes them.

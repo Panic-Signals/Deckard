@@ -37,6 +37,7 @@ impl App {
         if tab.is_none() {
             // Looked at again when the window next opens.
             self.wine_status = None;
+            crate::drag_out::clear_drag_out_dir_pick_request();
         }
     }
 

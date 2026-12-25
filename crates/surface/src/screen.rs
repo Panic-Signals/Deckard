@@ -415,6 +415,15 @@ fn style(lua: &Lua, v: &Value) -> mlua::Result<Style> {
 /// One drawing command recorded by `draw(screen, theme)`.
 #[derive(Clone, PartialEq)]
 pub enum DrawOp {
+    /// The current label and state of a physical button above the display.
+    DisplayButton {
+        index: usize,
+        title: String,
+        disabled: bool,
+        selected: Option<bool>,
+    },
+    /// The visible, highlighted result in the preset Browser.
+    FocusedResult(String),
     /// A wave as a tube draws it ([`Picture::trace`]).
     Trace {
         rect: (i32, i32, i32, i32),
@@ -678,6 +687,7 @@ impl Picture {
         self.clip = region;
         for op in &ops[start..] {
             match op {
+                DrawOp::DisplayButton { .. } | DrawOp::FocusedResult(_) => {}
                 DrawOp::Clip(c) => {
                     self.clip = match (region, *c) {
                         (Some((x0, y0, x1, y1)), Some((a, b, c, d))) => Some((x0.max(a), y0.max(b), x1.min(c), y1.min(d))),
@@ -1247,6 +1257,16 @@ impl Picture {
 impl UserData for Picture {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("size", |_, _, ()| Ok((WIDTH, HEIGHT)));
+        m.add_method_mut("display_button", |_, picture, (number, title, disabled, selected): (usize, String, bool, Option<bool>)| {
+            if (1..=8).contains(&number) {
+                picture.ops.push(DrawOp::DisplayButton { index: number - 1, title, disabled, selected });
+            }
+            Ok(())
+        });
+        m.add_method_mut("focused_result", |_, picture, title: String| {
+            picture.ops.push(DrawOp::FocusedResult(title));
+            Ok(())
+        });
         m.add_method_mut("rect", |lua, p, (x, y, w, h, c, corner): (i32, i32, i32, i32, Value, Option<f32>)| {
             let c = paint(lua, &c)?;
             p.ops.push(DrawOp::Fill { x, y, w, h, c, corner: corner.unwrap_or(1.0) });

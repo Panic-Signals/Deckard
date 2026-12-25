@@ -79,6 +79,8 @@ pub struct Settings {
     pub scrolling_drop_audio: bool,
     /// The browser's FILES tab: folders pinned to its top.
     pub favorite_folders: Vec<PathBuf>,
+    /// Windows/external drag handoff: when set, dragged slices/samples are exported here.
+    pub drag_out_dir: Option<PathBuf>,
     /// The browser's `+ ROUTING` and `+ PATTERNS`: loading a group brings its routing
     /// and its patterns (both on by default; kept between sessions).
     pub load_group_routing: bool,
@@ -193,6 +195,8 @@ pub struct Settings {
     /// The pattern editor's Audition (the speaker over the sound list): clicking a
     /// sound plays it, and so does selecting a note.
     pub audition: bool,
+    /// With Audition on, play each new pitch while moving a piano-roll note.
+    pub preview_note_drag: bool,
     /// The pattern editor shows the Pad view in place of the sound list.
     pub pad_view: bool,
     /// The piano roll is folded to the scale: only its notes' rows (and any the sound
@@ -498,6 +502,7 @@ impl Default for Settings {
             use_vst2: true,
             use_au: true,
             favorite_folders: Vec::new(),
+            drag_out_dir: None,
             load_group_routing: true,
             load_group_patterns: true,
             library_folders: Vec::new(),
@@ -571,6 +576,7 @@ impl Default for Settings {
             metronome_volume: 100,
             focus_follows: true,
             audition: true,
+            preview_note_drag: true,
             pad_view: false,
             scale_fold: false,
             focus_pinned: false,
@@ -715,10 +721,15 @@ impl Settings {
                 "scrolling_drop_audio" => s.scrolling_drop_audio = v != "false",
                 "dir" => dirs.push(PathBuf::from(v)),
                 "favorite_folder" => s.favorite_folders.push(PathBuf::from(v)),
+
+                "drag_out_dir" => {
+                    let p = PathBuf::from(v.trim());
+                    s.drag_out_dir = (!v.trim().is_empty()).then_some(p);
+                }
                 "load_group_routing" => s.load_group_routing = v != "false",
                 "load_group_patterns" => s.load_group_patterns = v != "false",
                 "ni_wine_prefix" => s.ni_wine_prefixes.push(PathBuf::from(v)),
-                "library_folder" => s.library_folders.push(PathBuf::from(v)),
+                "library_folder" if !v.trim().is_empty() => s.library_folders.push(PathBuf::from(v)),
                 "count_in_bars" => s.count_in_bars = v.parse().unwrap_or(1),
                 "input_quantize" => s.input_quantize = v == "true",
                 "check_updates" => s.check_updates = v != "false",
@@ -840,6 +851,7 @@ impl Settings {
                 }
                 "focus_follows" => s.focus_follows = v != "false",
                 "audition" => s.audition = v != "false",
+                "preview_note_drag" => s.preview_note_drag = v != "false",
                 "pad_view" => s.pad_view = v == "true",
                 "scale_fold" => s.scale_fold = v == "true",
                 "focus_pinned" => s.focus_pinned = v == "true",
@@ -1162,6 +1174,9 @@ impl Settings {
         for d in &self.favorite_folders {
             out += &format!("favorite_folder = {}\n", d.display());
         }
+        if let Some(d) = &self.drag_out_dir {
+            out += &format!("drag_out_dir = {}\n", d.display());
+        }
         if !self.load_group_routing {
             out += "load_group_routing = false\n";
         }
@@ -1236,6 +1251,7 @@ impl Settings {
         out += &format!("mikro_mk2_enabled = {}\n", self.mikro_mk2_enabled);
         out += &format!("focus_follows = {}\n", self.focus_follows);
         out += &format!("audition = {}\n", self.audition);
+        out += &format!("preview_note_drag = {}\n", self.preview_note_drag);
         out += &format!("pad_view = {}\n", self.pad_view);
         out += &format!("scale_fold = {}\n", self.scale_fold);
         out += &format!("focus_pinned = {}\n", self.focus_pinned);
@@ -2184,5 +2200,16 @@ mod overlay_tests {
         assert!(s.to_text().contains("show_overlay = false\n"));
         assert!(!Settings::parse(&s.to_text()).show_overlay);
         assert!(Settings::parse("").show_overlay, "and on for anyone who never set it");
+    }
+
+    #[test]
+    fn drag_out_dir_round_trips() {
+        let mut s = Settings::default();
+        assert!(s.drag_out_dir.is_none());
+        s.drag_out_dir = Some(std::path::PathBuf::from("/tmp/slices"));
+        let t = s.to_text();
+        assert!(t.contains("drag_out_dir = /tmp/slices\n"));
+        assert_eq!(Settings::parse(&t).drag_out_dir, Some(std::path::PathBuf::from("/tmp/slices")));
+        assert_eq!(Settings::parse("").drag_out_dir, None);
     }
 }

@@ -1,0 +1,29 @@
+.control:focus-visible,
+.control:focus-within {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.controller-transcript,
+.controller-encoder-action:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.controller-transcript {
+  white-space: pre;
+}
+
+.controller-encoder-action:focus {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  width: max-content;
+}

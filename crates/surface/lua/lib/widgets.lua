@@ -5,6 +5,7 @@
 
 local quick_edit = require("lib.quick_edit")
 local pad_picture = require("lib.pad_picture")
+local mute_mark = require("lib.mute_mark")
 
 local widgets = {}
 
@@ -157,6 +158,7 @@ end
 --                                    two buttons (i and i + 1) stepping through a list
 --   { text = "LOAD", disabled = true }   a button that does nothing now
 --   { star = true }                  a ★ for its label (with selected / disabled)
+--   { text = " ", accessible_name = "Quick Browse" }   an icon with its own name
 --   { dx = 4, ... }                  moved right (a page whose buttons sit apart)
 function widgets.buttons(screen, theme, specs)
   local skip = {}
@@ -164,8 +166,17 @@ function widgets.buttons(screen, theme, specs)
     local b = specs[i]
     local x = widgets.button_x(i) + (b and b.dx or 0)
     if b and not skip[i] then
+      if not b.arrows then
+        local title = b.accessible_name or b.text or (b.star and "Favorites") or ""
+        if title ~= "" then
+          screen:display_button(i, title, not not (b.disabled or b.inert), b.selected)
+        end
+      end
       if b.arrows then
         skip[i + 1] = true
+        local action = b.action or b.text or "option"
+        screen:display_button(i, "Previous " .. action, not b.left)
+        screen:display_button(i + 1, "Next " .. action, not b.right)
         local w = 2 * BUTTON_W + 4
         screen:frame(x, BUTTON_Y, w, BUTTON_H, "button", theme.corner)
         screen:triangle(x + 8, 11, 8, 10, "left", b.left and "text" or "arrow_off")
@@ -192,6 +203,7 @@ function widgets.pin_tabs(screen, theme, on, names, pinned)
   for i, name in ipairs(names) do
     local x = 4 + (i - 1) * 117
     local lit = i == pinned and on
+    screen:display_button(i, name, false, i == pinned)
     if i == pinned then screen:rect(x, BUTTON_Y, 117, BUTTON_H, lit and "button_selected" or "button", theme.corner) end
     if lit then widgets.chase(screen, theme, x, BUTTON_Y, 117, BUTTON_H) end
     screen:label(x, BUTTON_Y + 1, 117, label_h(theme), name, style(theme, lit and "head_selected" or "head"))
@@ -338,10 +350,9 @@ local function tile(screen, theme, x, y, w, h, t)
   end
   -- A tile that isn't chosen is near-neutral dark grey with a trace of its colour,
   -- under text in its colour: a dimmed fill of the same hue put red text on red.
-  local fill = widgets.colour(theme, t.palette)
-  if not t.on then
-    fill = widgets.blend(fill, theme.colors.tile_off or { 0x1c, 0x1c, 0x1c }, theme.tile_tint or 0.08)
-  end
+  local lit = widgets.colour(theme, t.palette)
+  local unlit = widgets.blend(lit, theme.colors.tile_off or { 0x1c, 0x1c, 0x1c }, theme.tile_tint or 0.08)
+  local fill = t.on and lit or unlit
   screen:rect(x, y, w, h, fill, theme.corner)
   local text = t.on and theme.colors.on_colour or widgets.colour(theme, t.palette, false, true)
   if not t.on and contrast(text, fill) < 3 then text = theme.colors.on_colour end
@@ -371,6 +382,9 @@ local function tile(screen, theme, x, y, w, h, t)
       if lit > 0 then screen:rect(x + w - 12 + k * 3, y + h - 5 - lit, 2, lit, text) end
     end
   end
+  -- (A muted one's speaker is the fill the tile would have the other way: bright on a
+  -- tile that isn't chosen, the dark of one that isn't on a tile that is.)
+  if t.muted then mute_mark.draw(screen, x, y, w, h, t.on and unlit or lit, fill) end
 end
 
 -- `s` in two lines `w` wide in style `st`: as it is when it fits, else broken after the
@@ -408,7 +422,8 @@ function widgets.group_tiles(screen, theme, tiles, y, h, dx)
 end
 
 -- The right screen's 4 × 4 pads (`pads[1..16]`, pad 1 bottom left): each
--- { name, palette, on }, { empty = true } or { add = true } (a "+" for a new one).
+-- { name, palette, on, muted }, { empty = true } or { add = true } (a "+" for a new
+-- one). A muted one has the crossed-out speaker over it (lib/mute_mark.lua).
 function widgets.pad_grid(screen, theme, pads)
   for i = 1, 16 do
     local t = pads[i] or { empty = true }
@@ -509,7 +524,7 @@ function widgets.sound_pads(s)
   for i = 1, 16 do
     local snd = group and group.sounds[i]
     if snd and snd.used then
-      out[i] = { name = snd.name, palette = snd.palette, on = snd.selected or i == s.sound, meter = snd.meter }
+      out[i] = { name = snd.name, palette = snd.palette, on = snd.selected or i == s.sound, meter = snd.meter, muted = snd.muted }
     elseif (snd and snd.selected) or i == s.sound then
       out[i] = { name = "", palette = 15, on = true }
     else
@@ -534,6 +549,7 @@ function widgets.group_bank(s, on)
         palette = group.palette,
         on = on(g, group),
         meter = group.meter,
+        muted = group.muted,
       }
     end
   end

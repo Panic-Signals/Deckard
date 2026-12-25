@@ -48,6 +48,8 @@ function S.tab_sequence(sm)
   if is_layers(sm) then
     return { 1, 2, 5, 4 }
   end
+  -- With no sample there is only RECORD, which makes one (as on the MK3).
+  if not samp then return { 1 } end
   return { 1, 2, 3, 4 }
 end
 
@@ -250,8 +252,12 @@ local function step_knob_value(st, sm, k, steps)
     delta = steps * per
   elseif step_v < 1 then
     local span = max_v - min_v
-    if span > 10 then
-      -- Tune (-36..36 step 0.01): 0.50 st coarse, 0.01 st fine
+    if k.key and k.key:match("%.Tune$") then
+      -- Tune (-36..36 step 0.01): a semitone a click, onto a whole one; a cent with SHIFT
+      if not shift then cur = math.floor(cur + 0.5) end
+      delta = steps * (shift and step_v or 1)
+    elseif span > 10 then
+      -- (Wide and fine, as a tempo is: 0.50 coarse, a step fine.)
       delta = steps * (shift and step_v or 0.5)
     else
       delta = steps * step_v * (shift and 1 or 5)
@@ -266,7 +272,7 @@ local function step_knob_value(st, sm, k, steps)
   local raw = st.clamp(cur + delta, min_v, max_v)
   local snapped = math.floor((raw - min_v) / step_v + 0.5) * step_v + min_v
   snapped = st.clamp(math.floor(snapped * 1000 + 0.5) / 1000, min_v, max_v)
-  if snapped == cur then return nil end
+  if snapped == (k.value or k.min or 0) then return nil end
   return snapped
 end
 

@@ -13,6 +13,7 @@ local pin = require("lib.pin")
 local quick_edit = require("lib.quick_edit")
 local back = require("lib.back")
 local strip = require("lib.strip")
+local solo = require("lib.solo")
 
 local global = {}
 
@@ -543,6 +544,7 @@ function global.leds()
     end
   else
     local first = (s.group - 1) // 8 * 8
+    local soloed_group = solo.group(s)
     local held_any = false
     for h = 1, 16 do held_any = held_any or deckard.pad_held(h) end
     for i = 1, 8 do
@@ -552,6 +554,9 @@ function global.leds()
       if not group then
         -- (The place after the last group makes a new one.)
         if g == #s.groups + 1 and not muting then deckard.led(name, 16, false) else deckard.led(name, "off") end
+      elseif g == soloed_group then
+        -- (The soloed group's button pulses.)
+        deckard.led(name, group.palette, solo.bright())
       elseif muting then
         deckard.led(name, group.palette, not group.muted, s.playing and group.playing and not held_any)
       else
@@ -614,6 +619,7 @@ function global.leds()
     end
     return
   end
+  local soloed_sound = solo.sound(s)
   for i = 1, 16 do
     local sound = sounds[i]
     local name = "PAD_" .. i
@@ -623,6 +629,9 @@ function global.leds()
       deckard.led(name, WHITE, true, true)
     elseif not sound or (not sound.used and not chosen and not deckard.pad_held(i) and not sound.playing and not loop_on) then
       deckard.led(name, "off")
+    elseif i == soloed_sound and not deckard.pad_held(i) then
+      -- (The soloed sound's pad pulses.)
+      deckard.led(name, sound.palette, solo.bright())
     elseif muting then
       deckard.led(name, sound.palette, not sound.muted, sound.playing and not deckard.pad_held(i))
     elseif not sound.used then

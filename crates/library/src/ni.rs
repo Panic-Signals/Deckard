@@ -266,6 +266,15 @@ impl NiIndex {
         Ok(Results::of(items, q, products.into_iter().collect()))
     }
 
+    pub(super) fn indexed_paths(&self) -> Result<Vec<PathBuf>, String> {
+        let db = self.db.borrow();
+        let mut query = db.0.prepare("SELECT DISTINCT file_name FROM k_sound_info WHERE hidden_for=0").map_err(|e| e.to_string())?;
+        let rows = query.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from)).map_err(|e| e.to_string())?;
+        let mut paths = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        paths.sort_unstable();
+        Ok(paths)
+    }
+
     /// Only match a content root's identifier when its declared product agrees
     /// with the Browser label. An expansion may contain presets for other products.
     pub(crate) fn browser_owners(&self) -> Vec<(String, String, PathBuf)> {

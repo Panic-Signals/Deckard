@@ -511,15 +511,48 @@ fn the_table_carries_the_type_sizes_and_subs() {
 }
 
 #[test]
-fn a_turn_only_frame_leaves_the_caps_alone() {
-    // Turns ride the lights frame, but a frame carrying only turns must not touch
-    // the caps: the page reads a missing LED as a dark one, so painting it would
-    // flicker every button out on every turn.
+fn browser_turn_expiry_sends_no_led_snapshot() {
     let (_server, port) = Server::start(Some(0)).expect("the server binds");
-    let (head, js) = http_get(port, "/mk3.js");
-    assert!(head.starts_with("HTTP/1.1 200"), "GET /mk3.js is 200: {head}");
-    assert!(String::from_utf8_lossy(&js).contains("turn-only"), "turn-only frames skip the caps");
-    drop(_server);
+    let mut ws = connect(port);
+    ws.send(Message::from(r#"{"type":"turn","id":"knob3","steps":1}"#)).unwrap();
+    let wait = Duration::from_secs(3);
+    let (_, turn) = read_kind(&mut ws, 2, wait).expect("the browser turn arrives");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&turn).unwrap()["turns"]["knob3"]["dir"], 1);
+    let (_, expiry) = read_kind(&mut ws, 2, wait).expect("the browser turn expires");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&expiry).unwrap(), serde_json::json!({"turns": {}}));
+}
+
+#[test]
+fn reconnect_gets_the_latest_led_snapshot_after_a_shared_turn() {
+    let (mut server, port) = Server::start(Some(0)).expect("the server binds");
+    let mut ws = connect(port);
+    let wait = Duration::from_secs(3);
+    let lit_leds = Leds { buttons: [0x11; 63], pads: [0x22; 42] };
+    server.show(&frame_without_screens(lit_leds.clone()));
+    let (_, lit) = read_kind(&mut ws, 2, wait).expect("the full snapshot arrives");
+    assert!(serde_json::from_slice::<serde_json::Value>(&lit).unwrap()["BUTTON_PAD_MODE"].is_array());
+
+    let mut out = frame_without_screens(lit_leds);
+    out.turns = vec![crate::TurnWire { id: "knob3", dir: 1, phase: 90.0, speed: 400.0, age_ms: 12 }];
+    server.show(&out);
+    let (_, turn) = read_kind(&mut ws, 2, wait).expect("the shared turn arrives");
+    assert!(serde_json::from_slice::<serde_json::Value>(&turn).unwrap()["turns"]["knob3"].is_object());
+    drop(ws);
+
+    let mut ws = connect(port);
+    let (_, retained) = read_kind(&mut ws, 2, wait).expect("the reconnect gets the LED snapshot");
+    assert_eq!(retained, lit);
+
+    // From lit to all off with another turn in the very same app update.
+    out.leds = Leds { buttons: [0; 63], pads: [0; 42] };
+    server.show(&out);
+    let (_, dark) = read_kind(&mut ws, 2, wait).expect("the all-off LED snapshot arrives");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&dark).unwrap(), serde_json::json!({}));
+    let (_, turn) = read_kind(&mut ws, 2, wait).expect("the simultaneous turn arrives");
+    assert!(serde_json::from_slice::<serde_json::Value>(&turn).unwrap()["turns"]["knob3"].is_object());
+    let mut late = connect(port);
+    let (_, retained) = read_kind(&mut late, 2, wait).expect("a late client gets the all-off LED snapshot");
+    assert_eq!(retained, dark);
 }
 
 #[test]
@@ -803,4 +836,40 @@ fn the_home_screen_icon_is_served() {
     assert!(body.starts_with(b"\x89PNG"), "a PNG");
     let (head, _) = http_get(port, "/icon-64.png");
     assert!(head.starts_with("HTTP/1.1 404"), "only the sizes the pages name: {head}");
+}
+
+#[test]
+fn browser_gets_current_load_state_and_focused_preset() {
+    use deckard_surface::{Surface, View};
+    let (mut server, port) = Server::start(Some(0)).expect("the server binds");
+    let mut ws = connect(port);
+    let mut surface = Surface::new();
+    let mut view = View::default();
+    view.browser.kind = 6;
+    surface.event(&Event::Button("BUTTON_BROWSE", true), &view, Instant::now());
+    let mut out = test_frame(0, [0, 0, 0, 255]);
+    for (busy, ready) in [(false, false), (true, false), (false, true)] {
+        view.browser.busy = busy;
+        if busy || ready {
+            view.browser.results = vec![("Bright & Wide".into(), false)];
+        }
+        let (count, picture) = surface.screen_picture(&view).expect("the browser picture changes");
+        out.screens = Some((count, crate::mk3_io::ScreenFrame::Picture(std::sync::Arc::new(picture))));
+        server.show(&out);
+        let (_, payload) = read_kind(&mut ws, 3, Duration::from_secs(3)).expect("screen semantics arrive with the picture");
+        let text: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(text["buttons"][7]["title"], "LOAD");
+        assert_eq!(text["buttons"][7]["disabled"], !ready);
+        if ready {
+            assert_eq!(text["result"], "Bright & Wide");
+        }
+    }
+    let mut late = connect(port);
+    let (_, payload) = read_kind(&mut late, 3, Duration::from_secs(3)).expect("late join gets the current semantics");
+    let text: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(text["result"], "Bright & Wide");
+
+    ws.send(Message::from(r#"{"type":"turn","id":"knob8","steps":-1}"#)).unwrap();
+    let got = drain_until(&mut server, Duration::from_secs(2), |events| !events.is_empty());
+    assert!(matches!(got.as_slice(), [Event::Knob(7, value)] if *value < 0.0), "{got:?}");
 }
