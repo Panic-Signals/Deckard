@@ -265,6 +265,10 @@ struct Mulholland {
     env_c: f32,
 }
 
+fn flush_tiny(x: f32) -> f32 {
+    if x.abs() < 1e-30 { 0.0 } else { x }
+}
+
 impl Mulholland {
     /// The constructor's state, then `setSampleRate(sr)` (the processor's constructor uses
     /// 44100).
@@ -518,6 +522,18 @@ impl Mulholland {
         self.hcnt = 0;
     }
 
+    // Decaying filters can get stuck on subnormals on threads without flush-to-zero.
+    // Clear only inaudible residue, so sustained feedback keeps ringing.
+    fn flush_tail(&mut self) {
+        for state in [&mut self.s1, &mut self.s2, &mut self.hp1, &mut self.hp2, &mut self.pre, &mut self.de]
+            .into_iter()
+            .chain(&mut self.by1)
+            .chain(&mut self.by2)
+        {
+            *state = state.map(flush_tiny);
+        }
+    }
+
     /// The control tick (§3.5): the feedback delay follows the level, the glides advance,
     /// and the four low-pass biquads are redesigned.
     fn tick(&mut self) {
@@ -571,6 +587,10 @@ impl Mulholland {
 
     /// One stereo sample (`MullhollandDriveImpl::processAudio`, §3.3).
     fn sample(&mut self, l: f32, r: f32) -> (f32, f32) {
+        // Use the stereo delay cursor to check every 32 frames regardless of block size.
+        if self.w.is_multiple_of(64) {
+            self.flush_tail();
+        }
         let x = [l, r, l, r];
         let al = l.abs();
         let ar = r.abs();
@@ -686,8 +706,8 @@ impl Mulholland {
         let wet = [y2[2] + (y2[0] - y2[2]) * xf, y2[3] + (y2[1] - y2[3]) * xf];
         // The feedback delay: write, then read `di + frac` frames back.
         let len = self.buf.len();
-        self.buf[self.w] = wet[0];
-        self.buf[self.w + 1] = wet[1];
+        self.buf[self.w] = flush_tiny(wet[0]);
+        self.buf[self.w + 1] = flush_tiny(wet[1]);
         self.w += 2;
         if self.w >= len {
             self.w = 0;
@@ -1653,3 +1673,7 @@ mod tests {
         assert!(rms(&l[..100]) > 1e-3);
     }
 }
+
+#[cfg(test)]
+#[path = "distortion_tests.rs"]
+mod distortion_tests;
