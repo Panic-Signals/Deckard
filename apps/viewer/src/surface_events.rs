@@ -177,8 +177,8 @@ impl App {
         }
         let Some(doc) = self.doc.clone() else { return };
         let done = match what {
-            "undo" => self.undo_slice() || doc.borrow_mut().undo(),
-            "redo" => self.redo_slice() || doc.borrow_mut().redo(),
+            "undo" => self.undo_slice_edit() || doc.borrow_mut().undo(),
+            "redo" => self.redo_slice_edit() || doc.borrow_mut().redo(),
             "undo_step" => doc.borrow_mut().undo_step(),
             "redo_step" => doc.borrow_mut().redo_step(),
             "copy" => {

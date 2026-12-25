@@ -104,6 +104,38 @@ impl Stretch {
     }
 }
 
+/// One slice region (start inclusive, end exclusive).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SliceMark {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl SliceMark {
+    pub fn new(start: usize, end: usize) -> Self {
+        let (start, end) = if end > start { (start, end) } else { (start, start + 1) };
+        Self { start, end }
+    }
+
+    pub fn contains(&self, f: usize) -> bool {
+        f >= self.start && f < self.end
+    }
+}
+
+/// Build contiguous slices from sorted start points.
+pub fn contiguous_slices(starts: &[usize], end: usize) -> Vec<SliceMark> {
+    let mut s: Vec<usize> = starts.iter().copied().filter(|&x| x < end).collect();
+    s.sort_unstable();
+    s.dedup();
+    s.iter()
+        .enumerate()
+        .map(|(i, &start)| {
+            let e = s.get(i + 1).copied().unwrap_or(end).max(start + 1).min(end.max(start + 1));
+            SliceMark { start, end: e }
+        })
+        .collect()
+}
+
 /// The view's state, kept between frames.
 pub struct SamplingState {
     pub tab: usize,
@@ -118,12 +150,8 @@ pub struct SamplingState {
     /// Split and Grid start from it.
     pub selected: bool,
     pub clipboard: Option<Sample>,
-    /// Slice starts (frames), sorted.
-    pub slices: Vec<usize>,
-    /// The slice edits made by hand, for undo.
-    pub slice_history: crate::slice_edit::SliceHistory,
-    /// The slice selected in Manual (its frame): DEL removes it.
-    pub picked_slice: Option<usize>,
+    /// Slice regions (frames), sorted by start.
+    pub slices: Vec<SliceMark>,
     pub slice_mode: usize,
     /// Find's count (`FIND_COUNTS`).
     pub find: usize,
@@ -131,7 +159,7 @@ pub struct SamplingState {
     pub random: usize,
     pub seed: u64,
     /// Find's and Random's slices that stay through a re-roll or another count (frames,
-    /// each one of `slices`).
+    /// identified by slice start).
     pub kept: Vec<usize>,
     pub split: usize,
     pub grid: usize,
@@ -139,8 +167,6 @@ pub struct SamplingState {
     pub zero_x: bool,
     /// The SLICE tool removes instead of adding.
     pub remove_tool: bool,
-    /// Neither tool is on (its button was clicked again): a click plays the slice.
-    pub tool_off: bool,
     pub pattern_mode: usize,
     /// Where APPLY puts the slices (`APPLY_TO`), and whether its notes play them shuffled.
     pub apply_to: usize,
@@ -160,6 +186,13 @@ pub struct SamplingState {
     /// The focused zone's sample and its peaks.
     pub sample: Option<Arc<Sample>>,
     pub sample_key: Option<(usize, usize, usize, String)>,
+    /// Slice markers/kept markers per sample key, preserved across sound/group switches.
+    slices_by_key: std::collections::HashMap<(usize, usize, usize, String), (Vec<SliceMark>, Vec<usize>)>,
+    /// Slice edit undo/redo (local to sampler slice UI).
+    slice_undo: Vec<(Vec<SliceMark>, Vec<usize>)>,
+    slice_redo: Vec<(Vec<SliceMark>, Vec<usize>)>,
+    pub(crate) slice_move_undo_armed: bool,
+    pub(crate) pending_slice_drop: Option<(usize, Option<usize>)>,
     peaks: Vec<[(f32, f32); 2]>,
     /// Where the focused zone plays (frames).
     pub playhead: Option<usize>,
@@ -188,19 +221,21 @@ impl Default for SamplingState {
             selected: false,
             clipboard: None,
             slices: Vec::new(),
-            slice_history: Default::default(),
-            picked_slice: None,
             slice_mode: 0,
             find: 2,
             random: 2,
             seed: 0,
             kept: Vec::new(),
+            slices_by_key: Default::default(),
+            slice_undo: Vec::new(),
+            slice_redo: Vec::new(),
+            slice_move_undo_armed: false,
+            pending_slice_drop: None,
             split: 1,
             grid: 2,
             sensitivity: 0.5,
             zero_x: true,
             remove_tool: false,
-            tool_off: false,
             pattern_mode: 2,
             apply_to: 0,
             shuffle: false,
@@ -269,17 +304,43 @@ fn column_of(frames: &[[f32; 2]], peaks: &[[(f32, f32); 2]], a: usize, b: usize)
 }
 
 impl SamplingState {
-    /// A tool's button clicked (`remove`: REMOVE's, else SLICE's): that tool on, or, the
-    /// one that was on, off.
-    pub fn pick_tool(&mut self, remove: bool) {
-        self.tool_off = !self.tool_off && self.remove_tool == remove;
-        self.remove_tool = remove;
+    pub(crate) fn push_slice_undo(&mut self) {
+        self.slice_undo.push((self.slices.clone(), self.kept.clone()));
+        if self.slice_undo.len() > 128 {
+            let drop = self.slice_undo.len() - 128;
+            self.slice_undo.drain(0..drop);
+        }
+        self.slice_redo.clear();
     }
 
-    /// The tool a click on the waveform uses (`Some(true)`: REMOVE, `Some(false)`:
-    /// SLICE), in Manual with one on. None (also with ALT held): the click plays the slice.
-    pub fn click_tool(&self, alt: bool) -> Option<bool> {
-        (self.slice_mode == 3 && !self.tool_off && !alt).then_some(self.remove_tool)
+    pub(crate) fn clear_slice_undo(&mut self) {
+        self.slice_undo.clear();
+        self.slice_redo.clear();
+    }
+
+    pub(crate) fn slice_undo_len(&self) -> usize {
+        self.slice_undo.len()
+    }
+    pub(crate) fn slice_redo_len(&self) -> usize {
+        self.slice_redo.len()
+    }
+    pub fn undo_slices(&mut self) -> bool {
+        let Some(prev) = self.slice_undo.pop() else {
+            return false;
+        };
+        self.slice_redo.push((self.slices.clone(), self.kept.clone()));
+        self.slices = prev.0;
+        self.kept = prev.1;
+        true
+    }
+    pub fn redo_slices(&mut self) -> bool {
+        let Some(next) = self.slice_redo.pop() else {
+            return false;
+        };
+        self.slice_undo.push((self.slices.clone(), self.kept.clone()));
+        self.slices = next.0;
+        self.kept = next.1;
+        true
     }
 
     /// Show `sample` (for `key`), computing its peak blocks. The part of it shown stays
@@ -290,10 +351,20 @@ impl SamplingState {
         let changed = self.sample_key.as_ref().is_none_or(|k| (k.0, k.1, k.2) != (key.0, key.1, key.2));
         let len = sample.frames.len();
         if changed {
-            // Another zone of the same file (a slice of it) keeps the slices shown.
-            let same_file = self.sample_key.as_ref().is_some_and(|k| (k.0, k.1, &k.3) == (key.0, key.1, &key.3));
-            if let (Some(old), Some(v)) = (self.sample_key.take(), self.view) {
-                self.views.insert(old, v);
+            let prev_key = self.sample_key.clone();
+            let had_prev = prev_key.is_some();
+            let same_sound = prev_key.as_ref().is_some_and(|old| (old.0, old.1) == (key.0, key.1));
+            let is_take_key = |k: &(usize, usize, usize, String)| k.2 == usize::MAX;
+            let take_zone_churn = same_sound && (prev_key.as_ref().is_some_and(is_take_key) || is_take_key(&key));
+            if let Some(old) = self.sample_key.take() {
+                if let Some(v) = self.view {
+                    self.views.insert(old.clone(), v);
+                }
+                if !self.slices.is_empty() || !self.kept.is_empty() {
+                    self.slices_by_key.insert(old.clone(), (self.slices.clone(), self.kept.clone()));
+                } else {
+                    self.slices_by_key.remove(&old);
+                }
             }
             let fit = |(a, b): (f64, f64)| {
                 let span = (b - a).min(len as f64);
@@ -303,9 +374,16 @@ impl SamplingState {
             self.view = self.views.get(&key).copied().or(self.view).and_then(fit);
             self.selection = None;
             self.selected = false;
-            if !same_file {
-                self.slices.clear();
-                self.kept.clear();
+            // Keep slice undo across focus/key churn; explicit close clears it.
+            // Avoid take/zone key churn wiping in-progress slice edits/undo for the same sound.
+            if !take_zone_churn {
+                if let Some((slices, kept)) = self.slices_by_key.get(&key).cloned() {
+                    self.slices = slices;
+                    self.kept = kept;
+                } else if had_prev && !same_sound {
+                    self.slices.clear();
+                    self.kept.clear();
+                }
             }
         } else if self.len() != len {
             self.view = None;
@@ -322,8 +400,13 @@ impl SamplingState {
 
     /// No sample to show (what the last one showed is kept for when it comes back).
     pub fn clear_sample(&mut self) {
-        if let (Some(old), Some(v)) = (self.sample_key.take(), self.view) {
-            self.views.insert(old, v);
+        if let Some(old) = self.sample_key.take() {
+            if let Some(v) = self.view {
+                self.views.insert(old.clone(), v);
+            }
+            if !self.slices.is_empty() || !self.kept.is_empty() {
+                self.slices_by_key.insert(old, (self.slices.clone(), self.kept.clone()));
+            }
         }
         self.sample = None;
     }
@@ -498,6 +581,8 @@ pub enum SamplingAct {
     /// Drag the sample (or stem lane `.0`) out of the window as a file: the part
     /// selected, else the part the zone plays; `true`: all of it.
     DragOut(Option<usize>, bool),
+    /// Drag a slice range out (macOS native external drag; internal DnD uses payload).
+    DragOutSlice(usize, usize),
     /// SLICE: hear the slice this frame is in.
     PlaySliceAt(usize),
     /// Play the focused zone on this key, or stop it if it sounds.
@@ -537,9 +622,10 @@ pub enum SamplingAct {
     RemoveTool(bool),
     SliceAt(usize),
     RemoveSliceAt(usize),
-    MoveSlice(usize, usize),
-    /// The slice at this frame selected (Manual), or none.
-    PickSlice(Option<usize>),
+    MoveSliceStart(usize, usize),
+    MoveSliceEnd(usize, usize),
+    /// Move a shared contiguous boundary (end of i-1 / start of i) together.
+    MoveSliceBoundary(usize, usize),
     ClearSlices,
     ApplySlices,
     PatternMode(usize),
@@ -621,6 +707,20 @@ pub(crate) fn frames_text(f: usize, rate: u32) -> String {
 
 /// A recorded take being dragged from RECORD's list (its file), to drop on a sound.
 pub struct DraggedTake(pub std::path::PathBuf);
+
+/// A slice-apply drag from the Sampler's Slice section onto a scene.
+#[derive(Clone, Copy)]
+pub struct DraggedSlices;
+
+/// Drag a slice range out of the sampler.
+#[derive(Clone, Copy, Debug)]
+pub struct DraggedSlice {
+    pub group: usize,
+    pub sound: usize,
+    pub zone: usize,
+    pub start: usize,
+    pub end: usize,
+}
 
 /// What the Sampling view works on in sound (`g`, `s`): its Sampler's zone `zi`, or, for
 /// an Audio plug-in, its take `zi` as a zone (its sample and play range, no loop); each
@@ -830,25 +930,9 @@ pub fn panel(ui: &mut Ui, app: &App, p: &Project, rect: Rect, acts: &mut Vec<Act
             acts.push(sact(SamplingAct::Audition(z.root_key)));
         }
         let name = z.sample.path.rsplit(['/', '\\']).next().unwrap_or("");
-        let t = painter.text(
-            Pos2::new(play.right() + 6.0, info.center().y),
-            Align2::LEFT_CENTER,
-            name,
-            font(12.0),
-            crate::layout::on_field(gcol),
-        );
-        // Out of the window, as a file: onto another sampler, a track, the Finder.
-        let grip = Rect::from_min_size(Pos2::new(t.right() + 8.0, info.top() + 1.0), Vec2::new(40.0, 14.0));
-        let resp = ui.interact(grip, ui.id().with("samp-drag-out"), Sense::drag()).on_hover_text(
-            "Drag this onto another application (a sampler, a track, the Finder): the part selected, else the part this zone plays, as a WAV. Alt-drag: the whole file",
-        );
-        painter.rect_filled(grip, 2.0, if resp.hovered() || resp.dragged() { s03() } else { s01() });
-        painter.text(grip.center(), Align2::CENTER_CENTER, "DRAG", font(9.0), if resp.hovered() { white(245) } else { white(200) });
-        if resp.drag_started() {
-            acts.push(sact(SamplingAct::DragOut(None, ui.input(|i| i.modifiers.alt))));
-        }
+        let t = painter.text(Pos2::new(play.right() + 6.0, info.center().y), Align2::LEFT_CENTER, name, font(12.0), gcol);
         let d = painter.text(
-            Pos2::new(grip.right() + 10.0, info.center().y),
+            Pos2::new(t.right() + 10.0, info.center().y),
             Align2::LEFT_CENTER,
             frames_text(s.frames.len(), s.rate),
             font(12.0),
@@ -1420,18 +1504,110 @@ fn wave(
             painter.galley(at, g, warp_col);
         }
     }
-    // Slice markers.
-    if slices {
-        for (i, &s) in st.slices.iter().enumerate() {
-            let x = fx(s as f64);
-            let picked = st.picked() == Some(i);
-            let line = if picked { Stroke::new(2.0, crate::layout::ink()) } else { Stroke::new(1.0, white(164)) };
-            painter.vline(x, w.y_range(), line);
-            let number = if picked { crate::layout::ink() } else { white(142) };
-            painter.text(Pos2::new(x + 3.0, w.top() + 2.0), Align2::LEFT_TOP, (i + 1).to_string(), font(9.0), number);
+    let mut hovered_slice: Option<usize> = None;
+    if slices && egui::DragAndDrop::payload::<DraggedSlices>(ui.ctx()).is_none() {
+        let sticky_id = ui.id().with("slice-hover-sticky");
+        let fresh_press = ui.input(|i| i.pointer.any_pressed());
+        let grab_id = ui.id().with("sample-wave-drag");
+        if fresh_press || !ui.input(|i| i.pointer.any_down()) {
+            ui.data_mut(|d| d.remove::<Option<Grab>>(grab_id));
+        }
+        let locked = if ui.input(|i| i.pointer.any_down()) && !fresh_press {
+            ui.data(|d| d.get_temp::<usize>(ui.id().with("slice-drag-idx"))).or_else(|| {
+                ui.data(|d| d.get_temp::<Option<Grab>>(grab_id)).flatten().and_then(|g| match g {
+                    Grab::SliceStart(i) | Grab::SliceEnd(i) | Grab::SliceBoundary(i) | Grab::SliceDrag(i) => Some(i),
+                    _ => None,
+                })
+            })
+        } else {
+            if !ui.input(|i| i.pointer.any_down()) {
+                ui.data_mut(|d| d.remove::<usize>(ui.id().with("slice-drag-idx")));
+            }
+            None
+        };
+        let just_released = ui.input(|i| i.pointer.any_released());
+        if let Some(i) = locked {
+            ui.data_mut(|d| d.insert_temp(sticky_id, i));
+        }
+        let sticky = if locked.is_some() || just_released { ui.data(|d| d.get_temp::<usize>(sticky_id)) } else { None };
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos())) {
+            hovered_slice = st
+                .slices
+                .iter()
+                .enumerate()
+                .filter(|(_, sl)| {
+                    let x0 = fx(sl.start as f64);
+                    let x1 = fx(sl.end as f64);
+                    pos.x >= x0.min(x1) && pos.x <= x0.max(x1) && w.y_range().contains(pos.y)
+                })
+                .min_by_key(|(i, sl)| {
+                    let prefer = locked == Some(*i) || sticky == Some(*i);
+                    let span = sl.end.saturating_sub(sl.start);
+                    (!prefer, span, usize::MAX - *i)
+                })
+                .map(|(i, _)| i);
+            if !just_released && locked.is_none() {
+                ui.data_mut(|d| d.remove::<usize>(sticky_id));
+            }
+        } else if locked.is_none() {
+            ui.data_mut(|d| d.remove::<usize>(sticky_id));
+        }
+        if let Some(i) = locked {
+            hovered_slice = Some(i);
+        }
+        if !st.slices.is_empty() {
+            let mut covered: Vec<(f64, f64)> = st.slices.iter().map(|sl| (sl.start as f64, sl.end as f64)).collect();
+            covered.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let mut merged: Vec<(f64, f64)> = Vec::new();
+            for (a, b) in covered {
+                if let Some(last) = merged.last_mut() {
+                    if a <= last.1 {
+                        last.1 = last.1.max(b);
+                        continue;
+                    }
+                }
+                merged.push((a, b));
+            }
+            let dim = Color32::from_black_alpha(90);
+            let mut x = v0;
+            for (a, b) in &merged {
+                let a = (*a).clamp(v0, v1);
+                if a > x {
+                    painter.rect_filled(Rect::from_x_y_ranges(fx(x)..=fx(a), w.y_range()), 0.0, dim);
+                }
+                x = x.max((*b).clamp(v0, v1));
+            }
+            if x < v1 {
+                painter.rect_filled(Rect::from_x_y_ranges(fx(x)..=fx(v1), w.y_range()), 0.0, dim);
+            }
+            if let Some(i) = hovered_slice {
+                if let Some(sl) = st.slices.get(i) {
+                    let r = Rect::from_x_y_ranges(fx(sl.start as f64)..=fx(sl.end as f64), w.y_range());
+                    painter.rect_filled(r, 0.0, Color32::from_white_alpha(18));
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_white_alpha(40)), StrokeKind::Inside);
+                }
+            }
+        }
+        for (i, sl) in st.slices.iter().enumerate() {
+            let xs = fx(sl.start as f64);
+            let xe = fx(sl.end as f64);
+            painter.vline(xs, w.y_range(), Stroke::new(1.0, white(164)));
+            if xe != xs {
+                painter.vline(xe, w.y_range(), Stroke::new(1.0, white(120)));
+            }
+            painter.text(Pos2::new(xs + 3.0, w.top() + 2.0), Align2::LEFT_TOP, (i + 1).to_string(), font(9.0), white(142));
             // A kept slice (it stays through re-rolls): a block on its line.
-            if matches!(st.slice_mode, 4 | 5) && st.kept.contains(&s) {
-                painter.rect_filled(Rect::from_min_size(Pos2::new(x - 3.0, w.top() + 15.0), Vec2::splat(7.0)), 1.0, white(230));
+            if matches!(st.slice_mode, 4 | 5) && st.kept.contains(&sl.start) {
+                painter.rect_filled(Rect::from_min_size(Pos2::new(xs - 3.0, w.top() + 15.0), Vec2::splat(7.0)), 1.0, white(230));
+            }
+            // Hover-only S/E handles (bottom of divider lines).
+            if hovered_slice == Some(i) {
+                let hs = Rect::from_min_size(Pos2::new(xs - 1.0, w.bottom() - 14.0), Vec2::new(14.0, 14.0));
+                let he = Rect::from_min_size(Pos2::new(xe - 13.0, w.bottom() - 14.0), Vec2::new(14.0, 14.0));
+                for (r, label) in [(hs, "S"), (he, "E")] {
+                    painter.rect_filled(r, 0.0, crate::layout::ink());
+                    painter.text(r.center(), Align2::CENTER_CENTER, label, font(9.0), Color32::BLACK);
+                }
             }
         }
     }
@@ -1459,6 +1635,14 @@ fn wave(
     // Interaction: drag a marker (S/E, loop edges or body, a slice), else select (or,
     // on the Slice tab, add/remove slices).
     let resp = ui.interact(w, ui.id().with("sample-wave"), Sense::click_and_drag());
+    if resp.hovered() && ui.input(|i| i.pointer.any_pressed()) {
+        ui.ctx().memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        resp.request_focus();
+    }
     // Stem lanes: each row's name, M (mute), S (solo) and gain (drag it), over its
     // waveform; LANES / MIX folds them into the one waveform and back.
     if let Some(m) = zone.meta.as_ref().filter(|m| m.has_stems()) {
@@ -1553,9 +1737,36 @@ fn wave(
         LoopStart,
         LoopEnd,
         Loop(f64),
-        Slice(usize),
+        SliceStart(usize),
+        SliceEnd(usize),
+        /// Shared contiguous boundary: end of i-1 and start of i move together.
+        SliceBoundary(usize),
+        /// Hold-drag a slice body as an item (internal DnD / export).
+        SliceDrag(usize),
         Select(f64),
     }
+    let slice_hover_at = |pos: Pos2, prefer: Option<usize>| -> Option<usize> {
+        if let Some(i) = prefer {
+            if let Some(sl) = st.slices.get(i) {
+                let x0 = fx(sl.start as f64);
+                let x1 = fx(sl.end as f64);
+                if pos.x >= x0.min(x1) && pos.x <= x0.max(x1) && w.y_range().contains(pos.y) {
+                    return Some(i);
+                }
+            }
+        }
+        // Prefer the most specific (narrowest) containing slice; tie-break by last.
+        st.slices
+            .iter()
+            .enumerate()
+            .filter(|(_, sl)| {
+                let x0 = fx(sl.start as f64);
+                let x1 = fx(sl.end as f64);
+                pos.x >= x0.min(x1) && pos.x <= x0.max(x1) && w.y_range().contains(pos.y)
+            })
+            .min_by_key(|(i, sl)| (sl.end.saturating_sub(sl.start), usize::MAX - *i))
+            .map(|(i, _)| i)
+    };
     // What's under the pointer to drag: the S/E flags or lines, the loop's edges or its
     // tab, a slice; elsewhere a selection.
     let grab_at = |pos: Pos2| {
@@ -1576,21 +1787,72 @@ fn wave(
             Grab::End
         } else if looped && pos.y < w.top() + 12.0 && pos.x > fx(la) && pos.x < fx(lb) {
             Grab::Loop(xf(pos.x) - la)
-        } else if slices && let Some(i) = st.slices.iter().position(|&s| (fx(s as f64) - pos.x).abs() < 4.0).filter(|&i| i > 0) {
-            Grab::Slice(i)
+        } else if slices {
+            // Hover-only S/E handles (only for hovered slice).
+            if let Some(i) = slice_hover_at(pos, None) {
+                let sl = st.slices[i];
+                let hs = Rect::from_min_size(Pos2::new(fx(sl.start as f64) - 1.0, w.bottom() - 14.0), Vec2::new(14.0, 14.0));
+                let he = Rect::from_min_size(Pos2::new(fx(sl.end as f64) - 13.0, w.bottom() - 14.0), Vec2::new(14.0, 14.0));
+                if hs.contains(pos) {
+                    return Grab::SliceStart(i);
+                }
+                if he.contains(pos) {
+                    return Grab::SliceEnd(i);
+                }
+            }
+            // Divider line (not handle): keep current boundary behavior.
+            // Prefer shared contiguous boundary.
+            if let Some(i) = (1..st.slices.len()).find(|&i| {
+                let shared = st.slices[i - 1].end == st.slices[i].start;
+                shared && near(st.slices[i].start as f64)
+            }) {
+                Grab::SliceBoundary(i)
+            } else if let Some(i) = st.slices.iter().position(|sl| near(sl.end as f64)) {
+                Grab::SliceEnd(i)
+            } else if let Some(i) = st.slices.iter().position(|sl| near(sl.start as f64)).filter(|&i| i > 0) {
+                // Start line of a slice but not shared (separated/overlap) - move just that start.
+                Grab::SliceStart(i)
+            } else if let Some(i) = slice_hover_at(pos, None) {
+                Grab::SliceDrag(i)
+            } else {
+                Grab::Select(xf(pos.x))
+            }
         } else {
             Grab::Select(xf(pos.x))
         }
     };
     let cursor = |g: Grab| match g {
-        Grab::Start | Grab::End | Grab::LoopStart | Grab::LoopEnd | Grab::Slice(_) => Some(egui::CursorIcon::ResizeHorizontal),
-        Grab::Loop(_) => Some(egui::CursorIcon::Grab),
+        Grab::Start | Grab::End | Grab::LoopStart | Grab::LoopEnd | Grab::SliceStart(_) | Grab::SliceEnd(_) | Grab::SliceBoundary(_) => {
+            Some(egui::CursorIcon::ResizeHorizontal)
+        }
+        Grab::Loop(_) | Grab::SliceDrag(_) => Some(egui::CursorIcon::Grab),
         Grab::Select(_) => None,
     };
     if resp.drag_started_by(egui::PointerButton::Primary)
         && let Some(pos) = ui.input(|i| i.pointer.press_origin())
     {
-        ui.data_mut(|d| d.insert_temp(drag_id, Some(grab_at(pos))));
+        let g = grab_at(pos);
+        let si = match g {
+            Grab::SliceStart(i) | Grab::SliceEnd(i) | Grab::SliceBoundary(i) | Grab::SliceDrag(i) => Some(i),
+            _ => None,
+        };
+        ui.data_mut(|d| d.insert_temp(drag_id, Some(g)));
+        if let Some(i) = si {
+            ui.data_mut(|d| d.insert_temp(ui.id().with("slice-drag-idx"), i));
+        } else {
+            ui.data_mut(|d| d.remove::<usize>(ui.id().with("slice-drag-idx")));
+        }
+        if let Grab::SliceDrag(i) = g {
+            if let Some(sl) = st.slices.get(i).copied() {
+                resp.dnd_set_drag_payload(DraggedSlice {
+                    group: app.group,
+                    sound: app.sound,
+                    zone: app.zone,
+                    start: sl.start,
+                    end: sl.end,
+                });
+            }
+        }
     }
     // The pointer shows what can be dragged (and keeps showing it while dragging).
     let held =
@@ -1630,7 +1892,10 @@ fn wave(
                 acts.push(Act::SetParam(zt, "loop_range/low", a));
                 acts.push(Act::SetParam(zt, "loop_range/high", a + n - 1.0));
             }
-            Grab::Slice(i) => acts.push(sact(SamplingAct::MoveSlice(i, f as usize))),
+            Grab::SliceStart(i) => acts.push(sact(SamplingAct::MoveSliceStart(i, f as usize))),
+            Grab::SliceEnd(i) => acts.push(sact(SamplingAct::MoveSliceEnd(i, f as usize))),
+            Grab::SliceBoundary(i) => acts.push(sact(SamplingAct::MoveSliceBoundary(i, f as usize))),
+            Grab::SliceDrag(_) => {}
             Grab::Select(from) => {
                 let from = snap(from);
                 let (a, b) = (from.min(f) as usize, from.max(f) as usize);
@@ -1643,29 +1908,17 @@ fn wave(
     {
         let f = xf(pos.x) as usize;
         if slices {
-            // Manual: a click on a slice's line selects it, elsewhere the tool chosen
-            // cuts or joins (ALT, or neither tool on: hear the slice); else a click plays
-            // the slice under it.
-            let near = st.slices.iter().position(|&s| (fx(s as f64) - pos.x).abs() < 4.0);
-            let act = st.click_act(f, near, ui.input(|i| i.modifiers.alt));
-            if matches!(act, SamplingAct::PickSlice(_)) {
-                acts.push(Act::KeyFocus(crate::layout::KeyFocus::Events));
-            } else if st.picked_slice.is_some() {
-                acts.push(sact(SamplingAct::PickSlice(None)));
-            }
-            acts.push(sact(act));
+            // Manual: the tool chosen cuts or joins (ALT: hear the slice); else a click
+            // plays the slice under it.
+            let tool = st.slice_mode == 3 && !ui.input(|i| i.modifiers.alt);
+            acts.push(sact(match (tool, st.remove_tool) {
+                (true, true) => SamplingAct::RemoveSliceAt(f),
+                (true, false) => SamplingAct::SliceAt(f),
+                _ => SamplingAct::PlaySliceAt(f),
+            }));
         } else {
             acts.push(sact(SamplingAct::Select(None)));
         }
-    }
-    // DEL: the selected slice joins the one before it.
-    if slices
-        && let Some(i) = st.picked()
-        && app.key_focus == crate::layout::KeyFocus::Events
-        && !ui.ctx().egui_wants_keyboard_input()
-        && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
-    {
-        acts.push(sact(SamplingAct::RemoveSliceAt(st.slices[i])));
     }
     if resp.double_clicked() && !slices {
         acts.push(sact(SamplingAct::Select(Some((lo as usize, hi as usize)))));
@@ -1680,9 +1933,9 @@ fn wave(
         }
         resp.context_menu(|ui| {
             let f = ui.data(|d| d.get_temp::<usize>(at)).unwrap_or(0);
-            let i = st.slices.iter().rposition(|&s| s <= f).unwrap_or(0);
+            let i = st.slices.iter().rposition(|sl| sl.start <= f).unwrap_or(0);
             if matches!(st.slice_mode, 4 | 5) {
-                let kept = st.slices.get(i).is_some_and(|s| st.kept.contains(s));
+                let kept = st.slices.get(i).is_some_and(|sl| st.kept.contains(&sl.start));
                 if ui
                     .button(if kept { "Don't keep slice" } else { "Keep slice" })
                     .on_hover_text("A kept slice stays where it is when the others are picked again")
@@ -2269,7 +2522,7 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)),
         "SLICE",
         manual,
-        manual && !st.tool_off && !st.remove_tool,
+        manual && !st.remove_tool,
         "slice",
     ) {
         acts.push(sact(SamplingAct::RemoveTool(false)));
@@ -2281,7 +2534,7 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)),
         "REMOVE",
         manual,
-        manual && !st.tool_off && st.remove_tool,
+        manual && st.remove_tool,
         "remove",
     ) {
         acts.push(sact(SamplingAct::RemoveTool(true)));
@@ -2311,22 +2564,26 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
             acts.push(sact(SamplingAct::Reroll));
         }
     }
-    let apply = Rect::from_min_size(Pos2::new(tools.right() - 80.0, y), Vec2::new(68.0, 40.0));
+    let drag = Rect::from_min_size(Pos2::new(tools.right() - 44.0, y), Vec2::new(38.0, 40.0));
+    let apply = Rect::from_min_size(Pos2::new(drag.left() - 74.0, y), Vec2::new(68.0, 40.0));
     if tool_button(ui, &painter, apply, "APPLY", st.slices.len() > 1, false, "apply") {
         acts.push(sact(SamplingAct::ApplySlices));
     }
+    let can_apply = st.slices.len() > 1;
+    let drag_resp = ui.interact(drag, ui.id().with("slice-drag-scene"), if can_apply { Sense::drag() } else { Sense::hover() });
+    let dcol = if can_apply { white(if drag_resp.hovered() || drag_resp.dragged() { 245 } else { 170 }) } else { white(71) };
+    painter.rect_stroke(drag, 2.0, Stroke::new(1.0, white(if can_apply { 41 } else { 20 })), StrokeKind::Inside);
+    painter.text(drag.center(), Align2::CENTER_CENTER, "↘", font(18.0), dcol);
+    if can_apply && (drag_resp.drag_started() || drag_resp.dragged()) {
+        drag_resp.dnd_set_drag_payload(DraggedSlices);
+    }
     let groups = st.slices.len().div_ceil(16);
-    painter.text(
-        Pos2::new(apply.left() - 10.0, apply.center().y),
-        Align2::RIGHT_CENTER,
-        if st.apply_to == 1 {
-            format!("{} slices, on the pads of {} new group{}", st.slices.len(), groups, if groups == 1 { "" } else { "s" })
-        } else {
-            format!("{} slices, on keys from C3", st.slices.len())
-        },
-        font(11.0),
-        white(142),
-    );
+    let info = if st.apply_to == 1 {
+        format!("{} slices, on the pads of {} new group{}", st.slices.len(), groups, if groups == 1 { "" } else { "s" })
+    } else {
+        format!("{} slices, on keys from C3", st.slices.len())
+    };
+    drag_resp.on_hover_text(format!("Drag onto a group or the + button to create a new sound per slice.\n{info}"));
     // EXPORT: each slice as a file.
     x += 66.0 + 15.0;
     if tool_button(
@@ -2340,6 +2597,45 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
     ) {
         acts.push(sact(SamplingAct::ExportSlices));
     }
+    // Drag a slice here to hand off to the OS/file manager (fullscreen-safe).
+    let drop_out = Rect::from_min_size(Pos2::new(x + 68.0, y), Vec2::new(92.0, 40.0));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("deckard-slice-dropout-zone"), drop_out));
+    let has_slice_drag = ui.ctx().dragged_id().is_some() && egui::DragAndDrop::payload::<DraggedSlice>(ui.ctx()).is_some();
+    let over = has_slice_drag && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| drop_out.contains(p)));
+    let flash = ui.ctx().data(|d| d.get_temp::<(f64, Color32, f32)>(egui::Id::new("slice-dropout-flash")));
+    let dt = flash.map(|(t0, _, _)| (ui.input(|i| i.time) - t0) as f32).unwrap_or(-1.0);
+    let dur = flash.map(|(_, _, d)| d).unwrap_or(0.225);
+    let progress = (dt >= 0.0 && dt < dur).then(|| (dt / dur).clamp(0.0, 1.0));
+    painter.rect_stroke(
+        drop_out,
+        2.0,
+        Stroke::new(if over { 2.0 } else { 1.0 }, if over { Color32::WHITE } else { white(45) }),
+        StrokeKind::Inside,
+    );
+    if let (Some((_, col, _)), Some(p)) = (flash, progress) {
+        painter.rect_filled(
+            Rect::from_min_max(drop_out.min, Pos2::new(drop_out.min.x + drop_out.width() * p, drop_out.max.y)).shrink(1.0),
+            2.0,
+            col.gamma_multiply(0.28),
+        );
+        ui.ctx().request_repaint();
+    }
+    painter.text(
+        drop_out.center() - egui::vec2(0.0, 6.0),
+        Align2::CENTER_CENTER,
+        "FILE DROP",
+        font(10.0),
+        if over || progress.is_some() { Color32::WHITE } else { white(150) },
+    );
+    painter.text(
+        drop_out.center() + egui::vec2(0.0, 7.0),
+        Align2::CENTER_CENTER,
+        if progress.is_some() { "saving..." } else { "drag slice here" },
+        font(8.0),
+        if over || progress.is_some() { white(220) } else { white(90) },
+    );
+    ui.interact(drop_out, ui.id().with("slice-dropout-zone"), Sense::hover())
+        .on_hover_text("Drag a slice onto this box to hand it off to your file manager (useful in fullscreen).");
     // Footer.
     let fy = y + 48.0;
     let mode = st.slice_mode;

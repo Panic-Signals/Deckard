@@ -256,18 +256,20 @@ impl App {
         let Some(f) = chop::catch_at(at, map.as_ref(), free, r) else { return };
         let slices = &mut self.sampling.slices;
         if slices.is_empty() {
-            slices.push(r.0);
+            slices.push(crate::layout::sampling::SliceMark { start: r.0, end: r.1 });
         }
-        if !slices.contains(&f) {
-            slices.push(f);
-            slices.sort_unstable();
+        if let Some(i) = slices.iter().rposition(|sl| f > sl.start && f < sl.end) {
+            let old_end = slices[i].end;
+            slices[i].end = f;
+            slices.insert(i + 1, crate::layout::sampling::SliceMark { start: f, end: old_end });
         }
     }
 
     /// Slice `i` kept through re-rolls, or no longer (Find and Random).
     pub(crate) fn keep_slice(&mut self, i: usize) {
         let st = &mut self.sampling;
-        let (true, Some(&f)) = (matches!(st.slice_mode, 4 | 5), st.slices.get(i)) else { return };
+        let (true, Some(sl)) = (matches!(st.slice_mode, 4 | 5), st.slices.get(i).copied()) else { return };
+        let f = sl.start;
         match st.kept.iter().position(|k| *k == f) {
             Some(k) => {
                 st.kept.remove(k);
@@ -283,9 +285,15 @@ impl App {
         let Some(doc) = self.doc.clone() else { return };
         let len = self.sampling.len();
         let r = self.slice_range().unwrap_or((0, len));
-        let slices = if self.sampling.slices.is_empty() { vec![r.0] } else { self.sampling.slices.clone() };
-        let Some(&a) = slices.get(i) else { return };
-        let b = slices.get(i + 1).copied().unwrap_or(r.1).min(len);
+        let end = r.1.min(len);
+        let Some(sl) = (if self.sampling.slices.is_empty() {
+            Some(crate::layout::sampling::SliceMark { start: r.0, end })
+        } else {
+            self.sampling.slices.get(i).copied()
+        }) else {
+            return;
+        };
+        let (a, b) = (sl.start, sl.end.min(end));
         if b < a + 2 {
             return;
         }
@@ -402,4 +410,279 @@ pub(crate) fn should_choke_prehear(p: &deckard_model::Project, active: (usize, u
     }
     let (_, chokes) = deckard_engine::pads::Pads::of(p).hit(hit.0, hit.1);
     active.1 < 32 && (chokes & (1u32 << active.1)) != 0
+}
+
+impl App {
+    pub(crate) fn slice_marker_act(&mut self, act: &crate::layout::sampling::SamplingAct) -> bool {
+        use crate::layout::sampling::SamplingAct as S;
+        match act {
+            S::SliceAt(f) => {
+                let f = *f;
+                if self.sampling.slice_mode == 3 {
+                    let end = self.edit_range().map_or(self.sampling.len(), |r| r.1);
+                    let need_seed = self.sampling.slices.is_empty();
+                    let split_at = self.sampling.slices.iter().rposition(|sl| f > sl.start && f < sl.end);
+                    if need_seed || split_at.is_some() {
+                        self.sampling.push_slice_undo();
+                        self.sampling.slice_move_undo_armed = false;
+                        let s = &mut self.sampling.slices;
+                        if s.is_empty() {
+                            s.push(crate::layout::sampling::SliceMark { start: 0, end: end.max(1) });
+                        }
+                        if let Some(i) = s.iter().rposition(|sl| f > sl.start && f < sl.end) {
+                            let old_end = s[i].end;
+                            s[i].end = f;
+                            s.insert(i + 1, crate::layout::sampling::SliceMark { start: f, end: old_end });
+                        }
+                    }
+                }
+                true
+            }
+            S::RemoveSliceAt(f) => {
+                let f = *f;
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                let s = &mut self.sampling.slices;
+                if let Some(i) = s.iter().rposition(|sl| f >= sl.start && f < sl.end).filter(|&i| i > 0) {
+                    let gone = s.remove(i);
+                    if let Some(prev) = s.get_mut(i - 1) {
+                        if prev.end == gone.start {
+                            prev.end = gone.end;
+                        }
+                    }
+                    self.sampling.kept.retain(|k| *k != gone.start);
+                }
+                true
+            }
+            S::PlaySliceAt(f) => {
+                let f = *f;
+                let s = &self.sampling.slices;
+                if let Some(sl) = s
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, sl)| f >= sl.start && f < sl.end)
+                    .min_by_key(|(i, sl)| (sl.end.saturating_sub(sl.start), usize::MAX - *i))
+                    .map(|(_, sl)| *sl)
+                {
+                    if sl.end > sl.start {
+                        self.sampling_call(deckard_lua_host::state::SamplingCall::Prehear(sl.start, sl.end));
+                    }
+                }
+                true
+            }
+            S::MoveSliceStart(i, f) => {
+                let (i, f) = (*i, *f);
+                if !self.sampling.slice_move_undo_armed {
+                    self.sampling.push_slice_undo();
+                    self.sampling.slice_move_undo_armed = true;
+                }
+                let len = self.sampling.len();
+                let s = &mut self.sampling.slices;
+                if let Some(sl) = s.get_mut(i) {
+                    let was = sl.start;
+                    let max_start = sl.end.saturating_sub(1);
+                    sl.start = f.min(max_start).min(len.saturating_sub(1));
+                    if let Some(k) = self.sampling.kept.iter_mut().find(|k| **k == was) {
+                        *k = sl.start;
+                    }
+                }
+                true
+            }
+            S::MoveSliceEnd(i, f) => {
+                let (i, f) = (*i, *f);
+                if !self.sampling.slice_move_undo_armed {
+                    self.sampling.push_slice_undo();
+                    self.sampling.slice_move_undo_armed = true;
+                }
+                let end = self.edit_range().map_or(self.sampling.len(), |r| r.1).max(1);
+                let s = &mut self.sampling.slices;
+                if let Some(sl) = s.get_mut(i) {
+                    let min_end = (sl.start + 1).min(end);
+                    sl.end = f.clamp(min_end, end);
+                }
+                true
+            }
+            S::MoveSliceBoundary(i, f) => {
+                let (i, f) = (*i, *f);
+                if !self.sampling.slice_move_undo_armed {
+                    self.sampling.push_slice_undo();
+                    self.sampling.slice_move_undo_armed = true;
+                }
+                let end = self.edit_range().map_or(self.sampling.len(), |r| r.1).max(1);
+                let s = &mut self.sampling.slices;
+                if i > 0 && i < s.len() {
+                    let lo = s[i - 1].start + 1;
+                    let hi = s[i].end.saturating_sub(1).min(end.saturating_sub(1));
+                    if lo > hi {
+                        return true;
+                    }
+                    let f = f.clamp(lo, hi);
+                    let prev_was_shared = s[i - 1].end == s[i].start;
+                    if prev_was_shared {
+                        let was = s[i].start;
+                        s[i - 1].end = f;
+                        s[i].start = f;
+                        if let Some(k) = self.sampling.kept.iter_mut().find(|k| **k == was) {
+                            *k = f;
+                        }
+                    } else {
+                        let ds = (s[i].start as i64 - f as i64).abs();
+                        let de = (s[i - 1].end as i64 - f as i64).abs();
+                        if ds <= de {
+                            let was = s[i].start;
+                            s[i].start = f;
+                            if let Some(k) = self.sampling.kept.iter_mut().find(|k| **k == was) {
+                                *k = f;
+                            }
+                        } else {
+                            s[i - 1].end = f;
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn undo_slice_edit(&mut self) -> bool {
+        if self.sampling.undo_slices() {
+            self.status = "undo slice".into();
+            return true;
+        }
+        false
+    }
+    pub(crate) fn redo_slice_edit(&mut self) -> bool {
+        if self.sampling.redo_slices() {
+            self.status = "redo slice".into();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn has_slice_undo(&self) -> bool {
+        self.sampling.slice_undo_len() > 0
+    }
+    pub(crate) fn has_slice_redo(&self) -> bool {
+        self.sampling.slice_redo_len() > 0
+    }
+}
+
+impl App {
+    pub(crate) fn slice_sampling_edit_act(&mut self, act: &crate::layout::sampling::SamplingAct) -> bool {
+        use crate::layout::sampling::SamplingAct as S;
+        match *act {
+            S::SliceMode(m) => {
+                let fresh_manual = m == 3 && self.sampling.slice_mode != 3;
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                if fresh_manual {
+                    self.sampling.slices.clear();
+                    self.sampling.kept.clear();
+                }
+                self.sampling.slice_mode = m;
+                self.compute_slices();
+                true
+            }
+            S::SplitCount(i) => {
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                self.sampling.split = i;
+                self.compute_slices();
+                true
+            }
+            S::GridDiv(i) => {
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                self.sampling.grid = i;
+                self.compute_slices();
+                true
+            }
+            S::FindCount(i) => {
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                self.sampling.find = i.min(crate::layout::sampling::FIND_COUNTS.len() - 1);
+                self.compute_slices();
+                true
+            }
+            S::RandomCount(i) => {
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                self.sampling.random = i.min(crate::layout::sampling::FIND_COUNTS.len() - 1);
+                self.compute_slices();
+                true
+            }
+            S::Reroll => {
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                self.sampling.seed = self.sampling.seed.wrapping_add(1);
+                self.compute_slices();
+                true
+            }
+            S::KeepSlice(i) => {
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                self.keep_slice(i);
+                true
+            }
+            S::Catch(free) => {
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                self.catch_slice(free);
+                true
+            }
+            S::ClearSlices => {
+                self.sampling.push_slice_undo();
+                self.sampling.slice_move_undo_armed = false;
+                self.sampling.slices.clear();
+                self.sampling.kept.clear();
+                true
+            }
+            S::Sensitivity(v) => {
+                self.sampling.sensitivity = v;
+                self.compute_slices();
+                true
+            }
+            S::ZeroX(on) => {
+                self.sampling.zero_x = on;
+                self.compute_slices();
+                true
+            }
+            S::RemoveTool(on) => {
+                self.sampling.remove_tool = on;
+                true
+            }
+            S::PatternMode(m) => {
+                self.sampling.pattern_mode = m;
+                true
+            }
+            S::ApplyTo(k) => {
+                self.sampling.apply_to = k.min(1);
+                true
+            }
+            S::NoteOrder(on) => {
+                self.sampling.shuffle = on;
+                true
+            }
+            S::SliceToEnd(on) => {
+                self.sampling.slice_to_end = Some(on);
+                true
+            }
+            S::FocusZone(i) => {
+                self.zone = i;
+                true
+            }
+            S::ZoneMap(on) => {
+                self.sampling.zone_map = on;
+                true
+            }
+            S::ZoneList(on) => {
+                self.sampling.zone_list = on;
+                true
+            }
+            _ => false,
+        }
+    }
 }

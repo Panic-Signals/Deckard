@@ -416,9 +416,9 @@ pub fn sample_view(st: &SamplingState, p: &Project, (g, s, zi): (usize, usize, u
         (Color::Palette(i), _) | (Color::Default, Color::Palette(i)) => i as u32,
         (Color::Default, Color::Default) => (g * 2 % 16) as u32,
     };
-    let slices = if st.tab == 2 && st.slices.is_empty() { vec![0] } else { st.slices.clone() };
+    let slices = if st.tab == 2 && st.slices.is_empty() { vec![0] } else { st.slices.iter().map(|sl| sl.start).collect() };
     let focus_slice = focus_slice.filter(|&i| i < slices.len());
-    let kept = slices.iter().enumerate().filter(|(_, f)| st.kept.contains(f)).map(|(i, _)| i).collect();
+    let kept = st.slices.iter().enumerate().filter(|(_, sl)| st.kept.contains(&sl.start)).map(|(i, _)| i).collect();
     Some(SampleView {
         name: z.sample.path.rsplit(['/', '\\']).next().unwrap_or("").to_string(),
         path: z.sample.path.clone(),

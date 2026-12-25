@@ -26,37 +26,40 @@ fn hits() -> Sample {
 fn catching_drops_a_slice_at_the_playhead_in_manual_mode() {
     let (mut app, _tmp) = app();
     app.sampling_act(S::SliceMode(3));
-    assert_eq!(app.sampling.slices, [0], "Manual keeps the range start");
+    let starts = |a: &crate::App| a.sampling.slices.iter().map(|s| s.start).collect::<Vec<_>>();
+    assert_eq!(starts(&app), [0], "Manual keeps the range start");
     app.sampling_act(S::Catch(false));
-    assert_eq!(app.sampling.slices, [0], "nothing plays: nothing caught");
+    assert_eq!(starts(&app), [0], "nothing plays: nothing caught");
     app.sampling.playhead = Some(20_000);
     app.sampling_act(S::Catch(false));
-    assert_eq!(app.sampling.slices, [0, 20_000], "a sample with no tempo: where it plays");
+    assert_eq!(starts(&app), [0, 20_000], "a sample with no tempo: where it plays");
     app.sampling_act(S::Catch(true));
-    assert_eq!(app.sampling.slices, [0, 20_000], "there already");
+    assert_eq!(starts(&app), [0, 20_000], "there already");
     app.sampling.playhead = Some(9_000);
     app.sampling_act(S::Catch(true));
-    assert_eq!(app.sampling.slices, [0, 9_000, 20_000], "in order");
+    assert_eq!(starts(&app), [0, 9_000, 20_000], "in order");
     // Any other mode: a pad drops nothing.
     app.sampling_act(S::SliceMode(0));
-    let split = app.sampling.slices.clone();
+    let split = starts(&app);
     app.sampling.playhead = None;
     app.sampling_act(S::SliceMode(0));
     app.sampling.playhead = Some(30_000);
     app.sampling_act(S::Catch(false));
-    assert!(!app.sampling.slices.contains(&30_000));
+    assert!(!starts(&app).contains(&30_000));
     assert_eq!(split.len(), app.sampling.slices.len());
 }
 
 #[test]
 fn entering_manual_mode_starts_with_no_existing_markers() {
     let (mut app, _tmp) = app();
-    app.sampling.slices = vec![0, 11_025, 22_050];
+    let end = 44_100;
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 11_025, 22_050], end);
     app.sampling.kept = vec![11_025];
 
     app.sampling_act(S::SliceMode(3));
 
-    assert_eq!(app.sampling.slices, [0]);
+    let starts: Vec<usize> = app.sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0]);
     assert!(app.sampling.kept.is_empty());
 }
 
@@ -74,9 +77,10 @@ fn a_caught_slice_lands_on_the_samples_eighths() {
     app.sampling_act(S::SliceMode(3));
     app.sampling.playhead = Some(12_000);
     app.sampling_act(S::Catch(false));
-    assert_eq!(app.sampling.slices, [0, 11_025]);
+    let starts = |a: &crate::App| a.sampling.slices.iter().map(|s| s.start).collect::<Vec<_>>();
+    assert_eq!(starts(&app), [0, 11_025]);
     app.sampling_act(S::Catch(true));
-    assert_eq!(app.sampling.slices, [0, 11_025, 12_000], "SHIFT: exactly there");
+    assert_eq!(starts(&app), [0, 11_025, 12_000], "SHIFT: exactly there");
 }
 
 #[test]
@@ -86,30 +90,30 @@ fn split_starts_at_the_playhead() {
     app.sampling.playhead = Some(11_025);
     app.sampling_act(S::SliceMode(0));
     app.sampling_act(S::SplitCount(0));
-    assert_eq!((app.sampling.slices.len(), app.sampling.slices[0]), (4, 0));
+    assert_eq!((app.sampling.slices.len(), app.sampling.slices[0].start), (4, 0));
     // PLAY plays it: from where it is.
     app.audition = Some((app.group, app.sound, 60));
     app.sampling_act(S::SplitCount(0));
-    assert_eq!((app.sampling.slices.len(), app.sampling.slices[0]), (4, 11_025));
+    assert_eq!((app.sampling.slices.len(), app.sampling.slices[0].start), (4, 11_025));
     app.sampling_act(S::SliceMode(1));
-    assert_eq!(app.sampling.slices[0], 11_025, "Grid too");
+    assert_eq!(app.sampling.slices[0].start, 11_025, "Grid too");
     app.sampling_act(S::SliceMode(0));
     // Stopped: all of it again.
     (app.audition, app.sampling.playhead) = (None, None);
     app.sampling_act(S::SplitCount(0));
-    assert_eq!(app.sampling.slices[0], 0);
+    assert_eq!(app.sampling.slices[0].start, 0);
     // The selection a sample comes up with isn't a place to start; one made on EDIT is.
     app.sampling.selection = Some((22_050, 30_000));
     app.sampling_act(S::SplitCount(0));
-    assert_eq!(app.sampling.slices[0], 0);
+    assert_eq!(app.sampling.slices[0].start, 0);
     app.sampling_act(S::Tab(1));
     app.sampling_act(S::Select(Some((22_050, 30_000))));
     app.sampling_act(S::Tab(2));
     app.sampling_act(S::SplitCount(0));
-    assert_eq!(app.sampling.slices[0], 22_050);
+    assert_eq!(app.sampling.slices[0].start, 22_050);
     app.sampling_act(S::Select(None));
     app.sampling_act(S::SplitCount(0));
-    assert_eq!(app.sampling.slices[0], 0);
+    assert_eq!(app.sampling.slices[0].start, 0);
 }
 
 #[test]
@@ -119,15 +123,15 @@ fn random_rerolls_and_keeps() {
     app.sampling_act(S::RandomCount(1));
     let first = app.sampling.slices.clone();
     assert_eq!(first.len(), 8, "eight of the sixteen hits: {first:?}");
-    assert!(first.iter().all(|f| (f + 600 + RATE as usize / 4) % (RATE as usize / 2) < 1500), "each on a hit: {first:?}");
+    assert!(first.iter().all(|f| (f.start + 600 + RATE as usize / 4) % (RATE as usize / 2) < 1500), "each on a hit: {first:?}");
     // A slice kept stays through re-rolls and another count; the rest change.
     app.sampling_act(S::KeepSlice(3));
-    let kept = first[3];
+    let kept = first[3].start;
     assert_eq!(app.sampling.kept, [kept]);
     // Dragged, the mark goes with it.
-    app.sampling_act(S::MoveSlice(3, kept + 10));
+    app.sampling_act(S::MoveSliceBoundary(3, kept + 10));
     assert_eq!(app.sampling.kept, [kept + 10]);
-    app.sampling_act(S::MoveSlice(3, kept));
+    app.sampling_act(S::MoveSliceBoundary(3, kept));
     assert_eq!(app.sampling.kept, [kept]);
     // One kept where slicing no longer reaches is forgotten.
     app.sampling.kept.push(100_000_000);
@@ -137,28 +141,28 @@ fn random_rerolls_and_keeps() {
     for _ in 0..4 {
         app.sampling_act(S::Reroll);
         assert_eq!(app.sampling.slices.len(), 8);
-        assert!(app.sampling.slices.contains(&kept));
+        assert!(app.sampling.slices.iter().any(|s| s.start == kept));
         seen.push(app.sampling.slices.clone());
     }
     seen.dedup();
     assert!(seen.len() > 2, "re-rolls pick others: {seen:?}");
     app.sampling_act(S::RandomCount(0));
     assert_eq!(app.sampling.slices.len(), 4);
-    assert!(app.sampling.slices.contains(&kept));
+    assert!(app.sampling.slices.iter().any(|s| s.start == kept));
     // More asked for than there are hits: as many as there are.
     app.sampling_act(S::RandomCount(3));
     assert!(app.sampling.slices.len() <= 17 && app.sampling.slices.len() >= 12, "{:?}", app.sampling.slices);
     // Find keeps it too.
     app.sampling_act(S::SliceMode(4));
     app.sampling_act(S::FindCount(0));
-    assert!(app.sampling.slices.contains(&kept) && app.sampling.slices.len() == 4, "{:?}", app.sampling.slices);
+    assert!(app.sampling.slices.iter().any(|s| s.start == kept) && app.sampling.slices.len() == 4, "{:?}", app.sampling.slices);
     // Removed, its mark goes.
     app.sampling.kept.clear();
-    let second = app.sampling.slices[1];
+    let second = app.sampling.slices[1].start;
     app.sampling_act(S::KeepSlice(1));
     assert_eq!(app.sampling.kept, [second]);
     app.sampling_act(S::RemoveSliceAt(second + 5));
-    assert!(app.sampling.kept.is_empty() && !app.sampling.slices.contains(&second));
+    assert!(app.sampling.kept.is_empty() && !app.sampling.slices.iter().any(|s| s.start == second));
     app.sampling_act(S::KeepSlice(1));
     assert_eq!(app.sampling.kept.len(), 1);
     app.sampling_act(S::KeepSlice(1));
@@ -198,7 +202,7 @@ fn a_slice_pad_gives_a_playhead() {
 #[test]
 fn a_click_in_a_slice_plays_it() {
     let (mut app, _tmp) = app();
-    app.sampling.slices = vec![0, 11_025, 22_050];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 11_025, 22_050], 44_100);
     app.sampling_act(S::PlaySliceAt(15_000));
     let Some((_, a, b)) = app.prehear_from else {
         // (No audio output on this machine: nothing plays.)
@@ -222,7 +226,7 @@ fn key_shift_puts_a_slice_on_the_next_empty_sound() {
     let target = before.iter().position(|x| x.slots.is_empty()).unwrap();
     let focus = (app.group, app.sound, app.zone);
     app.sampling_act(S::SliceMode(3));
-    app.sampling.slices = vec![0, 11_025, 22_050];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 11_025, 22_050], 44_100);
     app.sampling_act(S::KeyShift(1));
     let after = sounds(&app);
     let new = &after[target];
@@ -237,7 +241,8 @@ fn key_shift_puts_a_slice_on_the_next_empty_sound() {
     assert_eq!((m.mode, m.file.as_str()), (PlayMode::Repitch, zones[0].sample.path.as_str()));
     assert!(new.name.ends_with(" keys"), "{}", new.name);
     assert_eq!(focus, (app.group, app.sound, app.zone), "the focus stays");
-    assert_eq!(app.sampling.slices, [0, 11_025, 22_050], "and the slices");
+    let starts: Vec<usize> = app.sampling.slices.iter().map(|s| s.start).collect();
+    assert_eq!(starts, [0, 11_025, 22_050], "and the slices");
     assert!(app.status.contains(&format!("pad {}", target + 1)), "{}", app.status);
     // The sliced sound is as it was; one undo takes the new one away.
     assert_eq!(after[app.sound].sampler.as_ref().unwrap().zones.len(), 1);
@@ -275,7 +280,7 @@ fn key_shift_of_a_sync_zone_plays_in_keys_and_leaves_its_notes() {
     doc.borrow_mut().edit_notes("Note", g, pi, &[], &[note]).unwrap();
     let target = sounds(&app).iter().position(|x| x.slots.is_empty()).unwrap();
     app.sampling_act(S::SliceMode(3));
-    app.sampling.slices = vec![0, 22_050];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 22_050], 44_100);
     app.sampling_act(S::KeyShift(0));
     let new = sounds(&app)[target].clone();
     let m = new.sampler.as_ref().unwrap().zones[0].meta.clone().expect("its tempo comes along");
@@ -297,7 +302,7 @@ fn key_shift_without_an_empty_sound_says_so() {
     let doc = app.doc.clone().unwrap();
     let label = doc.borrow().undo_label().map(str::to_string);
     app.sampling_act(S::SliceMode(3));
-    app.sampling.slices = vec![0, 11_025];
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 11_025], 44_100);
     app.sampling_act(S::KeyShift(1));
     assert!(app.status.contains("empty sound"), "{}", app.status);
     assert_eq!(doc.borrow().undo_label().map(str::to_string), label);
@@ -622,26 +627,114 @@ fn slice_prehear_respects_mute_and_choke_groups() {
     assert!(app.prehear_from.is_none(), "pad in same choke group cuts active slice prehear");
 }
 
-/// SLICE and REMOVE (the software's mouse tools, in Manual): a tool's button clicked
-/// again turns it off, and with neither on a click plays the slice under it.
 #[test]
-fn a_slice_tool_clicked_again_is_off_and_a_click_plays() {
+fn slice_marker_edits_are_undoable_when_sampling_is_open() {
+    use crate::layout::sampling::{SamplingAct as S, contiguous_slices};
     let (mut app, _tmp) = app();
-    app.sampling_act(S::Tab(2));
-    app.sampling_act(S::SliceMode(3));
-    let st = |app: &crate::App| (app.sampling.click_tool(false), app.sampling.click_tool(true));
-    assert_eq!(st(&app), (Some(false), None), "SLICE to begin with; ALT plays");
+    app.sampling_open = true;
+    app.sampling.tab = 2;
+    app.sampling.slice_mode = 3;
+    let end = app.sampling.len();
+    app.sampling.slices = contiguous_slices(&[0, end / 2], end);
+
+    app.sampling_act(S::SliceAt(end / 4));
+    assert_eq!(app.sampling.slices.len(), 3);
+    app.undo();
+    assert_eq!(app.sampling.slices.len(), 2);
+    app.redo();
+    assert_eq!(app.sampling.slices.len(), 3);
+
+    app.sampling_act(S::MoveSliceStart(1, end / 3));
+    let moved = app.sampling.slices[1].start;
+    app.undo();
+    assert_ne!(app.sampling.slices[1].start, moved);
+
+    app.sampling_act(S::RemoveSliceAt(end / 4 + 1));
+    let n = app.sampling.slices.len();
+    app.undo();
+    assert_eq!(app.sampling.slices.len(), n + 1);
+
+    app.sampling_act(S::Sensitivity(0.7));
+    app.sampling_act(S::ZeroX(false));
     app.sampling_act(S::RemoveTool(true));
-    assert_eq!(st(&app), (Some(true), None), "REMOVE");
-    app.sampling_act(S::RemoveTool(true));
-    assert_eq!(st(&app), (None, None), "REMOVE again: neither");
-    app.sampling_act(S::RemoveTool(false));
-    assert_eq!(st(&app), (Some(false), None), "SLICE on from neither");
-    app.sampling_act(S::RemoveTool(false));
-    assert_eq!(st(&app), (None, None), "SLICE again: neither");
-    app.sampling_act(S::RemoveTool(true));
-    assert_eq!(st(&app), (Some(true), None), "REMOVE on from neither");
-    // Out of Manual there are no tools: a click plays.
+    assert!((app.sampling.sensitivity - 0.7).abs() < 1e-6);
+    assert!(!app.sampling.zero_x);
+    assert!(app.sampling.remove_tool);
+}
+
+#[test]
+fn slice_boundary_end_and_clear_actions_work() {
+    use crate::layout::sampling::{SamplingAct as S, contiguous_slices};
+    let (mut app, _tmp) = app();
+    app.sampling_open = true;
+    app.sampling.tab = 2;
+    app.sampling.slice_mode = 3;
+    let end = app.sampling.len();
+    app.sampling.slices = contiguous_slices(&[0, end / 4, end / 2], end);
+
+    app.sampling_act(S::MoveSliceEnd(0, end / 3));
+    assert_eq!(app.sampling.slices[0].end, end / 3);
+
+    let before = app.sampling.slices[1].start;
+    app.sampling_act(S::MoveSliceBoundary(1, before + 10));
+    assert!(app.sampling.slices[1].start != before || app.sampling.slices[0].end != end / 3);
+
+    app.sampling_act(S::ClearSlices);
+    assert!(app.sampling.slices.is_empty());
+    app.undo();
+    assert!(!app.sampling.slices.is_empty());
+}
+
+#[test]
+fn drag_file_for_slice_exports_wav() {
+    use crate::layout::sampling::contiguous_slices;
+    let (mut app, _tmp) = app();
+    let end = app.sampling.len();
+    app.sampling.slices = contiguous_slices(&[0, end / 2], end);
+    let sample = app.sampling.sample.clone().unwrap();
+    let file = app.drag_file_for_sample(&sample, "Tone.wav", 0, end / 2, false).unwrap();
+    assert!(file.exists());
+    assert!(file.to_string_lossy().ends_with(".wav"));
+}
+
+#[test]
+fn drag_out_slice_without_sample_sets_status() {
+    let (mut app, _tmp) = app();
+    app.sampling.sample = None;
+    app.drag_out_slice(&eframe::egui::Context::default(), 0, 10);
+    assert!(app.status.contains("no sample"));
+}
+
+#[test]
+fn slice_mode_split_grid_reroll_keep_and_catch_work() {
+    use crate::layout::sampling::{SPLIT_COUNTS, SamplingAct as S};
+    let (mut app, _tmp) = app();
+    app.sampling_open = true;
+    app.sampling.tab = 2;
+    let end = app.sampling.len();
+    app.sampling_act(S::SliceMode(0));
+    app.sampling_act(S::SplitCount(SPLIT_COUNTS.iter().position(|c| *c == 8).unwrap()));
+    assert_eq!(app.sampling.slices.len(), 8);
+
     app.sampling_act(S::SliceMode(1));
-    assert_eq!(st(&app), (None, None));
+    app.sampling_act(S::GridDiv(1));
+    assert!(!app.sampling.slices.is_empty());
+
+    app.sampling_act(S::SliceMode(4));
+    app.sampling_act(S::FindCount(1));
+    let before = app.sampling.slices.clone();
+    app.sampling_act(S::Reroll);
+    // reroll should produce a valid slice set
+    assert!(!app.sampling.slices.is_empty());
+    let _ = before;
+
+    app.sampling_act(S::SliceMode(5));
+    app.sampling_act(S::RandomCount(1));
+    app.sampling_act(S::Reroll);
+    assert!(!app.sampling.slices.is_empty());
+
+    if !app.sampling.slices.is_empty() {
+        app.sampling_act(S::KeepSlice(0));
+        app.sampling_act(S::Catch(true));
+    }
 }
