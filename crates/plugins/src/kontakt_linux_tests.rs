@@ -169,6 +169,56 @@ fn nested_editor_receives_the_uri_even_when_wine_reports_failed_completion() {
 }
 
 #[test]
+fn the_drop_supplies_the_uri_while_the_editor_pump_waits_for_it() {
+    let Some(editor) = EditorTarget::start() else { return };
+    let mut source = NONE;
+    let mut received = false;
+    editor
+        .drop_file(|event| {
+            let Event::ClientMessage(message) = event else { return };
+            source = message.data.as_data32()[0];
+            if message.type_ == editor.atoms.XdndEnter {
+                // Model a synchronous editor callback that cannot return until
+                // Wine has imported the URI. Poll its X connection as Wine does.
+                editor.request_uri(editor.target, NONE);
+                let deadline = Instant::now() + Duration::from_millis(750);
+                loop {
+                    match editor.conn.poll_for_event().unwrap() {
+                        Some(Event::SelectionNotify(event)) => {
+                            assert_eq!(event.property, editor.atoms.uri_list);
+                            let value = editor
+                                .conn
+                                .get_property(true, editor.target, event.property, editor.atoms.uri_list, 0, 1024)
+                                .unwrap()
+                                .reply()
+                                .unwrap();
+                            assert_eq!(value.value, URI.as_bytes());
+                            received = true;
+                            break;
+                        }
+                        Some(Event::ClientMessage(position)) if position.type_ == editor.atoms.XdndPosition => {
+                            // XdndPosition can arrive while Wine is still importing.
+                            // The source can process this reply after sending the URI.
+                            editor.reply(source, editor.atoms.XdndStatus, true);
+                        }
+                        _ => {
+                            assert!(Instant::now() < deadline, "URI reply stalled inside the editor pump");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                }
+            } else if message.type_ == editor.atoms.XdndPosition {
+                editor.reply(source, editor.atoms.XdndStatus, true);
+            } else if message.type_ == editor.atoms.XdndDrop {
+                assert!(received);
+                editor.reply(source, editor.atoms.XdndFinished, false);
+            }
+        })
+        .unwrap();
+    editor.assert_source_destroyed(source, NONE);
+}
+
+#[test]
 fn an_unmapped_editor_has_no_drop_target() {
     let Some(editor) = EditorTarget::start() else { return };
     editor.conn.unmap_window(editor.target).unwrap().check().unwrap();
@@ -266,23 +316,27 @@ fn rejection_or_silence_cancels_the_drag_and_releases_the_selection() {
     for reject in [true, false] {
         let Some(editor) = EditorTarget::start() else { return };
         let mut source = NONE;
+        let mut left = false;
         let result = editor.drop_file(|event| {
-            if let Event::ClientMessage(message) = event
-                && message.type_ == editor.atoms.XdndPosition
-            {
+            let Event::ClientMessage(message) = event else { return };
+            if message.type_ == editor.atoms.XdndPosition {
                 source = message.data.as_data32()[0];
                 if reject {
                     editor.reply(source, editor.atoms.XdndStatus, false);
                 }
+            } else if message.type_ == editor.atoms.XdndLeave {
+                left = true;
             }
         });
         let error = result.unwrap_err().to_string();
         let expected = if reject { "rejected the file" } else { "did not respond" };
         assert!(error.contains(expected), "{error}");
         editor.assert_source_destroyed(source, NONE);
-        assert!(matches!(
-            editor.conn.poll_for_event().unwrap(),
-            Some(Event::ClientMessage(message)) if message.type_ == editor.atoms.XdndLeave
-        ));
+        assert!(
+            left || matches!(
+                editor.conn.poll_for_event().unwrap(),
+                Some(Event::ClientMessage(message)) if message.type_ == editor.atoms.XdndLeave
+            )
+        );
     }
 }

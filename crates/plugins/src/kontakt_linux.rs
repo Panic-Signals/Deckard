@@ -106,7 +106,7 @@ fn file_uri(path: &Path) -> String {
     uri
 }
 
-type XResult<T> = Result<T, Box<dyn std::error::Error>>;
+type XResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 struct DropTimeouts {
     target: Duration,
@@ -118,10 +118,25 @@ const DROP_TIMEOUTS: DropTimeouts =
     DropTimeouts { target: Duration::from_secs(3), status: Duration::from_secs(2), finished: Duration::from_secs(15) };
 
 fn drop_file(conn: RustConnection, window: Window, uri: &str, pump: &mut impl FnMut(), timeouts: DropTimeouts) -> XResult<()> {
+    // Wine requests the URI on Enter. An editor callback can block while Wine
+    // is waiting for that reply, especially during the first editor startup.
+    // Keep serving XDND on its own connection while the editor stays on the main thread.
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("kontakt-file-drop".into())
+            .spawn_scoped(scope, move || send_file_drop(conn, window, uri, timeouts))?;
+        while !worker.is_finished() {
+            pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        worker.join().map_err(|_| "the file drop worker stopped")?
+    })
+}
+
+fn send_file_drop(conn: RustConnection, window: Window, uri: &str, timeouts: DropTimeouts) -> XResult<()> {
     let atoms = Atoms::new(&conn)?.reply()?;
     let deadline = Instant::now() + timeouts.target;
     let (target, version) = loop {
-        pump();
         if let Some(target) = drop_target(&conn, &atoms, window)? {
             break target;
         }
@@ -141,13 +156,12 @@ fn drop_file(conn: RustConnection, window: Window, uri: &str, pump: &mut impl Fn
     claim_selection(&conn, atoms.XdndSelection, source)?;
     let send = |kind, data| {
         conn.send_event(false, target, EventMask::NO_EVENT, ClientMessageEvent::new(32, target, kind, data))?.check()?;
-        Ok::<(), Box<dyn std::error::Error>>(())
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
     let mut uri_delivered = false;
     let mut wait = |kind, timeout| -> XResult<bool> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            pump();
             match conn.poll_for_event()? {
                 Some(Event::SelectionRequest(request)) if request.owner == source && request.selection == atoms.XdndSelection => {
                     let mut property = NONE;
