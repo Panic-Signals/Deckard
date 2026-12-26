@@ -8970,7 +8970,7 @@ impl App {
             let range = self.edit_range();
             self.sampling.selection = selection;
             if let Some((a, b)) = range {
-                self.sampling_call(deckard_lua_host::state::SamplingCall::Prehear(a, b));
+                self.prehear_slice(a, b);
             }
             return;
         }
@@ -10453,12 +10453,11 @@ impl App {
             S::Tab(i) => {
                 self.sampling_open = true;
                 self.sampling.tab = i;
-                if i == 2 && self.sampling.slices.is_empty() {
+                if i == 2 && self.sampling.slices.is_empty() && self.sampling.empty_slices.is_empty() {
                     // A sample already sliced shows its slices (Manual keeps them).
                     match self.chops() {
-                        Some((_, starts, _)) => {
-                            let end = self.slice_range().map_or(self.sampling.len(), |r| r.1);
-                            self.sampling.slices = layout::sampling::contiguous_slices(&starts, end);
+                        Some(((_, end), starts, zones)) => {
+                            self.restore_applied_slices(&starts, &zones, end);
                             self.sampling.slice_mode = 3;
                             self.sampling.kept.clear();
                         }
@@ -10575,7 +10574,9 @@ impl App {
             | S::GridDiv(_)
             | S::Sensitivity(_)
             | S::ZeroX(_)
+            | S::SliceTool(_)
             | S::RemoveTool(_)
+            | S::FocusSlice(_)
             | S::ClearSlices => {
                 let _ = self.slice_sampling_edit_act(&a);
             }
@@ -10922,7 +10923,7 @@ impl App {
                 picked
             }
             _ => {
-                if st.slices.is_empty() {
+                if st.slices.is_empty() && st.empty_slices.is_empty() {
                     vec![r.0]
                 } else {
                     return;
@@ -10930,6 +10931,8 @@ impl App {
             }
         };
         self.sampling.slices = layout::sampling::contiguous_slices(&slices, r.1.min(s.frames.len()));
+        self.sampling.clear_slice_gaps();
+        self.sampling.focused_slice = None;
     }
 
     /// The focused sound's zones of the focused zone's file, when there's more than one
@@ -11041,7 +11044,7 @@ impl App {
         let Some(doc) = self.doc.clone() else { return };
         let Some(s) = self.sampling.sample.clone() else { return };
         let end = self.slice_range().map_or(s.frames.len(), |r| r.1).min(s.frames.len());
-        let slices: Vec<(usize, usize)> = if self.sampling.slices.is_empty() {
+        let slices: Vec<(usize, usize)> = if self.sampling.slices.is_empty() && self.sampling.empty_slices.is_empty() {
             vec![(0, end)]
         } else {
             self.sampling.slices.iter().map(|sl| (sl.start, sl.end.min(end).max(sl.start + 1))).collect()
@@ -11068,7 +11071,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, &(a, b))| {
-                let b = if to_end { end } else { b };
+                let b = if to_end { self.sampling.applied_slice_end(a, end) } else { b };
                 let key = (SLICE_KEY + i).min(127) as f64;
                 deckard_doc::ZoneSpec {
                     from: deckard_doc::ZoneFrom::Zone(zone_of(a)),
@@ -11102,6 +11105,8 @@ impl App {
         }
         self.zone = 0;
         self.sampling.slices.clear();
+        self.sampling.clear_slice_gaps();
+        self.sampling.focused_slice = None;
         self.sampling.kept.clear();
         self.sampling.tab = 3;
         if self.sampling.pattern_mode < 2 {
@@ -11714,16 +11719,9 @@ impl App {
                 return;
             }
             C::RemoveSlice(i) => {
-                let s = &mut self.sampling.slices;
-                if i > 0 && i < s.len() {
-                    let gone = s.remove(i);
-                    if let Some(prev) = s.get_mut(i - 1) {
-                        if prev.end == gone.start {
-                            prev.end = gone.end;
-                        }
-                    }
+                if i < self.sampling.slices.len() {
+                    self.remove_slice_region(i);
                     self.sampling.slice_mode = 3;
-                    self.sampling.kept.clear();
                 }
                 return;
             }
@@ -11797,7 +11795,7 @@ impl App {
             }
             // A slice's pad: hear the slice (C63).
             C::Prehear(a, b) => {
-                self.prehear_slice(a, b);
+                self.prehear_controller_slice(a, b);
                 return;
             }
         };
@@ -14250,6 +14248,9 @@ impl App {
     /// ⌘X / ⌘C / ⌘V, Del and ⌘R on the focused sound; ⌘R on the focused group.
     pub fn editing_keys(&mut self, ctx: &egui::Context) {
         use layout::{Act, KeyFocus};
+        if self.remove_focused_slice_key(ctx) {
+            return;
+        }
         // ⌘.: Convert to Clip, wherever the keys are.
         if !ctx.egui_wants_keyboard_input()
             && self.renaming.is_none()

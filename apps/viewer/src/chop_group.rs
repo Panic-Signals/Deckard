@@ -80,7 +80,7 @@ impl App {
                 for (pad, (i, &(a, b))) in slices.iter().enumerate().skip(k * PADS).take(PADS).enumerate() {
                     let zi = zone_of(a);
                     let zone = sampler.zones.get(zi).ok_or("the slice's zone is gone")?;
-                    let b = if to_end { end } else { b };
+                    let b = if to_end { self.sampling.applied_slice_end(a, end) } else { b };
                     let spec = deckard_doc::ZoneSpec {
                         from: deckard_doc::ZoneFrom::Zone(zi),
                         file: None,
@@ -187,7 +187,7 @@ impl App {
         let s = self.sampling.sample.clone()?;
         let r = self.slice_range().unwrap_or((0, s.frames.len()));
         let end = r.1.min(s.frames.len());
-        let slices = if self.sampling.slices.is_empty() {
+        let slices = if self.sampling.slices.is_empty() && self.sampling.empty_slices.is_empty() {
             vec![(r.0, end)]
         } else {
             self.sampling.slices.iter().map(|sl| (sl.start, sl.end.min(end).max(sl.start + 1))).collect()
@@ -270,7 +270,7 @@ impl App {
 
     /// EXPORT: asks for a folder (and before replacing files in it), then writes them.
     pub(crate) fn export_slices(&mut self) {
-        if self.cut_slices().is_none() {
+        if self.cut_slices().is_none_or(|(_, slices)| slices.is_empty()) {
             return;
         }
         let Some(dir) = rfd::FileDialog::new().set_title("Export slices to").pick_folder() else { return };

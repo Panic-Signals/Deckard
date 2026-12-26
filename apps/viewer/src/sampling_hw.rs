@@ -416,7 +416,11 @@ pub fn sample_view(st: &SamplingState, p: &Project, (g, s, zi): (usize, usize, u
         (Color::Palette(i), _) | (Color::Default, Color::Palette(i)) => i as u32,
         (Color::Default, Color::Default) => (g * 2 % 16) as u32,
     };
-    let slices = if st.tab == 2 && st.slices.is_empty() { vec![0] } else { st.slices.iter().map(|sl| sl.start).collect() };
+    let slices = if st.tab == 2 && st.slices.is_empty() && st.empty_slices.is_empty() {
+        vec![0]
+    } else {
+        st.slices.iter().map(|sl| sl.start).collect()
+    };
     let focus_slice = focus_slice.filter(|&i| i < slices.len());
     let kept = st.slices.iter().enumerate().filter(|(_, sl)| st.kept.contains(&sl.start)).map(|(i, _)| i).collect();
     Some(SampleView {
@@ -728,4 +732,17 @@ pub fn pages(record: Knobs, st: &SamplingState, p: &Project, (g, s, zi): (usize,
 /// What NI's slicer mode `ni` is in the app (`SLICE_MODES`).
 pub fn app_slice_mode(ni: f64) -> usize {
     NI_TO_APP_SLICE_MODE[(ni.round().max(0.0) as usize).min(5)]
+}
+
+impl crate::App {
+    pub(crate) fn prehear_controller_slice(&mut self, start: usize, end: usize) {
+        // Some controller pages derive the end from the next slice's start.
+        let end = if self.sampling.tab == 2 && !self.sampling.empty_slices.is_empty() {
+            let Some(i) = self.sampling.slice_at(start) else { return };
+            end.min(self.sampling.slices[i].end)
+        } else {
+            end
+        };
+        self.prehear_slice(start, end);
+    }
 }
