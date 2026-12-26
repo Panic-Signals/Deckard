@@ -25,6 +25,7 @@ members = [
     "crates/transit-audio-backend",
     "crates/analysis",
     "crates/app-capture",
+    "crates/mcp",
 ]
 
 # The display renderer runs every time a screen changes: fast even in dev builds.
