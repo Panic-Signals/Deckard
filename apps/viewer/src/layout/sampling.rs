@@ -245,7 +245,7 @@ impl Default for SamplingState {
             split: 1,
             grid: 2,
             sensitivity: 0.5,
-            zero_x: true,
+            zero_x: false,
             slice_tool: false,
             remove_tool: false,
             focused_slice: None,
@@ -1482,43 +1482,47 @@ fn wave(
             painter.galley(at, g, warp_col);
         }
     }
+    let drag_id = ui.id().with("sample-wave-drag");
+    let release_id = ui.id().with("slice-marker-release");
     let focused = st.focused_slice_index();
+    let handles = |i: usize| {
+        let sl = st.slices[i];
+        let size = Vec2::splat(14.0);
+        let y = w.bottom() - 14.0;
+        (
+            Rect::from_min_size(Pos2::new(fx(sl.start as f64) - 1.0, y), size),
+            Rect::from_min_size(Pos2::new(fx(sl.end as f64) - 13.0, y), size),
+        )
+    };
     let mut highlighted = focused;
     if slices && egui::DragAndDrop::payload::<DraggedSlices>(ui.ctx()).is_none() {
-        let sticky_id = ui.id().with("slice-hover-sticky");
-        let fresh_press = ui.input(|i| i.pointer.any_pressed());
-        let grab_id = ui.id().with("sample-wave-drag");
-        if fresh_press || !ui.input(|i| i.pointer.any_down()) {
-            ui.data_mut(|d| d.remove::<Option<Grab>>(grab_id));
+        let (down, released, pos) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.hover_pos()));
+        let locked = ui.data(|d| d.get_temp::<Grab>(drag_id)).and_then(|g| match g {
+            Grab::SliceStart(i) | Grab::SliceEnd(i) | Grab::SliceBoundary(i) => Some(i),
+            _ => None,
+        });
+        if released
+            && locked.is_some()
+            && let Some(pos) = pos
+        {
+            ui.data_mut(|d| d.insert_temp(release_id, pos));
         }
-        let locked = if ui.input(|i| i.pointer.any_down()) && !fresh_press {
-            ui.data(|d| d.get_temp::<usize>(ui.id().with("slice-drag-idx"))).or_else(|| {
-                ui.data(|d| d.get_temp::<Option<Grab>>(grab_id)).flatten().and_then(|g| match g {
-                    Grab::SliceStart(i) | Grab::SliceEnd(i) | Grab::SliceBoundary(i) | Grab::SliceDrag(i) => Some(i),
-                    _ => None,
+        let stationary = pos.is_some() && pos == ui.data(|d| d.get_temp::<Pos2>(release_id));
+        if !stationary {
+            ui.data_mut(|d| d.remove::<Pos2>(release_id));
+        }
+        let hovered_slice = if down || released { locked } else { None }
+            .or_else(|| {
+                pos.filter(|p| !stationary && w.intersect(ui.clip_rect()).contains(*p)).and_then(|p| {
+                    focused
+                        .filter(|&i| {
+                            let (start, end) = handles(i);
+                            start.contains(p) || end.contains(p)
+                        })
+                        .or_else(|| st.slice_at(xf(p.x) as usize))
                 })
             })
-        } else {
-            if !ui.input(|i| i.pointer.any_down()) {
-                ui.data_mut(|d| d.remove::<usize>(ui.id().with("slice-drag-idx")));
-            }
-            None
-        };
-        let just_released = ui.input(|i| i.pointer.any_released());
-        if let Some(i) = locked {
-            ui.data_mut(|d| d.insert_temp(sticky_id, i));
-        }
-        let sticky = if locked.is_some() || just_released { ui.data(|d| d.get_temp::<usize>(sticky_id)) } else { None };
-        let mut hovered_slice = None;
-        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()).filter(|pos| w.intersect(ui.clip_rect()).contains(*pos)) {
-            hovered_slice = st.slice_at(xf(pos.x) as usize);
-            if !just_released && locked.is_none() {
-                ui.data_mut(|d| d.remove::<usize>(sticky_id));
-            }
-        } else if locked.is_none() {
-            ui.data_mut(|d| d.remove::<usize>(sticky_id));
-        }
-        let hovered_slice = locked.or(sticky).or(hovered_slice).filter(|&i| i < st.slices.len());
+            .filter(|&i| i < st.slices.len());
         if let Some(i) = hovered_slice {
             let start = st.slices[i].start;
             if st.focused_slice != Some(start) {
@@ -1573,8 +1577,7 @@ fn wave(
             }
             // The focused slice's S/E handles (bottom of divider lines).
             if highlighted == Some(i) {
-                let hs = Rect::from_min_size(Pos2::new(xs - 1.0, w.bottom() - 14.0), Vec2::new(14.0, 14.0));
-                let he = Rect::from_min_size(Pos2::new(xe - 13.0, w.bottom() - 14.0), Vec2::new(14.0, 14.0));
+                let (hs, he) = handles(i);
                 for (r, label) in [(hs, "S"), (he, "E")] {
                     painter.rect_filled(r, 0.0, crate::layout::ink());
                     painter.text(r.center(), Align2::CENTER_CENTER, label, font(9.0), Color32::BLACK);
@@ -1703,7 +1706,6 @@ fn wave(
             acts.push(sact(SamplingAct::Lane(0, LaneAct::Clear)));
         }
     }
-    let drag_id = ui.id().with("sample-wave-drag");
     #[derive(Clone, Copy)]
     enum Grab {
         Start,
@@ -1740,10 +1742,8 @@ fn wave(
         } else if looped && pos.y < w.top() + 12.0 && pos.x > fx(la) && pos.x < fx(lb) {
             Grab::Loop(xf(pos.x) - la)
         } else if slices {
-            if let Some(i) = highlighted {
-                let sl = st.slices[i];
-                let hs = Rect::from_min_size(Pos2::new(fx(sl.start as f64) - 1.0, w.bottom() - 14.0), Vec2::new(14.0, 14.0));
-                let he = Rect::from_min_size(Pos2::new(fx(sl.end as f64) - 13.0, w.bottom() - 14.0), Vec2::new(14.0, 14.0));
+            if let Some(i) = focused.or(highlighted) {
+                let (hs, he) = handles(i);
                 if hs.contains(pos) {
                     return Grab::SliceStart(i);
                 }
@@ -1779,47 +1779,49 @@ fn wave(
         Grab::Loop(_) | Grab::SliceDrag(_) => Some(egui::CursorIcon::Grab),
         Grab::Select(_) => None,
     };
-    if resp.drag_started_by(egui::PointerButton::Primary)
+    let placement_tool = slices && st.slice_tool && !ui.input(|i| i.modifiers.alt);
+    let placement_at = |pos: Pos2| {
+        if !placement_tool || matches!(cursor(grab_at(pos)), Some(egui::CursorIcon::ResizeHorizontal)) {
+            return None;
+        }
+        let range = app.slice_range().unwrap_or((0, st.len()));
+        let frame = xf(pos.x).round() as usize;
+        st.slice_placement(frame, range).map(|target| (frame, target))
+    };
+    if !ui.input(|i| i.pointer.primary_down()) {
+        ui.data_mut(|d| d.remove::<Grab>(drag_id));
+    }
+    if resp.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.primary_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.press_origin())
     {
-        let g = grab_at(pos);
-        let si = match g {
-            Grab::SliceStart(i) | Grab::SliceEnd(i) | Grab::SliceBoundary(i) | Grab::SliceDrag(i) => Some(i),
-            _ => None,
-        };
-        ui.data_mut(|d| d.insert_temp(drag_id, Some(g)));
-        if let Some(i) = si {
-            ui.data_mut(|d| d.insert_temp(ui.id().with("slice-drag-idx"), i));
-        } else {
-            ui.data_mut(|d| d.remove::<usize>(ui.id().with("slice-drag-idx")));
-        }
-        if let Grab::SliceDrag(i) = g {
-            if let Some(sl) = st.slices.get(i).copied() {
-                resp.dnd_set_drag_payload(DraggedSlice {
-                    group: app.group,
-                    sound: app.sound,
-                    zone: app.zone,
-                    start: sl.start,
-                    end: sl.end,
-                });
-            }
-        }
+        ui.data_mut(|d| d.insert_temp(drag_id, grab_at(pos)));
+    }
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && let Some(Grab::SliceDrag(i)) = ui.data(|d| d.get_temp::<Grab>(drag_id))
+        && let Some(sl) = st.slices.get(i)
+    {
+        resp.dnd_set_drag_payload(DraggedSlice { group: app.group, sound: app.sound, zone: app.zone, start: sl.start, end: sl.end });
     }
     // The pointer shows what can be dragged (and keeps showing it while dragging).
-    let held =
-        if resp.dragged_by(egui::PointerButton::Primary) { ui.data(|d| d.get_temp::<Option<Grab>>(drag_id)).flatten() } else { None };
+    let held = if resp.dragged_by(egui::PointerButton::Primary) { ui.data(|d| d.get_temp::<Grab>(drag_id)) } else { None };
     let shown = match (held, resp.hover_pos()) {
         (Some(Grab::Loop(_)), _) => Some(egui::CursorIcon::Grabbing),
         (Some(g), _) => cursor(g),
-        (None, Some(pos)) => cursor(grab_at(pos)),
+        (None, Some(pos)) => {
+            if let Some((_, target)) = placement_at(pos) {
+                slice_state::paint_slicehead(&painter, w, fx(target as f64), gcol);
+                Some(egui::CursorIcon::Crosshair)
+            } else {
+                cursor(grab_at(pos))
+            }
+        }
         _ => None,
     };
     if let Some(c) = shown {
         ui.ctx().set_cursor_icon(c);
     }
-    if resp.dragged_by(egui::PointerButton::Primary)
-        && let (Some(Some(grab)), Some(pos)) = (ui.data(|d| d.get_temp::<Option<Grab>>(drag_id)), resp.interact_pointer_pos())
-    {
+    if let (Some(grab), Some(pos)) = (held, resp.interact_pointer_pos()) {
         // A zone with a tempo: markers snap to its beats (the finest lines a few pixels
         // apart); SHIFT moves them freely.
         let free = ui.input(|i| i.modifiers.shift);
@@ -1830,7 +1832,8 @@ fn wave(
             }
             None => f,
         };
-        let f = snap(xf(pos.x).round());
+        let raw = xf(pos.x).round();
+        let f = if st.zero_x && matches!(grab, Grab::SliceStart(_) | Grab::SliceEnd(_) | Grab::SliceBoundary(_)) { raw } else { snap(raw) };
         let last = len as f64 - 1.0;
         match grab {
             Grab::Start => acts.push(Act::SetParam(zt, "play_range/low", f.min(hi - 2.0).max(0.0))),
@@ -1861,11 +1864,15 @@ fn wave(
         if slices {
             // ALT bypasses the editing tools to audition the slice under the pointer.
             let tool = !ui.input(|i| i.modifiers.alt);
-            acts.push(sact(match (tool, st.slice_tool, st.remove_tool) {
-                (true, _, true) => SamplingAct::RemoveSliceAt(f),
-                (true, true, false) => SamplingAct::SliceAt(f),
-                _ => SamplingAct::PlaySliceAt(f),
-            }));
+            if tool && st.remove_tool {
+                acts.push(sact(SamplingAct::RemoveSliceAt(f)));
+            } else if placement_tool {
+                if let Some((frame, _)) = placement_at(pos) {
+                    acts.push(sact(SamplingAct::SliceAt(frame)));
+                }
+            } else {
+                acts.push(sact(SamplingAct::PlaySliceAt(f)));
+            }
         } else {
             acts.push(sact(SamplingAct::Select(None)));
         }
@@ -2606,8 +2613,6 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
                     sact(SamplingAct::Sensitivity((s + n * 0.01).clamp(0.0, 1.0)))
                 })
             });
-            let z = st.zero_x;
-            fields.push(toggle_field("ZERO-X", z, move || sact(SamplingAct::ZeroX(!z))));
         }
         4 => {
             let i = st.find;
@@ -2623,7 +2628,11 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
         }
         _ => {}
     }
-    let nx = group_box(ui, &painter, tools.left() + 12.0, fy, "SLICE", &fields, acts);
+    let zx = Rect::from_min_size(Pos2::new(tools.left() + 12.0, fy + 7.0), Vec2::new(60.0, 40.0));
+    if tool_button(ui, &painter, zx, "ZERO-X", st.sample.is_some(), st.zero_x, "zero-x") {
+        acts.push(sact(SamplingAct::ZeroX(!st.zero_x)));
+    }
+    let nx = group_box(ui, &painter, zx.right() + 12.0, fy, "SLICE", &fields, acts);
     let pm = st.pattern_mode;
     group_box(
         ui,

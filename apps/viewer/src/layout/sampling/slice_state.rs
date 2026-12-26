@@ -1,5 +1,18 @@
 use super::{SamplingState, SliceMark};
 
+mod snapping;
+
+pub(super) fn paint_slicehead(painter: &eframe::egui::Painter, wave: eframe::egui::Rect, x: f32, colour: eframe::egui::Color32) {
+    use eframe::egui::{Shape, Stroke, pos2};
+    if !(wave.left()..=wave.right()).contains(&x) {
+        return;
+    }
+    let painter = painter.with_clip_rect(wave);
+    let top = wave.top();
+    painter.vline(x, wave.y_range(), Stroke::new(1.0, colour));
+    painter.add(Shape::convex_polygon(vec![pos2(x - 4.0, top), pos2(x + 4.0, top), pos2(x, top + 5.0)], colour, Stroke::NONE));
+}
+
 #[derive(Clone)]
 pub(super) struct SliceSnapshot {
     slices: Vec<SliceMark>,
@@ -40,32 +53,23 @@ impl SamplingState {
     }
 
     pub(crate) fn slice_at(&self, frame: usize) -> Option<usize> {
-        self.slices
-            .iter()
-            .enumerate()
-            .filter(|(_, slice)| slice.contains(frame))
-            .min_by_key(|(i, slice)| (slice.end - slice.start, std::cmp::Reverse(*i)))
-            .map(|(i, _)| i)
+        self.slices.iter().enumerate().filter(|(_, slice)| slice.contains(frame)).max_by_key(|(i, slice)| (slice.start, *i)).map(|(i, _)| i)
     }
 
     pub(crate) fn add_slice_at(&mut self, frame: usize, (start, end): (usize, usize)) {
         let seed = self.slices.is_empty() && self.empty_slices.is_empty() && start < end;
+        let Some(position) = self.slice_placement(frame, (start, end)) else { return };
         let index = self.slice_at(frame).filter(|&i| self.slices[i].start < frame);
-        if !seed && index.is_none() {
-            return;
-        }
         self.push_slice_undo();
         self.slice_move_undo_armed = false;
         if seed {
             self.slices.push(SliceMark { start, end });
         }
-        let index = index.or_else(|| (seed && start < frame && frame < end).then_some(0));
-        if let Some(i) = index {
-            let end = self.slices[i].end;
-            self.slices[i].end = frame;
-            self.slices.insert(i + 1, SliceMark { start: frame, end });
-            self.focused_slice = Some(frame);
-        }
+        let i = index.unwrap_or(0);
+        let end = self.slices[i].end;
+        self.slices[i].end = position;
+        self.slices.insert(i + 1, SliceMark { start: position, end });
+        self.focused_slice = Some(position);
     }
 
     pub(crate) fn reserve_empty_slice(&mut self, removed: SliceMark) {
@@ -93,7 +97,7 @@ impl SamplingState {
     }
 
     pub(crate) fn restore_disabled_slice_at(&mut self, frame: usize, active: Option<usize>) -> bool {
-        let priority = |slice: SliceMark| (slice.end - slice.start, std::cmp::Reverse(slice.start));
+        let priority = |slice: SliceMark| std::cmp::Reverse(slice.start);
         let Some((index, &(slice, kept))) = self
             .disabled_slices
             .iter()
@@ -103,7 +107,7 @@ impl SamplingState {
         else {
             return false;
         };
-        if active.is_some_and(|i| priority(self.slices[i]) < priority(slice)) {
+        if active.is_some_and(|i| priority(self.slices[i]) <= priority(slice)) {
             return false;
         }
         self.push_slice_undo();

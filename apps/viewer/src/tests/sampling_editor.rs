@@ -502,6 +502,74 @@ fn slice_tools_toggle_and_hover_focus_survives_leaving_the_waveform() {
     assert_eq!(h.state().sampling.slice_mode, 0);
 }
 
+#[test]
+fn overlapping_slice_marker_drag_keeps_its_focus() {
+    use layout::sampling::{SamplingAct as S, SliceMark};
+    let (mut app, _tmp) = crate::surface_sampling_tests::app();
+    app.sampling_act(S::Tab(2));
+    app.sampling.slices = vec![SliceMark { start: 0, end: 22_050 }, SliceMark { start: 11_025, end: 44_100 }];
+    let mut h = harness_of(app, false);
+    h.run_steps(3);
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).unwrap();
+    let x = |fraction| wave.left() + wave.width() * fraction;
+    h.hover_at(egui::pos2(x(0.4), wave.center().y));
+    h.run_steps(2);
+    assert_eq!(h.state().sampling.focused_slice, Some(11_025), "latest start wins even when its slice is longer");
+    h.hover_at(egui::pos2(x(0.1), wave.center().y));
+    h.run_steps(2);
+    drag(&mut h, egui::pos2(x(0.5) - 6.0, wave.bottom() - 7.0), egui::pos2(x(0.75), wave.bottom() - 7.0));
+    h.run_steps(2);
+    assert_eq!(h.state().sampling.focused_slice, Some(0));
+    assert!(h.state().sampling.slices[0].end > 30_000);
+    assert_eq!(h.state().sampling.slices[1], SliceMark { start: 11_025, end: 44_100 });
+}
+
+#[test]
+fn space_and_sampling_stop_clear_slice_prehear() {
+    use layout::sampling::SamplingAct as S;
+    let (mut app, _tmp) = crate::surface_sampling_tests::app();
+    app.sampling_act(S::Tab(2));
+    let mut h = harness_of(app, false);
+    h.run_steps(3);
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).unwrap();
+    click(&mut h, wave.center());
+    h.state_mut().prehear_from = Some((std::time::Instant::now(), 0, 44_100));
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert!(h.state().prehear_from.is_none());
+    assert!(h.state().playing.is_none());
+    h.state_mut().prehear_from = Some((std::time::Instant::now(), 0, 44_100));
+    h.state_mut().sampling_act(S::Audition(60));
+    assert!(h.state().prehear_from.is_none() && h.state().sampling.playhead.is_none());
+    h.state_mut().prehear_from = Some((std::time::Instant::now(), 0, 44_100));
+    h.state_mut().surface_act(deckard_surface::Action::Stop);
+    assert!(h.state().prehear_from.is_none() && h.state().sampling.playhead.is_none());
+}
+
+#[test]
+fn slice_placement_at_high_zoom_uses_sample_frames_and_zero_x() {
+    use deckard_engine::sample::Sample;
+    use layout::sampling::SamplingAct as S;
+
+    let mut frames = vec![[0.5; 2]; 44_100];
+    frames[10_030..].fill([-0.5; 2]);
+    let (mut app, _tmp) = crate::surface_sampling_tests::app_with(Sample { rate: 44_100, frames });
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    app.sampling.view = Some((10_000.0, 10_064.0));
+    let mut h = harness_of(app, false);
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).unwrap();
+    let raw = egui::pos2(wave.left() + wave.width() * 27.0 / 64.0, wave.center().y);
+    click(&mut h, raw);
+    assert_eq!(h.state().sampling.slices[1].start, 10_027);
+    assert!(h.state_mut().undo_slice_edit());
+    let zx: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new(("deckard-tool", "zero-x".to_string())))).unwrap();
+    click(&mut h, zx.center());
+    assert!(h.state().sampling.zero_x);
+    click(&mut h, raw);
+    assert_eq!(h.state().sampling.slices[1].start, 10_030);
+}
+
 /// With several notes selected, resizing one resizes all, and dragging one
 /// velocity or probability bar changes all of them by as much.
 #[test]

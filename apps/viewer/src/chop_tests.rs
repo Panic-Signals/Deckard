@@ -714,6 +714,65 @@ fn a_slice_can_be_added_without_switching_modes() {
 }
 
 #[test]
+fn zero_x_snaps_existing_cuts_and_dragged_markers_without_closing_a_gap() {
+    use crate::layout::sampling::SliceMark;
+    use deckard_engine::sample::Sample;
+    use std::sync::Arc;
+
+    let (mut app, _tmp) = app();
+    app.sampling_act(S::Tab(2));
+    let mut frames = vec![[1.0, 0.5]; 44_100];
+    for frame in &mut frames[11_000..16_510] {
+        *frame = [-1.0, -0.5];
+    }
+    app.sampling.sample = Some(Arc::new(Sample { rate: 44_100, frames }));
+    app.sampling.slices = vec![
+        SliceMark { start: 0, end: 11_025 },
+        SliceMark { start: 11_025, end: 22_050 },
+        SliceMark { start: 22_050, end: 33_075 },
+        SliceMark { start: 33_075, end: 44_100 },
+    ];
+    app.sampling_act(S::RemoveSliceAt(25_000));
+    let gap = app.sampling.empty_slices.clone();
+    app.sampling_act(S::ZeroX(true));
+    assert_eq!(app.sampling.slices[0].end, 11_000);
+    assert_eq!(app.sampling.slices[1].start, 11_000);
+    assert_eq!(app.sampling.empty_slices, gap);
+    assert!(app.undo_slice_edit());
+    assert_eq!(app.sampling.slices[0].end, 11_025);
+    assert!(app.redo_slice_edit());
+    app.sampling_act(S::SliceAt(16_500));
+    assert_eq!(app.sampling.slices[2].start, 16_510);
+    app.sampling_act(S::MoveSliceEnd(0, 16_505));
+    assert_eq!(app.sampling.slices[0].end, 16_510);
+    app.sampling_act(S::ZeroX(false));
+    app.sampling_act(S::MoveSliceEnd(0, 16_505));
+    assert_eq!(app.sampling.slices[0].end, 16_505);
+}
+
+#[test]
+fn zero_x_snaps_new_split_layouts_only_while_enabled() {
+    use crate::layout::sampling::SPLIT_COUNTS;
+
+    let mut frames = vec![[0.5, 0.25]; 44_100];
+    frames[22_040..].fill([-0.5, -0.25]);
+    let (mut app, _tmp) = app_with(Sample { rate: 44_100, frames });
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(0));
+    let four = SPLIT_COUNTS.iter().position(|&count| count == 4).unwrap();
+    app.sampling_act(S::SplitCount(four));
+    assert_eq!(app.sampling.slices[2].start, 22_050);
+    app.sampling_act(S::ZeroX(true));
+    app.sampling_act(S::SplitCount(four));
+    assert_eq!(app.sampling.slices[2].start, 22_040);
+    assert_eq!(app.sampling.slices[1].end, 22_040);
+    app.sampling_act(S::ZeroX(false));
+    assert_eq!(app.sampling.slices[2].start, 22_040);
+    app.sampling_act(S::SplitCount(four));
+    assert_eq!(app.sampling.slices[2].start, 22_050);
+}
+
+#[test]
 fn slice_boundary_end_and_clear_actions_work() {
     use crate::layout::sampling::{SamplingAct as S, contiguous_slices};
     let (mut app, _tmp) = app();

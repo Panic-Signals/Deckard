@@ -371,6 +371,7 @@ impl App {
     /// other sound in the focused sound's Send choke group.
     pub(crate) fn prehear_slice(&mut self, a: usize, b: usize) {
         let Some(part) = self.sampling_part(a, b) else { return };
+        self.stop_prehear();
         self.ensure_engine();
         let (gain, chokes) = self.doc.as_ref().map_or((1.0, Vec::new()), |d| {
             let d = d.borrow();
@@ -391,6 +392,16 @@ impl App {
             out.prehear(Some(std::sync::Arc::new(part)), gain);
             self.prehear_from = Some((std::time::Instant::now(), a, b.min(self.sampling.len())));
         }
+    }
+
+    /// Stop the standalone preview without touching the song transport.
+    pub(crate) fn stop_slice_prehear(&mut self) -> bool {
+        if self.prehear_from.take().is_none() {
+            return false;
+        }
+        self.stop_prehear();
+        self.sampling.playhead = None;
+        true
     }
 
     /// Stop active slice prehear if triggering `(group, sound)` hits the previewed sound
@@ -464,6 +475,9 @@ impl App {
                 }
                 let len = self.sampling.len();
                 let earliest = self.sampling.slices.get(i).map_or(0, |slice| self.sampling.start_limit(*slice));
+                let Some(slice) = self.sampling.slices.get(i) else { return true };
+                let latest = slice.end.saturating_sub(1).min(len.saturating_sub(1));
+                let f = self.sampling.snap_slice_frame(f, earliest.min(latest), latest);
                 let s = &mut self.sampling.slices;
                 if let Some(sl) = s.get_mut(i) {
                     let was = sl.start;
@@ -484,6 +498,8 @@ impl App {
                 }
                 let end = self.edit_range().map_or(self.sampling.len(), |r| r.1).max(1);
                 let end = self.sampling.slices.get(i).map_or(end, |slice| self.sampling.end_limit(*slice, end));
+                let Some(slice) = self.sampling.slices.get(i) else { return true };
+                let f = self.sampling.snap_slice_frame(f, (slice.start + 1).min(end), end);
                 let s = &mut self.sampling.slices;
                 if let Some(sl) = s.get_mut(i) {
                     let min_end = (sl.start + 1).min(end);
@@ -509,14 +525,15 @@ impl App {
                         if start.abs_diff(f) <= previous_end.abs_diff(f) { S::MoveSliceStart(i, f) } else { S::MoveSliceEnd(i - 1, f) };
                     return self.slice_marker_act(&edge);
                 }
-                let s = &mut self.sampling.slices;
+                let s = &self.sampling.slices;
                 if i > 0 && i < s.len() {
-                    let lo = s[i - 1].start + 1;
-                    let hi = s[i].end.saturating_sub(1).min(end.saturating_sub(1));
+                    let lo = (s[i - 1].start + 1).max(self.sampling.start_limit(s[i]));
+                    let hi = self.sampling.end_limit(s[i - 1], end.saturating_sub(1)).min(s[i].end.saturating_sub(1));
                     if lo > hi {
                         return true;
                     }
-                    let f = f.clamp(lo, hi);
+                    let f = self.sampling.snap_slice_frame(f, lo, hi);
+                    let s = &mut self.sampling.slices;
                     let prev_was_shared = s[i - 1].end == s[i].start;
                     if prev_was_shared {
                         let was = s[i].start;
@@ -682,8 +699,7 @@ impl App {
                 true
             }
             S::ZeroX(on) => {
-                self.sampling.zero_x = on;
-                self.compute_slices();
+                self.sampling.set_slice_zero_x(on);
                 true
             }
             S::RemoveTool(on) => {

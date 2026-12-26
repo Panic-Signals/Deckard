@@ -1,10 +1,7 @@
-use eframe::egui::{Context, Event, Key};
+use eframe::egui::{Context, Event, Id, Key};
 
 impl crate::App {
     pub(super) fn transport_keys(&mut self, ctx: &Context) {
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
         // A held key must not repeatedly punch in and out of a take.
         let press = ctx.input(|i| {
             i.events.iter().find_map(|event| match event {
@@ -15,6 +12,13 @@ impl crate::App {
             })
         });
         let Some((key, mods)) = press else { return };
+        if ctx.egui_wants_keyboard_input() {
+            let wave = ctx.data(|d| d.get_temp::<Id>(Id::new("slice-wave-focus")));
+            let slice_focused = self.sampling_open && self.sampling.tab == 2 && wave.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+            if !slice_focused || key != Key::Space || !mods.is_none() {
+                return;
+            }
+        }
         if mods.alt {
             return;
         }
@@ -28,7 +32,7 @@ impl crate::App {
                 }
             } else if mods.ctrl {
                 self.restart();
-            } else {
+            } else if !self.stop_slice_prehear() {
                 self.toggle_play();
             }
         } else if self.sampling_open
