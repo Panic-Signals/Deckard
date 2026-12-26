@@ -1,4 +1,5 @@
 //! Ask a bridged Kontakt to open a snapshot through Wine's X11 file drop.
+use crate::state::State;
 use crate::{Host, Slot, Why, editor::Editor, scan::Entry};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -38,20 +39,29 @@ pub(crate) fn open_snapshot(path: &Path, bytes: &[u8], entry: &Entry, id: &str) 
     let plugin = host.instance(Slot::Sound { group: 0, sound: 0 }, id, name, &[], 48_000.0)?;
     let editor = Editor::open(&plugin, &format!("Loading {name} snapshot…"))?;
     let mut pump = || editor.tick();
-    let empty_len = plugin.park(Why::Library).state().component.len();
+    let (empty_len, format, cid) = {
+        let mut instance = plugin.park(Why::Library);
+        (instance.state().component.len(), instance.id.format, instance.id.cid)
+    };
     if empty_len == 0 {
         return Err(format!("{name} couldn't save its empty state"));
     }
-    drop_file(editor.x11_window(), &file_uri(&path), &mut pump).map_err(|e| format!("{name} snapshot drop: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let (conn, _) = x11rb::connect(None).map_err(|e| format!("{name} snapshot drop: {e}"))?;
+    drop_file(conn, editor.x11_window(), &file_uri(&path), &mut pump, DROP_TIMEOUTS).map_err(|e| format!("{name} snapshot drop: {e}"))?;
+    let state = wait_for_snapshot_state(empty_len, Duration::from_secs(5), || {
         pump();
-        let mut p = plugin.park(Why::Library);
-        let state = p.state();
+        plugin.park(Why::Library).state()
+    })?;
+    Ok(crate::state::wrap_chunk(&state, format, &cid))
+}
+
+fn wait_for_snapshot_state(empty_len: usize, timeout: Duration, mut read: impl FnMut() -> State) -> Result<State, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let state = read();
         if state.component.len() > empty_len {
-            return Ok(crate::state::wrap_chunk(&state, p.id.format, &p.id.cid));
+            return Ok(state);
         }
-        drop(p);
         if Instant::now() >= deadline {
             return Err(super::NOT_OPENED.into());
         }
@@ -90,10 +100,18 @@ fn file_uri(path: &Path) -> String {
 
 type XResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn drop_file(window: Window, uri: &str, pump: &mut impl FnMut()) -> XResult<()> {
-    let (conn, _) = x11rb::connect(None)?;
+struct DropTimeouts {
+    target: Duration,
+    status: Duration,
+    finished: Duration,
+}
+
+const DROP_TIMEOUTS: DropTimeouts =
+    DropTimeouts { target: Duration::from_secs(3), status: Duration::from_secs(2), finished: Duration::from_secs(15) };
+
+fn drop_file(conn: RustConnection, window: Window, uri: &str, pump: &mut impl FnMut(), timeouts: DropTimeouts) -> XResult<()> {
     let atoms = Atoms::new(&conn)?.reply()?;
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + timeouts.target;
     let (target, version) = loop {
         pump();
         if let Some(target) = drop_target(&conn, &atoms, window)? {
@@ -112,19 +130,21 @@ fn drop_file(window: Window, uri: &str, pump: &mut impl FnMut()) -> XResult<()> 
     let source = conn.generate_id()?;
     conn.create_window(0, source, bounds.root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())?.check()?;
     // The source window and its selection are released with this X11 connection.
-    conn.set_selection_owner(source, atoms.XdndSelection, CURRENT_TIME)?.check()?;
+    claim_selection(&conn, atoms.XdndSelection, source)?;
     let send = |kind, data| {
         conn.send_event(false, target, EventMask::NO_EVENT, ClientMessageEvent::new(32, target, kind, data))?.check()?;
         Ok::<(), Box<dyn std::error::Error>>(())
     };
-    let mut wait = |kind, seconds| -> XResult<bool> {
-        let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut uri_delivered = false;
+    let mut wait = |kind, timeout| -> XResult<bool> {
+        let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             pump();
             match conn.poll_for_event()? {
                 Some(Event::SelectionRequest(request)) if request.owner == source && request.selection == atoms.XdndSelection => {
                     let mut property = NONE;
                     if request.requestor == target && request.target == atoms.uri_list {
+                        check_selection(&conn, atoms.XdndSelection, source)?;
                         property = if request.property == NONE { request.target } else { request.property };
                         conn.change_property8(PropMode::REPLACE, request.requestor, property, atoms.uri_list, uri.as_bytes())?.check()?;
                     }
@@ -138,14 +158,19 @@ fn drop_file(window: Window, uri: &str, pump: &mut impl FnMut()) -> XResult<()> 
                         property,
                     };
                     conn.send_event(false, request.requestor, EventMask::NO_EVENT, reply)?.check()?;
+                    uri_delivered |= property != NONE;
                 }
                 Some(Event::ClientMessage(message)) if message.window == source && message.type_ == kind && message.format == 32 => {
                     let data = message.data.as_data32();
                     if data[0] == target {
+                        check_selection(&conn, atoms.XdndSelection, source)?;
+                        if kind == atoms.XdndFinished && !uri_delivered {
+                            return Err("the editor did not receive the snapshot URI".into());
+                        }
                         return Ok(data[1] & 1 != 0);
                     }
                 }
-                Some(Event::SelectionClear(event)) if event.selection == atoms.XdndSelection => {
+                Some(Event::SelectionClear(event)) if event.owner == source && event.selection == atoms.XdndSelection => {
                     return Err("another drag took the file drop selection".into());
                 }
                 None => std::thread::sleep(Duration::from_millis(5)),
@@ -155,34 +180,50 @@ fn drop_file(window: Window, uri: &str, pump: &mut impl FnMut()) -> XResult<()> 
         Err("the editor did not respond to the file drop".into())
     };
     send(atoms.XdndEnter, [source, version << 24, atoms.uri_list, 0, 0])?;
-    let mut accepted = false;
     // The rack is an editor region, and its location depends on the Kontakt view.
     // Start in the lower right, away from the library sidebar. Ask before dropping.
-    for (x, y) in [(7, 8), (7, 5), (5, 8), (5, 5)] {
-        let x = (u32::from(bounds.width) * x / 10) as i16;
-        let y = (u32::from(bounds.height) * y / 10) as i16;
-        let point = coordinates(x, y)?;
-        send(atoms.XdndPosition, [source, 0, point, CURRENT_TIME, atoms.XdndActionCopy])?;
-        match wait(atoms.XdndStatus, 2) {
-            Ok(true) => {
-                accepted = true;
-                break;
-            }
-            Ok(false) => {}
-            Err(e) => {
-                let _ = send(atoms.XdndLeave, [source, 0, 0, 0, 0]);
-                return Err(e);
+    let position = (|| {
+        for (x, y) in [(7, 8), (7, 5), (5, 8), (5, 5)] {
+            let x = (u32::from(bounds.width) * x / 10) as i16;
+            let y = (u32::from(bounds.height) * y / 10) as i16;
+            let point = coordinates(x, y)?;
+            send(atoms.XdndPosition, [source, 0, point, CURRENT_TIME, atoms.XdndActionCopy])?;
+            if wait(atoms.XdndStatus, timeouts.status)? {
+                return Ok(());
             }
         }
-    }
-    if !accepted {
+        Err("the editor rejected the file".into())
+    })();
+    if let Err(error) = position {
         let _ = send(atoms.XdndLeave, [source, 0, 0, 0, 0]);
-        return Err("the editor rejected the file".into());
+        return Err(error);
     }
     send(atoms.XdndDrop, [source, 0, CURRENT_TIME, 0, 0])?;
-    // Wine can report a failed drop even after Kontakt takes it. The caller reads
-    // Kontakt's saved component after this acknowledgement to tell if it loaded.
-    wait(atoms.XdndFinished, 15)?;
+    // Wine imports the URI on Enter and can report failure even after a drop
+    // loads Kontakt. Require delivery and completion, then check saved state.
+    wait(atoms.XdndFinished, timeouts.finished)?;
+    Ok(())
+}
+
+fn claim_selection(conn: &RustConnection, selection: Atom, source: Window) -> XResult<()> {
+    // The owner check and claim must be atomic with respect to other clients.
+    // Release the server before pumping the editor or waiting for the target.
+    conn.grab_server()?.check()?;
+    let result = (|| {
+        if conn.get_selection_owner(selection)?.reply()?.owner != NONE {
+            return Err("another drag already owns the file drop selection".into());
+        }
+        conn.set_selection_owner(source, selection, CURRENT_TIME)?.check()?;
+        check_selection(conn, selection, source)
+    })();
+    conn.ungrab_server()?.check()?;
+    result
+}
+
+fn check_selection(conn: &RustConnection, selection: Atom, source: Window) -> XResult<()> {
+    if conn.get_selection_owner(selection)?.reply()?.owner != source {
+        return Err("another drag took the file drop selection".into());
+    }
     Ok(())
 }
 
