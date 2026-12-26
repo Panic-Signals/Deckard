@@ -182,13 +182,13 @@ fn saved_snapshot_state_can_arrive_after_the_first_read() {
     let empty = crate::state::State { component: vec![1], controller: vec![1, 2, 3, 4] };
     let loaded = crate::state::State { component: vec![1, 2, 3], controller: vec![5] };
     let mut states = [empty, loaded.clone()].into_iter();
-    assert_eq!(wait_for_snapshot_state(1, Duration::from_secs(2), || states.next().unwrap()).unwrap(), loaded);
+    assert_eq!(wait_for_loaded_state(1, Duration::from_secs(2), || states.next().unwrap()).unwrap(), loaded);
 }
 
 #[test]
 fn controller_growth_does_not_count_as_loaded_snapshot_state() {
     let state = crate::state::State { component: vec![1], controller: vec![1, 2, 3, 4] };
-    assert_eq!(wait_for_snapshot_state(1, Duration::ZERO, || state.clone()).unwrap_err(), crate::kontakt::NOT_OPENED);
+    assert_eq!(wait_for_loaded_state(1, Duration::ZERO, || state.clone()).unwrap_err(), crate::kontakt::NOT_OPENED);
 }
 
 #[test]

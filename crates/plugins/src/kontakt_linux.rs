@@ -1,4 +1,4 @@
-//! Ask a bridged Kontakt to open a snapshot through Wine's X11 file drop.
+//! Ask a bridged Kontakt to open a preset through Wine's X11 file drop.
 use crate::state::State;
 use crate::{Host, Slot, Why, editor::Editor, scan::Entry};
 use std::fmt::Write;
@@ -34,10 +34,18 @@ pub(crate) fn open_snapshot(path: &Path, bytes: &[u8], entry: &Entry, id: &str) 
             path.to_str().and_then(|path| deckard_ni_content::wine_to_host(prefix, path).ok()).is_some_and(|path| path.exists())
         })
     })?;
+    open_preset(path, id, name)
+}
+
+/// Drop the selected file on the Kontakt rack and retain the state Kontakt saves.
+pub(crate) fn open_preset(path: &Path, id: &str, name: &str) -> Result<Vec<u8>, String> {
     let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !path.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
     let mut host = Host::default();
     let plugin = host.instance(Slot::Sound { group: 0, sound: 0 }, id, name, &[], 48_000.0)?;
-    let editor = Editor::open(&plugin, &format!("Loading {name} snapshot…"))?;
+    let editor = Editor::open(&plugin, &format!("Loading {name} preset…"))?;
     let mut pump = || editor.tick();
     let (empty_len, format, cid) = {
         let mut instance = plugin.park(Why::Library);
@@ -46,16 +54,16 @@ pub(crate) fn open_snapshot(path: &Path, bytes: &[u8], entry: &Entry, id: &str) 
     if empty_len == 0 {
         return Err(format!("{name} couldn't save its empty state"));
     }
-    let (conn, _) = x11rb::connect(None).map_err(|e| format!("{name} snapshot drop: {e}"))?;
-    drop_file(conn, editor.x11_window(), &file_uri(&path), &mut pump, DROP_TIMEOUTS).map_err(|e| format!("{name} snapshot drop: {e}"))?;
-    let state = wait_for_snapshot_state(empty_len, Duration::from_secs(5), || {
+    let (conn, _) = x11rb::connect(None).map_err(|e| format!("{name} preset drop: {e}"))?;
+    drop_file(conn, editor.x11_window(), &file_uri(&path), &mut pump, DROP_TIMEOUTS).map_err(|e| format!("{name} preset drop: {e}"))?;
+    let state = wait_for_loaded_state(empty_len, Duration::from_secs(5), || {
         pump();
         plugin.park(Why::Library).state()
     })?;
     Ok(crate::state::wrap_chunk(&state, format, &cid))
 }
 
-fn wait_for_snapshot_state(empty_len: usize, timeout: Duration, mut read: impl FnMut() -> State) -> Result<State, String> {
+fn wait_for_loaded_state(empty_len: usize, timeout: Duration, mut read: impl FnMut() -> State) -> Result<State, String> {
     let deadline = Instant::now() + timeout;
     loop {
         let state = read();
@@ -165,7 +173,7 @@ fn drop_file(conn: RustConnection, window: Window, uri: &str, pump: &mut impl Fn
                     if data[0] == target {
                         check_selection(&conn, atoms.XdndSelection, source)?;
                         if kind == atoms.XdndFinished && !uri_delivered {
-                            return Err("the editor did not receive the snapshot URI".into());
+                            return Err("the editor did not receive the preset URI".into());
                         }
                         return Ok(data[1] & 1 != 0);
                     }

@@ -431,20 +431,19 @@ pub fn native_preset_at(path: &std::path::Path, bytes: &[u8], installed: &[Entry
     Some(resolve())
 }
 
-/// [`native_preset_at`], and for a Kontakt snapshot, or an instrument DECKARD can't build
-/// a state for (encrypted, library-bound, or with a Kontakt 7 file list), the state
-/// Kontakt saves once it has opened the file itself. Windows uses Kontakt's load-by-path
-/// command. On Linux, snapshots are dropped on the bridged Kontakt editor through X11.
+/// Resolve a native preset, opening Kontakt files through the plug-in when needed.
+/// Linux drops instruments and snapshots on the bridged editor through X11. Windows uses
+/// Kontakt's load-by-path command for snapshots and instruments DECKARD cannot wrap.
 /// This makes a throwaway Kontakt on the main thread, only for a file the user picked.
 pub fn native_preset_or_open(path: &std::path::Path, bytes: &[u8], installed: &[Entry]) -> Option<Result<Resolved, String>> {
     #[cfg(target_os = "linux")]
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("nksn")) {
-        return Some((|| {
-            let entry = latest_kontakt(installed).ok_or("Kontakt isn't installed as VST3")?;
-            let id = entry.maschine_id().ok_or("the plug-in has no id")?;
-            let chunk = crate::kontakt::linux::open_snapshot(path, bytes, entry, &id)?;
-            Ok(Resolved { id, name: entry.name.clone(), chunk, pages: parse_dsiny(bytes) })
-        })());
+    if let Some(ext) = path.extension() {
+        if ext.eq_ignore_ascii_case("nki") {
+            return Some(linux_kontakt_preset(path, None, installed));
+        }
+        if ext.eq_ignore_ascii_case("nksn") {
+            return Some(linux_kontakt_preset(path, Some(bytes), installed));
+        }
     }
     let resolved = native_preset_at(path, bytes, installed)?;
     #[cfg(windows)]
@@ -468,6 +467,17 @@ pub fn native_preset_or_open(path: &std::path::Path, bytes: &[u8], installed: &[
         }
     }
     Some(resolved)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_kontakt_preset(path: &std::path::Path, snapshot: Option<&[u8]>, installed: &[Entry]) -> Result<Resolved, String> {
+    let entry = latest_kontakt(installed).ok_or("Kontakt isn't installed as VST3")?;
+    let id = entry.maschine_id().ok_or("the plug-in has no id")?;
+    let (chunk, pages) = match snapshot {
+        Some(bytes) => (crate::kontakt::linux::open_snapshot(path, bytes, entry, &id)?, parse_dsiny(bytes)),
+        None => (crate::kontakt::linux::open_preset(path, &id, &entry.name)?, Vec::new()),
+    };
+    Ok(Resolved { id, name: entry.name.clone(), chunk, pages })
 }
 
 /// The newest Kontakt installed as a VST3 instrument ("Kontakt" is 6).
@@ -566,6 +576,12 @@ pub fn native_preset_file(
     }
     if !matches!(ext.as_str(), "nfm8" | "nmsv" | "nksn" | "nki" | "nrkt") {
         return None;
+    }
+    // Let Kontakt open the instrument from its installed location and perform its
+    // own content and license checks. The host needs only the path and saved state.
+    #[cfg(target_os = "linux")]
+    if ext == "nki" {
+        return Some(linux_kontakt_preset(path, None, installed));
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
