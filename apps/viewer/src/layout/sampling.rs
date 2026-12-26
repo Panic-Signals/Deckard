@@ -1485,6 +1485,12 @@ fn wave(
     let drag_id = ui.id().with("sample-wave-drag");
     let release_id = ui.id().with("slice-marker-release");
     let focused = st.focused_slice_index();
+    let shared_divider_at = |x: f32| {
+        st.slices.windows(2).enumerate().find_map(|(left, pair)| {
+            let start = pair[1].start;
+            (pair[0].end == start && (fx(start as f64) - x).abs() < 6.0).then_some(left + 1)
+        })
+    };
     let handles = |i: usize| {
         let sl = st.slices[i];
         let size = Vec2::splat(14.0);
@@ -1498,7 +1504,8 @@ fn wave(
     if slices && egui::DragAndDrop::payload::<DraggedSlices>(ui.ctx()).is_none() {
         let (down, released, pos) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.hover_pos()));
         let locked = ui.data(|d| d.get_temp::<Grab>(drag_id)).and_then(|g| match g {
-            Grab::SliceStart(i) | Grab::SliceEnd(i) | Grab::SliceBoundary(i) => Some(i),
+            Grab::SliceStart(i) | Grab::SliceEnd(i) => Some(i),
+            Grab::SliceBoundary { focus, .. } => Some(focus),
             _ => None,
         });
         if released
@@ -1517,7 +1524,7 @@ fn wave(
                     focused
                         .filter(|&i| {
                             let (start, end) = handles(i);
-                            start.contains(p) || end.contains(p)
+                            start.contains(p) || end.contains(p) || shared_divider_at(p.x).is_some_and(|right| i == right - 1 || i == right)
                         })
                         .or_else(|| st.slice_at(xf(p.x) as usize))
                 })
@@ -1716,7 +1723,10 @@ fn wave(
         SliceStart(usize),
         SliceEnd(usize),
         /// Shared contiguous boundary: end of i-1 and start of i move together.
-        SliceBoundary(usize),
+        SliceBoundary {
+            right: usize,
+            focus: usize,
+        },
         /// Hold-drag a slice body as an item (internal DnD / export).
         SliceDrag(usize),
         Select(f64),
@@ -1753,11 +1763,9 @@ fn wave(
             }
             // Divider line (not handle): keep current boundary behavior.
             // Prefer shared contiguous boundary.
-            if let Some(i) = (1..st.slices.len()).find(|&i| {
-                let shared = st.slices[i - 1].end == st.slices[i].start;
-                shared && near(st.slices[i].start as f64)
-            }) {
-                Grab::SliceBoundary(i)
+            if let Some(right) = shared_divider_at(pos.x) {
+                let focus = highlighted.filter(|&i| i == right - 1 || i == right).unwrap_or(right);
+                Grab::SliceBoundary { right, focus }
             } else if let Some(i) = st.slices.iter().position(|sl| near(sl.end as f64)) {
                 Grab::SliceEnd(i)
             } else if let Some(i) = st.slices.iter().position(|sl| near(sl.start as f64)).filter(|&i| i > 0) {
@@ -1773,9 +1781,13 @@ fn wave(
         }
     };
     let cursor = |g: Grab| match g {
-        Grab::Start | Grab::End | Grab::LoopStart | Grab::LoopEnd | Grab::SliceStart(_) | Grab::SliceEnd(_) | Grab::SliceBoundary(_) => {
-            Some(egui::CursorIcon::ResizeHorizontal)
-        }
+        Grab::Start
+        | Grab::End
+        | Grab::LoopStart
+        | Grab::LoopEnd
+        | Grab::SliceStart(_)
+        | Grab::SliceEnd(_)
+        | Grab::SliceBoundary { .. } => Some(egui::CursorIcon::ResizeHorizontal),
         Grab::Loop(_) | Grab::SliceDrag(_) => Some(egui::CursorIcon::Grab),
         Grab::Select(_) => None,
     };
@@ -1833,7 +1845,8 @@ fn wave(
             None => f,
         };
         let raw = xf(pos.x).round();
-        let f = if st.zero_x && matches!(grab, Grab::SliceStart(_) | Grab::SliceEnd(_) | Grab::SliceBoundary(_)) { raw } else { snap(raw) };
+        let f =
+            if st.zero_x && matches!(grab, Grab::SliceStart(_) | Grab::SliceEnd(_) | Grab::SliceBoundary { .. }) { raw } else { snap(raw) };
         let last = len as f64 - 1.0;
         match grab {
             Grab::Start => acts.push(Act::SetParam(zt, "play_range/low", f.min(hi - 2.0).max(0.0))),
@@ -1848,7 +1861,15 @@ fn wave(
             }
             Grab::SliceStart(i) => acts.push(sact(SamplingAct::MoveSliceStart(i, f as usize))),
             Grab::SliceEnd(i) => acts.push(sact(SamplingAct::MoveSliceEnd(i, f as usize))),
-            Grab::SliceBoundary(i) => acts.push(sact(SamplingAct::MoveSliceBoundary(i, f as usize))),
+            Grab::SliceBoundary { right, focus } => {
+                acts.push(sact(SamplingAct::MoveSliceBoundary(right, f as usize)));
+                // The shared divider moves both edges. Its left slice keeps the same start.
+                if focus < right
+                    && let Some(slice) = st.slices.get(focus)
+                {
+                    acts.push(sact(SamplingAct::FocusSlice(slice.start)));
+                }
+            }
             Grab::SliceDrag(_) => {}
             Grab::Select(from) => {
                 let from = snap(from);

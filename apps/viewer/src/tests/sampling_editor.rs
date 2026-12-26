@@ -525,6 +525,45 @@ fn overlapping_slice_marker_drag_keeps_its_focus() {
 }
 
 #[test]
+fn shared_slice_divider_drag_keeps_focus_on_the_side_it_was_grabbed_from() {
+    use layout::sampling::{SamplingAct as S, contiguous_slices};
+    let (mut app, _tmp) = crate::surface_sampling_tests::app();
+    app.sampling_act(S::Tab(2));
+    app.sampling.slices = contiguous_slices(&[0, 22_050], 44_100);
+    let mut h = harness_of(app, false);
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).unwrap();
+    let y = wave.center().y;
+    let divider = wave.center().x;
+    h.hover_at(egui::pos2(divider - 20.0, y));
+    h.run_steps(2);
+    // Grab slightly to the right of the line, still inside its hit area.
+    let from = egui::pos2(divider + 2.0, y);
+    let to = egui::pos2(divider + 50.0, y);
+    h.hover_at(from);
+    h.step();
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(button(from, true));
+    h.step();
+    h.event(Event::PointerMoved(to));
+    h.run_steps(2);
+    assert_eq!(h.state().sampling.focused_slice, Some(0));
+    let slices = &h.state().sampling.slices;
+    assert!(slices[0].end > 22_050);
+    assert_eq!(slices[0].end, slices[1].start, "the divider still moves both edges");
+    h.event(button(to, false));
+    h.run_steps(3);
+    assert_eq!(h.state().sampling.focused_slice, Some(0));
+
+    h.hover_at(egui::pos2(to.x + 20.0, y));
+    h.run_steps(2);
+    drag(&mut h, to, egui::pos2(divider - 50.0, y));
+    let slices = &h.state().sampling.slices;
+    assert!(slices[1].start < 22_050);
+    assert_eq!(slices[0].end, slices[1].start);
+    assert_eq!(h.state().sampling.focused_slice, Some(slices[1].start));
+}
+
+#[test]
 fn space_and_sampling_stop_clear_slice_prehear() {
     use layout::sampling::SamplingAct as S;
     let (mut app, _tmp) = crate::surface_sampling_tests::app();
