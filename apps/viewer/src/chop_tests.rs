@@ -663,6 +663,57 @@ fn slice_marker_edits_are_undoable_when_sampling_is_open() {
 }
 
 #[test]
+fn removing_and_restoring_slices_preserves_individual_ranges() {
+    use crate::layout::sampling::{SamplingAct as S, contiguous_slices};
+    let (mut app, tmp) = app();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    let original = contiguous_slices(&[0, 11_025, 22_050], 44_100);
+    app.sampling.slices = original.clone();
+    app.sampling_act(S::RemoveSliceAt(0));
+    assert_eq!(app.sampling.slices, original[1..]);
+    assert!(app.undo_slice_edit());
+    assert_eq!(app.sampling.slices, original);
+    assert!(app.sampling.empty_slices.is_empty());
+    assert!(app.redo_slice_edit());
+    app.sampling_act(S::MoveSliceStart(0, 0));
+    assert_eq!(app.sampling.slices[0].start, 11_025, "dragging a marker cannot fill a reserved gap");
+    app.sampling_act(S::RemoveSliceAt(44_099));
+    app.sampling_act(S::RemoveSliceAt(11_025));
+    assert!(app.sampling.slices.is_empty());
+    assert_eq!(app.sampling.empty_slices, contiguous_slices(&[0], 44_100));
+    app.sampling_act(S::Tab(2));
+    assert!(app.sampling.slices.is_empty());
+    assert_eq!(app.export_slices_to(tmp.path(), false), Ok(0));
+    app.sampling_act(S::RemoveSliceAt(15_000));
+    assert_eq!(app.sampling.slices, original[1..2]);
+    assert_eq!(app.sampling.empty_slices, [original[0], original[2]]);
+    assert!(app.undo_slice_edit());
+    assert!(app.sampling.slices.is_empty());
+    assert!(app.redo_slice_edit());
+    app.sampling_act(S::RemoveSliceAt(0));
+    app.sampling_act(S::RemoveSliceAt(44_099));
+    assert_eq!(app.sampling.slices, original);
+    assert!(app.sampling.empty_slices.is_empty());
+}
+
+#[test]
+fn a_slice_can_be_added_without_switching_modes() {
+    let (mut app, _tmp) = app_with(hits());
+    app.sampling_act(S::Tab(2));
+    for mode in 0..crate::layout::sampling::SLICE_MODES.len() {
+        app.sampling_act(S::SliceMode(mode));
+        let original = app.sampling.slices.clone();
+        let slice = original.iter().find(|slice| slice.end - slice.start >= 2).expect("a slice to split");
+        app.sampling_act(S::SliceAt(slice.start + 1));
+        assert_eq!(app.sampling.slices.len(), original.len() + 1);
+        assert_eq!(app.sampling.slice_mode, mode);
+        assert!(app.undo_slice_edit());
+        assert_eq!(app.sampling.slices, original);
+    }
+}
+
+#[test]
 fn slice_boundary_end_and_clear_actions_work() {
     use crate::layout::sampling::{SamplingAct as S, contiguous_slices};
     let (mut app, _tmp) = app();

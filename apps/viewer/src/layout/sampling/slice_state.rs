@@ -1,0 +1,191 @@
+use super::{SamplingState, SliceMark};
+
+#[derive(Clone)]
+pub(super) struct SliceSnapshot {
+    slices: Vec<SliceMark>,
+    kept: Vec<usize>,
+    empty: Vec<SliceMark>,
+    disabled: Vec<(SliceMark, bool)>,
+}
+
+impl SamplingState {
+    fn slice_snapshot(&self) -> SliceSnapshot {
+        SliceSnapshot {
+            slices: self.slices.clone(),
+            kept: self.kept.clone(),
+            empty: self.empty_slices.clone(),
+            disabled: self.disabled_slices.clone(),
+        }
+    }
+
+    pub(super) fn restore_slice_snapshot(&mut self, snapshot: SliceSnapshot) {
+        self.slices = snapshot.slices;
+        self.kept = snapshot.kept;
+        self.empty_slices = snapshot.empty;
+        self.disabled_slices = snapshot.disabled;
+        self.focused_slice = None;
+    }
+
+    pub(super) fn cache_slices(&mut self, key: (usize, usize, usize, String)) {
+        if self.slices.is_empty() && self.kept.is_empty() && self.empty_slices.is_empty() && self.disabled_slices.is_empty() {
+            self.slices_by_key.remove(&key);
+        } else {
+            self.slices_by_key.insert(key, self.slice_snapshot());
+        }
+    }
+
+    pub(crate) fn focused_slice_index(&self) -> Option<usize> {
+        let start = self.focused_slice?;
+        self.slices.iter().position(|slice| slice.start == start)
+    }
+
+    pub(crate) fn slice_at(&self, frame: usize) -> Option<usize> {
+        self.slices
+            .iter()
+            .enumerate()
+            .filter(|(_, slice)| slice.contains(frame))
+            .min_by_key(|(i, slice)| (slice.end - slice.start, std::cmp::Reverse(*i)))
+            .map(|(i, _)| i)
+    }
+
+    pub(crate) fn add_slice_at(&mut self, frame: usize, (start, end): (usize, usize)) {
+        let seed = self.slices.is_empty() && self.empty_slices.is_empty() && start < end;
+        let index = self.slice_at(frame).filter(|&i| self.slices[i].start < frame);
+        if !seed && index.is_none() {
+            return;
+        }
+        self.push_slice_undo();
+        self.slice_move_undo_armed = false;
+        if seed {
+            self.slices.push(SliceMark { start, end });
+        }
+        let index = index.or_else(|| (seed && start < frame && frame < end).then_some(0));
+        if let Some(i) = index {
+            let end = self.slices[i].end;
+            self.slices[i].end = frame;
+            self.slices.insert(i + 1, SliceMark { start: frame, end });
+            self.focused_slice = Some(frame);
+        }
+    }
+
+    pub(crate) fn reserve_empty_slice(&mut self, removed: SliceMark) {
+        self.disabled_slices.push((removed, self.kept.contains(&removed.start)));
+        // S/E handles can create overlapping slices. Keep any part still covered by
+        // another slice playable, and reserve only the parts that are now empty.
+        let mut covered = self.slices.clone();
+        covered.sort_by_key(|slice| slice.start);
+        let mut start = removed.start;
+        for slice in covered {
+            let end = slice.start.min(removed.end);
+            if start < end {
+                self.merge_empty_slice(SliceMark { start, end });
+            }
+            start = start.max(slice.end);
+        }
+        if start < removed.end {
+            self.merge_empty_slice(SliceMark { start, end: removed.end });
+        }
+    }
+
+    pub(crate) fn clear_slice_gaps(&mut self) {
+        self.empty_slices.clear();
+        self.disabled_slices.clear();
+    }
+
+    pub(crate) fn restore_disabled_slice_at(&mut self, frame: usize, active: Option<usize>) -> bool {
+        let priority = |slice: SliceMark| (slice.end - slice.start, std::cmp::Reverse(slice.start));
+        let Some((index, &(slice, kept))) = self
+            .disabled_slices
+            .iter()
+            .enumerate()
+            .filter(|(_, (slice, _))| slice.contains(frame))
+            .min_by_key(|(_, (slice, _))| priority(*slice))
+        else {
+            return false;
+        };
+        if active.is_some_and(|i| priority(self.slices[i]) < priority(slice)) {
+            return false;
+        }
+        self.push_slice_undo();
+        self.slice_move_undo_armed = false;
+        self.disabled_slices.remove(index);
+        let index = self.slices.iter().position(|active| active.start > slice.start).unwrap_or(self.slices.len());
+        self.slices.insert(index, slice);
+        self.focused_slice = Some(slice.start);
+        if kept && !self.kept.contains(&slice.start) {
+            self.kept.push(slice.start);
+        }
+        // Subtract just this slice from the merged gaps; its neighbors stay disabled.
+        self.empty_slices = self
+            .empty_slices
+            .iter()
+            .flat_map(|gap| {
+                let left = SliceMark { start: gap.start, end: gap.end.min(slice.start) };
+                let right = SliceMark { start: gap.start.max(slice.end), end: gap.end };
+                [left, right].into_iter().filter(|piece| piece.start < piece.end)
+            })
+            .collect();
+        true
+    }
+
+    fn merge_empty_slice(&mut self, mut removed: SliceMark) {
+        self.empty_slices.retain(|gap| {
+            if gap.end < removed.start || gap.start > removed.end {
+                return true;
+            }
+            removed.start = removed.start.min(gap.start);
+            removed.end = removed.end.max(gap.end);
+            false
+        });
+        self.empty_slices.push(removed);
+        self.empty_slices.sort_by_key(|gap| gap.start);
+    }
+
+    pub(crate) fn start_limit(&self, slice: SliceMark) -> usize {
+        self.empty_slices.iter().map(|gap| gap.end).filter(|&end| end <= slice.start).max().unwrap_or(0)
+    }
+
+    pub(crate) fn end_limit(&self, slice: SliceMark, end: usize) -> usize {
+        self.empty_slices.iter().map(|gap| gap.start).filter(|&start| start >= slice.end).min().map_or(end, |start| start.min(end))
+    }
+
+    pub(crate) fn applied_slice_end(&self, start: usize, end: usize) -> usize {
+        self.empty_slices.iter().find(|gap| gap.start >= start).map_or(end, |gap| end.min(gap.start))
+    }
+
+    pub(crate) fn push_slice_undo(&mut self) {
+        self.slice_undo.push(self.slice_snapshot());
+        if self.slice_undo.len() > 128 {
+            let drop = self.slice_undo.len() - 128;
+            self.slice_undo.drain(0..drop);
+        }
+        self.slice_redo.clear();
+    }
+
+    pub(crate) fn clear_slice_undo(&mut self) {
+        self.slice_undo.clear();
+        self.slice_redo.clear();
+    }
+
+    pub(crate) fn slice_undo_len(&self) -> usize {
+        self.slice_undo.len()
+    }
+
+    pub(crate) fn slice_redo_len(&self) -> usize {
+        self.slice_redo.len()
+    }
+
+    pub fn undo_slices(&mut self) -> bool {
+        let Some(prev) = self.slice_undo.pop() else { return false };
+        self.slice_redo.push(self.slice_snapshot());
+        self.restore_slice_snapshot(prev);
+        true
+    }
+
+    pub fn redo_slices(&mut self) -> bool {
+        let Some(next) = self.slice_redo.pop() else { return false };
+        self.slice_undo.push(self.slice_snapshot());
+        self.restore_slice_snapshot(next);
+        true
+    }
+}

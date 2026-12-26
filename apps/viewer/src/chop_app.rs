@@ -67,6 +67,32 @@ impl MungePlan {
 }
 
 impl App {
+    /// Reopen bounded slices with their own ends; start-point zones all play to the same end.
+    pub(crate) fn restore_applied_slices(&mut self, starts: &[usize], indices: &[usize], end: usize) {
+        use crate::layout::sampling::{SliceMark, contiguous_slices};
+        let d = self.doc.as_ref().expect("applied slices have a project").borrow();
+        let zones = &d.project().groups[self.group].sounds[self.sound].sampler.as_ref().expect("applied slices have zones").zones;
+        let bounded: Vec<_> = starts
+            .iter()
+            .zip(indices)
+            .filter_map(|(&start, &i)| {
+                let stop = (zones[i].play_range.1 as usize + 1).min(end);
+                (start < stop).then_some(SliceMark { start, end: stop })
+            })
+            .collect();
+        let slices = if bounded.iter().all(|slice| slice.end == end) { contiguous_slices(starts, end) } else { bounded };
+        let mut gaps = Vec::new();
+        let mut covered_end = 0;
+        for slice in &slices {
+            if covered_end > 0 && slice.start > covered_end {
+                gaps.push(SliceMark { start: covered_end, end: slice.start });
+            }
+            covered_end = covered_end.max(slice.end);
+        }
+        self.sampling.slices = slices;
+        self.sampling.empty_slices = gaps;
+    }
+
     /// The focused zone's own beats: a New Sampler zone with a tempo.
     fn zone_beats(&self, rate: u32) -> Option<BeatMap> {
         let d = self.doc.as_ref()?.borrow();
@@ -254,15 +280,7 @@ impl App {
         let r = self.slice_range().unwrap_or((0, s.frames.len()));
         let map = self.zone_beats(s.rate);
         let Some(f) = chop::catch_at(at, map.as_ref(), free, r) else { return };
-        let slices = &mut self.sampling.slices;
-        if slices.is_empty() {
-            slices.push(crate::layout::sampling::SliceMark { start: r.0, end: r.1 });
-        }
-        if let Some(i) = slices.iter().rposition(|sl| f > sl.start && f < sl.end) {
-            let old_end = slices[i].end;
-            slices[i].end = f;
-            slices.insert(i + 1, crate::layout::sampling::SliceMark { start: f, end: old_end });
-        }
+        self.sampling.add_slice_at(f, r);
     }
 
     /// Slice `i` kept through re-rolls, or no longer (Find and Random).
@@ -286,7 +304,7 @@ impl App {
         let len = self.sampling.len();
         let r = self.slice_range().unwrap_or((0, len));
         let end = r.1.min(len);
-        let Some(sl) = (if self.sampling.slices.is_empty() {
+        let Some(sl) = (if self.sampling.slices.is_empty() && self.sampling.empty_slices.is_empty() {
             Some(crate::layout::sampling::SliceMark { start: r.0, end })
         } else {
             self.sampling.slices.get(i).copied()
@@ -417,56 +435,24 @@ impl App {
         use crate::layout::sampling::SamplingAct as S;
         match act {
             S::SliceAt(f) => {
-                let f = *f;
-                if self.sampling.slice_mode == 3 {
-                    let end = self.edit_range().map_or(self.sampling.len(), |r| r.1);
-                    let need_seed = self.sampling.slices.is_empty();
-                    let split_at = self.sampling.slices.iter().rposition(|sl| f > sl.start && f < sl.end);
-                    if need_seed || split_at.is_some() {
-                        self.sampling.push_slice_undo();
-                        self.sampling.slice_move_undo_armed = false;
-                        let s = &mut self.sampling.slices;
-                        if s.is_empty() {
-                            s.push(crate::layout::sampling::SliceMark { start: 0, end: end.max(1) });
-                        }
-                        if let Some(i) = s.iter().rposition(|sl| f > sl.start && f < sl.end) {
-                            let old_end = s[i].end;
-                            s[i].end = f;
-                            s.insert(i + 1, crate::layout::sampling::SliceMark { start: f, end: old_end });
-                        }
-                    }
-                }
+                let range = self.slice_range().unwrap_or((0, self.sampling.len()));
+                self.sampling.add_slice_at(*f, range);
                 true
             }
             S::RemoveSliceAt(f) => {
-                let f = *f;
-                self.sampling.push_slice_undo();
-                self.sampling.slice_move_undo_armed = false;
-                let s = &mut self.sampling.slices;
-                if let Some(i) = s.iter().rposition(|sl| f >= sl.start && f < sl.end).filter(|&i| i > 0) {
-                    let gone = s.remove(i);
-                    if let Some(prev) = s.get_mut(i - 1) {
-                        if prev.end == gone.start {
-                            prev.end = gone.end;
-                        }
-                    }
-                    self.sampling.kept.retain(|k| *k != gone.start);
+                let active = self.sampling.slice_at(*f);
+                if !self.sampling.restore_disabled_slice_at(*f, active)
+                    && let Some(i) = active
+                {
+                    self.remove_slice_region(i);
                 }
                 true
             }
             S::PlaySliceAt(f) => {
                 let f = *f;
-                let s = &self.sampling.slices;
-                if let Some(sl) = s
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, sl)| f >= sl.start && f < sl.end)
-                    .min_by_key(|(i, sl)| (sl.end.saturating_sub(sl.start), usize::MAX - *i))
-                    .map(|(_, sl)| *sl)
-                {
-                    if sl.end > sl.start {
-                        self.sampling_call(deckard_lua_host::state::SamplingCall::Prehear(sl.start, sl.end));
-                    }
+                if let Some(i) = self.sampling.slice_at(f) {
+                    let sl = self.sampling.slices[i];
+                    self.prehear_slice(sl.start, sl.end);
                 }
                 true
             }
@@ -477,11 +463,13 @@ impl App {
                     self.sampling.slice_move_undo_armed = true;
                 }
                 let len = self.sampling.len();
+                let earliest = self.sampling.slices.get(i).map_or(0, |slice| self.sampling.start_limit(*slice));
                 let s = &mut self.sampling.slices;
                 if let Some(sl) = s.get_mut(i) {
                     let was = sl.start;
                     let max_start = sl.end.saturating_sub(1);
-                    sl.start = f.min(max_start).min(len.saturating_sub(1));
+                    sl.start = f.max(earliest).min(max_start).min(len.saturating_sub(1));
+                    self.sampling.focused_slice = Some(sl.start);
                     if let Some(k) = self.sampling.kept.iter_mut().find(|k| **k == was) {
                         *k = sl.start;
                     }
@@ -495,10 +483,12 @@ impl App {
                     self.sampling.slice_move_undo_armed = true;
                 }
                 let end = self.edit_range().map_or(self.sampling.len(), |r| r.1).max(1);
+                let end = self.sampling.slices.get(i).map_or(end, |slice| self.sampling.end_limit(*slice, end));
                 let s = &mut self.sampling.slices;
                 if let Some(sl) = s.get_mut(i) {
                     let min_end = (sl.start + 1).min(end);
                     sl.end = f.clamp(min_end, end);
+                    self.sampling.focused_slice = Some(sl.start);
                 }
                 true
             }
@@ -509,6 +499,16 @@ impl App {
                     self.sampling.slice_move_undo_armed = true;
                 }
                 let end = self.edit_range().map_or(self.sampling.len(), |r| r.1).max(1);
+                if i > 0
+                    && self.sampling.slices.get(i).is_some_and(|slice| self.sampling.slices[i - 1].end != slice.start)
+                    && !self.sampling.empty_slices.is_empty()
+                {
+                    let previous_end = self.sampling.slices[i - 1].end;
+                    let start = self.sampling.slices[i].start;
+                    let edge =
+                        if start.abs_diff(f) <= previous_end.abs_diff(f) { S::MoveSliceStart(i, f) } else { S::MoveSliceEnd(i - 1, f) };
+                    return self.slice_marker_act(&edge);
+                }
                 let s = &mut self.sampling.slices;
                 if i > 0 && i < s.len() {
                     let lo = s[i - 1].start + 1;
@@ -538,11 +538,43 @@ impl App {
                             s[i - 1].end = f;
                         }
                     }
+                    self.sampling.focused_slice = Some(s[i].start);
                 }
                 true
             }
             _ => false,
         }
+    }
+
+    pub(crate) fn remove_slice_region(&mut self, i: usize) {
+        let Some(gone) = self.sampling.slices.get(i).copied() else { return };
+        let st = &mut self.sampling;
+        st.push_slice_undo();
+        st.slice_move_undo_armed = false;
+        st.slices.remove(i);
+        st.reserve_empty_slice(gone);
+        st.kept.retain(|k| *k != gone.start);
+        if st.focused_slice == Some(gone.start) {
+            st.focused_slice = None;
+        }
+    }
+
+    pub(crate) fn remove_focused_slice_key(&mut self, ctx: &eframe::egui::Context) -> bool {
+        use eframe::egui;
+        if !self.sampling_open || self.sampling.tab != 2 || self.sampling.slice_mode != 3 || self.renaming.is_some() {
+            return false;
+        }
+        let Some(i) = self.sampling.focused_slice_index() else { return false };
+        let panel = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("sampling-panel-rect")));
+        let wave = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("slice-wave-focus")));
+        let focused = ctx.memory(|m| m.focused());
+        let in_panel = ctx.input(|input| input.pointer.hover_pos()).is_some_and(|pos| panel.is_some_and(|rect| rect.contains(pos)));
+        let owns_key = focused.map_or(in_panel, |id| Some(id) == wave);
+        if owns_key && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+            self.remove_slice_region(i);
+            return true;
+        }
+        false
     }
 }
 
@@ -581,6 +613,10 @@ impl App {
                 if fresh_manual {
                     self.sampling.slices.clear();
                     self.sampling.kept.clear();
+                    self.sampling.clear_slice_gaps();
+                    self.sampling.focused_slice = None;
+                    self.sampling.slice_tool = true;
+                    self.sampling.remove_tool = false;
                 }
                 self.sampling.slice_mode = m;
                 self.compute_slices();
@@ -628,8 +664,6 @@ impl App {
                 true
             }
             S::Catch(free) => {
-                self.sampling.push_slice_undo();
-                self.sampling.slice_move_undo_armed = false;
                 self.catch_slice(free);
                 true
             }
@@ -638,6 +672,8 @@ impl App {
                 self.sampling.slice_move_undo_armed = false;
                 self.sampling.slices.clear();
                 self.sampling.kept.clear();
+                self.sampling.clear_slice_gaps();
+                self.sampling.focused_slice = None;
                 true
             }
             S::Sensitivity(v) => {
@@ -652,6 +688,20 @@ impl App {
             }
             S::RemoveTool(on) => {
                 self.sampling.remove_tool = on;
+                if on {
+                    self.sampling.slice_tool = false;
+                }
+                true
+            }
+            S::SliceTool(on) => {
+                self.sampling.slice_tool = on;
+                if on {
+                    self.sampling.remove_tool = false;
+                }
+                true
+            }
+            S::FocusSlice(start) => {
+                self.sampling.focused_slice = Some(start);
                 true
             }
             S::PatternMode(m) => {

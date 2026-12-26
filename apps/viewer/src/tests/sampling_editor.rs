@@ -361,13 +361,18 @@ fn sampling_edit_and_slice() {
     h.run_steps(3);
     let got_starts: Vec<usize> = h.state().sampling.slices.iter().map(|s| s.start).collect();
     assert_eq!(got_starts, starts);
-    // One taken out and applied again: seven zones, over the same frames.
-    h.state_mut().sampling.slices.remove(3);
+    // One taken out and applied again: seven zones, leaving the deleted range empty.
+    h.state_mut().sampling_call(deckard_lua_host::state::SamplingCall::RemoveSlice(3));
     let r = tool(&h, "apply");
     click(&mut h, r.center());
     let again = project_of(&h).groups[0].sounds[0].sampler.clone().unwrap().zones;
     assert_eq!(again.len(), 7);
     assert_eq!((again[0].play_range.0, again[6].play_range.1), (zones[0].play_range.0, zones[7].play_range.1));
+    h.state_mut().sampling_act(layout::sampling::SamplingAct::Tab(2));
+    h.run_steps(3);
+    let slices = &h.state().sampling.slices;
+    assert_eq!(slices[2].end, zones[2].play_range.1 as usize + 1);
+    assert_eq!(slices[3].start, zones[4].play_range.0 as usize);
 }
 
 /// SLICE in the software: CUE and Enter catch a slice where the sample plays, RE-ROLL
@@ -434,6 +439,67 @@ fn slice_cue_reroll_and_the_slice_menu() {
     assert_eq!(made.sampler.as_ref().unwrap().zones[0].play_range, (11_025, 22_049));
     let starts: Vec<usize> = h.state().sampling.slices.iter().map(|s| s.start).collect();
     assert_eq!(starts, [0, 11_025, 22_050], "a right-click adds no slice");
+}
+
+#[test]
+fn slice_tools_toggle_and_hover_focus_survives_leaving_the_waveform() {
+    use layout::sampling::{SamplingAct as S, contiguous_slices};
+    let (mut app, _tmp) = crate::surface_sampling_tests::app();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    app.sampling.slices = contiguous_slices(&[0, 11_025, 22_050, 33_075], 44_100);
+    let mut h = harness_of(app, false);
+    h.run_steps(3);
+    let tool = |h: &Harness<'static, App>, id: &str| -> Pos2 {
+        let r: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new(("deckard-tool", id.to_string())))).expect("tool drawn");
+        r.center()
+    };
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).expect("waveform drawn");
+    let inside = |fraction| egui::pos2(wave.left() + wave.width() * fraction, wave.center().y);
+    let slice = tool(&h, "slice");
+    let remove = tool(&h, "remove");
+    h.hover_at(inside(0.375));
+    h.run_steps(2);
+    assert_eq!(h.state().sampling.focused_slice, Some(11_025));
+    click(&mut h, slice);
+    assert!(!h.state().sampling.slice_tool && !h.state().sampling.remove_tool);
+    assert_eq!(h.state().sampling.focused_slice, Some(11_025));
+    click(&mut h, inside(0.375));
+    assert_eq!(h.state().sampling.slices.len(), 4);
+    if let Some((_, start, end)) = h.state().prehear_from {
+        assert_eq!((start, end), (11_025, 22_050));
+    }
+    click(&mut h, remove);
+    assert!(h.state().sampling.remove_tool);
+    click(&mut h, slice);
+    assert!(h.state().sampling.slice_tool && !h.state().sampling.remove_tool);
+    click(&mut h, remove);
+    assert!(h.state().sampling.remove_tool && !h.state().sampling.slice_tool);
+    click(&mut h, remove);
+    assert!(!h.state().sampling.remove_tool && !h.state().sampling.slice_tool);
+    click(&mut h, remove);
+    click(&mut h, inside(0.375));
+    assert_eq!(h.state().sampling.slices.len(), 3);
+    click(&mut h, inside(0.375));
+    assert_eq!(h.state().sampling.slices.len(), 4);
+    click(&mut h, inside(0.375));
+    click(&mut h, inside(0.625));
+    assert_eq!(h.state().sampling.empty_slices, contiguous_slices(&[11_025], 33_075));
+    assert_eq!(h.state().sampling.slices[0].end, 11_025);
+    h.hover_at(inside(0.875));
+    h.run_steps(2);
+    h.hover_at(remove);
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert_eq!(h.state().sampling.slices, contiguous_slices(&[0], 11_025));
+    h.state_mut().sampling_act(S::SliceMode(0));
+    h.run_steps(2);
+    let count = h.state().sampling.slices.len();
+    click(&mut h, slice);
+    click(&mut h, inside(0.31));
+    assert_eq!(h.state().sampling.slices.len(), count + 1);
+    assert_eq!(h.state().sampling.slice_mode, 0);
 }
 
 /// With several notes selected, resizing one resizes all, and dragging one
