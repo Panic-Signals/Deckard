@@ -2,10 +2,14 @@
 -- on two pages of knobs, and the focused group's pads, each with its sound's picture:
 -- its sample and where that's playing, or the signal it's making.
 --
+--   SHIFT + 2         RENAME the focused group (as the Maschine+)
 --   display 3 / 4     the previous / next bank of groups
 --   SHIFT + 3 / 4     move the Group one slot left / right
 --   display 5 / 6     the base key down / up an octave
 --   display 7 / 8     the base key down / up a semitone
+--   SHIFT + 5         RENAME the focused sound (as the Maschine+)
+--   SHIFT + 6         BOUNCE the focused sound in place (the Ideas view's alone)
+--   SHIFT + 7 / 8     move the Sound one slot left / right
 --   LEFT / RIGHT      the knobs' pages:
 --     1/2  knobs 1-4  Choke group and mode, Link group and mode
 --     2/2  knobs 1-2  the focused group's and sound's colours
@@ -16,6 +20,7 @@ local pads = require("lib.pads")
 local widgets = require("lib.widgets")
 local knobs = require("lib.knobs")
 local paged = require("lib.paged")
+local name_page = require("pages.name")
 
 local page = {}
 
@@ -42,7 +47,20 @@ function page.button(name, down)
   if not down then return end
   local s = deckard.state()
   local steps = { SCREEN_5 = -12, SCREEN_6 = 12, SCREEN_7 = -1, SCREEN_8 = 1 }
-  if steps[name] then
+  local shift = deckard.held("SHIFT")
+  if shift and (name == "SCREEN_2" or steps[name]) then
+    local g, snd = s.groups[s.group], select(2, sound())
+    if name == "SCREEN_2" and g then
+      name_page.rename("group", g.name, deckard.page())
+    elseif name == "SCREEN_5" and snd then
+      name_page.rename("sound", snd.name, deckard.page())
+    elseif name == "SCREEN_6" and snd and not s.song_view then
+      deckard.bounce(s.group, s.sound)
+    elseif (name == "SCREEN_7" or name == "SCREEN_8") and g then
+      local to = s.sound + (name == "SCREEN_7" and -1 or 1)
+      if to >= 1 and to <= #g.sounds then deckard.move_sound(s.group, s.sound, to) end
+    end
+  elseif steps[name] then
     pads.move_base_key(s.group, s.sound, steps[name])
   elseif paged.button(pages, name) then
     return true
@@ -108,7 +126,12 @@ function page.leds()
   for i = 4, 8 do deckard.led("SCREEN_" .. i, "dim") end
   paged.leds(pages)
   if deckard.held("SHIFT") then
-    local s = deckard.state()
+    local s, snd = sound()
+    deckard.led("SCREEN_5", snd and "dim" or "off")
+    deckard.led("SCREEN_6", snd and not s.song_view and "dim" or "off")
+    local count = s.groups[s.group] and #s.groups[s.group].sounds or 0
+    deckard.led("SCREEN_7", s.sound > 1 and s.sound <= count and "on" or "off")
+    deckard.led("SCREEN_8", s.sound < count and "on" or "off")
     deckard.led("SCREEN_3", s.group > 1 and "on" or "off")
     deckard.led("SCREEN_4", s.group < #s.groups and "on" or "off")
   end
@@ -124,15 +147,15 @@ function page.draw(screen, theme)
   local tiles, bank = widgets.group_bank(s, function(g) return g == s.group end)
   widgets.buttons(screen, theme, {
     { text = "PAD MODE", selected = true },
-    nil,
+    deckard.held("SHIFT") and { text = "RENAME" } or nil,
     { arrows = true, text = deckard.held("SHIFT") and "MOVE" or "BANK " .. bank,
       left = deckard.held("SHIFT") and s.group > 1 or (not deckard.held("SHIFT") and bank > 1),
       right = deckard.held("SHIFT") and s.group < #s.groups or (not deckard.held("SHIFT") and bank <= #s.groups // 8) },
     nil,
-    { text = "OCTAVE-" },
-    { text = "OCTAVE+" },
-    { text = "SEMITONE-" },
-    { text = "SEMITONE+" },
+    table.unpack(deckard.held("SHIFT")
+      and { { text = "RENAME" }, not s.song_view and { text = "BOUNCE" } or {},
+        { arrows = true, text = "MOVE", left = s.sound > 1, right = s.sound < (s.groups[s.group] and #s.groups[s.group].sounds or 0) } }
+      or { { text = "OCTAVE-" }, { text = "OCTAVE+" }, { text = "SEMITONE-" }, { text = "SEMITONE+" } }),
   })
   widgets.info_bar(screen, theme, {
     number = s.sound,

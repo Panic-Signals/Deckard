@@ -4,6 +4,7 @@
 --   pads              focus a pattern (it plays in the focused scene); the pad after
 --                     the last makes a new one
 --   ERASE + pad       delete that pattern (an empty place does nothing)
+--   SHIFT + display 2 RENAME the focused pattern
 --   display 3-6       DOUBLE, DUPLICATE, CREATE, DELETE
 --   display 7 / 8     the previous / next sixteen patterns
 --   LEFT / RIGHT      the knobs' pages: Pattern (POSITION, START, LENGTH; SHIFT
@@ -15,6 +16,7 @@ local pin = require("lib.pin")
 local editor = require("lib.pattern_editor")
 local knobs = require("lib.knobs")
 local util = require("lib.util")
+local name_page = require("pages.name")
 
 local pattern = {}
 
@@ -49,6 +51,9 @@ function pattern.button(name, down)
   local n = tonumber(name:match("^SCREEN_(%d)$"))
   if n and EDITS[n] then
     deckard.pattern_edit(EDITS[n])
+  elseif n == 2 and deckard.held("SHIFT") then
+    local p = patterns(s)[s.pattern]
+    if p then name_page.rename("pattern", p.name, pin.hand_over()) end
   elseif n == 7 then
     if bank > 1 then bank = bank - 1 end
   elseif n == 8 then
@@ -163,7 +168,7 @@ end
 
 function pattern.draw(screen, theme)
   local s = deckard.state()
-  widgets.pin_tabs(screen, theme, pin.on(), { "PATTERN", "CLIP" }, 1)
+  widgets.pin_tabs(screen, theme, pin.on(), { "PATTERN", deckard.held("SHIFT") and "RENAME" or "CLIP" }, 1)
   widgets.buttons(screen, theme, {
     [3] = { text = "DOUBLE" },
     [4] = { text = "DUPLICATE" },

@@ -3,6 +3,7 @@
 --   pads              focus a scene (while a scene plays, it plays next); the "+"
 --                     after the last makes a new one
 --   ERASE + pad       delete that scene (not the last one left; the "+" does nothing)
+--   SHIFT + display 2 RENAME the focused scene
 --   display 3-6       APPEND (to the arrangement), DUPLICATE, CREATE, DELETE
 --   display 7 / 8     the previous / next sixteen scenes
 --   knob 1            the scene's colour
@@ -11,6 +12,7 @@
 local widgets = require("lib.widgets")
 local pin = require("lib.pin")
 local knobs = require("lib.knobs")
+local name_page = require("pages.name")
 
 local scene = {}
 
@@ -30,6 +32,9 @@ function scene.button(name, down)
   local n = tonumber(name:match("^SCREEN_(%d)$"))
   if n and EDITS[n] then
     deckard.scene_edit(EDITS[n])
+  elseif n == 2 and deckard.held("SHIFT") then
+    local sc = s.scenes[s.scene]
+    if sc then name_page.rename("scene", sc.name, pin.hand_over()) end
   elseif n == 7 then
     if bank > 1 then bank = bank - 1 end
   elseif n == 8 then
@@ -102,7 +107,7 @@ end
 
 function scene.draw(screen, theme)
   local s = deckard.state()
-  widgets.pin_tabs(screen, theme, pin.on(), { "SCENE", "UNIQUE" }, 1)
+  widgets.pin_tabs(screen, theme, pin.on(), { "SCENE", deckard.held("SHIFT") and "RENAME" or "UNIQUE" }, 1)
   widgets.buttons(screen, theme, {
     [3] = { text = "APPEND" },
     [4] = { text = "DUPLICATE" },

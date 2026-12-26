@@ -86,7 +86,7 @@ impl App {
     /// Always Allow was answered.
     pub fn request_bounce(&mut self, g: usize, s: usize) {
         if self.song_view {
-            self.status = "Bounce works in the Ideas view".into();
+            self.bounce_says("Bounce works in the Ideas view".into());
             return;
         }
         if self.bounce.running.is_some() {
@@ -97,6 +97,35 @@ impl App {
         } else {
             self.bounce.confirm = Some((g, s));
         }
+    }
+
+    /// What the controller's Bounce page shows: the question waiting, or how far the
+    /// bounce is.
+    pub(crate) fn bounce_view(&self) -> Option<deckard_surface::BounceView> {
+        let progress = self.bounce.running.as_ref().map(|(_, j)| f64::from(j.progress()));
+        (progress.is_some() || self.bounce.confirm.is_some()).then_some(deckard_surface::BounceView { progress })
+    }
+
+    /// The controller's answer to the question (`no`, `once`, `always`), or `cancel`
+    /// for the bounce running.
+    pub(crate) fn bounce_answer_from_controller(&mut self, what: &str) {
+        match what {
+            "cancel" => {
+                if let Some((_, j)) = &self.bounce.running {
+                    j.cancel();
+                }
+            }
+            "once" => self.answer_bounce(Allow::Once),
+            "always" => self.answer_bounce(Allow::Always),
+            _ => self.answer_bounce(Allow::No),
+        }
+    }
+
+    /// The status line, and the controller's info bar for a few seconds: a bounce asked
+    /// for there shows nothing else of how it went.
+    fn bounce_says(&mut self, text: String) {
+        self.notice.show(text.clone(), std::time::Instant::now());
+        self.status = text;
     }
 
     /// The confirmation answered.
@@ -115,7 +144,7 @@ impl App {
         let p = doc.borrow().project().clone();
         let patterns = ex::bounce_patterns(&p, g, s);
         if patterns.is_empty() {
-            self.status = "no pattern plays this sound: nothing to bounce".into();
+            self.bounce_says("no pattern plays this sound: nothing to bounce".into());
             return;
         }
         let (path, dir, rate) = (self.path.clone(), self.sample_dir("Bounces"), self.render_rate());
@@ -141,10 +170,10 @@ impl App {
     fn finish_bounce(&mut self, g: usize, s: usize, r: Result<Vec<(usize, TakeSpec)>, String>) {
         let Some(doc) = self.doc.clone() else { return };
         let done = r.and_then(|takes| doc.borrow_mut().bounce(g, s, &takes).map(|()| takes.len()));
-        self.status = match done {
+        self.bounce_says(match done {
             Ok(n) => format!("bounced sound {} into {n} take{}", s + 1, if n == 1 { "" } else { "s" }),
             Err(e) => format!("can't bounce: {e}"),
-        };
+        });
     }
 
     /// Wait for the running bounce or pattern render and take its result (tests).
@@ -348,6 +377,32 @@ mod tests {
         app.song_view = true;
         app.request_bounce(0, 0);
         assert!(app.bounce.confirm.is_none() && app.bounce.running.is_none());
+    }
+
+    /// DECKARD's own Pad mode page (SHIFT + BOUNCE) asks the same.
+    #[test]
+    fn the_surface_asks_to_bounce() {
+        let mut app = app();
+        let tmp = tempfile::tempdir().unwrap();
+        app.path = Some(tmp.path().join("song").join("Song.mxprj"));
+        app.surface_act(deckard_surface::Action::Bounce { group: 0, sound: 1 });
+        assert_eq!(app.bounce.confirm, Some((0, 1)));
+        assert_eq!(app.bounce_view(), Some(deckard_surface::BounceView { progress: None }), "its page asks");
+        app.surface_act(deckard_surface::Action::BounceAnswer("no"));
+        assert_eq!((app.bounce.confirm, app.bounce_view()), (None, None), "Don't Allow");
+        // A sound no pattern plays: the info bar says why nothing happens.
+        app.surface_act(deckard_surface::Action::Bounce { group: 0, sound: 1 });
+        app.surface_act(deckard_surface::Action::BounceAnswer("once"));
+        let said = app.notice.at(std::time::Instant::now()).map(str::to_string);
+        assert_eq!(said.as_deref(), Some("no pattern plays this sound: nothing to bounce"));
+        // One that plays: allowed, its page shows how far it is; CANCEL stops it.
+        app.surface_act(deckard_surface::Action::Bounce { group: 0, sound: 0 });
+        app.surface_act(deckard_surface::Action::BounceAnswer("always"));
+        assert!(app.bounce.always && app.bounce_view().is_some_and(|b| b.progress.is_some()), "it runs");
+        app.surface_act(deckard_surface::Action::BounceAnswer("cancel"));
+        assert!(app.bounce.running.as_ref().is_some_and(|(_, j)| j.cancelled()));
+        app.finish_offline_now();
+        assert_eq!(app.bounce_view(), None);
     }
 
     /// The MK3: PAD MODE, SHIFT + button 6 (BOUNCE) asks the app to bounce the focused

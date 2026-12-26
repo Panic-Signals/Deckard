@@ -426,6 +426,7 @@ fn start(sources: &Sources, id: &str) -> mlua::Result<Run> {
         ssh_password: None,
         files_password: None,
         channel_name: None,
+        rename: None,
         memo: Default::default(),
     }));
     api::install(&lua, &shared)?;

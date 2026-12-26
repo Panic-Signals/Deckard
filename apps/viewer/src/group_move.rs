@@ -5,6 +5,7 @@ pub(crate) struct State {
     generation: u64,
     ids: Vec<u64>,
     pub pending: Vec<(usize, usize)>,
+    pub sounds: crate::sound_move::State,
 }
 impl App {
     pub(crate) fn move_group(&mut self, from: usize, to: usize) -> Result<(), String> {

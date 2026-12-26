@@ -8,6 +8,7 @@ use egui_kittest::kittest::Queryable;
 
 mod audio_takes;
 mod controller_pages;
+mod controller_rename;
 mod dialogs_and_menus;
 mod ideas_and_panels;
 mod ideas_grid;
@@ -23,6 +24,7 @@ mod scale_fold;
 mod scrolling_sampler;
 mod small_screen;
 mod song_coverage;
+mod sound_move;
 mod stems;
 mod tribe;
 mod window_and_transport;

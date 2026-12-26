@@ -26,6 +26,16 @@ function pin.active(name)
   return deckard.held(name) or (state.shown ~= nil and state.shown.button == name)
 end
 
+-- Leaving the page shown for another (the naming page): the page to come back to.
+-- A held page that isn't pinned gives way to the page under it, its button being
+-- let go meanwhile; a pinned one is come back to.
+function pin.hand_over()
+  local shown = state.shown
+  if not shown or pin.pinned[shown.button] then return deckard.page() end
+  pin.shown = nil
+  return shown.back
+end
+
 return setmetatable(pin, {
   __index = function(_, k)
     if k == "shown" then return state.shown end

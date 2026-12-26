@@ -181,6 +181,13 @@ pub struct AskView {
     pub revert: bool,
 }
 
+/// A bounce the app is asking about or running (the Bounce page shows over the others).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BounceView {
+    /// How far it is (0..1) once allowed; `None` while its question waits.
+    pub progress: Option<f64>,
+}
+
 /// What the layer shows of the app, filled by the app each frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
@@ -245,6 +252,8 @@ pub struct View {
     pub recent: Vec<String>,
     /// The question about unsaved changes that waits for its answer, if one does.
     pub ask: Option<AskView>,
+    /// The bounce asked about or running, if one is.
+    pub bounce: Option<BounceView>,
     /// The project has a file: SAVE saves it there (else it's named first).
     pub project_file: bool,
     pub wifi: WifiView,
@@ -998,7 +1007,7 @@ pub struct KnobView {
 
 pub use deckard_model::sampling_view::{KnobPage, RecordPress, RecordState, SampleView, SamplingCall, SamplingKnob, StemsRun};
 
-/// What [`Action::Color`] colours.
+/// What [`Action::Color`] colours (and [`Action::Rename`] renames).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorOf {
     Pattern,
@@ -1206,6 +1215,14 @@ pub enum Action {
     ChannelName {
         input: bool,
         channel: usize,
+    },
+    /// Rename the focused pattern, scene, group or sound, as the page typed it
+    /// ([`Surface::take_rename`]).
+    Rename(ColorOf),
+    /// Bounce a sound in place (Pad mode's SHIFT + BOUNCE; the app asks first).
+    Bounce {
+        group: usize,
+        sound: usize,
     },
     /// One of the song's grids (`perform`, `arrange`, `arrange_snap`, `quick`, `step`,
     /// `step_snap`, `nudge`), as [`GridView`]'s fields (on / off as 1 / 0).
@@ -1447,6 +1464,15 @@ pub enum Action {
         from: usize,
         to: usize,
     },
+    /// The answer to [`View::bounce`]'s question (`no`, `once`, `always`), or `cancel`
+    /// for the bounce running.
+    BounceAnswer(&'static str),
+    /// Move a Sound of `group` one slot, exchanging places with its neighbour.
+    MoveSound {
+        group: usize,
+        from: usize,
+        to: usize,
+    },
     /// Sound `to` of the focused group is replaced by a copy of its sound `from`, with its
     /// notes.
     CopySound {
@@ -1575,6 +1601,8 @@ pub(crate) struct Shared {
     pub files_password: Option<String>,
     /// The name for [`Action::ChannelName`], until the app takes it.
     pub channel_name: Option<String>,
+    /// The name for [`Action::Rename`], until the app takes it.
+    pub rename: Option<String>,
     /// What the scripts keep across a reload (`deckard.remember`, `deckard.recall`): a
     /// new theme reloads them, and a page stays as it was.
     pub memo: Rc<RefCell<HashMap<String, String>>>,
@@ -1745,6 +1773,11 @@ impl Surface {
     /// The name for the last [`Action::ChannelName`] (once).
     pub fn take_channel_name(&self) -> Option<String> {
         self.run.as_ref().and_then(|r| r.shared.borrow_mut().channel_name.take())
+    }
+
+    /// The name for the last [`Action::Rename`] (once).
+    pub fn take_rename(&self) -> Option<String> {
+        self.run.as_ref().and_then(|r| r.shared.borrow_mut().rename.take())
     }
 
     /// The password for the last [`Action::Ssh`] (once).
@@ -1985,7 +2018,13 @@ impl Surface {
         let page = {
             let sh = run.shared.borrow();
             // (Saving a new project from the question names it first, over the question.)
-            if sh.view.ask.is_some() && sh.page != "name" { "ask".to_string() } else { sh.page.clone() }
+            if sh.view.ask.is_some() && sh.page != "name" {
+                "ask".to_string()
+            } else if sh.view.bounce.is_some() {
+                "bounce".to_string()
+            } else {
+                sh.page.clone()
+            }
         };
         let mut out = Vec::new();
         match page_table(&run.lua, &page) {
@@ -2544,6 +2583,7 @@ fn start(
         ssh_password: None,
         files_password: None,
         channel_name: None,
+        rename: None,
         memo,
     }));
     api::install(&lua, &shared)?;
@@ -2622,6 +2662,8 @@ fn pad_setup(t: &Table) -> mlua::Result<PadSetup> {
 #[cfg(test)]
 mod audio_page_tests;
 #[cfg(test)]
+mod bounce_page_tests;
+#[cfg(test)]
 mod browse_gesture_tests;
 #[cfg(test)]
 mod chain_strip_tests;
@@ -2652,7 +2694,11 @@ mod ni_page_tests;
 #[cfg(test)]
 mod pad_pictures_tests;
 #[cfg(test)]
+mod pad_shift_tests;
+#[cfg(test)]
 mod pitch_rows_tests;
+#[cfg(test)]
+mod rename_tests;
 #[cfg(test)]
 mod sampling_mikro_tune_tests;
 #[cfg(test)]

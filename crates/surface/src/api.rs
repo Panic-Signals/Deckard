@@ -420,6 +420,24 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     {
         let sh = shared.clone();
         d.set(
+            "rename",
+            lua.create_function(move |_, (what, name): (String, String)| {
+                let of = match what.as_str() {
+                    "pattern" => ColorOf::Pattern,
+                    "scene" => ColorOf::Scene,
+                    "group" => ColorOf::Group,
+                    "sound" => ColorOf::Sound,
+                    _ => return Err(mlua::Error::runtime(format!("rename what? \"{what}\" (pattern, scene, group, sound)"))),
+                };
+                sh.borrow_mut().rename = Some(name);
+                act(&sh, Action::Rename(of));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
             "pad_touch",
             lua.create_function(move |_, (name, value): (String, i64)| {
                 let (field, max) = match name.as_str() {
@@ -502,6 +520,20 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
                     return Err(mlua::Error::runtime(format!("no answer \"{what}\" ({})", WHAT.join(", "))));
                 };
                 act(&sh, Action::Ask(what));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let sh = shared.clone();
+        d.set(
+            "bounce_answer",
+            lua.create_function(move |_, what: String| {
+                const WHAT: [&str; 4] = ["no", "once", "always", "cancel"];
+                let Some(&what) = WHAT.iter().find(|w| **w == what) else {
+                    return Err(mlua::Error::runtime(format!("no answer \"{what}\" ({})", WHAT.join(", "))));
+                };
+                act(&sh, Action::BounceAnswer(what));
                 Ok(())
             })?,
         )?;
@@ -1273,6 +1305,12 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     });
     indexed!("delete_scene", "a scene", Action::DeleteScene);
     request!("copy_scene", (from: usize, to: usize) => Action::CopyScene { from: index(from, "a scene")?, to: index(to, "a scene")? });
+    request!("bounce", (group: usize, sound: usize) => Action::Bounce { group: index(group, "a group")?, sound: index(sound, "a sound")? });
+    request!("move_sound", (group: usize, from: usize, to: usize) => Action::MoveSound {
+        group: index(group, "a group")?,
+        from: index(from, "a sound")?,
+        to: index(to, "a sound")?,
+    });
     request!("move_group", (from: usize, to: usize) => Action::MoveGroup { from: index(from, "a group")?, to: index(to, "a group")? });
     request!("copy_group", (from: usize, to: usize) => Action::CopyGroup { from: index(from, "a group")?, to: index(to, "a group")? });
     request!("copy_sound", (from: usize, to: usize) => Action::CopySound { from: index(from, "a sound")?, to: index(to, "a sound")? });
@@ -1594,6 +1632,14 @@ fn state_top(lua: &Lua, t: &Table, v: &View) -> mlua::Result<()> {
             t.raw_set("ask", at)?;
         }
         None => t.raw_set("ask", Value::Nil)?,
+    }
+    match &v.bounce {
+        Some(b) => {
+            let bt = lua.create_table()?;
+            bt.set("progress", b.progress)?;
+            t.raw_set("bounce", bt)?;
+        }
+        None => t.raw_set("bounce", Value::Nil)?,
     }
     t.raw_set("scene_name", v.scene_name.as_str())?;
     t.raw_set("scene_palette", v.scene_color)?;
@@ -2328,6 +2374,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         grid,
         recent,
         ask,
+        bounce,
         project_file,
         naming,
         folders,
@@ -2408,6 +2455,7 @@ fn stale_state(old: &View, new: &View) -> Option<Stale> {
         || *follow != new.follow
         || *grid != new.grid
         || *ask != new.ask
+        || *bounce != new.bounce
         || *project_file != new.project_file
         || *naming != new.naming
         || *folders != new.folders
