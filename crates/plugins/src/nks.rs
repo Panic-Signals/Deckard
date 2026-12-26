@@ -372,6 +372,11 @@ impl Preset {
         let (e, cid) = named.or(versions.first()).ok_or_else(|| {
             format!("{} (VST2 id {}) has no VST3 version installed", self.plugin_name(), String::from_utf8_lossy(&code).escape_default())
         })?;
+        if let Some(component) = legacy_izotope_component(code, cid, &self.state) {
+            let state = State { component, controller: Vec::new() };
+            let id = e.maschine_id().ok_or("the plug-in has no id")?;
+            return Ok(Resolved { id, name: e.name.clone(), chunk: wrap_chunk(&state, Format::Vst3, cid), pages: self.pages.clone() });
+        }
         let state = bare_state(&self.state);
         if same_class(&vst2_cid(magic, &e.name), cid) {
             let role = if e.instrument { "INSTR" } else { "FX" };
@@ -390,6 +395,40 @@ impl Preset {
     fn plugin_name(&self) -> &str {
         self.name.as_deref().unwrap_or("The preset's plug-in")
     }
+}
+
+/// The legacy iZotope NKS state wraps a VST3 component with a length and a
+/// length-prefixed program name. Select only the component for the matching VST3.
+fn legacy_izotope_component(code: [u8; 4], cid: &[u8; 16], bytes: &[u8]) -> Option<Vec<u8>> {
+    let (class, header) = match &code {
+        b"ZnOZ" => (b"VSTZnOZOzone Pro", b"\xde\x8a\x68\0\x01\0\0\0"),
+        b"iZVn" => (b"VSTiZVniZotope V", b"\x25\x2b\x9c\x05\x03\0\0\0"),
+        _ => return None,
+    };
+    if !same_class(cid, class) {
+        return None;
+    }
+    let sized = |bytes: &[u8]| usize::try_from(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?)).ok();
+    let (component, program) = bytes.get(4..)?.split_at_checked(sized(bytes)?)?;
+    // Three factory Ozone presets use a legacy product signature on the same
+    // version-1 compressed state. Keep the stream unchanged for the VST3 to read.
+    let legacy_ozone = code == *b"ZnOZ" && component.starts_with(b"\x28\x23\0\0\x01\0\0\0");
+    let payload = if legacy_ozone { component.get(8..)? } else { component.strip_prefix(header)? };
+    if payload.get(4..)?.len() != sized(payload)? {
+        return None;
+    }
+    let (name, padding) = program.get(4..)?.split_at_checked(sized(program)?)?;
+    if name.is_empty() || std::str::from_utf8(name).is_err() || !matches!(padding, [] | [0]) {
+        return None;
+    }
+    let mut component = component.to_vec();
+    if legacy_ozone {
+        if sized(payload.get(4..)?)? == 0 || !payload.get(8..)?.starts_with(b"\x78\x9c") {
+            return None;
+        }
+        component[..4].copy_from_slice(&header[..4]);
+    }
+    Some(component)
 }
 
 /// Bare `PCHK` bytes as a [`State`]: either `[u64 component_len][u64 controller_len]`
@@ -526,6 +565,11 @@ fn native_preset_for_plugin(ext: &str, plugin: &str, bytes: &[u8], installed: &[
     Ok(Resolved { id, name: reaktor.map_or_else(|| e.name.clone(), |r| r.0), chunk, pages })
 }
 
+/// A factory NIFX uses its catalog product to choose the exact VST3 effect.
+pub fn nifx_factory_preset(path: &std::path::Path, product: &str, installed: &[Entry], host: &mut crate::Host) -> Result<Resolved, String> {
+    crate::nifx::load(path, product, installed, host)
+}
+
 pub use crate::reaktor_factory::load as reaktor_factory_snapshot;
 
 /// Resolve a native preset at `path`. A catalog UUID for an ensemble must
@@ -563,8 +607,15 @@ pub fn native_preset_file(
         Ok(b) => b,
         Err(e) => return Some(Err(format!("{}: {e}", path.display()))),
     };
-    if ext == "nrkt" && effect {
-        return Some(native_preset_for_plugin(&ext, "Reaktor 6 FX", &bytes, installed));
+    if effect {
+        let fx = match ext.as_str() {
+            "nfm8" => Some("FM8 FX"),
+            "nrkt" => Some("Reaktor 6 FX"),
+            _ => None,
+        };
+        if let Some(plugin) = fx {
+            return Some(native_preset_for_plugin(&ext, plugin, &bytes, installed));
+        }
     }
     // (Kontakt snapshots and encrypted instruments are opened by Kontakt itself.)
     native_preset_or_open(path, &bytes, installed)
@@ -919,7 +970,7 @@ fn fastlz_compress(input: &[u8]) -> Vec<u8> {
 }
 
 /// Controller pages from the `DSINy` chunk of an `NISound` (`.nfm8`, `.nmsv`) preset.
-fn parse_dsiny(raw: &[u8]) -> Vec<Vec<Knob>> {
+pub(crate) fn parse_dsiny(raw: &[u8]) -> Vec<Vec<Knob>> {
     let Some(header) = raw.get(..8).and_then(|h| h.try_into().ok()) else { return Vec::new() };
     let root_size = u64::from_le_bytes(header) as usize;
     let buf = &raw[..root_size.min(raw.len())];
@@ -1606,6 +1657,94 @@ mod tests {
         assert_eq!(pages[0][0].name, "Cutoff");
         assert_eq!(pages[0][0].section, "Main");
         assert_eq!(pages[0][0].id, Some(42));
+    }
+
+    #[test]
+    fn fm8_factory_effect_resolves_to_the_effect_class() {
+        let path = std::env::temp_dir().join(format!("deckard-fm8-effect-{}.nfm8", std::process::id()));
+        std::fs::write(&path, b"FM8 state").unwrap();
+        let entries = [
+            Entry {
+                kind: Kind::Vst3,
+                vendor: "NI".into(),
+                name: "FM8".into(),
+                instrument: true,
+                location: String::new(),
+                cid: "5653544E696638666D38000000000000".into(),
+            },
+            Entry {
+                kind: Kind::Vst3,
+                vendor: "NI".into(),
+                name: "FM8 FX".into(),
+                instrument: false,
+                location: String::new(),
+                cid: "5653544E696646666D38206678000000".into(),
+            },
+        ];
+        let instrument = native_preset_file(&path, None, false, &entries).unwrap().unwrap();
+        let effect = native_preset_file(&path, None, true, &entries).unwrap().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(instrument.name, "FM8");
+        assert_eq!(effect.name, "FM8 FX");
+        assert!(effect.id.contains(":FX:"));
+        assert_eq!(crate::state::unwrap_chunk(&effect.chunk, Format::Vst3).unwrap().component, b"FM8 state");
+    }
+
+    #[test]
+    fn legacy_izotope_factory_container_resolves_to_component_state() {
+        for (code, name, cid, magic, version) in
+            [(*b"ZnOZ", "Ozone 10", b"VSTZnOZOzone Pro", 0x00688adeu32, 1u32), (*b"iZVn", "Vinyl", b"VSTiZVniZotope V", 0x059c2b25, 3)]
+        {
+            let code = u32::from_be_bytes(code);
+            let entry = Entry {
+                kind: Kind::Vst3,
+                vendor: "iZotope".into(),
+                name: name.into(),
+                instrument: false,
+                location: String::new(),
+                cid: cid.iter().map(|b| format!("{b:02X}")).collect(),
+            };
+            let mut component = Vec::new();
+            component.extend(magic.to_le_bytes());
+            component.extend(version.to_le_bytes());
+            component.extend(3u32.to_le_bytes());
+            component.extend(b"abc");
+            let mut payload = (component.len() as u32).to_le_bytes().to_vec();
+            payload.extend(&component);
+            payload.extend(7u32.to_le_bytes());
+            payload.extend(b"Default");
+            let read = |state: &[u8]| {
+                let preset = parse(&fixture(None, code, name, state)).unwrap();
+                let resolved = preset.resolve(std::slice::from_ref(&entry)).unwrap();
+                let id = crate::state::PluginId::parse(&resolved.id, &resolved.name).unwrap();
+                crate::state::unwrap_chunk(&resolved.chunk, id.format).unwrap().component
+            };
+            for tail in [&[][..], &[0]] {
+                let bytes = [payload.as_slice(), tail].concat();
+                assert_eq!(read(&bytes), component);
+            }
+            for bytes in [&[payload.as_slice(), &[1]].concat()[..], &payload[..payload.len() - 1]] {
+                assert_eq!(read(bytes), bytes);
+            }
+            assert_eq!(read(&component), component);
+        }
+    }
+
+    #[test]
+    fn ozone_legacy_version_one_signature_resolves_to_the_installed_class() {
+        let ozone = vst3("iZotope", "Ozone 10", false, "5653545A6E4F5A4F7A6F6E652050726F");
+        let payload = [0x28, 0x23, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 17, 0, 0, 0, 0x78, 0x9c, 1, 2];
+        let framed = [&20u32.to_le_bytes()[..], &payload, &7u32.to_le_bytes(), b"Default"].concat();
+        let resolve = |data: &[u8]| {
+            let preset = parse(&fixture(None, u32::from_be_bytes(*b"ZnOZ"), "Ozone 10", data)).unwrap();
+            let resolved = preset.resolve(std::slice::from_ref(&ozone)).unwrap();
+            crate::state::unwrap_chunk(&resolved.chunk, Format::Vst3).unwrap().component
+        };
+        let expected = [&0x00688adeu32.to_le_bytes()[..], &payload[4..]].concat();
+        assert_eq!(resolve(&framed), expected);
+        let mut malformed = framed;
+        malformed[20] = 0xff;
+        assert_eq!(resolve(&malformed), malformed);
     }
 
     #[test]

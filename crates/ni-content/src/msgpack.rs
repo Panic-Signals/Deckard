@@ -13,8 +13,8 @@ pub struct Reader<'a> {
     pub at: usize,
 }
 
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.at.checked_add(n).filter(|end| *end <= self.b.len()).ok_or("the preset's plug-in id is truncated")?;
         let out = &self.b[self.at..end];
         self.at = end;
@@ -26,8 +26,19 @@ impl Reader<'_> {
         Ok(self.take(n)?.iter().fold(0u64, |v, b| (v << 8) | *b as u64))
     }
 
-    fn text(&mut self, n: usize) -> Result<Mp, String> {
-        Ok(Mp::Str(String::from_utf8_lossy(self.take(n)?).into_owned()))
+    fn string_bytes(&mut self, tag: u8) -> Result<&'a [u8], String> {
+        let len = match tag {
+            0xa0..=0xbf => (tag & 0x1f) as usize,
+            0xd9..=0xdb => self.number(1 << (tag - 0xd9))? as usize,
+            _ => return Err("expected a MessagePack string".into()),
+        };
+        self.take(len)
+    }
+
+    /// Read a string without replacing invalid UTF-8 bytes.
+    pub fn strict_string(&mut self) -> Result<&'a str, String> {
+        let tag = self.take(1)?[0];
+        std::str::from_utf8(self.string_bytes(tag)?).map_err(|error| error.to_string())
     }
 
     fn skip(&mut self, n: usize) -> Result<Mp, String> {
@@ -56,6 +67,16 @@ impl Reader<'_> {
         Ok(Mp::Map(out))
     }
 
+    /// Read a map header, leaving the cursor at the first key.
+    pub fn map_len(&mut self) -> Result<usize, String> {
+        match self.take(1)?[0] {
+            t @ 0x80..=0x8f => Ok((t & 0x0f) as usize),
+            0xde => Ok(self.number(2)? as usize),
+            0xdf => Ok(self.number(4)? as usize),
+            _ => Err("expected a MessagePack map".into()),
+        }
+    }
+
     pub fn value(&mut self, depth: u8) -> Result<Mp, String> {
         if depth > 8 {
             return Err("the preset's plug-in id is nested too deeply".into());
@@ -66,7 +87,7 @@ impl Reader<'_> {
             0xe0..=0xff => Ok(Mp::Int(t as i8 as i64)),
             0x80..=0x8f => self.map((t & 0x0f) as usize, depth),
             0x90..=0x9f => self.list((t & 0x0f) as usize, depth),
-            0xa0..=0xbf => self.text((t & 0x1f) as usize),
+            0xa0..=0xbf | 0xd9..=0xdb => Ok(Mp::Str(String::from_utf8_lossy(self.string_bytes(t)?).into_owned())),
             0xc0 | 0xc2 | 0xc3 => Ok(Mp::Other),
             0xc4..=0xc6 => {
                 let n = self.number(1 << (t - 0xc4))? as usize;
@@ -84,10 +105,6 @@ impl Reader<'_> {
             0xd2 => Ok(Mp::Int(self.number(4)? as u32 as i32 as i64)),
             0xd3 => Ok(Mp::Int(self.number(8)? as i64)),
             0xd4..=0xd8 => self.skip((1usize << (t - 0xd4)) + 1),
-            0xd9..=0xdb => {
-                let n = self.number(1 << (t - 0xd9))? as usize;
-                self.text(n)
-            }
             0xdc | 0xdd => {
                 let n = self.number(2 << (t - 0xdc))? as usize;
                 self.list(n, depth)

@@ -8016,9 +8016,7 @@ impl App {
                         return;
                     }
                 };
-                if let Some(a) = self.browser.from_controller(call) {
-                    self.browse(a);
-                }
+                self.browse_from_controller(call);
             }
             A::PatternLength(length) => layout::apply_acts(self, vec![Act::PatternLength(g, self.pattern, length)]),
             A::ChannelLevel { group, sound, db } => {
@@ -9543,7 +9541,8 @@ impl App {
     pub(crate) fn instance_key(&self, group: usize, sound: usize, slot: usize) -> deckard_plugins::Slot {
         let first = self.doc.as_ref().and_then(|d| {
             let d = d.borrow();
-            d.project().groups.get(group)?.sounds.get(sound)?.slots.iter().position(|x| x.active)
+            let (first, module) = d.project().groups.get(group)?.sounds.get(sound)?.slots.iter().enumerate().find(|(_, x)| x.active)?;
+            module.is_instrument().then_some(first)
         });
         if first == Some(slot) {
             deckard_plugins::Slot::Sound { group, sound }
@@ -11425,9 +11424,7 @@ impl App {
             {
                 continue;
             }
-            if let Some(a) = self.browser.from_controller(call) {
-                self.browse(a);
-            }
+            self.browse_from_controller(call);
         }
         if self.browser.revision() == self.browser_sent {
             return;
@@ -12874,22 +12871,7 @@ impl App {
                 }
                 return;
             }
-            B::Load(i, target) => {
-                let Some(item) = b.results.items.get(i).cloned() else { return };
-                b.selected = Some(i);
-                // (For Quick Browse to recall.)
-                b.remember_item(&item);
-                self.stop_prehear();
-                let result = if item.kind == deckard_library::Kind::Group {
-                    self.queue_group_load(&item, target.map_or(self.group, |t| t.0))
-                } else {
-                    self.queue_item_load(&item, target)
-                };
-                if let Err(e) = result {
-                    self.status = e;
-                }
-                return;
-            }
+            B::Load(i, target) => return self.browse_load_result(i, target, false),
             B::Favorite(i, on) => {
                 if let Some(item) = b.results.items.get(i) {
                     let key = item.favorite_key();
@@ -13100,14 +13082,14 @@ impl App {
         }
         let Some(doc) = self.doc.clone() else { return Err("no project".into()) };
         // Most of the library's presets are NKS files, or a product's own format.
-        if matches!(item.kind, Kind::Instrument | Kind::Effect) {
+        if item.kind == Kind::Instrument {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             if matches!(ext.as_str(), "nksf" | "nksfx") {
                 let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 return self.load_nks_preset(item, (g, s), &bytes).map(|()| self.remember_slot_preset(item, (g, s), self.slot, &bytes));
             }
-            if !matches!(ext.as_str(), "mxinst" | "mxfx") {
-                if let Some(res) = preset_load::native_preset(item, &self.catalog.entries) {
+            if ext != "mxinst" {
+                if let Some(res) = preset_load::native_preset(item, &self.catalog.entries, &mut self.samples.plugins) {
                     let plugin = res.map_err(|e| format!("{}: {e}", item.name))?;
                     return self.load_resolved_preset(&item.name, (g, s), plugin, Some(item));
                 }
@@ -13115,7 +13097,7 @@ impl App {
             }
         }
         match item.kind {
-            Kind::Group | Kind::Sound | Kind::Instrument | Kind::Effect => {
+            Kind::Group | Kind::Sound | Kind::Instrument => {
                 let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 let mut d = doc.borrow_mut();
                 let slot = match item.kind {
@@ -13139,11 +13121,7 @@ impl App {
                         })?;
                         Some(0)
                     }
-                    _ => {
-                        let n = d.project().groups[g].sounds[s].slots.len();
-                        d.load_slot_file(g, s, n, &bytes)?;
-                        Some(n)
-                    }
+                    _ => unreachable!(),
                 };
                 drop(d);
                 self.remember_slot_preset(item, (g, s), slot, &bytes);
@@ -13212,6 +13190,7 @@ impl App {
                 self.zone = 0;
                 self.status = format!("{} into the Sampler on sound {}", item.name, s + 1);
             }
+            Kind::Effect => return self.load_effect_preset(item, deckard_doc::Chain::Sound(g, s)),
             Kind::Project => {}
         }
         Ok(())
@@ -13226,8 +13205,6 @@ impl App {
         self.load_resolved_preset(name, (g, s), plugin, Some(item))
     }
 
-    /// Load `plugin` as preset `name`; `item`, the library's entry it came from, tags the
-    /// slot (its library's pictures show on the controller).
     fn load_resolved_preset(
         &mut self,
         name: &str,
@@ -13235,54 +13212,7 @@ impl App {
         plugin: deckard_plugins::nks::Resolved,
         item: Option<&deckard_library::Item>,
     ) -> Result<(), String> {
-        let Some(doc) = self.doc.clone() else { return Err("no project".into()) };
-        let pages: Vec<deckard_doc::PluginPageSpec> = plugin
-            .pages
-            .iter()
-            .filter(|pg| pg.iter().any(|k| k.id.is_some()))
-            .map(|pg| deckard_doc::PluginPageSpec {
-                name: String::new(),
-                knobs: pg.iter().map(|k| (k.id.unwrap_or(u32::MAX), k.section.clone())).collect(),
-                custom_names: pg.iter().map(|k| k.name.clone()).collect(),
-            })
-            .collect();
-        let module = deckard_doc::NewModule::Plugin { id: plugin.id, name: plugin.name, chunk: plugin.chunk };
-        let mut d = doc.borrow_mut();
-        let (count, first_is_instrument) = {
-            let slots = &d.project().groups[g].sounds[s].slots;
-            (slots.len(), slots.first().map(|x| x.is_instrument()))
-        };
-        if module.is_instrument() && first_is_instrument == Some(false) {
-            return Err("the sound's chain starts with an effect: an instrument can't go before it".into());
-        }
-        let slot = if module.is_instrument() { 0 } else { count };
-        d.transaction("Load Preset", |d| {
-            if module.is_instrument() && first_is_instrument == Some(true) {
-                d.remove_slot(g, s, 0)?;
-            }
-            d.add_slot(g, s, slot, &module)?;
-            if let Some(it) = item {
-                d.set_slot_tags(deckard_doc::Chain::Sound(g, s), slot, &it.name, &it.vendor, &it.bank)?;
-            }
-            if !pages.is_empty() {
-                d.save_plugin_pages(deckard_doc::Chain::Sound(g, s), slot, &pages)?;
-            }
-            if module.is_instrument() {
-                d.rename(deckard_doc::Target::Sound(g, s), preset_sound_name(name))?;
-            }
-            Ok(())
-        })?;
-        drop(d);
-        self.editors.retain(|&(c, i, _)| !(c == deckard_doc::Chain::Sound(g, s) && i == slot));
-        self.channel = false;
-        self.sound = s;
-        self.chain_tab = layout::ChainTab::Sound;
-        self.slot_of = Some(deckard_doc::Chain::Sound(g, s));
-        self.slot = Some(slot);
-        self.plugin_page = 0;
-        self.clear_plugin_views();
-        self.status = format!("{name} loaded");
-        Ok(())
+        self.load_resolved_preset_in(name, deckard_doc::Chain::Sound(g, s), plugin, item)
     }
 
     /// Look up a default NKS preset for `plugin_name` in NI's library index, preferring
@@ -14967,7 +14897,7 @@ impl App {
                 gr.sounds.iter().enumerate().flat_map(move |(s, snd)| {
                     // The instrument, then the effect plug-ins after it.
                     let instrument = snd.plugin.clone().map(|p| (deckard_plugins::Slot::Sound { group: g, sound: s }, p));
-                    let effects = snd.slots.iter().enumerate().skip(1).filter_map(move |(i, x)| {
+                    let effects = snd.slots.iter().enumerate().filter_map(move |(i, x)| {
                         x.plugin
                             .clone()
                             .filter(|p| deckard_engine::is_effect(&p.id))

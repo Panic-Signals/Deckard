@@ -7,6 +7,7 @@ mod aux_sends;
 mod cv;
 #[cfg(feature = "output")]
 mod devices_names;
+mod effect_notes;
 mod effects;
 mod expression;
 mod extra_outs;

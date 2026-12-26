@@ -470,7 +470,7 @@ pub struct ComponentHandler {
 }
 
 impl Class for ComponentHandler {
-    type Interfaces = (IComponentHandler,);
+    type Interfaces = (IComponentHandler, IComponentHandler2);
 }
 
 impl IComponentHandlerTrait for ComponentHandler {
@@ -499,6 +499,30 @@ impl IComponentHandlerTrait for ComponentHandler {
             e.dirty = true;
         }
         kResultOk
+    }
+}
+
+impl IComponentHandler2Trait for ComponentHandler {
+    unsafe fn setDirty(&self, state: TBool) -> tresult {
+        // A clean notification cannot cancel an edit the host still needs to save.
+        if state != 0
+            && let Ok(mut e) = self.edits.lock()
+        {
+            e.dirty = true;
+        }
+        kResultOk
+    }
+
+    unsafe fn requestOpenEditor(&self, _: FIDString) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn startGroupEdit(&self) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn finishGroupEdit(&self) -> tresult {
+        kNotImplemented
     }
 }
 
@@ -538,6 +562,30 @@ mod param_tests {
         assert!(q[0].points.borrow().is_empty());
         drop(q);
         assert_eq!(c.take_and_clear(999), None);
+    }
+
+    #[test]
+    fn component_handler_marks_non_parameter_edits_for_saving() {
+        let edits = Arc::new(Mutex::new(Edits::default()));
+        let handler = ComWrapper::new(ComponentHandler { edits: edits.clone() });
+        let base = handler.to_com_ptr::<IComponentHandler>().unwrap();
+        let extended = base.cast::<IComponentHandler2>().expect("the controller can report a non-parameter edit");
+
+        assert_eq!(unsafe { extended.setDirty(0) }, kResultOk);
+        assert!(!edits.lock().unwrap().dirty);
+        assert_eq!(unsafe { extended.setDirty(1) }, kResultOk);
+        {
+            let e = edits.lock().unwrap();
+            assert!(e.dirty);
+            assert!(e.pending.is_empty());
+            assert_eq!(e.touched, None);
+        }
+
+        assert_eq!(unsafe { base.performEdit(42, 0.75) }, kResultOk);
+        assert_eq!(unsafe { extended.setDirty(0) }, kResultOk);
+        let e = edits.lock().unwrap();
+        assert!(e.dirty, "the queued edit still needs to be saved");
+        assert_eq!(e.pending, vec![(42, 0.75)]);
     }
 
     /// Moving a knob in a VST3 editor (`beginEdit` / `performEdit`) records its id for Learn.

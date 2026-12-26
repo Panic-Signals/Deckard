@@ -1,14 +1,24 @@
 //! Group LOAD acknowledges immediately; parsing/edit preparation does not own the UI thread.
 use super::*;
-use deckard_doc::FileItem;
+use crate::browser::BrowseAct;
+use deckard_doc::{Chain, FileItem};
 use deckard_library::Item;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 pub(super) fn native_preset(
     item: &Item,
     installed: &[deckard_plugins::scan::Entry],
+    host: &mut deckard_plugins::Host,
 ) -> Option<Result<deckard_plugins::nks::Resolved, String>> {
     let effect = item.kind == deckard_library::Kind::Effect;
+    if effect && item.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("nifx")) {
+        return Some(deckard_plugins::nks::nifx_factory_preset(
+            &item.path,
+            item.product.as_deref().unwrap_or("Unknown product"),
+            installed,
+            host,
+        ));
+    }
     if let Some(snapshot) = &item.reaktor_snapshot {
         return Some(deckard_plugins::nks::reaktor_factory_snapshot(&item.path, snapshot, effect, installed));
     }
@@ -90,7 +100,7 @@ pub(crate) struct GroupLoad {
 /// A sound/preset/effect load waiting for the controller screens to show "loading".
 pub(crate) struct ItemLoad {
     pub(super) item: Item,
-    target: Option<(usize, usize)>,
+    target: Chain,
     frames: u8,
 }
 
@@ -411,19 +421,55 @@ fn prepare_group_natives(
 }
 
 impl App {
+    pub(super) fn browse_from_controller(&mut self, call: deckard_lua_host::state::BrowseCall) {
+        match self.browser.from_controller(call) {
+            Some(BrowseAct::Load(i, target)) => {
+                self.browser.touch();
+                self.browse_load_result(i, target, true);
+            }
+            Some(action) => self.browse(action),
+            None => (),
+        }
+    }
+
+    pub(super) fn browse_load_result(&mut self, index: usize, target: Option<(usize, usize)>, controller: bool) {
+        let Some(item) = self.browser.results.items.get(index).cloned() else { return };
+        self.browser.selected = Some(index);
+        self.browser.remember_item(&item);
+        self.stop_prehear();
+        let result = match item.kind {
+            deckard_library::Kind::Group => self.queue_group_load(&item, target.map_or(self.group, |t| t.0)),
+            deckard_library::Kind::Effect if controller && target.is_none() => self.queue_item_load_in(&item, self.chain()),
+            _ => self.queue_item_load(&item, target),
+        };
+        if let Err(error) = result {
+            self.status = error;
+        }
+    }
+
     /// Load a library item after the screens have had two frames to show the overlay.
-    /// Projects and a load already waiting go straight through.
     pub(crate) fn queue_item_load(&mut self, item: &Item, target: Option<(usize, usize)>) -> Result<(), String> {
+        let (g, s) = target.unwrap_or((self.group, self.sound));
+        self.queue_item_load_in(item, Chain::Sound(g, s))
+    }
+
+    fn queue_item_load_in(&mut self, item: &Item, target: Chain) -> Result<(), String> {
         if self.item_load.is_some() || matches!(item.kind, deckard_library::Kind::Project) {
-            return self.load_item(item, target);
+            return self.load_item_in(item, target);
         }
         if !item.path.is_file() {
             return Err(format!("{} isn't there", item.path.display()));
         }
-        let target = target.or(Some((self.group, self.sound)));
         self.item_load = Some(ItemLoad { item: item.clone(), target, frames: 2 });
         self.status = format!("Loading {}…", item.name);
         Ok(())
+    }
+
+    fn load_item_in(&mut self, item: &Item, target: Chain) -> Result<(), String> {
+        match target {
+            Chain::Sound(g, s) => self.load_item(item, Some((g, s))),
+            _ => self.load_effect_preset(item, target),
+        }
     }
 
     pub(crate) fn poll_item_load(&mut self) {
@@ -433,9 +479,127 @@ impl App {
             self.item_load = Some(job);
             return;
         }
-        if let Err(e) = self.load_item(&job.item, job.target) {
+        if let Err(e) = self.load_item_in(&job.item, job.target) {
             self.status = e;
         }
+    }
+
+    pub(super) fn load_effect_preset(&mut self, item: &Item, chain: Chain) -> Result<(), String> {
+        let ext = item.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let read = || std::fs::read(&item.path).map_err(|e| format!("{}: {e}", item.path.display()));
+        match ext.as_str() {
+            "nksf" | "nksfx" => {
+                let bytes = read()?;
+                let plugin = deckard_plugins::nks::parse(&bytes)
+                    .and_then(|p| p.resolve(&self.catalog.entries))
+                    .map_err(|e| format!("{}: {e}", item.name))?;
+                self.load_resolved_preset_in(&item.name, chain, plugin, Some(item))?;
+                if let Chain::Sound(g, s) = chain {
+                    self.remember_slot_preset(item, (g, s), self.slot, &bytes);
+                }
+            }
+            "mxfx" => {
+                let bytes = read()?;
+                let doc = self.doc.clone().ok_or("no project")?;
+                let mut d = doc.borrow_mut();
+                let slot = d.chain_slots(chain).ok_or("no such chain")?.len();
+                d.load_slot_file_in(chain, slot, &bytes)?;
+                drop(d);
+                self.focus_loaded_preset(chain, slot);
+                if let Chain::Sound(g, s) = chain {
+                    self.remember_slot_preset(item, (g, s), Some(slot), &bytes);
+                }
+                if self.output.is_some() {
+                    self.load_plugins();
+                }
+                self.status = format!("{} loaded", item.name);
+            }
+            _ => {
+                let plugin = native_preset(item, &self.catalog.entries, &mut self.samples.plugins)
+                    .ok_or_else(|| format!("{}: .{ext} presets can't be loaded yet", item.name))?
+                    .map_err(|e| format!("{}: {e}", item.name))?;
+                self.load_resolved_preset_in(&item.name, chain, plugin, Some(item))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn focus_loaded_preset(&mut self, chain: Chain, slot: usize) {
+        self.editors.retain(|&(c, i, _)| !(c == chain && i == slot));
+        self.channel = false;
+        match chain {
+            Chain::Sound(g, s) => {
+                self.group = g;
+                self.sound = s;
+                self.chain_tab = layout::ChainTab::Sound;
+            }
+            Chain::Group(g) => {
+                self.group = g;
+                self.chain_tab = layout::ChainTab::Group;
+            }
+            Chain::Master => self.chain_tab = layout::ChainTab::Master,
+        }
+        self.slot_of = Some(chain);
+        self.slot = Some(slot);
+        self.plugin_page = 0;
+        self.clear_plugin_views();
+    }
+
+    /// Load `plugin` as preset `name`; `item`, the library's entry it came from, tags the
+    /// slot (its library's pictures show on the controller).
+    pub(super) fn load_resolved_preset_in(
+        &mut self,
+        name: &str,
+        chain: Chain,
+        plugin: deckard_plugins::nks::Resolved,
+        item: Option<&deckard_library::Item>,
+    ) -> Result<(), String> {
+        let Some(doc) = self.doc.clone() else { return Err("no project".into()) };
+        let pages: Vec<deckard_doc::PluginPageSpec> = plugin
+            .pages
+            .iter()
+            .filter(|pg| pg.iter().any(|k| k.id.is_some()))
+            .map(|pg| deckard_doc::PluginPageSpec {
+                name: String::new(),
+                knobs: pg.iter().map(|k| (k.id.unwrap_or(u32::MAX), k.section.clone())).collect(),
+                custom_names: pg.iter().map(|k| k.name.clone()).collect(),
+            })
+            .collect();
+        let module = deckard_doc::NewModule::Plugin { id: plugin.id, name: plugin.name, chunk: plugin.chunk };
+        if module.is_instrument() && item.is_some_and(|item| item.kind == deckard_library::Kind::Effect) {
+            return Err(format!("{name}: the preset did not resolve to an effect plug-in"));
+        }
+        let mut d = doc.borrow_mut();
+        let (count, first_is_instrument) = {
+            let slots = d.chain_slots(chain).ok_or("no such chain")?;
+            (slots.len(), slots.first().map(|x| x.is_instrument()))
+        };
+        if module.is_instrument() && first_is_instrument == Some(false) {
+            return Err("the sound's chain starts with an effect: an instrument can't go before it".into());
+        }
+        let slot = if module.is_instrument() { 0 } else { count };
+        d.transaction("Load Preset", |d| {
+            if module.is_instrument() && first_is_instrument == Some(true) {
+                d.remove_slot_in(chain, 0)?;
+            }
+            d.add_slot_in(chain, slot, &module)?;
+            if let Some(it) = item {
+                d.set_slot_tags(chain, slot, &it.name, &it.vendor, &it.bank)?;
+            }
+            if !pages.is_empty() {
+                d.save_plugin_pages(chain, slot, &pages)?;
+            }
+            if module.is_instrument()
+                && let Chain::Sound(g, s) = chain
+            {
+                d.rename(deckard_doc::Target::Sound(g, s), preset_sound_name(name))?;
+            }
+            Ok(())
+        })?;
+        drop(d);
+        self.focus_loaded_preset(chain, slot);
+        self.status = format!("{name} loaded");
+        Ok(())
     }
 
     pub(crate) fn queue_group_load(&mut self, item: &Item, group: usize) -> Result<(), String> {

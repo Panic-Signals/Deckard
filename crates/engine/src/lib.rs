@@ -20,6 +20,7 @@ pub mod devices;
 pub mod edit;
 #[cfg(test)]
 mod edit_stretch_tests;
+mod effect_notes;
 pub mod eq_spectrum;
 pub mod export;
 pub mod fx;
@@ -1402,6 +1403,7 @@ fn bus_order(buses: &[Option<Bus>]) -> Vec<usize> {
 fn bare_chain(units: Vec<Unit>, sr_f: f64) -> FxChain {
     FxChain {
         units,
+        notes: None,
         gain: (1.0, 1.0),
         l: vec![0.0; MAX_BLOCK],
         r: vec![0.0; MAX_BLOCK],
@@ -1508,6 +1510,8 @@ enum SpectrumChain {
 
 struct FxChain {
     units: Vec<Unit>,
+    /// The last hit per pitch for a Sound's note-capable inserts.
+    notes: Option<Box<[u64; 128]>>,
     gain: (f32, f32),
     l: Vec<f32>,
     r: Vec<f32>,
@@ -1731,6 +1735,12 @@ impl Unit {
 
     /// Move to `target` (on 1, off 0) over `frames`, from where it is.
     fn fade_to(&mut self, target: f32, frames: u32) {
+        if target == 0.0
+            && self.target > 0.0
+            && let Some(plugin) = self.note_input()
+        {
+            plugin.audio_all_notes_off();
+        }
         self.target = target;
         if self.mix == target || frames == 0 {
             self.mix = target;
@@ -1970,6 +1980,7 @@ impl FxChain {
     /// were removed stay (in their place) to fade out, until a later edit drops them.
     /// No allocation: the audio thread runs this.
     fn adopt(&mut self, old: &mut FxChain) {
+        self.carry_notes(old);
         // An unchanged chain needs no bounded pairing table. Preserve every
         // unit's tail, even in long chains, on unrelated document edits.
         if self.units.len() == old.units.len() && self.units.iter().zip(&old.units).all(|(u, o)| !o.ghost && u.same(o)) {
@@ -3243,6 +3254,7 @@ impl Engine {
                     tap.push((b, channel_gain(s.level, s.pan)));
                 }
                 row.push((!units.is_empty() || !tap.is_empty()).then(|| FxChain {
+                    notes: units.iter().any(|u| u.note_input().is_some()).then(|| Box::new([0; 128])),
                     units,
                     gain: if m.silent || m.hushed { (0.0, 0.0) } else { sound_gain(project, gi, si) },
                     l: vec![0.0; MAX_BLOCK],
@@ -3902,6 +3914,7 @@ impl Engine {
         self.note_offs.retain(|&(_, g, s, _, _)| {
             fresh.sounds.get(g).and_then(|r| r.get(s)).is_some_and(Option::is_some)
                 || fresh.instruments.get(g).and_then(|r| r.get(s)).is_some_and(Option::is_some)
+                || fresh.sound_effects(g, s).is_some_and(|c| c.notes.is_some())
         });
         std::mem::swap(&mut self.samples, &mut fresh.samples);
         std::mem::swap(&mut self.sounds, &mut fresh.sounds);
@@ -3922,10 +3935,14 @@ impl Engine {
 
         std::mem::swap(&mut self.instruments, &mut fresh.instruments);
         std::mem::swap(&mut self.midi_routes, &mut fresh.midi_routes);
-        for (g, row) in fresh.fx.iter_mut().enumerate() {
-            for (s, chain) in row.iter_mut().enumerate() {
-                if let (Some(new), Some(Some(old))) = (chain.as_mut(), self.fx.get_mut(g).and_then(|r| r.get_mut(s))) {
-                    new.adopt(old);
+        for (g, row) in self.fx.iter_mut().enumerate() {
+            for (s, old) in row.iter_mut().enumerate() {
+                if let Some(old) = old {
+                    if let Some(Some(new)) = fresh.fx.get_mut(g).and_then(|r| r.get_mut(s)) {
+                        new.adopt(old);
+                    } else {
+                        old.release_notes();
+                    }
                 }
             }
         }
@@ -4247,6 +4264,9 @@ impl Engine {
         }
         if let Some(Some(inst)) = self.instruments.get(group).and_then(|r| r.get(sound)) {
             inst.plugin.audio_all_notes_off();
+        }
+        if let Some(chain) = self.sound_effects(group, sound) {
+            chain.release_notes();
         }
         let now = self.time;
         for o in self.note_offs.iter_mut().filter(|o| (o.1, o.2) == (group, sound) && o.0 > now) {
@@ -4870,6 +4890,7 @@ impl Engine {
         for i in self.instruments.iter().flatten().flatten() {
             i.plugin.audio_all_notes_off();
         }
+        self.release_effect_notes();
         self.note_offs.clear();
     }
 
@@ -4897,6 +4918,7 @@ impl Engine {
             r.clear();
         }
         self.held_keys.clear();
+        self.release_effect_notes();
         self.note_offs.clear();
         self.touch.clear();
         self.lfo_release_all();
@@ -5160,6 +5182,9 @@ impl Engine {
         }
         if let Some(Some(inst)) = self.instruments.get(group).and_then(|g| g.get(sound)) {
             inst.plugin.audio_note_off(pitch);
+        }
+        if let Some(chain) = self.sound_effects(group, sound) {
+            chain.note_off(pitch, None);
         }
         self.note_offs.retain(|o| !(o.1 == group && o.2 == sound && o.3 == pitch));
     }
@@ -5820,6 +5845,9 @@ impl Engine {
         }
         self.lfo_release(group, sound, None);
         self.touch.retain(|t| (t.group, t.sound) != (group, sound));
+        if let Some(chain) = self.sound_effects(group, sound) {
+            chain.release_notes();
+        }
         // (A plug-in's notes keep their ends: they play on until then.)
         let plugin = self.instruments.get(group).and_then(|r| r.get(sound)).is_some_and(Option::is_some);
         self.note_offs.retain(|&(_, g, s, ..)| plugin || (g, s) != (group, sound));
@@ -6927,6 +6955,11 @@ impl Engine {
             return;
         }
         if let Some(kind) = e.midi {
+            if kind == pads::CHOKE
+                && let Some(chain) = self.sound_effects(e.group, e.sound)
+            {
+                chain.release_notes();
+            }
             if let Some(Some(s)) = self.sounds.get_mut(e.group).and_then(|g| g.get_mut(e.sound)) {
                 s.control(kind);
             }
@@ -6942,22 +6975,33 @@ impl Engine {
             // Busy, the note waits for it, unless that would sound late (then it's dropped
             // and counted: deckard_plugins::note_counts); either way its release is scheduled.
             inst.plugin.audio_note_on(e.pitch, e.velocity);
+            if let Some(Some(chain)) = self.fx.get_mut(e.group).and_then(|g| g.get_mut(e.sound)) {
+                chain.note_on(e.pitch, e.velocity, 0);
+            }
             self.note_offs.retain(|o| !(o.1 == e.group && o.2 == e.sound && o.3 == e.pitch));
-            if e.length != HELD {
-                let gate = ((e.length.max(1) as f64) / tps).max(1.0) as u64;
+            if let Some(gate) = frames {
                 self.note_offs.push((self.time + gate, e.group, e.sound, e.pitch, 0));
             }
             return;
         }
         let ctx = sampler::Context { tempo: self.tempo, beats: self.position() / PPQ as f64, live: self.sequencing && !self.from_timeline };
-        let Some(Some(snd)) = self.sounds.get_mut(e.group).and_then(|g| g.get_mut(e.sound)) else { return };
+        let chain = self.fx.get_mut(e.group).and_then(|g| g.get_mut(e.sound)).and_then(Option::as_mut);
+        let sound = self.sounds.get_mut(e.group).and_then(|g| g.get_mut(e.sound)).and_then(Option::as_mut);
+        if sound.is_none() && !chain.as_ref().is_some_and(|c| c.notes.is_some()) {
+            return;
+        }
         self.clock += 1;
         let id = self.clock;
-        snd.from_timeline = self.from_timeline;
-        snd.note_on_at(id, e.pitch, e.velocity.clamp(0, 127), &ctx, self.chase_skip);
-        snd.from_timeline = false;
-        if e.length != HELD {
-            let gate = ((e.length.max(1) as f64) / tps).max(1.0) as u64;
+        let effect = chain.is_some_and(|chain| chain.note_on(e.pitch, e.velocity, id));
+        let has_sound = sound.is_some();
+        if let Some(snd) = sound {
+            snd.from_timeline = self.from_timeline;
+            snd.note_on_at(id, e.pitch, e.velocity.clamp(0, 127), &ctx, self.chase_skip);
+            snd.from_timeline = false;
+        }
+        if (has_sound || effect)
+            && let Some(gate) = frames
+        {
             self.note_offs.push((self.time + gate, e.group, e.sound, e.pitch, id));
         }
     }
@@ -7190,9 +7234,13 @@ impl Engine {
         }
         let instruments = &self.instruments;
         let sounds = &mut self.sounds;
+        let fx = &self.fx;
         self.note_offs.retain(|&(at, g, s, pitch, id)| {
             if at > now {
                 return true;
+            }
+            if let Some(Some(chain)) = fx.get(g).and_then(|r| r.get(s)) {
+                chain.note_off(pitch, Some(id));
             }
             if let Some(Some(smp)) = sounds.get_mut(g).and_then(|r| r.get_mut(s)) {
                 smp.note_off(id, pitch);

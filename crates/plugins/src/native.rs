@@ -118,6 +118,11 @@ pub trait Engine: Send {
         false
     }
 
+    /// Whether a native effect listens to the notes of its Sound.
+    fn has_note_input(&self) -> bool {
+        false
+    }
+
     /// Render a block: `left`/`right` hold the input (an effect's; silence for an
     /// instrument) and get the output.
     fn process(&mut self, left: &mut [f32], right: &mut [f32], transport: &Transport);
@@ -533,6 +538,10 @@ impl Instance {
 
     pub(crate) fn has_sidechain(&self) -> bool {
         self.engine.has_sidechain()
+    }
+
+    pub(crate) fn has_note_input(&self) -> bool {
+        self.engine.has_note_input()
     }
 
     #[cfg(test)]
