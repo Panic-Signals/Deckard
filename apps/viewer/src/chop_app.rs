@@ -459,6 +459,10 @@ impl App {
                 }
                 true
             }
+            S::RemoveSliceDivider(right) => {
+                self.sampling.merge_slice_pair(*right);
+                true
+            }
             S::PlaySliceAt(f) => {
                 let f = *f;
                 if let Some(i) = self.sampling.slice_at(f) {

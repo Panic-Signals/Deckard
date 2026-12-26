@@ -56,6 +56,38 @@ impl SamplingState {
         self.slices.iter().enumerate().filter(|(_, slice)| slice.contains(frame)).max_by_key(|(i, slice)| (slice.start, *i)).map(|(i, _)| i)
     }
 
+    /// A start divider joins its slice to the previous one; an end divider joins
+    /// it to the next. Both edges of a shared divider identify the same pair.
+    pub(super) fn slice_divider_at(&self, x: f32, screen_x: impl Fn(usize) -> f32) -> Option<usize> {
+        self.slices
+            .iter()
+            .enumerate()
+            .flat_map(|(i, slice)| [(i, slice.start), (i + 1, slice.end)])
+            .map(|(right, frame)| (right, (screen_x(frame) - x).abs()))
+            .filter(|&(_, distance)| distance < 6.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(right, _)| right)
+    }
+
+    pub(crate) fn merge_slice_pair(&mut self, right: usize) {
+        if right == 0 || right >= self.slices.len() {
+            return;
+        }
+        let left = self.slices[right - 1];
+        let next = self.slices[right];
+        let end = left.end.max(next.end);
+        // A region disabled with REMOVE still has to be restored by clicking it.
+        if next.start <= left.start || self.empty_slices.iter().any(|gap| left.start < gap.end && gap.start < end) {
+            return;
+        }
+        self.push_slice_undo();
+        self.slice_move_undo_armed = false;
+        self.slices[right - 1].end = end;
+        self.slices.remove(right);
+        self.kept.retain(|&start| start != next.start);
+        self.focused_slice = Some(left.start);
+    }
+
     pub(crate) fn add_slice_at(&mut self, frame: usize, (start, end): (usize, usize)) {
         let seed = self.slices.is_empty() && self.empty_slices.is_empty() && start < end;
         let Some(position) = self.slice_placement(frame, (start, end)) else { return };

@@ -10581,6 +10581,7 @@ impl App {
             S::SliceAt(_)
             | S::PlaySliceAt(_)
             | S::RemoveSliceAt(_)
+            | S::RemoveSliceDivider(_)
             | S::MoveSliceStart(_, _)
             | S::MoveSliceEnd(_, _)
             | S::MoveSliceBoundary(_, _) => {

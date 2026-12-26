@@ -564,6 +564,45 @@ fn shared_slice_divider_drag_keeps_focus_on_the_side_it_was_grabbed_from() {
 }
 
 #[test]
+fn remove_tool_merges_start_and_end_dividers_but_toggles_slice_bodies() {
+    use layout::sampling::{SamplingAct as S, SliceMark};
+
+    let (mut app, _tmp) = crate::surface_sampling_tests::app();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::RemoveTool(true));
+    let original = vec![SliceMark::new(0, 11_025), SliceMark::new(13_230, 26_460), SliceMark::new(28_665, 44_100)];
+    app.sampling.slices = original.clone();
+    let mut h = harness_of(app, false);
+    let wave: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-sample-wave"))).unwrap();
+    let at = |fraction| egui::pos2(wave.left() + wave.width() * fraction, wave.center().y);
+
+    click(&mut h, at(0.3)); // Start of the middle slice: merge into the first.
+    assert_eq!(h.state().sampling.slices, [SliceMark::new(0, 26_460), original[2]]);
+    assert!(h.state().sampling.empty_slices.is_empty());
+    assert!(h.state_mut().undo_slice_edit());
+    assert_eq!(h.state().sampling.slices, original);
+    assert!(h.state_mut().redo_slice_edit());
+    assert_eq!(h.state().sampling.slices, [SliceMark::new(0, 26_460), original[2]]);
+    assert!(h.state_mut().undo_slice_edit());
+
+    click(&mut h, at(0.6)); // End of the middle slice: merge the last into it.
+    assert_eq!(h.state().sampling.slices, [original[0], SliceMark::new(13_230, 44_100)]);
+    assert!(h.state_mut().undo_slice_edit());
+
+    click(&mut h, at(0.45)); // Body: disable, and keep the gap restorable.
+    assert_eq!(h.state().sampling.slices, [original[0], original[2]]);
+    assert_eq!(h.state().sampling.empty_slices, [original[1]]);
+    click(&mut h, at(0.25)); // Don't merge through a deliberately disabled slice.
+    assert_eq!(h.state().sampling.slices, [original[0], original[2]]);
+    click(&mut h, at(0.45));
+    assert_eq!(h.state().sampling.slices, original);
+
+    h.state_mut().sampling.slices[0].end = original[1].start;
+    click(&mut h, at(0.3)); // Shared divider: a single merge.
+    assert_eq!(h.state().sampling.slices, [SliceMark::new(0, 26_460), original[2]]);
+}
+
+#[test]
 fn space_and_sampling_stop_clear_slice_prehear() {
     use layout::sampling::SamplingAct as S;
     let (mut app, _tmp) = crate::surface_sampling_tests::app();

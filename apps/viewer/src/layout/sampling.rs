@@ -599,6 +599,7 @@ pub enum SamplingAct {
     FocusSlice(usize),
     SliceAt(usize),
     RemoveSliceAt(usize),
+    RemoveSliceDivider(usize),
     MoveSliceStart(usize, usize),
     MoveSliceEnd(usize, usize),
     /// Move a shared contiguous boundary (end of i-1 / start of i) together.
@@ -1886,7 +1887,10 @@ fn wave(
             // ALT bypasses the editing tools to audition the slice under the pointer.
             let tool = !ui.input(|i| i.modifiers.alt);
             if tool && st.remove_tool {
-                acts.push(sact(SamplingAct::RemoveSliceAt(f)));
+                let act = st
+                    .slice_divider_at(pos.x, |frame| fx(frame as f64))
+                    .map_or(SamplingAct::RemoveSliceAt(f), SamplingAct::RemoveSliceDivider);
+                acts.push(sact(act));
             } else if placement_tool {
                 if let Some((frame, _)) = placement_at(pos) {
                     acts.push(sact(SamplingAct::SliceAt(frame)));
