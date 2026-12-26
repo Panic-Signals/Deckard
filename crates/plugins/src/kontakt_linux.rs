@@ -159,8 +159,7 @@ fn send_file_drop(conn: RustConnection, window: Window, uri: &str, timeouts: Dro
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
     let mut uri_delivered = false;
-    let mut wait = |kind, timeout| -> XResult<bool> {
-        let deadline = Instant::now() + timeout;
+    let mut wait = |kind, deadline| -> XResult<(bool, bool)> {
         while Instant::now() < deadline {
             match conn.poll_for_event()? {
                 Some(Event::SelectionRequest(request)) if request.owner == source && request.selection == atoms.XdndSelection => {
@@ -189,7 +188,7 @@ fn send_file_drop(conn: RustConnection, window: Window, uri: &str, timeouts: Dro
                         if kind == atoms.XdndFinished && !uri_delivered {
                             return Err("the editor did not receive the preset URI".into());
                         }
-                        return Ok(data[1] & 1 != 0);
+                        return Ok((data[1] & 1 != 0, uri_delivered));
                     }
                 }
                 Some(Event::SelectionClear(event)) if event.owner == source && event.selection == atoms.XdndSelection => {
@@ -209,8 +208,15 @@ fn send_file_drop(conn: RustConnection, window: Window, uri: &str, timeouts: Dro
             let x = (u32::from(bounds.width) * x / 10) as i16;
             let y = (u32::from(bounds.height) * y / 10) as i16;
             let point = coordinates(x, y)?;
-            send(atoms.XdndPosition, [source, 0, point, CURRENT_TIME, atoms.XdndActionCopy])?;
-            if wait(atoms.XdndStatus, timeouts.status)? {
+            let deadline = Instant::now() + timeouts.status;
+            let mut offer = || {
+                send(atoms.XdndPosition, [source, 0, point, CURRENT_TIME, atoms.XdndActionCopy])?;
+                wait(atoms.XdndStatus, deadline)
+            };
+            let (accepted, delivered) = offer()?;
+            // Wine ignores DragEnter's effect. Once it has the URI, give the
+            // same rack position a DragOver within its original status deadline.
+            if accepted || (delivered && Instant::now() < deadline && offer()?.0) {
                 return Ok(());
             }
         }
@@ -223,7 +229,7 @@ fn send_file_drop(conn: RustConnection, window: Window, uri: &str, timeouts: Dro
     send(atoms.XdndDrop, [source, 0, CURRENT_TIME, 0, 0])?;
     // Wine imports the URI on Enter and can report failure even after a drop
     // loads Kontakt. Require delivery and completion, then check saved state.
-    wait(atoms.XdndFinished, timeouts.finished)?;
+    wait(atoms.XdndFinished, Instant::now() + timeouts.finished)?;
     Ok(())
 }
 

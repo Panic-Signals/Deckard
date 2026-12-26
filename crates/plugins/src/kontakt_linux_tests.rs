@@ -219,6 +219,56 @@ fn the_drop_supplies_the_uri_while_the_editor_pump_waits_for_it() {
 }
 
 #[test]
+fn wine_can_accept_the_last_rack_position_on_drag_over() {
+    let Some(editor) = EditorTarget::start() else { return };
+    let rack_position = (100 << 16) | 100;
+    let mut source = NONE;
+    let mut last_position = None;
+    let mut pending = None;
+    let mut received = false;
+    let mut accepted = false;
+    editor
+        .drop_file(|event| {
+            let position = match event {
+                Event::ClientMessage(message) if message.type_ == editor.atoms.XdndEnter => {
+                    source = message.data.as_data32()[0];
+                    editor.request_uri(editor.target, NONE);
+                    None
+                }
+                Event::ClientMessage(message) if message.type_ == editor.atoms.XdndPosition => {
+                    let point = message.data.as_data32()[2];
+                    if received {
+                        Some(point)
+                    } else {
+                        assert!(pending.replace(point).is_none());
+                        None
+                    }
+                }
+                Event::SelectionNotify(event) => {
+                    assert_eq!(event.property, editor.atoms.uri_list);
+                    received = true;
+                    pending.take()
+                }
+                Event::ClientMessage(message) if message.type_ == editor.atoms.XdndDrop => {
+                    assert!(accepted && received);
+                    editor.reply(source, editor.atoms.XdndFinished, false);
+                    None
+                }
+                _ => None,
+            };
+            if let Some(point) = position {
+                // Wine ignores DragEnter's effect. Only DragOver at the same
+                // rack position accepts the file in this fixture.
+                accepted = point == rack_position && last_position == Some(point);
+                last_position = Some(point);
+                editor.reply(source, editor.atoms.XdndStatus, accepted);
+            }
+        })
+        .unwrap();
+    editor.assert_source_destroyed(source, NONE);
+}
+
+#[test]
 fn an_unmapped_editor_has_no_drop_target() {
     let Some(editor) = EditorTarget::start() else { return };
     editor.conn.unmap_window(editor.target).unwrap().check().unwrap();
