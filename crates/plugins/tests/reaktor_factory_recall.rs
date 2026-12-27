@@ -1,10 +1,11 @@
+//! Validate synthetic racks on the main thread in the default test run.
 //! Set DECKARD_TEST_NI_LIBRARIES to the parent of the Monark and Prism folders
 //! and DECKARD_TEST_REAKTOR_VST3 to the installed Reaktor 6 VST3 bundle.
 //! To check a Blocks Primes Rack instead, set DECKARD_TEST_REAKTOR_RACK to its NKSR file.
 //! With the referenced Blocks hidden from a disposable plug-in host, set DECKARD_TEST_REAKTOR_MISSING_BLOCKS too.
 use deckard_ni_content::metadata::{ContentKind, read_content, read_reaktor_ensemble, reaktor_saved_selector};
 use deckard_plugins::{Host, Slot, Transport, Why, module, nks, scan};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const CASES: &[(&str, &str, bool)] = &[
@@ -21,7 +22,8 @@ fn main() {
         deckard_plugins::exit(0);
     }
     let Some(root) = std::env::var_os("DECKARD_TEST_NI_LIBRARIES") else {
-        println!("reaktor_factory_recall skipped (DECKARD_TEST_NI_LIBRARIES unset)");
+        verify_rack_rejection();
+        println!("Licensed Reaktor recall skipped (DECKARD_TEST_NI_LIBRARIES unset)");
         return;
     };
     let bundle = std::env::var_os("DECKARD_TEST_REAKTOR_VST3").expect("set DECKARD_TEST_REAKTOR_VST3");
@@ -35,6 +37,64 @@ fn main() {
         let status = Command::new(std::env::current_exe().unwrap()).env("DECKARD_REAKTOR_TEST_CASE", name).status().unwrap();
         assert!(status.success(), "{name}: {status}");
     }
+}
+
+struct RackFixtures(PathBuf);
+
+impl Drop for RackFixtures {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn rack_error(path: &Path, effect: bool, entries: &[scan::Entry]) -> String {
+    nks::native_preset_file(path, None, effect, entries).expect("a native Rack route").expect_err("Rack import must fail")
+}
+
+fn verify_rack_rejection() {
+    deckard_plugins::mark_main_thread();
+    module::set_search_paths(Vec::new());
+    let dir = std::env::temp_dir().join(format!("deckard-rack-validation-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let fixtures = RackFixtures(dir);
+    let path = fixtures.0.join("Synthetic.NKSR");
+    // Distinct names make it observable which catalogue entry the resolver handed to the host.
+    let mut entries = [
+        scan::Entry::from_line("VST3\tFixture\tReaktor 6 FX\t0\tSynthetic FX.vst3\t101112131415161718191A1B1C1D1E1F").unwrap(),
+        scan::Entry::from_line("VST3\tFixture\tReaktor 6\t1\tSynthetic Instrument.vst3\t202122232425262728292A2B2C2D2E2F").unwrap(),
+    ];
+    let error = rack_error(&path, false, &entries);
+    assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+
+    let valid = nks::fixture(None, 0, "Synthetic", b"fixture state");
+    let mut trailing_bytes = valid.clone();
+    trailing_bytes.push(0);
+    let mut bad_form = valid.clone();
+    bad_form[8..12].copy_from_slice(b"TEST");
+    let empty_state = nks::fixture(None, 0, "Synthetic", &[]);
+    for (bytes, expected) in [
+        (&valid[..7], "truncated Reaktor state"),
+        (&trailing_bytes, "invalid NKS Rack file size"),
+        (&bad_form, "not an NKS preset"),
+        (&empty_state, "the NKS Rack has no state"),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(rack_error(&path, false, &entries), expected);
+    }
+
+    std::fs::write(&path, &valid).unwrap();
+    assert_eq!(rack_error(&path, false, &entries), "Synthetic Instrument: not installed as VST3");
+    assert_eq!(rack_error(&path, true, &entries), "Synthetic FX: not installed as VST3");
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| rack_error(&path, true, &entries));
+        assert_eq!(worker.join().unwrap(), "Reaktor presets must be opened on the main thread");
+    });
+
+    // A catalogue row pointing at a built-in engine cannot provide VST3 import state.
+    let builtin = deckard_plugins::native::CLASSES.iter().find(|class| class.name == "Replicant").unwrap();
+    entries[1].cid = builtin.cid.iter().map(|byte| format!("{byte:02X}")).collect();
+    assert_eq!(rack_error(&path, false, &entries), "Reaktor failed while reading its initial state: VST3 component state is required");
+    println!("Synthetic Reaktor racks passed input and host rejection checks");
 }
 
 fn verify_rack(path: &Path, bundle: &Path) {
