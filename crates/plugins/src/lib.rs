@@ -384,7 +384,9 @@ impl Plugin {
         }
         let state = state::unwrap_chunk(chunk, self.id.format)?;
         let state = match &self.kind {
-            Kind::Vst3(plugin) => ni_effect_state::translate(&self.id, &state, || plugin.read_state()).unwrap_or(state),
+            Kind::Vst3(plugin) => {
+                ni_effect_state::translate(&self.id, &state, || plugin.read_state(false).unwrap_or_default()).unwrap_or(state)
+            }
             _ => state,
         };
         let r = self.set_state(&state);
@@ -429,6 +431,16 @@ impl Plugin {
     /// The plug-in's current state.
     pub fn state(&mut self) -> State {
         each!(mut self, p => p.state())
+    }
+
+    /// Read a fresh VST3 import instance before using its state to edit a project.
+    fn read_import_state(&self) -> Result<State, String> {
+        let Kind::Vst3(p) = &self.kind else { return Err("VST3 component state is required".into()) };
+        let state = p.read_state(true)?;
+        if self.is_faulted() {
+            return Err("plug-in faulted while reading its controller state".into());
+        }
+        Ok(state)
     }
 
     /// The plug-in's current state, wrapped as Maschine saves it.
@@ -760,6 +772,26 @@ fn ok(r: tresult, what: &str) -> Result<(), String> {
     if r == kResultOk { Ok(()) } else { Err(format!("{what} failed ({r})")) }
 }
 
+#[cfg(test)]
+mod state_readback_tests;
+
+fn read_component_state(
+    label: &str,
+    faulted: &AtomicBool,
+    checked: bool,
+    get_state: impl FnOnce(*mut IBStream) -> tresult,
+) -> Result<Vec<u8>, String> {
+    let stream = Stream::new(Vec::new());
+    let stream_ptr = stream.as_com_ref::<IBStream>().unwrap().as_ptr();
+    let result = seh::guard(label, "IComponent::getState", || get_state(stream_ptr)).inspect_err(|_| {
+        faulted.store(true, Ordering::Relaxed);
+    })?;
+    if checked {
+        ok(result, "reading the plug-in's component state")?;
+    }
+    Ok(stream.take())
+}
+
 impl Vst3 {
     fn new(module: &Arc<Module>, id: &PluginId, name: &str, sample_rate: f64) -> Result<Vst3, String> {
         let host = ComWrapper::new(HostApp);
@@ -998,7 +1030,7 @@ impl Vst3 {
             }
             self.flush_params();
         }
-        let state = self.read_state();
+        let state = self.read_state(false).unwrap_or_default();
         if !modded.is_empty() {
             for &(id, v, _) in &modded {
                 self.params_in.add(id, v);
@@ -1038,18 +1070,11 @@ impl Vst3 {
         self.params_out.clear();
     }
 
-    fn read_state(&self) -> State {
+    fn read_state(&self, checked: bool) -> Result<State, String> {
         if self.faulted.load(Ordering::Relaxed) {
-            return State { component: Vec::new(), controller: Vec::new() };
+            return Err("plug-in instance is quarantined after a prior fault".into());
         }
-        let s = Stream::new(Vec::new());
-        let stream_ptr = s.as_com_ref::<IBStream>().unwrap().as_ptr();
-        let comp = &*self.component;
-        if seh::guard(&self.label, "IComponent::getState", || unsafe { comp.getState(stream_ptr) }).is_err() {
-            self.faulted.store(true, Ordering::Relaxed);
-            return State { component: Vec::new(), controller: Vec::new() };
-        }
-        let component = s.take();
+        let component = read_component_state(&self.label, &self.faulted, checked, |stream| unsafe { self.component.getState(stream) })?;
         let controller = match &self.controller {
             Some(c) if self.separate => {
                 let s = Stream::new(Vec::new());
@@ -1063,7 +1088,7 @@ impl Vst3 {
             }
             _ => Vec::new(),
         };
-        State { component, controller }
+        Ok(State { component, controller })
     }
 
     /// Every parameter of the plug-in, or (`automatable`) those [`Plugin::parameters`]

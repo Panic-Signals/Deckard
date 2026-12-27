@@ -72,6 +72,8 @@ pub struct Browser {
     pub patterns: bool,
     /// Why NI's index can't be read, if it can't.
     pub error: Option<String>,
+    /// The Browser revision of the current Reaktor Rack rejection, if any.
+    pub(crate) rack_import_failure: Option<u64>,
     /// The preferred parent for the controller's single row at each Type depth.
     type_focus: Vec<String>,
     requested_type_focus: Vec<String>,
@@ -118,6 +120,7 @@ impl Default for Browser {
             routing: true,
             patterns: true,
             error: None,
+            rack_import_failure: None,
             type_focus: Vec::new(),
             requested_type_focus: Vec::new(),
             filter_revision: 1,
@@ -602,7 +605,23 @@ impl Browser {
 
     /// Something changed (a choice, the focus).
     pub fn touch(&mut self) {
+        self.rack_import_failure = None;
         self.rev += 1;
+    }
+
+    pub(crate) fn touch_for(&mut self, action: &BrowseAct) {
+        // The first click of a double-click selects the row. Keep the banner in
+        // place so the second click still hits that row.
+        if matches!(action, BrowseAct::Select(_) | BrowseAct::SelectFile(_)) {
+            self.rev += 1;
+        } else {
+            self.touch();
+        }
+    }
+
+    pub(crate) fn reject_rack_import(&mut self) {
+        self.rev += 1;
+        self.rack_import_failure = Some(self.rev);
     }
 
     /// Whether results are still to come.

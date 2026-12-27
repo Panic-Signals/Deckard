@@ -2,13 +2,64 @@
 //! opens the path from its v17 header with an empty host frame. The state it
 //! returns contains its own parameter mappings and a v14 BEER program selector.
 use crate::nks::Resolved;
-use crate::{Host, Slot, Why, scan::Entry, state::wrap_chunk};
+use crate::{
+    Host, Slot, Why,
+    scan::Entry,
+    state::{State, wrap_chunk},
+};
 use deckard_ni_content::metadata::ReaktorSnapshotRef;
 use std::path::Path;
 
 pub fn load(path: &Path, snapshot: &ReaktorSnapshotRef, effect: bool, installed: &[Entry]) -> Result<Resolved, String> {
     snapshot.validate(path)?;
     open(path, Some(snapshot), effect, installed)
+}
+
+pub(crate) fn open_rack(path: &Path, effect: bool, installed: &[Entry]) -> Result<Resolved, String> {
+    let class = if effect { "Reaktor 6 FX" } else { "Reaktor 6" };
+    let entry = installed
+        .iter()
+        .find(|e| e.kind == crate::scan::Kind::Vst3 && e.instrument != effect && e.name.eq_ignore_ascii_case(class))
+        .ok_or_else(|| format!("{class} VST3 is required to load this Rack"))?;
+    if !crate::on_main_thread() {
+        return Err("Reaktor presets must be opened on the main thread".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let size = u32_at(&bytes, 4)? as usize;
+    if bytes.len().checked_sub(8) != Some(size) {
+        return Err("invalid NKS Rack file size".into());
+    }
+    let preset = crate::nks::parse(&bytes)?;
+    if preset.state.is_empty() {
+        return Err("the NKS Rack has no state".into());
+    }
+
+    // Reaktor's v17 component-state header can open an entire NKS Rack.
+    // Submit the original RIFF, including the metadata and plug-in identifier.
+    const RACK_HEADER: &[u8; 10] = b"\x014RIN\x11\0\0\0\x01";
+    let requested = State { component: [RACK_HEADER.as_slice(), &bytes].concat(), controller: Vec::new() };
+    let id = entry.maschine_id().ok_or("invalid Reaktor VST3 class ID")?;
+    // The effect class shares the Reaktor 6 bundle with the instrument.
+    // Give the host the bundle name so it can prioritize it on first load and recall.
+    let name = Path::new(&entry.location).file_stem().and_then(|s| s.to_str()).unwrap_or(&entry.name);
+    let mut host = Host::default();
+    let slot = if effect { Slot::Chain { group: 0, sound: 0, slot: 1 } } else { Slot::Sound { group: 0, sound: 0 } };
+    let plugin = host.instance(slot, &id, name, &[], 48_000.0)?;
+    let mut plugin = plugin.park(Why::Library);
+    let empty = plugin.read_import_state().map_err(|error| format!("Reaktor failed while reading its initial state: {error}"))?;
+    let defaults: Vec<_> = plugin.parameters().into_iter().map(|param| (param.id, plugin.param_value(param.id))).collect();
+    plugin.set_state(&requested)?;
+    let loaded = plugin.read_import_state().map_err(|error| format!("Reaktor failed while reading the loaded Rack: {error}"))?;
+    // Reaktor can accept setState and save a Rack container with its Blocks
+    // missing. Require both a state change and a change to the exposed controls.
+    if loaded.component.is_empty()
+        || loaded.component == empty.component
+        || !defaults.into_iter().any(|(id, value)| (plugin.param_value(id) - value).abs() > 0.00001)
+    {
+        return Err("Reaktor did not load the Rack. Check that the required Blocks are installed".into());
+    }
+    let chunk = wrap_chunk(&loaded, plugin.id.format, &plugin.id.cid);
+    Ok(Resolved { id, name: name.into(), chunk, pages: preset.pages })
 }
 
 pub(crate) fn open(path: &Path, snapshot: Option<&ReaktorSnapshotRef>, effect: bool, installed: &[Entry]) -> Result<Resolved, String> {

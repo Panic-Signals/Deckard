@@ -80,6 +80,10 @@ pub fn panel(app: &mut App, ui: &mut Ui) {
                 }
             });
             ui.add_space(2.0);
+            if app.browser.rack_import_failure.is_some() {
+                ui.label(RichText::new("Direct Rack import is unavailable.").color(ui.visuals().error_fg_color));
+                ui.label("To open the Rack manually, use File → Open in Reaktor.");
+            }
             match app.browser.tab {
                 Tab::Library => library(app, ui, &mut acts),
                 Tab::Files => files(app, ui, &mut acts),

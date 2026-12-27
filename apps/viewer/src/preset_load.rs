@@ -56,6 +56,27 @@ fn is_nks(path: &std::path::Path) -> bool {
 }
 
 impl App {
+    pub(super) fn load_reaktor_rack(&mut self, item: &Item, chain: Chain) -> Result<(), String> {
+        let resolved = native_preset(item, &self.catalog.entries, &mut self.samples.plugins);
+        self.finish_reaktor_rack(item, chain, resolved)
+    }
+
+    pub(super) fn finish_reaktor_rack(
+        &mut self,
+        item: &Item,
+        chain: Chain,
+        resolved: Option<Result<deckard_plugins::nks::Resolved, String>>,
+    ) -> Result<(), String> {
+        match resolved {
+            Some(Ok(plugin)) => self.load_resolved_preset_in(&item.name, chain, plugin, Some(item)),
+            failed => {
+                self.browser.reject_rack_import();
+                let reason = failed.and_then(Result::err).map_or_else(String::new, |error| format!("{error}. "));
+                Err(format!("{}: direct Rack import is unavailable. {reason}Use File → Open in Reaktor.", item.name))
+            }
+        }
+    }
+
     /// Remember a user's instrument or effect preset (NKS or Maschine's own) as the
     /// file of the slot it loaded into, so Save writes it again. A product's own
     /// preset format isn't one DECKARD writes, so Save asks where for those.
@@ -488,6 +509,7 @@ impl App {
         let ext = item.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let read = || std::fs::read(&item.path).map_err(|e| format!("{}: {e}", item.path.display()));
         match ext.as_str() {
+            "nksr" => return self.load_reaktor_rack(item, chain),
             "nksf" | "nksfx" => {
                 let bytes = read()?;
                 let plugin = deckard_plugins::nks::parse(&bytes)
