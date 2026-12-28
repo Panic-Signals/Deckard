@@ -918,6 +918,241 @@ fn the_view_revision_moves_only_on_change() {
     assert_ne!(h.state().browser.revision(), r1);
 }
 
+/// An indexed Rack fixture reaches the missing-host check without any NI files or plug-ins.
+fn rack_browser_fixture(dir: &Path, kind: Kind, names: &[&str]) -> App {
+    let index = dir.join("library.db3");
+    let mut library = deckard_library::Library::new(None, &index).unwrap();
+    for &name in names {
+        let path = dir.join(format!("{name}.NKSR"));
+        std::fs::write(&path, b"placeholder").unwrap();
+        library.add_entry(deckard_library::Item {
+            kind,
+            name: name.into(),
+            path,
+            types: vec![vec!["Reverb".into()]],
+            ..Default::default()
+        });
+    }
+    drop(library);
+    let mut app = App::default();
+    app.new_project();
+    if kind == Kind::Instrument {
+        app.doc.as_ref().unwrap().borrow_mut().add_slot(0, 0, 0, &deckard_doc::NewModule::Sampler).unwrap();
+    }
+    for chain in [deckard_doc::Chain::Sound(0, 0), deckard_doc::Chain::Group(0), deckard_doc::Chain::Master] {
+        let mut doc = app.doc.as_ref().unwrap().borrow_mut();
+        let slot = usize::from(kind == Kind::Instrument && chain == deckard_doc::Chain::Sound(0, 0));
+        doc.add_slot_in(chain, slot, &deckard_doc::NewModule::Effect("Compressor")).unwrap();
+    }
+    app.browser.connect(None, index, None);
+    app.browse(BrowseAct::Kind(kind));
+    app.browser.wait();
+    assert_eq!(app.browser.results.items.len(), names.len());
+    app
+}
+
+#[test]
+fn desktop_browser_explains_unavailable_rack_import() {
+    check_desktop_missing_rack_host(Kind::Effect, "Reaktor 6 FX VST3 is required");
+    check_desktop_missing_rack_host(Kind::Instrument, "Reaktor 6 VST3 is required");
+}
+
+fn check_desktop_missing_rack_host(kind: Kind, missing: &str) {
+    use egui_kittest::kittest::Queryable;
+
+    let (_tmp, dir) = temp();
+    let mut app = rack_browser_fixture(&dir, kind, &["Test Rack"]);
+    let path = dir.join("Test Rack.NKSR");
+    app.browser.open = true;
+    let mut h =
+        Harness::builder().with_size(egui::vec2(600.0, 720.0)).build_ui_state(|ui, app: &mut App| layout::browser::panel(app, ui), app);
+    let reason = "Direct Rack import is unavailable.";
+    assert!(h.query_by_label(reason).is_none());
+    layout::apply_acts(h.state_mut(), vec![Act::Browse(BrowseAct::Load(0, None))]);
+    h.state_mut().poll_item_load();
+    assert!(h.state().item_load.is_some());
+    h.state_mut().poll_item_load();
+    h.run_steps(1);
+    assert!(h.query_by_label(reason).is_some(), "the normal Browser needs to explain the failed load");
+    assert!(h.query_by_label("To open the Rack manually, use File → Open in Reaktor.").is_some());
+    assert!(h.state().status.contains(missing), "{}", h.state().status);
+
+    // An indexed file that disappears keeps the existing missing-file result.
+    std::fs::remove_file(&path).unwrap();
+    layout::apply_acts(h.state_mut(), vec![Act::Browse(BrowseAct::Load(0, None))]);
+    h.run_steps(1);
+    assert_eq!(h.state().status, format!("{} isn't there", path.display()));
+    assert!(h.state().item_load.is_none());
+    assert!(h.query_by_label(reason).is_none());
+}
+
+#[test]
+fn rack_readback_error_preserves_project_and_undo_history() {
+    let (_tmp, dir) = temp();
+    let mut app = rack_browser_fixture(&dir, Kind::Effect, &["Test Rack"]);
+    let item = deckard_library::Item { name: "Test Rack".into(), kind: deckard_library::Kind::Effect, ..Default::default() };
+    let doc = app.doc.clone().unwrap();
+    doc.borrow_mut().rename(deckard_doc::Target::Group(0), "Existing edit").unwrap();
+    let before = doc.borrow().to_bytes().unwrap();
+    let revision = doc.borrow().revision();
+    let undo_labels = || doc.borrow().undo_labels().into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let undo = undo_labels();
+    assert!(!undo.is_empty());
+
+    // Inject the resolver's error at the shared Browser/MK3 completion boundary.
+    for stage in ["initial state", "loaded Rack"] {
+        let reason = format!("Reaktor failed while reading the {stage}: reading the plug-in's component state failed (1)");
+        let error = app.finish_reaktor_rack(&item, deckard_doc::Chain::Sound(0, 0), Some(Err(reason.clone()))).unwrap_err();
+        assert!(error.contains(&reason));
+        assert!(doc.borrow().to_bytes().unwrap() == before);
+        assert_eq!(doc.borrow().revision(), revision);
+        assert_eq!(undo_labels(), undo);
+    }
+}
+
+#[test]
+fn resolved_effect_rack_appends_to_the_requested_chain() {
+    use deckard_doc::Chain;
+
+    let (_tmp, dir) = temp();
+    let mut app = rack_browser_fixture(&dir, Kind::Effect, &["Test Rack"]);
+    let item = app.browser.results.items[0].clone();
+    let cid = "101112131415161718191A1B1C1D1E1F";
+    let doc = app.doc.clone().unwrap();
+    // Marked as resolved without loading a licensed plug-in.
+    for chain in [Chain::Group(0), Chain::Master, Chain::Sound(0, 0)] {
+        let plugin = deckard_plugins::nks::Resolved {
+            id: format!("Native Instruments:VST3:FX:{cid}"),
+            name: "Reaktor 6 FX".into(),
+            chunk: Vec::new(),
+            pages: Vec::new(),
+        };
+        app.finish_reaktor_rack(&item, chain, Some(Ok(plugin))).unwrap();
+        assert_eq!(doc.borrow().chain_slots(chain).unwrap().len(), 2);
+        assert_eq!(app.slot_of, Some(chain));
+        assert_eq!(app.slot, Some(1));
+    }
+}
+
+#[test]
+fn desktop_browser_double_click_retries_the_visible_rack() {
+    use egui_kittest::kittest::Queryable;
+
+    let (_tmp, dir) = temp();
+    let racks = ["Band On The Side", "Berlin Town HiFi", "Drivers Seat", "Jet Ski", "REM Phase", "Space Drive"];
+    let mut app = rack_browser_fixture(&dir, Kind::Effect, &racks);
+    app.browser.open = true;
+    let doc = app.doc.clone().unwrap();
+    let before = doc.borrow().to_bytes().unwrap();
+    let revision = doc.borrow().revision();
+    let undo_labels = || doc.borrow().undo_labels().into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let undo = undo_labels();
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 930.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut App| {
+            app.poll_item_load();
+            layout::browser::panel(app, ui);
+        },
+        app,
+    );
+    assert_eq!(names(&h), racks);
+
+    let first_row = |h: &Harness<'static, App>| {
+        let heart = h.query_all_by_label("Add to Favorites").next().expect("the top result's heart").rect();
+        egui::pos2(heart.max.x + 40.0, heart.center().y)
+    };
+    let double_click = |h: &mut Harness<'static, App>, pos| {
+        h.hover_at(pos);
+        h.step();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                h.step();
+            }
+            h.step();
+        }
+    };
+    let reason = "Direct Rack import is unavailable.";
+    for attempt in ["initial load", "direct retry"] {
+        h.run_steps(40);
+        let pos = first_row(&h);
+        double_click(&mut h, pos);
+        let status = &h.state().status;
+        assert_eq!(status, "Loading Band On The Side…", "{attempt} at {pos:?}");
+        h.run_steps(3);
+        assert!(h.state().status.starts_with("Band On The Side: direct Rack import is unavailable"));
+        assert!(h.state().item_load.is_none());
+        assert!(h.query_by_label(reason).is_some());
+        assert!(h.query_by_label("To open the Rack manually, use File → Open in Reaktor.").is_some());
+        assert_eq!(h.state().browser.selected, Some(0));
+    }
+    assert!(doc.borrow().to_bytes().unwrap() == before);
+    assert_eq!(doc.borrow().revision(), revision);
+    assert_eq!(undo_labels(), undo);
+}
+
+#[test]
+fn mk3_browser_explains_unavailable_rack_import_without_editing_project() {
+    use layout::ChainTab;
+
+    for tab in [ChainTab::Sound, ChainTab::Group, ChainTab::Master] {
+        check_mk3_missing_rack_host(Kind::Effect, tab, "Reaktor 6 FX VST3 is required");
+    }
+    check_mk3_missing_rack_host(Kind::Instrument, ChainTab::Sound, "Reaktor 6 VST3 is required");
+}
+
+fn check_mk3_missing_rack_host(kind: Kind, tab: layout::ChainTab, missing: &str) {
+    use crate::mk3_io::ScreenFrame;
+    use deckard_mk3::Event;
+
+    let (_tmp, dir) = temp();
+    let mut app = rack_browser_fixture(&dir, kind, &["Test Rack"]);
+    app.chain_tab = tab;
+    let doc = app.doc.clone().unwrap();
+    let before = doc.borrow().to_bytes().unwrap();
+    let revision = doc.borrow().revision();
+    let undo_labels = || doc.borrow().undo_labels().into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let undo = undo_labels();
+    let mut reqs = Vec::new();
+    let mut buttons = |app: &mut App, states: &[(&'static str, bool)]| {
+        app.mk3_events(states.iter().map(|&(button, down)| Event::Button(button, down)).collect(), &mut reqs)
+    };
+    let assert_types = |out: crate::Mk3Out| {
+        let Some((_, ScreenFrame::Picture(picture))) = out.screens else { panic!("expected a new MK3 display frame") };
+        let labels: Vec<_> = picture.text_labels().collect();
+        assert!(labels.contains(&"TYPES") && labels.contains(&"Reverb"), "touch alone should show the filter choices: {labels:?}");
+        assert!(!labels.contains(&"Direct Rack import unavailable"), "{labels:?}");
+    };
+    buttons(&mut app, &[("BUTTON_BROWSE", true), ("BUTTON_BROWSE", false)]);
+    app.browser.wait();
+    app.browse(BrowseAct::Focus(0));
+    assert_eq!(app.surface.page(), "browse");
+    assert_types(buttons(&mut app, &[("BUTTON_CAP_5", true)]));
+    for button in ["BUTTON_SCREEN_8", "BUTTON_WHEEL"] {
+        buttons(&mut app, &[(button, true), (button, false)]);
+        assert_eq!(app.surface_view().loading.as_deref(), Some("Test Rack"));
+        app.poll_item_load();
+        app.poll_item_load();
+        let view = app.surface_view();
+        assert!(view.loading.is_none());
+        assert!(app.status.contains(missing), "{button}: {}", app.status);
+        let (_, picture) = app.surface.screen_picture(&view).expect("a new MK3 display frame");
+        let labels: Vec<_> = picture.text_labels().collect();
+        assert!(labels.contains(&"Direct Rack import unavailable"), "{button}: {labels:?}");
+        assert!(labels.contains(&"Reaktor: File > Open"), "{button}: {labels:?}");
+        assert!(!labels.contains(&"TYPES"), "the rejection takes priority over the open filter: {labels:?}");
+        assert_eq!(app.surface.page(), "browse");
+        assert!(app.surface.error().is_none());
+        assert!(app.output.is_none());
+        assert!(doc.borrow().to_bytes().unwrap() == before, "project bytes changed via {button}");
+        assert_eq!(doc.borrow().revision(), revision);
+        assert_eq!(undo_labels(), undo);
+        if button == "BUTTON_SCREEN_8" {
+            buttons(&mut app, &[("BUTTON_CAP_5", false)]);
+            assert_types(buttons(&mut app, &[("BUTTON_CAP_5", true)]));
+        }
+    }
+}
+
 /// On DECKARD's MK3 surface, BROWSE loads via both display button 8 (LOAD) and the 4-D
 /// encoder press (even after moving the wheel bracket to a filter), replacing an
 /// existing Sampler sample with a full-range one-shot and focusing the loaded slot.

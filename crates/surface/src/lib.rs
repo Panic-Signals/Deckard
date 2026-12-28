@@ -394,6 +394,8 @@ pub struct BrowserView {
     pub routing: bool,
     /// Load a group with its patterns (`+ PATTERNS`).
     pub patterns: bool,
+    /// The Browser revision of the current Reaktor Rack rejection, if any.
+    pub rack_import_failure: Option<u64>,
 }
 
 impl Default for BrowserView {
@@ -415,6 +417,7 @@ impl Default for BrowserView {
             favorites: false,
             routing: true,
             patterns: true,
+            rack_import_failure: None,
         }
     }
 }

@@ -7396,6 +7396,7 @@ impl App {
                 favorites: b.favorites,
                 routing: b.routing,
                 patterns: b.patterns,
+                rack_import_failure: self.browser.rack_import_failure,
             };
         }
         let Some(doc) = &self.doc else {
@@ -12829,7 +12830,7 @@ impl App {
     /// What the browser asks for.
     fn browse(&mut self, a: browser::BrowseAct) {
         use browser::BrowseAct as B;
-        self.browser.touch();
+        self.browser.touch_for(&a);
         self.look_for_projects(&a);
         if self.browser.filter_action(&a) {
             return;
@@ -13082,6 +13083,9 @@ impl App {
         // Most of the library's presets are NKS files, or a product's own format.
         if item.kind == Kind::Instrument {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if ext == "nksr" {
+                return self.load_reaktor_rack(item, deckard_doc::Chain::Sound(g, s));
+            }
             if matches!(ext.as_str(), "nksf" | "nksfx") {
                 let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 return self.load_nks_preset(item, (g, s), &bytes).map(|()| self.remember_slot_preset(item, (g, s), self.slot, &bytes));

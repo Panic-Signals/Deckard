@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn instrument_rack_does_not_fall_back_to_reaktor_fx() {
+    let fx = Entry::from_line("VST3\tNative Instruments\tReaktor 6 FX\t0\tReaktor 6.vst3\t5653544E52366A7265616B746F722036").unwrap();
+    let error = crate::nks::native_preset_file(Path::new("Instrument.NKSR"), None, false, &[fx])
+        .expect("instrument Racks reach the shared resolver")
+        .unwrap_err();
+    assert!(error.contains("Reaktor 6 VST3 is required"), "{error}");
+}
+
 fn frame(active: u32, records: &[(u32, u32, u32)], snapshot: &[u8]) -> Vec<u8> {
     let mut state = seed("C:/Sounds/test.ens", "test").unwrap();
     state.truncate(state.len() - 4);

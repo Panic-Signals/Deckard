@@ -82,7 +82,7 @@ local function show_popup(b, n)
   -- The encoder can report the end of a turn after the cap release. Keep its deadline.
   if not held and popup and popup.knob == n and popup.kind == b.kind and popup.user == b.user
     and popup.released and deckard.now() < popup.expires_at then return end
-  popup = { knob = n, kind = b.kind, user = b.user }
+  popup = { knob = n, kind = b.kind, user = b.user, rack_import_failure = b.rack_import_failure }
   -- A turn may arrive without a cap touch, for example on a virtual controller.
   if not held then linger_popup(false) end
 end
@@ -437,7 +437,10 @@ end
 local ROW_X, ROW_Y, ROW_W, ROW_H, ROW_STEP = 721, 44, 231, 21, 26
 local function results(screen, theme, b)
   local product = b.product and b.products[b.product]
-  if product then
+  if b.rack_import_failure then
+    screen:label(488, 105, 224, 22, "Direct Rack import unavailable", style(theme, "default", nil, 12))
+    screen:label(488, 129, 224, 22, "Reaktor: File > Open", style(theme, "default"))
+  elseif product then
     if not screen:image(480, 36, 240, 196, "artwork:" .. product:lower(), false) then
       screen:label(500, 36, 200, 196, product, style(theme, "browse_logo"))
     end
@@ -516,7 +519,9 @@ end
 local function overlay_shown(b)
   if not popup then return end
   local n = popup.knob
-  if popup.kind ~= b.kind or popup.user ~= b.user or not can_show_popup(b, n) then
+  -- A new rejection takes priority over an older popup. A fresh touch can open it again.
+  if popup.kind ~= b.kind or popup.user ~= b.user or not can_show_popup(b, n)
+    or (b.rack_import_failure and popup.rack_import_failure ~= b.rack_import_failure) then
     popup = nil
     return
   end

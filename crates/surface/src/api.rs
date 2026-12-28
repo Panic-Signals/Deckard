@@ -1486,6 +1486,7 @@ fn browser(lua: &Lua, b: &crate::BrowserView, screen_rows: Option<usize>) -> mlu
     t.set("favorites", b.favorites)?;
     t.set("routing", b.routing)?;
     t.set("patterns", b.patterns)?;
+    t.set("rack_import_failure", b.rack_import_failure)?;
     Ok(t)
 }
 

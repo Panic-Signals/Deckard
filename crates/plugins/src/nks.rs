@@ -600,6 +600,9 @@ pub fn native_preset_file(
     installed: &[Entry],
 ) -> Option<Result<Resolved, String>> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if ext == "nksr" {
+        return Some(crate::reaktor_factory::open_rack(path, effect, installed));
+    }
     if matches!(ext.as_str(), "ens" | "rkplr") {
         if let Some(uuid) = uuid {
             let result = deckard_ni_content::metadata::read_reaktor_ensemble(path).and_then(|rows| {
