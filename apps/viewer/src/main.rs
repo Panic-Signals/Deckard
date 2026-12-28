@@ -5741,8 +5741,8 @@ impl App {
             // not the Sampling page's tracked audition. Choke all live sounds so STOP
             // is audible immediately, then clear any standalone prehear too.
             out.live(deckard_engine::Live::ChokeAll);
-            out.prehear(None, 0.0);
         }
+        self.stop_prehear();
         self.prehear_from = None;
         // A stopped sample cannot be chopped from its old playhead. Keep any Manual
         // markers, though: STOP ends the chopping pass, not the work already done.
@@ -8950,6 +8950,9 @@ impl App {
     /// the next press, which ends it and whatever of the sound still rings (a one-shot
     /// doesn't end with its note). The song, if it plays, plays on.
     pub(crate) fn audition_toggle(&mut self, pitch: i64) {
+        if self.stop_slice_prehear() {
+            return;
+        }
         let (g, s) = (self.group, self.sound);
         // Slice Motion would play another slice than the one shown: this one is heard by
         // itself (as its pad on SLICE plays it).
@@ -8960,12 +8963,6 @@ impl App {
             })
         });
         if in_motion {
-            if self.prehear_from.take().is_some() {
-                if let Some(Ok(out)) = &self.output {
-                    out.prehear(None, 0.0);
-                }
-                return;
-            }
             let selection = self.sampling.selection.take();
             let range = self.edit_range();
             self.sampling.selection = selection;
@@ -10584,6 +10581,7 @@ impl App {
             S::SliceAt(_)
             | S::PlaySliceAt(_)
             | S::RemoveSliceAt(_)
+            | S::RemoveSliceDivider(_)
             | S::MoveSliceStart(_, _)
             | S::MoveSliceEnd(_, _)
             | S::MoveSliceBoundary(_, _) => {
@@ -10882,7 +10880,7 @@ impl App {
         let playhead = self.sampling.playhead.filter(|_| self.audition.is_some());
         let from = chop::slicer_range(r, playhead, selection);
         let st = &self.sampling;
-        let slices = match st.slice_mode {
+        let mut slices = match st.slice_mode {
             0 => edit::split_positions(from, SPLIT_COUNTS[st.split]),
             1 => {
                 // A New Sampler zone with a tempo: on its own beats. Else at the song's.
@@ -10901,7 +10899,7 @@ impl App {
                     }
                 }
             }
-            2 => edit::detect_positions(&s, r, st.sensitivity, st.zero_x),
+            2 => edit::detect_positions(&s, r, st.sensitivity, false),
             4 => {
                 // Where things start: on the sample's own bars (or beats, of a short one)
                 // when the zone has a tempo, else on its hits.
@@ -10930,7 +10928,9 @@ impl App {
                 }
             }
         };
-        self.sampling.slices = layout::sampling::contiguous_slices(&slices, r.1.min(s.frames.len()));
+        let end = r.1.min(s.frames.len());
+        st.snap_generated_starts(&mut slices, end);
+        self.sampling.slices = layout::sampling::contiguous_slices(&slices, end);
         self.sampling.clear_slice_gaps();
         self.sampling.focused_slice = None;
     }
