@@ -42,6 +42,10 @@
 
 use std::path::{Component, Path, PathBuf, Prefix};
 
+#[cfg(target_os = "linux")]
+#[path = "kontakt_linux.rs"]
+pub(crate) mod linux;
+
 /// Why an instrument isn't built when the installed Kontakt's empty state isn't the multi
 /// DECKARD knows how to fill (a Kontakt that saves another layout): Kontakt opens it itself.
 pub const UNKNOWN_MULTI: &str = "saved by a Kontakt whose empty state DECKARD doesn't know how to fill.";
@@ -471,6 +475,10 @@ pub fn check_version(nki: &[u8], kontakt: &str) -> Result<(), String> {
 /// stop on "Content Missing"). One naming its instrument inside a registered library, or
 /// encrypted, is Kontakt's to resolve.
 pub fn check_snapshot(nksn: &[u8], kontakt: &str) -> Result<(), String> {
+    check_snapshot_paths(nksn, kontakt, &kontakt_dir(kontakt), Path::exists)
+}
+
+fn check_snapshot_paths(nksn: &[u8], kontakt: &str, kontakt_dir: &Path, exists: impl Fn(&Path) -> bool) -> Result<(), String> {
     if nksn.get(12..16) != Some(b"hsin") {
         return Err("not a Kontakt 5 or later snapshot".into());
     }
@@ -482,7 +490,6 @@ pub fn check_snapshot(nksn: &[u8], kontakt: &str) -> Result<(), String> {
     if body.get(..2) != Some(&2u16.to_le_bytes()[..]) {
         return Ok(());
     }
-    let kontakt_dir = kontakt_dir(kontakt);
     let mut at = 2;
     for list in 0..3 {
         let n = u32_at(body, at)? as usize;
@@ -492,7 +499,7 @@ pub fn check_snapshot(nksn: &[u8], kontakt: &str) -> Result<(), String> {
             match segs.first() {
                 None | Some(Seg::LibraryRoot) => {}
                 Some(Seg::Named(1, _) | Seg::KontaktDir) => {
-                    if let Some(p) = on_disk(&segs, &kontakt_dir).filter(|p| !p.exists()) {
+                    if let Some(p) = on_disk(&segs, kontakt_dir).filter(|p| !exists(p)) {
                         return Err(format!("needs {}, which isn't there: Kontakt would stop on its \"Content Missing\" box", p.display()));
                     }
                 }
