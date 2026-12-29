@@ -6594,34 +6594,6 @@ impl App {
         self.status = if self.keys.on { self.keys.summary() } else { "Keys off".into() };
     }
 
-    /// ⌘K switches the computer keyboard to playing notes; while it does, its letter
-    /// keys play the focused sound (see [`keys`]).
-    fn keyboard_keys(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
-            self.toggle_keys();
-        }
-        if !self.keys.on || ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        let events: Vec<(egui::Key, bool)> = ctx.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed, repeat: false, modifiers, .. } if modifiers.is_none() => Some((*key, *pressed)),
-                    _ => None,
-                })
-                .collect()
-        });
-        for (key, down) in events {
-            match self.keys.key(key, down) {
-                Some(keys::KeyAct::NoteOn(pitch, velocity)) => self.key_note(pitch, velocity),
-                Some(keys::KeyAct::NoteOff(pitch)) => self.key_note(pitch, 0),
-                Some(keys::KeyAct::Changed) => self.status = self.keys.summary(),
-                None => {}
-            }
-        }
-    }
-
     /// Start (`velocity` > 0) or end a held note of the focused sound.
     fn key_note(&mut self, pitch: i64, velocity: i64) {
         let (group, sound) = (self.group, self.sound);

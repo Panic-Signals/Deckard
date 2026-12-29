@@ -22,6 +22,31 @@ pub(super) struct SliceSnapshot {
 }
 
 impl SamplingState {
+    pub(crate) fn reveal_slice_start(&mut self, frame: usize) {
+        let (left, right) = self.view();
+        let frame = frame as f64;
+        if (left..=right).contains(&frame) {
+            return;
+        }
+        let span = right - left;
+        // Leave a quarter of the viewport before the marker to see its lead-in.
+        let start = (frame - span * 0.25).clamp(0.0, (self.len() as f64 - span).max(0.0));
+        self.view = Some((start, start + span));
+    }
+
+    pub(crate) fn zoom_slice_waveform(&mut self, zoom_in: bool) {
+        // One zoom step on the MK3 Sampling page scales the span by 1.06.
+        const ZOOM: f64 = 1.06;
+        let len = self.len() as f64;
+        let (left, right) = self.view();
+        let span = right - left;
+        let next = (if zoom_in { span / ZOOM } else { span * ZOOM }).clamp(super::MIN_VIEW.min(len), len);
+        let anchor = self.focused_slice.map_or(f64::midpoint(left, right), |frame| frame as f64);
+        let fraction = if (left..=right).contains(&anchor) { (anchor - left) / span } else { 0.5 };
+        let start = (anchor - next * fraction).clamp(0.0, len - next);
+        self.view = (next < len).then_some((start, start + next));
+    }
+
     fn slice_snapshot(&self) -> SliceSnapshot {
         SliceSnapshot {
             slices: self.slices.clone(),
