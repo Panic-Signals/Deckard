@@ -295,6 +295,7 @@ impl App {
         let st = &self.sampling;
         if let Some(slice) = st.slices.get(index).copied() {
             self.sampling.focused_slice = Some(slice.start);
+            self.sampling.reveal_slice_start(slice.start);
             self.prehear_slice(slice.start, slice.end);
             return Some(slice.start);
         }
@@ -303,6 +304,7 @@ impl App {
         if implicit_first && index == 0 {
             let (start, end) = self.slice_range().unwrap_or((0, st.len()));
             self.sampling.focused_slice = (start < end).then_some(start);
+            self.sampling.reveal_slice_start(start);
             self.prehear_slice(start, end);
             return (start < end).then_some(start);
         } else if can_cut
@@ -372,6 +374,7 @@ impl App {
         }
         st.focused_slice = Some(start);
         edit.start = start;
+        st.reveal_slice_start(start);
         true
     }
 

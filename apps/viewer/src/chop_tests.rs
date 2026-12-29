@@ -249,6 +249,33 @@ fn qwerty_manual_slicing_zooms_around_the_active_slice() {
 }
 
 #[test]
+fn qwerty_manual_slicing_reveals_off_screen_starts_without_changing_zoom() {
+    use eframe::egui::Key;
+    let (mut app, _tmp) = app();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    app.output = Some(Err("no audio device needed for this test".into()));
+    app.keys.on = true;
+    app.sampling.slices = crate::layout::sampling::contiguous_slices(&[0, 12_000, 44_000], RATE as usize);
+    app.sampling.view = Some((0.0, 4_000.0));
+    let press = |app: &mut crate::App, key| qwerty_event(app, key, true, false, None);
+
+    press(&mut app, Key::W);
+    assert_eq!(app.sampling.view(), (11_000.0, 15_000.0));
+    app.sampling.view = Some((12_000.0, 16_000.0));
+    press(&mut app, Key::W);
+    assert_eq!(app.sampling.view(), (12_000.0, 16_000.0), "a visible marker leaves the view alone");
+    press(&mut app, Key::ArrowLeft);
+    assert_eq!(app.sampling.slices[1].start, 11_996);
+    assert_eq!(app.sampling.view(), (10_996.0, 14_996.0), "follow the start when it moves out of view");
+
+    press(&mut app, Key::S);
+    assert_eq!(app.sampling.view(), (40_100.0, 44_100.0));
+    press(&mut app, Key::A);
+    assert_eq!(app.sampling.view(), (0.0, 4_000.0));
+}
+
+#[test]
 fn entering_manual_mode_starts_with_no_existing_markers() {
     let (mut app, _tmp) = app();
     let end = 44_100;
