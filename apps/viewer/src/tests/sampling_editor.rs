@@ -389,8 +389,44 @@ fn slice_cue_reroll_and_the_slice_menu() {
     let tool = |h: &Harness<'static, App>, id: &str| -> Option<egui::Rect> {
         h.ctx.data(|d| d.get_temp(egui::Id::new(("deckard-tool", id.to_string()))))
     };
+    let check_toolbar_spacing = |h: &Harness<'static, App>, random: bool| {
+        let mut row = vec!["slice", "remove", "clear", "cue"];
+        if random {
+            row.push("reroll");
+        }
+        let mut boxes: Vec<_> = row.into_iter().map(|id| tool(h, id).unwrap()).collect();
+        boxes.push(tool(h, "export").unwrap());
+        boxes.push(h.ctx.data(|d| d.get_temp(egui::Id::new("deckard-slice-dropout-zone"))).unwrap());
+        let drag = h.output().shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.size() == egui::vec2(38.0, 40.0) && r.rect.top() == boxes[0].top() => Some(r.rect),
+            _ => None,
+        });
+        let drag = drag.expect("DRAG drawn");
+        let mode: egui::Rect = h
+            .ctx
+            .data(|d| d.get_temp(egui::Id::new(("deckard-sample-field".to_string(), "SLICE".to_string(), "MODE".to_string()))))
+            .unwrap();
+        assert!(
+            h.output()
+                .shapes
+                .iter()
+                .any(|s| { matches!(&s.shape, egui::Shape::Rect(r) if r.rect.contains_rect(mode) && r.rect.left() == boxes[1].left()) }),
+            "REMOVE aligns with the outer SLICE mode box"
+        );
+        let gap = boxes[1].left() - boxes[0].right();
+        assert!(gap > 0.0);
+        for pair in boxes.windows(2) {
+            assert!((pair[1].left() - pair[0].right() - gap).abs() < 0.01, "uneven gap between {pair:?}");
+        }
+        let apply = tool(h, "apply").unwrap();
+        assert!(apply.left() >= boxes.last().unwrap().right() + gap - 0.01, "APPLY does not overlap FILE DROP");
+        assert!((drag.left() - apply.right() - gap).abs() < 0.01, "APPLY and DRAG keep the toolbar gap");
+        let panel: egui::Rect = h.ctx.data(|d| d.get_temp(egui::Id::new("sampling-panel-rect"))).unwrap();
+        assert!((panel.right() - drag.right() - 6.0).abs() < 0.01, "DRAG is anchored to the right edge");
+    };
     act(&mut h, S::Tab(2));
     act(&mut h, S::SliceMode(3));
+    check_toolbar_spacing(&h, false);
     act(&mut h, S::ClearSlices);
     // Nothing plays: CUE does nothing.
     let cue = tool(&h, "cue").expect("CUE drawn");
@@ -415,6 +451,7 @@ fn slice_cue_reroll_and_the_slice_menu() {
     // Random: RE-ROLL moves its picks on; Manual has no such button.
     assert!(tool(&h, "reroll").is_none());
     act(&mut h, S::SliceMode(5));
+    check_toolbar_spacing(&h, true);
     let reroll = tool(&h, "reroll").expect("RE-ROLL drawn");
     click(&mut h, reroll.center());
     assert_eq!(h.state().sampling.seed, 1);
