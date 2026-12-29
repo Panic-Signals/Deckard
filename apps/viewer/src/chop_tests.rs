@@ -49,6 +49,99 @@ fn catching_drops_a_slice_at_the_playhead_in_manual_mode() {
     assert_eq!(split.len(), app.sampling.slices.len());
 }
 
+fn qwerty_event(app: &mut crate::App, key: eframe::egui::Key, pressed: bool, repeat: bool, focus: Option<eframe::egui::Id>) {
+    use eframe::egui::{Context, Event, RawInput};
+    let ctx = Context::default();
+    let input = |pressed| RawInput {
+        events: vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }],
+        ..Default::default()
+    };
+    if repeat {
+        // egui detects repeat from keys held across passes.
+        ctx.begin_pass(input(true));
+        ctx.end_pass().textures_delta.clear();
+    }
+    ctx.begin_pass(input(pressed));
+    if let Some(id) = focus {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+    ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("slice-wave-focus"), eframe::egui::Id::new("wave")));
+    app.keyboard_keys(&ctx);
+    ctx.end_pass().textures_delta.clear();
+}
+
+#[test]
+fn qwerty_manual_slicing_adds_only_the_next_slice_without_restarting_playback() {
+    use eframe::egui::{Id, Key};
+    let mut frames = vec![[0.5; 2]; RATE as usize];
+    frames[20_002..].fill([-0.5; 2]);
+    let (mut app, _tmp) = app_with(Sample { rate: RATE, frames });
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    let starts = |app: &crate::App| app.sampling.slices.iter().map(|s| s.start).collect::<Vec<_>>();
+    let press = |app: &mut crate::App, key| qwerty_event(app, key, true, false, Some(Id::new("wave")));
+
+    app.sampling.playhead = Some(10_000);
+    press(&mut app, Key::W);
+    assert_eq!(starts(&app), [0], "computer keyboard off");
+    app.keys.on = true;
+    app.sampling.playhead = None;
+    press(&mut app, Key::W);
+    assert_eq!(starts(&app), [0], "nothing playing");
+
+    let playback = Some((std::time::Instant::now(), 0, RATE as usize));
+    app.prehear_from = playback;
+    app.sampling.playhead = Some(10_000);
+    press(&mut app, Key::S);
+    qwerty_event(&mut app, Key::W, true, false, Some(Id::new("text field")));
+    assert_eq!(starts(&app), [0], "skipped key and focused field do not chop");
+    press(&mut app, Key::W);
+    assert_eq!(starts(&app), [0, 10_000]);
+    app.sampling.playhead = Some(20_000);
+    qwerty_event(&mut app, Key::S, true, true, Some(Id::new("wave")));
+    qwerty_event(&mut app, Key::W, false, false, Some(Id::new("wave")));
+    assert_eq!(starts(&app), [0, 10_000], "repeat and release do not chop");
+    app.sampling_act(S::ZeroX(true));
+    press(&mut app, Key::S);
+    assert_eq!(starts(&app), [0, 10_000, 20_002]);
+    assert_eq!(app.prehear_from, playback);
+    assert!(app.keys.held.is_empty(), "slice keys never start MIDI notes");
+    assert!(app.undo_slice_edit());
+    assert_eq!(starts(&app), [0, 10_000]);
+    assert!(app.redo_slice_edit());
+    assert_eq!(starts(&app), [0, 10_000, 20_002]);
+
+    app.sampling_act(S::Tab(1));
+    app.output = Some(Err("no audio device needed for this test".into()));
+    qwerty_event(&mut app, Key::E, true, false, None);
+    assert_eq!(app.keys.held, [(Key::E, 63)], "the Edit tab keeps normal MIDI key handling");
+    qwerty_event(&mut app, Key::E, false, false, None);
+    assert!(app.keys.held.is_empty());
+    assert_eq!(starts(&app), [0, 10_000, 20_002]);
+}
+
+#[test]
+fn qwerty_manual_slicing_auditions_assigned_keys() {
+    use eframe::egui::Key;
+    let (mut app, _tmp) = app();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    app.keys.on = true;
+    app.sampling_act(S::ClearSlices);
+    qwerty_event(&mut app, Key::A, true, false, None);
+    let Some((_, start, end)) = app.prehear_from else {
+        assert!(matches!(&app.output, Some(Err(_))), "A must request playback even after DELETE ALL");
+        return;
+    };
+    assert_eq!((start, end), (0, RATE as usize));
+    app.sampling.playhead = Some(12_000);
+    qwerty_event(&mut app, Key::W, true, false, None);
+    qwerty_event(&mut app, Key::W, false, false, None);
+    qwerty_event(&mut app, Key::W, true, false, None);
+    let (_, start, end) = app.prehear_from.expect("W auditions slice 2 after creating it");
+    assert_eq!((start, end), (12_000, RATE as usize));
+}
+
 #[test]
 fn entering_manual_mode_starts_with_no_existing_markers() {
     let (mut app, _tmp) = app();

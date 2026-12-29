@@ -283,6 +283,33 @@ impl App {
         self.sampling.add_slice_at(f, r);
     }
 
+    pub(crate) fn qwerty_slicing_active(&self) -> bool {
+        self.sampling_open
+            && self.sampling.tab == 2
+            && self.sampling.slice_mode == 3
+            && self.sampling.sample.is_some()
+            && !self.doc.as_ref().is_some_and(|d| crate::layers::can_layer(d.borrow().project(), self.group, self.sound))
+    }
+
+    pub(crate) fn qwerty_slice(&mut self, index: usize) {
+        let st = &self.sampling;
+        if let Some(slice) = st.slices.get(index) {
+            self.prehear_slice(slice.start, slice.end);
+            return;
+        }
+        // DELETE ALL clears the stored markers; the range start is still slice 1.
+        let implicit_first = st.slices.is_empty() && st.empty_slices.is_empty();
+        if implicit_first && index == 0 {
+            let (start, end) = self.slice_range().unwrap_or((0, st.len()));
+            self.prehear_slice(start, end);
+        } else if index == st.slices.len().max(usize::from(implicit_first))
+            && st.playhead.is_some_and(|at| implicit_first || st.slice_at(at) == st.slices.len().checked_sub(1))
+        {
+            // Only append, so each new marker belongs to the key that requested it.
+            self.catch_slice(true);
+        }
+    }
+
     /// Slice `i` kept through re-rolls, or no longer (Find and Random).
     pub(crate) fn keep_slice(&mut self, i: usize) {
         let st = &mut self.sampling;

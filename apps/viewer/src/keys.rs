@@ -4,7 +4,9 @@
 //! move them an octave down / up, C / V the velocity down / up. They play the focused
 //! sound at their pitch, and REC records them as it records the pads.
 
-use eframe::egui::Key;
+use eframe::egui::{self, Key};
+
+const C3: i64 = 60;
 
 /// The keys of the two rows, in pitch order from the bottom C.
 const ROW: [Key; 18] = [
@@ -49,7 +51,55 @@ pub struct Keys {
 
 impl Default for Keys {
     fn default() -> Keys {
-        Keys { on: false, base: 60, velocity: 100, held: Vec::new(), last_used: None }
+        Keys { on: false, base: C3, velocity: 100, held: Vec::new(), last_used: None }
+    }
+}
+
+impl crate::App {
+    pub(super) fn keyboard_keys(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
+            self.toggle_keys();
+        }
+        if !self.keys.on {
+            return;
+        }
+        let slicing = self.qwerty_slicing_active();
+        if slicing {
+            let wave = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("slice-wave-focus")));
+            if self.renaming.is_some() || ctx.memory(|m| m.top_modal_layer().is_some() || m.focused().is_some_and(|id| Some(id) != wave)) {
+                return;
+            }
+        } else if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let events: Vec<_> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, pressed, repeat: false, modifiers, .. } if modifiers.is_none() => Some((*key, *pressed)),
+                    _ => None,
+                })
+                .collect()
+        });
+        for (key, down) in events {
+            if slicing
+                && down
+                && let Some(offset) = offset(key)
+            {
+                if let Ok(index) = usize::try_from(self.keys.base + offset - C3) {
+                    self.qwerty_slice(index);
+                }
+                continue;
+            }
+            // Releases still go through Keys, so notes held before switching to
+            // Manual can end. Slice presses never register as held MIDI notes.
+            match self.keys.key(key, down) {
+                Some(KeyAct::NoteOn(pitch, velocity)) => self.key_note(pitch, velocity),
+                Some(KeyAct::NoteOff(pitch)) => self.key_note(pitch, 0),
+                Some(KeyAct::Changed) => self.status = self.keys.summary(),
+                None => {}
+            }
+        }
     }
 }
 
