@@ -217,6 +217,38 @@ fn qwerty_manual_slicing_nudges_zero_x_in_the_requested_direction() {
 }
 
 #[test]
+fn qwerty_manual_slicing_zooms_around_the_active_slice() {
+    use eframe::egui::{Id, Key};
+    let (mut app, _tmp) = app();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    app.keys.on = true;
+    app.sampling.playhead = Some(12_000);
+    qwerty_event(&mut app, Key::W, true, false, None);
+    qwerty_event(&mut app, Key::W, false, false, None);
+    app.sampling.view = Some((10_000.0, 20_000.0));
+    let slices = app.sampling.slices.clone();
+    let zoom = |app: &mut crate::App, key, repeat, focus| qwerty_event_with_modifiers(app, key, true, repeat, focus, Default::default());
+    assert!(zoom(&mut app, Key::ArrowUp, true, Some(Id::new("wave"))));
+    let (left, right) = app.sampling.view();
+    assert!((right - left - 10_000.0 / 1.06).abs() < 1e-8);
+    assert!(((12_000.0 - left) / (right - left) - 0.2).abs() < 1e-8);
+    assert!(zoom(&mut app, Key::ArrowDown, false, None));
+    let (left, right) = app.sampling.view();
+    assert!((left - 10_000.0).abs() < 1e-8 && (right - 20_000.0).abs() < 1e-8);
+
+    app.sampling.view = Some((20_000.0, 30_000.0));
+    assert!(zoom(&mut app, Key::ArrowUp, false, None));
+    let (left, right) = app.sampling.view();
+    assert!((f64::midpoint(left, right) - 12_000.0).abs() < 1e-8, "zoom finds an off-screen marker");
+    assert_eq!(app.sampling.slices, slices);
+    assert!(!zoom(&mut app, Key::ArrowUp, false, Some(Id::new("text field"))));
+    app.sampling_act(S::Tab(1));
+    assert!(!zoom(&mut app, Key::ArrowDown, false, None));
+    assert_eq!(app.sampling.view(), (left, right));
+}
+
+#[test]
 fn entering_manual_mode_starts_with_no_existing_markers() {
     let (mut app, _tmp) = app();
     let end = 44_100;

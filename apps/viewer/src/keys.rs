@@ -89,6 +89,11 @@ impl crate::App {
         let mut consumed = Vec::new();
         for (event_index, event) in events.into_iter().enumerate() {
             let egui::Event::Key { key, pressed: down, repeat, modifiers, .. } = event else { continue };
+            if slicing && down && modifiers.is_none() && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+                self.sampling.zoom_slice_waveform(key == Key::ArrowUp);
+                consumed.push(event_index);
+                continue;
+            }
             if slicing && matches!(key, Key::ArrowLeft | Key::ArrowRight) && (modifiers.is_none() || modifiers.shift_only()) {
                 if down && self.qwerty_nudge(key == Key::ArrowRight, modifiers.shift) {
                     consumed.push(event_index);

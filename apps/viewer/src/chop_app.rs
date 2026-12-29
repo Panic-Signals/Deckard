@@ -302,6 +302,7 @@ impl App {
         let implicit_first = st.slices.is_empty() && st.empty_slices.is_empty();
         if implicit_first && index == 0 {
             let (start, end) = self.slice_range().unwrap_or((0, st.len()));
+            self.sampling.focused_slice = (start < end).then_some(start);
             self.prehear_slice(start, end);
             return (start < end).then_some(start);
         } else if can_cut
