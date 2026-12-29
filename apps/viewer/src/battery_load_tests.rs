@@ -139,15 +139,36 @@ fn test_app() -> App {
 
 #[test]
 #[cfg(target_arch = "x86_64")]
-fn packaged_helper_uses_exact_registration_and_returns_only_standard_state() {
+fn packaged_helper_uses_private_directories_and_returns_only_standard_state() {
     use std::os::unix::fs::PermissionsExt;
     if HELPER.is_empty() {
         assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "mise must install the helper target in CI");
         return;
     }
+    // The creation mask is process-wide. Set it in an isolated test process.
+    const CHILD: &str = "DECKARD_TEST_BATTERY_PERMISSIONS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new("sh")
+            .args(["-c", r#"umask 0002; exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "battery_load::tests::packaged_helper_uses_private_directories_and_returns_only_standard_state",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+
     let dir = tempfile::tempdir().unwrap();
-    let (entry, _) = registration(dir.path());
-    let kit = dir.path().join("kits/Café Kit.nbkt");
+    let mapped_root = dir.path().join("mapped");
+    fs::create_dir(&mapped_root).unwrap();
+    let (entry, prefix) = registration(&mapped_root);
+    let kit = mapped_root.join("kits/Café Kit.nbkt");
     fs::write(&kit, b"fixture").unwrap();
     let launcher = dir.path().join("wine-fixture");
     let script = r#"#!/bin/sh
@@ -156,22 +177,40 @@ set -eu
 [ "$2" = 'C:\Installed.vst3' ]
 [ "$3" = 'K:\Café Kit.nbkt' ]
 relative=$(printf '%s' "$1" | cut -c 4- | tr '\\' /)
-root=$(cd "$WINEPREFIX/.." && pwd -P)
+case "$1" in
+    C:*) root="$WINEPREFIX/drive_c" ;;
+    Z:*) root=$(cd "$WINEPREFIX/.." && pwd -P) ;;
+    *) exit 20 ;;
+esac
+working_dir=$(dirname "$root/$relative")
+mode=$(stat -c '%a' "$working_dir")
+printf '%s\n%s\n' "$(dirname "$working_dir")" "$mode" > "$0.mode"
+[ "$mode" = 700 ] || exit 21
 [ "$(head -c 2 "$root/$relative")" = MZ ]
 relative=$(printf '%s' "$4" | cut -c 4- | tr '\\' /)
 printf 'known state bytes' > "$root/$relative"
 "#;
     fs::write(&launcher, script).unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
-    let win = WineModule::resolve(&entry, None, None).unwrap();
-    let cancel = AtomicBool::new(false);
-    let loaded = load_in(&entry, &kit, win, launcher.as_os_str(), dir.path(), &cancel).unwrap();
-    assert_eq!(loaded.id, entry.maschine_id().unwrap());
-    assert_eq!(
-        deckard_plugins::state::unwrap_chunk(&loaded.chunk, deckard_plugins::state::Format::Vst3).unwrap().component,
-        b"known state bytes"
-    );
-    assert!(!fs::read_dir(dir.path()).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with("deckard-battery-")));
+    let fallback_root = prefix.join("drive_c");
+    let observed_mode = launcher.with_extension("mode");
+    for (temp_root, expected_root) in [(mapped_root.as_path(), &mapped_root), (dir.path(), &fallback_root)] {
+        let win = WineModule::resolve(&entry, None, None).unwrap();
+        let loaded = load_in(&entry, &kit, win, launcher.as_os_str(), temp_root, &AtomicBool::new(false));
+        let observation = fs::read_to_string(&observed_mode).unwrap();
+        let expected_root = expected_root.canonicalize().unwrap();
+        assert_eq!(observation, format!("{}\n700\n", expected_root.display()));
+        fs::remove_file(&observed_mode).unwrap();
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.id, entry.maschine_id().unwrap());
+        assert_eq!(
+            deckard_plugins::state::unwrap_chunk(&loaded.chunk, deckard_plugins::state::Format::Vst3).unwrap().component,
+            b"known state bytes"
+        );
+        assert!(
+            !fs::read_dir(expected_root).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with("deckard-battery-"))
+        );
+    }
 }
 
 #[test]

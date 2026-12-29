@@ -11,6 +11,7 @@ use deckard_plugins::{
 };
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -232,6 +233,7 @@ fn load_in(
     };
     let dir = tempfile::Builder::new()
         .prefix("deckard-battery-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(temp_root)
         .map_err(|e| format!("Could not create a private Battery loader directory: {e}"))?;
     let helper = dir.path().join("battery-helper.exe");
