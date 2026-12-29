@@ -123,6 +123,8 @@ pub(crate) struct ItemLoad {
     pub(super) item: Item,
     target: Chain,
     frames: u8,
+    #[cfg(target_os = "linux")]
+    battery: Option<super::battery_load::Load>,
 }
 
 #[cfg(test)]
@@ -475,13 +477,28 @@ impl App {
     }
 
     fn queue_item_load_in(&mut self, item: &Item, target: Chain) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        let battery = if super::battery_load::is_factory_kit(item) {
+            if self.item_load.is_some() {
+                return Err("A preset is already loading".into());
+            }
+            Some(super::battery_load::Load::new(self, target)?)
+        } else {
+            None
+        };
         if self.item_load.is_some() || matches!(item.kind, deckard_library::Kind::Project) {
             return self.load_item_in(item, target);
         }
         if !item.path.is_file() {
             return Err(format!("{} isn't there", item.path.display()));
         }
-        self.item_load = Some(ItemLoad { item: item.clone(), target, frames: 2 });
+        self.item_load = Some(ItemLoad {
+            item: item.clone(),
+            target,
+            frames: 2,
+            #[cfg(target_os = "linux")]
+            battery,
+        });
         self.status = format!("Loading {}…", item.name);
         Ok(())
     }
@@ -498,6 +515,20 @@ impl App {
         job.frames = job.frames.saturating_sub(1);
         if job.frames > 0 {
             self.item_load = Some(job);
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(battery) = &mut job.battery {
+            match battery.poll(self, job.target, &job.item) {
+                None => self.item_load = Some(job),
+                Some(result) => {
+                    let result =
+                        result.and_then(|preset| self.load_resolved_preset_in(&job.item.name, job.target, preset, Some(&job.item)));
+                    if let Err(error) = result {
+                        self.status = error;
+                    }
+                }
+            }
             return;
         }
         if let Err(e) = self.load_item_in(&job.item, job.target) {

@@ -4,7 +4,12 @@
 //! never the network); "unknown" outside a git tree. No rerun-if gate, so the
 //! script re-resolves on every package change and the hash can never go stale.
 
+mod build_battery_helper;
+
 fn main() {
+    // Preserve the git/build stamp refresh when adding a helper rebuild rule.
+    println!("cargo:rerun-if-changed=.");
+    build_battery_helper::build();
     let hash = std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()
