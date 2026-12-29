@@ -291,23 +291,87 @@ impl App {
             && !self.doc.as_ref().is_some_and(|d| crate::layers::can_layer(d.borrow().project(), self.group, self.sound))
     }
 
-    pub(crate) fn qwerty_slice(&mut self, index: usize) {
+    pub(crate) fn qwerty_slice(&mut self, index: usize, can_cut: bool) -> Option<usize> {
         let st = &self.sampling;
-        if let Some(slice) = st.slices.get(index) {
+        if let Some(slice) = st.slices.get(index).copied() {
+            self.sampling.focused_slice = Some(slice.start);
             self.prehear_slice(slice.start, slice.end);
-            return;
+            return Some(slice.start);
         }
         // DELETE ALL clears the stored markers; the range start is still slice 1.
         let implicit_first = st.slices.is_empty() && st.empty_slices.is_empty();
         if implicit_first && index == 0 {
             let (start, end) = self.slice_range().unwrap_or((0, st.len()));
             self.prehear_slice(start, end);
-        } else if index == st.slices.len().max(usize::from(implicit_first))
+            return (start < end).then_some(start);
+        } else if can_cut
+            && index == st.slices.len().max(usize::from(implicit_first))
             && st.playhead.is_some_and(|at| implicit_first || st.slice_at(at) == st.slices.len().checked_sub(1))
         {
             // Only append, so each new marker belongs to the key that requested it.
             self.catch_slice(true);
+            return self.sampling.slices.get(index).map(|slice| slice.start);
         }
+        None
+    }
+
+    pub(crate) fn qwerty_nudge(&mut self, right: bool, fine: bool) -> bool {
+        use crate::layout::sampling::SliceMark;
+        let implicit_range = (self.sampling.slices.is_empty() && self.sampling.empty_slices.is_empty())
+            .then(|| self.slice_range().unwrap_or((0, self.sampling.len())));
+        let Some(edit) = &mut self.keys.slice else { return false };
+        let st = &mut self.sampling;
+        if !st.sample.as_ref().is_some_and(|sample| std::ptr::eq(edit.sample.as_ptr(), std::sync::Arc::as_ptr(sample)))
+            || st.focused_slice.is_some_and(|start| start != edit.start)
+        {
+            self.keys.slice = None;
+            return false;
+        }
+        let implicit = implicit_range.filter(|&(start, end)| edit.index == 0 && start == edit.start && start < end);
+        let slice = st.slices.get(edit.index).copied().or_else(|| implicit.map(|(start, end)| SliceMark { start, end }));
+        let Some(slice) = slice.filter(|slice| slice.start == edit.start) else {
+            self.keys.slice = None;
+            return false;
+        };
+        let (a, b) = st.view();
+        // One arrow press is one raw MK3 encoder count. Keep sub-frame turns.
+        let direction = if right { 1.0 } else { -1.0 };
+        let frames = edit.remainder + direction * (b - a).max(100.0) / if fine { 10_000.0 } else { 1_000.0 };
+        let step = ((frames.abs() + 1e-9).floor() * frames.signum()) as isize;
+        edit.remainder = frames - step as f64;
+        if step == 0 {
+            return true;
+        }
+        let previous = edit.index.checked_sub(1).and_then(|i| st.slices.get(i)).copied();
+        let shared = previous.filter(|prev| prev.end == slice.start);
+        let low = st.start_limit(slice).max(previous.map_or(0, |prev| if prev.end < slice.start { prev.end } else { prev.start + 1 }));
+        let high = st.slices.get(edit.index + 1).map_or(slice.end, |next| next.start.min(slice.end)).saturating_sub(1);
+        let high = shared.map_or(high, |prev| st.end_limit(prev, high));
+        let (low, high) = if right { (low.max(slice.start + 1), high) } else { (low, high.min(slice.start.saturating_sub(1))) };
+        if low > high || !right && slice.start == 0 {
+            return true;
+        }
+        let start = st.snap_slice_frame(slice.start.saturating_add_signed(step), low, high);
+        if !edit.nudging {
+            st.push_slice_undo();
+            st.slice_move_undo_armed = false;
+            edit.nudging = true;
+        }
+        if shared.is_some() {
+            st.slices[edit.index - 1].end = start;
+        }
+        let moved = SliceMark { start, ..slice };
+        if implicit.is_some() {
+            st.slices.push(moved);
+        } else {
+            st.slices[edit.index] = moved;
+        }
+        if let Some(kept) = st.kept.iter_mut().find(|kept| **kept == slice.start) {
+            *kept = start;
+        }
+        st.focused_slice = Some(start);
+        edit.start = start;
+        true
     }
 
     /// Slice `i` kept through re-rolls, or no longer (Find and Random).

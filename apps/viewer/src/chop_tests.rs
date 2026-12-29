@@ -50,10 +50,21 @@ fn catching_drops_a_slice_at_the_playhead_in_manual_mode() {
 }
 
 fn qwerty_event(app: &mut crate::App, key: eframe::egui::Key, pressed: bool, repeat: bool, focus: Option<eframe::egui::Id>) {
+    qwerty_event_with_modifiers(app, key, pressed, repeat, focus, Default::default());
+}
+
+fn qwerty_event_with_modifiers(
+    app: &mut crate::App,
+    key: eframe::egui::Key,
+    pressed: bool,
+    repeat: bool,
+    focus: Option<eframe::egui::Id>,
+    modifiers: eframe::egui::Modifiers,
+) -> bool {
     use eframe::egui::{Context, Event, RawInput};
     let ctx = Context::default();
     let input = |pressed| RawInput {
-        events: vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }],
+        events: vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }],
         ..Default::default()
     };
     if repeat {
@@ -67,7 +78,9 @@ fn qwerty_event(app: &mut crate::App, key: eframe::egui::Key, pressed: bool, rep
     }
     ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("slice-wave-focus"), eframe::egui::Id::new("wave")));
     app.keyboard_keys(&ctx);
+    let consumed = ctx.input(|i| i.events.is_empty());
     ctx.end_pass().textures_delta.clear();
+    consumed
 }
 
 #[test]
@@ -140,6 +153,67 @@ fn qwerty_manual_slicing_auditions_assigned_keys() {
     qwerty_event(&mut app, Key::W, true, false, None);
     let (_, start, end) = app.prehear_from.expect("W auditions slice 2 after creating it");
     assert_eq!((start, end), (12_000, RATE as usize));
+}
+
+#[test]
+fn qwerty_manual_slicing_nudges_the_last_slice_at_mk3_speed() {
+    use eframe::egui::{Key, Modifiers};
+    let (mut app, _tmp) = app();
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    app.output = Some(Err("no audio device needed for this test".into()));
+    app.keys.on = true;
+    app.sampling.view = Some((0.0, 10_000.0));
+    app.sampling.playhead = Some(12_000);
+    qwerty_event(&mut app, Key::W, true, false, None);
+    qwerty_event(&mut app, Key::W, false, false, None);
+    let nudge = |app: &mut crate::App, key, repeat, mods| qwerty_event_with_modifiers(app, key, true, repeat, None, mods);
+    let divider = |app: &crate::App| (app.sampling.slices[0].end, app.sampling.slices[1].start);
+
+    assert!(nudge(&mut app, Key::ArrowLeft, false, Modifiers::NONE));
+    assert_eq!(divider(&app), (11_990, 11_990));
+    assert!(nudge(&mut app, Key::ArrowLeft, true, Modifiers::NONE));
+    assert_eq!(divider(&app), (11_980, 11_980));
+    assert!(nudge(&mut app, Key::ArrowRight, false, Modifiers::SHIFT));
+    assert_eq!(divider(&app), (11_981, 11_981));
+    assert_eq!(app.sampling.focused_slice, Some(11_981));
+    assert_eq!(app.sampling.playhead, Some(12_000));
+    assert!(app.undo_slice_edit());
+    assert_eq!(divider(&app), (12_000, 12_000));
+    assert!(app.redo_slice_edit());
+    assert_eq!(divider(&app), (11_981, 11_981));
+
+    qwerty_event_with_modifiers(&mut app, Key::W, true, false, None, Modifiers::SHIFT);
+    app.sampling.view = Some((11_981.0, 12_081.0));
+    for _ in 0..9 {
+        assert!(nudge(&mut app, Key::ArrowRight, false, Modifiers::NONE));
+    }
+    assert_eq!(divider(&app), (11_981, 11_981), "sub-frame turns accumulate");
+    assert!(nudge(&mut app, Key::ArrowRight, false, Modifiers::NONE));
+    assert_eq!(divider(&app), (11_982, 11_982));
+    app.sampling_act(S::Tab(1));
+    assert!(!nudge(&mut app, Key::ArrowRight, false, Modifiers::NONE));
+    assert_eq!(divider(&app), (11_982, 11_982));
+}
+
+#[test]
+fn qwerty_manual_slicing_nudges_zero_x_in_the_requested_direction() {
+    use eframe::egui::Key;
+    let mut frames = vec![[0.5; 2]; RATE as usize];
+    frames[12_000..12_030].fill([-0.5; 2]);
+    let (mut app, _tmp) = app_with(Sample { rate: RATE, frames });
+    app.sampling_act(S::Tab(2));
+    app.sampling_act(S::SliceMode(3));
+    app.sampling_act(S::ZeroX(true));
+    app.keys.on = true;
+    app.sampling.playhead = Some(12_000);
+    app.sampling.view = Some((7_000.0, 17_000.0));
+    qwerty_event(&mut app, Key::W, true, false, None);
+    assert_eq!(app.sampling.slices[1].start, 12_000);
+    qwerty_event(&mut app, Key::ArrowRight, true, false, None);
+    assert_eq!(app.sampling.slices[1].start, 12_030);
+    qwerty_event(&mut app, Key::ArrowLeft, true, false, None);
+    assert_eq!(app.sampling.slices[1].start, 12_000);
 }
 
 #[test]

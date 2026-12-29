@@ -5,6 +5,7 @@
 //! sound at their pitch, and REC records them as it records the pads.
 
 use eframe::egui::{self, Key};
+use std::sync::{Arc, Weak};
 
 const C3: i64 = 60;
 
@@ -47,11 +48,20 @@ pub struct Keys {
     pub held: Vec<(Key, i64)>,
     /// Last time QWERTY note or octave input was used.
     pub last_used: Option<std::time::Instant>,
+    pub(crate) slice: Option<SliceKeyEdit>,
+}
+
+pub(crate) struct SliceKeyEdit {
+    pub sample: Weak<deckard_engine::sample::Sample>,
+    pub index: usize,
+    pub start: usize,
+    pub remainder: f64,
+    pub nudging: bool,
 }
 
 impl Default for Keys {
     fn default() -> Keys {
-        Keys { on: false, base: C3, velocity: 100, held: Vec::new(), last_used: None }
+        Keys { on: false, base: C3, velocity: 100, held: Vec::new(), last_used: None, slice: None }
     }
 }
 
@@ -60,10 +70,13 @@ impl crate::App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
             self.toggle_keys();
         }
+        let slicing = self.keys.on && self.qwerty_slicing_active();
+        if !slicing {
+            self.keys.slice = None;
+        }
         if !self.keys.on {
             return;
         }
-        let slicing = self.qwerty_slicing_active();
         if slicing {
             let wave = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("slice-wave-focus")));
             if self.renaming.is_some() || ctx.memory(|m| m.top_modal_layer().is_some() || m.focused().is_some_and(|id| Some(id) != wave)) {
@@ -72,22 +85,36 @@ impl crate::App {
         } else if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let events: Vec<_> = ctx.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed, repeat: false, modifiers, .. } if modifiers.is_none() => Some((*key, *pressed)),
-                    _ => None,
-                })
-                .collect()
-        });
-        for (key, down) in events {
+        let events = ctx.input(|i| i.events.clone());
+        let mut consumed = Vec::new();
+        for (event_index, event) in events.into_iter().enumerate() {
+            let egui::Event::Key { key, pressed: down, repeat, modifiers, .. } = event else { continue };
+            if slicing && matches!(key, Key::ArrowLeft | Key::ArrowRight) && (modifiers.is_none() || modifiers.shift_only()) {
+                if down && self.qwerty_nudge(key == Key::ArrowRight, modifiers.shift) {
+                    consumed.push(event_index);
+                }
+                continue;
+            }
+            let note_offset = offset(key);
+            if repeat || !(modifiers.is_none() || slicing && modifiers.shift_only() && note_offset.is_some()) {
+                continue;
+            }
             if slicing
                 && down
-                && let Some(offset) = offset(key)
+                && let Some(offset) = note_offset
             {
-                if let Ok(index) = usize::try_from(self.keys.base + offset - C3) {
-                    self.qwerty_slice(index);
+                if let Ok(index) = usize::try_from(self.keys.base + offset - C3)
+                    && let Some(start) = self.qwerty_slice(index, !modifiers.shift)
+                    && let Some(sample) = self.sampling.sample.as_ref()
+                {
+                    let sample = Arc::downgrade(sample);
+                    let remainder = self
+                        .keys
+                        .slice
+                        .as_ref()
+                        .filter(|s| s.index == index && s.start == start && s.sample.ptr_eq(&sample))
+                        .map_or(0.0, |s| s.remainder);
+                    self.keys.slice = Some(SliceKeyEdit { sample, index, start, remainder, nudging: false });
                 }
                 continue;
             }
@@ -99,6 +126,16 @@ impl crate::App {
                 Some(KeyAct::Changed) => self.status = self.keys.summary(),
                 None => {}
             }
+        }
+        if !consumed.is_empty() {
+            ctx.input_mut(|i| {
+                let mut index = 0;
+                i.events.retain(|_| {
+                    let keep = consumed.binary_search(&index).is_err();
+                    index += 1;
+                    keep
+                });
+            });
         }
     }
 }
