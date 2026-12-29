@@ -129,6 +129,8 @@ pub(crate) type SurfaceViewStamp = (
 mod analysis;
 #[cfg(test)]
 mod auto_length_tests;
+#[cfg(target_os = "linux")]
+mod battery_load;
 mod beat;
 mod chop;
 mod chop_app;
@@ -15512,6 +15514,7 @@ impl App {
         if !self.quitting {
             return false;
         }
+        self.item_load.take();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         true
     }

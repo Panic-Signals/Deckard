@@ -50,14 +50,18 @@ case "$ARCH" in
 esac
 
 echo "building $VERSION for $ARCH"
+if [ "$ARCH" = x86_64 ]; then
+    export DECKARD_REQUIRE_BATTERY_HELPER=1
+fi
 cargo build --release --locked -p deckard
+DECKARD_BINARY="${CARGO_TARGET_DIR:-target}/release/deckard"
 
 rm -rf "$STAGE" "dist/$NAME.tar.gz"
 mkdir -p "$STAGE"
-install -m 755 target/release/deckard "$STAGE/deckard"
+install -m 755 "$DECKARD_BINARY" "$STAGE/deckard"
 install -m 644 scripts/linux/deckard.desktop "$STAGE/deckard.desktop"
 # The icon (DECKARD draws it), for the desktop entry.
-target/release/deckard --write-icon "$STAGE/deckard.png" 256
+"$DECKARD_BINARY" --write-icon "$STAGE/deckard.png" 256
 install -m 644 scripts/linux/50-deckard-maschine-mk3.rules "$STAGE/50-deckard-maschine-mk3.rules"
 install -m 644 scripts/linux/50-deckard-maschine-mikro-mk3.rules "$STAGE/50-deckard-maschine-mikro-mk3.rules"
 install -m 644 scripts/linux/99-deckard-dma-latency.rules "$STAGE/99-deckard-dma-latency.rules"
@@ -117,9 +121,9 @@ else
 fi
 rm -rf "$PKG" dist/deckard_*.deb dist/deckard-*.rpm
 mkdir -p "$PKG/icons"
-install -m 755 target/release/deckard "$PKG/deckard"
+install -m 755 "$DECKARD_BINARY" "$PKG/deckard"
 for size in 48 128 256 512; do
-    target/release/deckard --write-icon "$PKG/icons/$size.png" "$size"
+    "$DECKARD_BINARY" --write-icon "$PKG/icons/$size.png" "$size"
 done
 sed "s|@VERSION@|$VERSION|g; s|@ARCH@|$NFPM_ARCH|g" scripts/linux/nfpm.yaml > "$PKG/nfpm.yaml"
 for format in deb rpm; do
