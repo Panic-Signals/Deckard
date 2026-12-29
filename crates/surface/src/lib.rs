@@ -1482,6 +1482,12 @@ pub enum Action {
         from: usize,
         to: usize,
     },
+    /// Copy a Sound to an empty pad in its group, leaving the pattern events in place.
+    DuplicateSound {
+        group: usize,
+        from: usize,
+        to: usize,
+    },
     /// Channel's aux send `aux` (0 or 1): its level as stored, 0..1 (0.75 unity).
     SetSend {
         group: usize,
@@ -2528,6 +2534,7 @@ fn hold_page(button: &str) -> Option<&'static str> {
         "FOLLOW" => Some("grid"),
         "EVENTS" => Some("events"),
         "NOTE_REPEAT" => Some("note_repeat"),
+        "DUPLICATE" => Some("duplicate"),
         _ => None,
     }
 }
@@ -2542,7 +2549,7 @@ fn sync_lua_pin(lua: &Lua, shown: Option<&(String, String)>) -> mlua::Result<()>
             t.set("back", back.as_str())?;
             pin.set("shown", t)?;
             if let Some(pg) = hold_page(button)
-                && matches!(pg, "events" | "note_repeat")
+                && matches!(pg, "events" | "note_repeat" | "duplicate")
                 && let Some(pt) = page_table(lua, pg)?
                 && let Some(f) = pt.get::<Option<Function>>("shown")?
             {
@@ -2676,6 +2683,8 @@ mod chord_tests;
 mod cpu_meter_tests;
 #[cfg(test)]
 mod device_tests;
+#[cfg(test)]
+mod duplicate_tests;
 #[cfg(test)]
 mod folders_page_tests;
 #[cfg(test)]

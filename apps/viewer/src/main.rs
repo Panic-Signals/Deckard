@@ -376,6 +376,7 @@ mod ssh;
 #[cfg(all(test, unix))]
 mod ssh_tests;
 mod stems;
+mod surface_duplicate;
 #[cfg(test)]
 mod surface_edit_tests;
 mod surface_events;
@@ -8194,6 +8195,7 @@ impl App {
                     layout::apply_acts(self, vec![Act::CopySound(g, from), Act::PasteSound(g, to)]);
                 }
             }
+            A::DuplicateSound { group, from, to } => self.duplicate_sound_from_controller(group, from, to),
             A::SetSend { group, sound, aux, level } => {
                 let t = match sound {
                     Some(s) => Target::Sound(group, s),
@@ -12472,7 +12474,7 @@ impl App {
             Some("Load Group" | "Paste Group" | "Clear Group" | "Clear rig group") => {
                 self.saved.retain(|item, _| !matches!(item, FileItem::Group(_) | FileItem::Sound(..)));
             }
-            Some("Load Sound" | "Cut Sound" | "Paste Sound" | "Paste Sounds" | "Reset Sound" | "Reset Sounds") => {
+            Some("Load Sound" | "Cut Sound" | "Paste Sound" | "Paste Sounds" | "Duplicate Sound" | "Reset Sound" | "Reset Sounds") => {
                 self.saved.retain(|item, _| !matches!(item, FileItem::Sound(..)));
             }
             _ => {}

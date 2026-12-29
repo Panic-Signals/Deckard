@@ -15,6 +15,84 @@ fn notes(app: &crate::App) -> usize {
     d.project().groups[app.group].patterns.get(app.pattern).map_or(0, |p| p.notes.len())
 }
 
+fn app_with_tone() -> (crate::App, tempfile::TempDir) {
+    let app = app();
+    let temp = tempfile::tempdir().unwrap();
+    let tone = temp.path().join("tone.wav");
+    let sample = deckard_engine::sample::Sample { rate: 44_100, frames: vec![[0.25; 2]; 256] };
+    deckard_engine::edit::write_wav(&tone, &sample).unwrap();
+    {
+        let mut doc = app.doc.as_ref().unwrap().borrow_mut();
+        doc.sampler_only(0, 0).unwrap();
+        doc.set_zones(0, 0, &[crate::new_zone(&tone, sample.frames.len(), deckard_doc::ZoneFrom::Template)], "Load").unwrap();
+        doc.rename(deckard_doc::Target::Sound(0, 0), "Test tone").unwrap();
+    }
+    (app, temp)
+}
+
+#[test]
+fn mk3_duplicate_copies_the_pad_sound_without_copying_pattern_notes() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+    let (mut app, _temp) = app_with_tone();
+    app.surface_step(0, 240, 100);
+    assert!(!app.surface_view().groups[0].sounds[1].used);
+
+    let mut requests = Vec::new();
+    let held = app.mk3_events(vec![Button("BUTTON_DUPLICATE", true), PadOn(1, 0.8), PadOff(1)], &mut requests);
+    assert!(!held.route.play, "pads select the source silently while held");
+    let released = app.mk3_events(vec![PadOn(2, 0.8), PadOff(2), Button("BUTTON_DUPLICATE", false)], &mut requests);
+    assert!(released.route.play, "pads play normally after release");
+
+    let view = app.surface_view();
+    assert_eq!(view.groups[0].sounds[0].name, "Test tone");
+    assert_eq!(view.groups[0].sounds[1].name, "Test tone");
+    assert_eq!(notes(&app), 1);
+
+    let mut project = app.doc.as_ref().unwrap().borrow().project().clone();
+    project.groups[0].patterns[app.pattern].notes.clear();
+    for sound in [0, 1] {
+        let (mut engine, _) =
+            deckard_engine::Engine::new(&project, None, 44_100, deckard_engine::Mode::Arrangement, &mut Default::default());
+        engine.note_on(0, sound, 60, 100, 240);
+        let mut samples = [0.0; 512];
+        engine.process(&mut samples);
+        assert!(samples.iter().any(|x| x.abs() > 0.001), "pad {} plays the tone", sound + 1);
+    }
+}
+
+#[test]
+fn mk3_pattern_display_button_four_copies_both_hits() {
+    use deckard_mk3::Event::Button;
+    let (mut app, _temp) = app_with_tone();
+    app.surface_step(0, 240, 100);
+    app.surface_step(480, 240, 100);
+    let source = app.pattern;
+
+    app.mk3_events(
+        vec![
+            Button("BUTTON_PATTERN", true),
+            Button("BUTTON_SCREEN_4", true),
+            Button("BUTTON_SCREEN_4", false),
+            Button("BUTTON_PATTERN", false),
+        ],
+        &mut Vec::new(),
+    );
+
+    assert_ne!(app.pattern, source);
+    let doc = app.doc.as_ref().unwrap().borrow();
+    let mode = deckard_engine::Mode::Pattern(0, app.pattern);
+    let timeline = deckard_engine::timeline(doc.project(), mode);
+    assert_eq!(timeline.events.iter().map(|event| (event.tick, event.sound)).collect::<Vec<_>>(), [(0, 0), (480, 0)]);
+    let rate = 44_100;
+    let (mut engine, _) = deckard_engine::Engine::new(doc.project(), None, rate, mode, &mut Default::default());
+    let second_hit = (480.0 / crate::PPQ as f64 * 60.0 / doc.project().tempo * f64::from(rate)).round() as usize;
+    let mut audio = vec![0.0; (second_hit + 256) * 2];
+    engine.process(&mut audio);
+    for frame in [0, second_hit] {
+        assert!(audio[frame * 2..(frame + 256) * 2].iter().any(|x| x.abs() > 0.001), "hit at frame {frame}");
+    }
+}
+
 #[test]
 fn the_shift_pads_undo_redo_copy_and_paste() {
     let mut app = app();

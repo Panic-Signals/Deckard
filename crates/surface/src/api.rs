@@ -191,7 +191,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
             }
             // The mod matrix gone for good (not just under a held page): the slot being
             // made goes with it.
-            const HELD: [&str; 6] = ["hold", "pattern", "scene", "grid", "events", "note_repeat"];
+            const HELD: [&str; 7] = ["hold", "pattern", "scene", "grid", "events", "note_repeat", "duplicate"];
             let from_matrix = from == "mod_matrix";
             if name == "mod_matrix" {
                 parked.set(false);
@@ -1314,6 +1314,11 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("move_group", (from: usize, to: usize) => Action::MoveGroup { from: index(from, "a group")?, to: index(to, "a group")? });
     request!("copy_group", (from: usize, to: usize) => Action::CopyGroup { from: index(from, "a group")?, to: index(to, "a group")? });
     request!("copy_sound", (from: usize, to: usize) => Action::CopySound { from: index(from, "a sound")?, to: index(to, "a sound")? });
+    request!("duplicate_sound", (group: usize, from: usize, to: usize) => Action::DuplicateSound {
+        group: index(group, "a group")?,
+        from: index(from, "a sound")?,
+        to: index(to, "a sound")?,
+    });
     request!("set_send", (group: usize, sound: Option<usize>, aux: usize, level: f64) => {
         let (group, sound) = channel(group, sound)?;
         Action::SetSend { group, sound, aux: index(aux, "an aux send")?.min(1), level: level.clamp(0.0, 1.0) }

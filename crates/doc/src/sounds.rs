@@ -91,10 +91,25 @@ impl Document {
         })
     }
 
-    fn replace_sound(&mut self, g: usize, s: usize, clip: &SoundClip) -> Result<(), String> {
+    /// Copy the sound in `from` to an empty `to` slot of the same group. The pattern
+    /// events in both slots stay in place.
+    pub fn duplicate_sound(&mut self, g: usize, from: usize, to: usize) -> Result<bool, String> {
+        let sounds = &self.project.groups.get(g).ok_or("no such group")?.sounds;
+        let source = sounds.get(from).ok_or("no such source sound")?;
+        let destination = sounds.get(to).ok_or("no such destination sound")?;
+        if !source.in_use() || destination.in_use() {
+            return Ok(false);
+        }
+        let path = self.owner(Target::Sound(g, from)).ok_or("no such source sound")?;
+        let sound = self.tree.at(&path).cloned().ok_or("no such source sound")?;
+        self.transaction("Duplicate Sound", |d| d.replace_sound_object(g, to, &sound))?;
+        Ok(true)
+    }
+
+    fn replace_sound_object(&mut self, g: usize, s: usize, sound: &Value) -> Result<(), String> {
         let path = self.owner(Target::Sound(g, s)).ok_or("no such sound")?;
         let Some(Value::Obj(old)) = self.tree.at(&path).cloned() else { return Err("no such sound".into()) };
-        let Value::Obj(mut new) = self.fresh_copy(&clip.sound) else { return Err("bad sound".into()) };
+        let Value::Obj(mut new) = self.fresh_copy(sound) else { return Err("bad sound".into()) };
         // The slot keeps its identity (patterns refer to it) and its own sequences.
         new.oid = old.oid;
         new.export = old.export.clone();
@@ -102,7 +117,11 @@ impl Document {
             new.fields[i].1 = seq.clone();
         }
         self.apply("Paste Sound", vec![Op::Set { path, value: Value::Obj(new) }])?;
-        self.prune_extra_outs()?;
+        self.prune_extra_outs()
+    }
+
+    fn replace_sound(&mut self, g: usize, s: usize, clip: &SoundClip) -> Result<(), String> {
+        self.replace_sound_object(g, s, &clip.sound)?;
         // Its notes: the clip's replace the slot's, pattern by pattern.
         let patterns = self.project.groups[g].patterns.clone();
         for (pi, p) in patterns.iter().enumerate() {

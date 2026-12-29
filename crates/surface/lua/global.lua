@@ -29,7 +29,7 @@ local TAP_RESET = 2.0
 -- lib/pin.lua keeps the one shown and the pins.
 local HOLD = {
   MUTE = "hold", SOLO = "hold", SELECT = "hold", PATTERN = "pattern", SCENE = "scene", FOLLOW = "grid", EVENTS = "events",
-  NOTE_REPEAT = "note_repeat",
+  NOTE_REPEAT = "note_repeat", DUPLICATE = "duplicate",
 }
 
 -- MIX, ARRANGE and BROWSE show their page; pressed again, the page they were pressed
@@ -137,7 +137,9 @@ function global.button(name, down)
         -- (Another one pinned gives way.)
         local back = shown and shown.back or deckard.page()
         pin.shown = { button = name, back = back }
-        if HOLD[name] == "events" or HOLD[name] == "note_repeat" then require("pages." .. HOLD[name]).shown() end
+        if HOLD[name] == "events" or HOLD[name] == "note_repeat" or HOLD[name] == "duplicate" then
+          require("pages." .. HOLD[name]).shown()
+        end
         deckard.show_page(HOLD[name])
       end
     elseif shown and shown.button == name and (shown.close or not pin.pinned[name]) then
@@ -338,6 +340,7 @@ local SHIFT_PADS = {
 
 function global.shift_pad(n)
   local page = deckard.page()
+  if page == "duplicate" then return false end
   if page == "events" and require("pages.events").selecting() then return false end
   if (page == "grid" and deckard.held("FOLLOW")) or (page == "macro_set" and deckard.held("MACRO")) then
     return false
