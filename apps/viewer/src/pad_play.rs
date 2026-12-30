@@ -193,13 +193,13 @@ enum PickButton {
     #[default]
     Up,
     Held,
-    PinChanged,
+    RouteChanged,
     Released,
 }
 
 impl PickButton {
     fn held(self) -> bool {
-        matches!(self, Self::Held | Self::PinChanged)
+        matches!(self, Self::Held | Self::RouteChanged)
     }
 }
 
@@ -254,12 +254,13 @@ impl Pads {
         self.engine = running;
     }
 
-    /// Handle Duplicate in raw input order. The page route stays usable so a hit
-    /// immediately after release or unpin plays, even before the next UI frame.
+    /// Handle raw MK3 buttons before Lua publishes a new pad route.
     pub(crate) fn mk3_button(&mut self, event: &deckard_mk3::Event) {
+        use deckard_mk3::Event::{Button, Knob, Wheel};
+
         match *event {
-            deckard_mk3::Event::Button("BUTTON_SHIFT", down) => self.shift_held = down,
-            deckard_mk3::Event::Button(name @ ("BUTTON_PATTERN" | "BUTTON_SCENE"), down) => {
+            Button("BUTTON_SHIFT", down) => self.shift_held = down,
+            Button(name @ ("BUTTON_PATTERN" | "BUTTON_SCENE"), down) => {
                 let state = &mut self.pick_buttons[usize::from(name == "BUTTON_SCENE")];
                 *state = match (down, *state) {
                     (true, _) => PickButton::Held,
@@ -270,29 +271,36 @@ impl Pads {
                     self.duplicate_pinned = false;
                 }
             }
-            deckard_mk3::Event::Button("BUTTON_SELECT", down) => self.editing_held[0] = down,
-            deckard_mk3::Event::Button("BUTTON_MUTE", down) => self.editing_held[1] = down,
-            deckard_mk3::Event::Button("BUTTON_SOLO", down) => self.editing_held[2] = down,
-            deckard_mk3::Event::Button("BUTTON_TRANSPORT_ERASE", down) => self.editing_held[3] = down,
-            deckard_mk3::Event::Button("BUTTON_DUPLICATE", down) => {
+            Button(name @ ("BUTTON_SELECT" | "BUTTON_SOLO"), down) => {
+                self.editing_held[if name == "BUTTON_SELECT" { 0 } else { 2 }] = down;
+                // With Shift these open a different page.
+                if down && self.shift_held {
+                    self.invalidate_picker_resume();
+                }
+            }
+            Button("BUTTON_MUTE", down) => self.editing_held[1] = down,
+            Button("BUTTON_TRANSPORT_ERASE", down) => self.editing_held[3] = down,
+            Button("BUTTON_DUPLICATE", down) => {
                 self.duplicate_held = down;
                 if down {
                     self.duplicate_can_pin = !self.duplicate_pinned && !self.shift_held;
                     self.duplicate_pinned = false;
                 }
             }
-            deckard_mk3::Event::Button("BUTTON_SCREEN_1", true)
-                if self.duplicate_can_pin && self.duplicate_held || self.duplicate_pinned =>
-            {
+            Button("BUTTON_SCREEN_1", true) if self.duplicate_can_pin && self.duplicate_held || self.duplicate_pinned => {
                 self.duplicate_pinned = !self.duplicate_pinned;
             }
-            deckard_mk3::Event::Button("BUTTON_SCREEN_1", true) => {
-                // A page pin can change before Lua sends its next route.
-                for state in self.pick_buttons.iter_mut().filter(|state| state.held()) {
-                    *state = PickButton::PinChanged;
-                }
-            }
+            Button("BUTTON_TRANSPORT_PLAY" | "BUTTON_TRANSPORT_STOP" | "BUTTON_TRANSPORT_RECORD" | "BUTTON_TRANSPORT_LOOP", _) => {}
+            Button(_, true) | Knob(..) | Wheel(..) => self.invalidate_picker_resume(),
             _ => {}
+        }
+    }
+
+    /// The published picker can only resume the pad map it would return to. A
+    /// control might change that map or pin the page before or after release.
+    fn invalidate_picker_resume(&mut self) {
+        for state in &mut self.pick_buttons {
+            *state = if state.held() { PickButton::RouteChanged } else { PickButton::Up };
         }
     }
 

@@ -636,9 +636,9 @@ fn mk3_duplicate_group_clears_preset_links_with_events_on() {
     check_duplicate_group_preset_links(true);
 }
 
-fn check_mk3_duplicate_pin_page_change(page: &'static str) {
+fn mk3_duplicate_pinned_picker(page: &'static str) -> (crate::App, tempfile::TempDir) {
     use deckard_mk3::Event::{Button, PadOff, PadOn};
-    let (mut app, _tmp) = app_with_tone();
+    let (mut app, tmp) = app_with_tone();
     let doc = app.doc.clone().unwrap();
     {
         let mut d = doc.borrow_mut();
@@ -669,6 +669,12 @@ fn check_mk3_duplicate_pin_page_change(page: &'static str) {
     app.mk3_sinks.show(&out);
     assert_eq!(doc.borrow().project().groups[0].sounds[1].name, "Occupied pad", "{page} must cancel the sound copy");
     assert!(app.mk3_virtual_pads.pending().is_empty(), "{page} selection must be silent");
+    (app, tmp)
+}
+
+fn check_mk3_duplicate_pin_page_change(page: &'static str) {
+    use deckard_mk3::Event::{Button, PadOn};
+    let (mut app, _tmp) = mk3_duplicate_pinned_picker(page);
     let release_and_strike = [Button(page, false), PadOn(2, 0.8)];
     app.play_virtual_pads(&release_and_strike);
     app.mk3_events(release_and_strike.to_vec(), &mut Vec::new());
@@ -741,4 +747,86 @@ fn mk3_picker_pins_keep_release_and_pad_selection_silent() {
             assert!(app.mk3_virtual_pads.pending().is_empty(), "{page} remains a pinned picker");
         }
     }
+}
+
+fn check_mk3_picker_mode_change(page: &'static str, mode: &'static str, mode_first: bool) {
+    use deckard_engine::Live;
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+
+    let (mut app, _tmp) = mk3_duplicate_pinned_picker(page);
+    let picker_route = app.mk3_sinks.last_route().unwrap();
+    assert_eq!(picker_route.resume_on, Some(page));
+    let mut batch = [Button(page, false), Button(mode, true), PadOn(2, 0.8)];
+    if mode_first {
+        batch.swap(0, 1);
+    }
+    // Both MK3 input paths use Pads before Lua publishes the new map.
+    app.mk3_virtual_pads.set_engine(true);
+    let mut lives = Vec::new();
+    for event in &batch {
+        app.mk3_virtual_pads.mk3_button(event);
+        if let PadOn(pad, _) = *event {
+            lives.extend(app.mk3_virtual_pads.hit(&picker_route, pad, 100));
+        }
+    }
+    assert!(lives.is_empty(), "{batch:?} played from the stale picker map: {lives:?}");
+
+    let out = app.mk3_events(batch.to_vec(), &mut Vec::new());
+    app.mk3_sinks.show(&out);
+    let route = app.mk3_sinks.last_route().unwrap();
+    assert_eq!(app.mk3_virtual_pads.sounding(2), None);
+    assert!(app.mk3_virtual_pads.release(2).is_empty(), "the skipped hit has no note to release");
+    let end = [Button(mode, false), PadOff(2)];
+    app.mk3_virtual_pads.mk3_button(&end[0]);
+    app.mk3_events(end.to_vec(), &mut Vec::new());
+
+    let (route, sound, pitch) = if mode == "BUTTON_STEP" {
+        assert!(!route.play);
+        assert!(app.mk3_virtual_pads.hit(&route, 2, 100).is_empty(), "the published Step map also stays silent");
+        assert!(app.mk3_virtual_pads.release(2).is_empty());
+        let return_to_pads = Button("BUTTON_PAD_MODE", true);
+        app.mk3_virtual_pads.mk3_button(&return_to_pads);
+        let out = app.mk3_events(vec![return_to_pads], &mut Vec::new());
+        app.mk3_sinks.show(&out);
+        (app.mk3_sinks.last_route().unwrap(), 1, 60)
+    } else {
+        assert!(route.play);
+        assert_eq!(crate::mk3_io::pad_notes(&route, 2), [(0, 61)]);
+        (route, 0, 61)
+    };
+    assert_eq!(
+        app.mk3_virtual_pads.hit(&route, 2, 100),
+        [Live::NoteOn { group: 0, sound, pitch, velocity: 100, length: i64::MAX }],
+        "the next playable strike uses the published map"
+    );
+    // A further mode change does not redirect the release of a note already playing.
+    let stop_playing_pads = Button("BUTTON_STEP", true);
+    app.mk3_virtual_pads.mk3_button(&stop_playing_pads);
+    let out = app.mk3_events(vec![stop_playing_pads], &mut Vec::new());
+    app.mk3_sinks.show(&out);
+    assert!(!out.route.play);
+    assert_eq!(app.mk3_virtual_pads.release(2), [Live::NoteRelease { group: 0, sound, pitch }]);
+    assert!(app.mk3_virtual_pads.release(2).is_empty(), "release is sent once");
+}
+
+macro_rules! mk3_picker_mode_cases {
+    ($($test:ident: $page:literal, $mode:literal, $mode_first:literal;)*) => {
+        $(
+            #[test]
+            fn $test() {
+                check_mk3_picker_mode_change($page, $mode, $mode_first);
+            }
+        )*
+    };
+}
+
+mk3_picker_mode_cases! {
+    mk3_picker_mode_pattern_step_before_release: "BUTTON_PATTERN", "BUTTON_STEP", true;
+    mk3_picker_mode_pattern_step_after_release: "BUTTON_PATTERN", "BUTTON_STEP", false;
+    mk3_picker_mode_pattern_keyboard_before_release: "BUTTON_PATTERN", "BUTTON_KEYBOARD", true;
+    mk3_picker_mode_pattern_keyboard_after_release: "BUTTON_PATTERN", "BUTTON_KEYBOARD", false;
+    mk3_picker_mode_scene_step_before_release: "BUTTON_SCENE", "BUTTON_STEP", true;
+    mk3_picker_mode_scene_step_after_release: "BUTTON_SCENE", "BUTTON_STEP", false;
+    mk3_picker_mode_scene_keyboard_before_release: "BUTTON_SCENE", "BUTTON_KEYBOARD", true;
+    mk3_picker_mode_scene_keyboard_after_release: "BUTTON_SCENE", "BUTTON_KEYBOARD", false;
 }
