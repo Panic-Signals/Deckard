@@ -6844,6 +6844,7 @@ impl App {
             );
         };
         for e in events {
+            self.mk3_virtual_pads.mk3_button(e);
             if let Event::PadPressure(p, v) = *e {
                 let slot = self.mk3_virtual_pads.sounding(p);
                 if out.is_some() {
@@ -8195,7 +8196,9 @@ impl App {
                     layout::apply_acts(self, vec![Act::CopySound(g, from), Act::PasteSound(g, to)]);
                 }
             }
-            A::DuplicateSound { group, from, to } => self.duplicate_sound_from_controller(group, from, to),
+            A::DuplicateSound { source, destination, with_events } => {
+                self.duplicate_sound_from_controller(source, destination, with_events)
+            }
             A::SetSend { group, sound, aux, level } => {
                 let t = match sound {
                     Some(s) => Target::Sound(group, s),

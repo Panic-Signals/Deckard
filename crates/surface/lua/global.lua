@@ -14,8 +14,14 @@ local quick_edit = require("lib.quick_edit")
 local back = require("lib.back")
 local strip = require("lib.strip")
 local solo = require("lib.solo")
+local duplicate = require("lib.duplicate")
 
-local global = {}
+local global = {
+  before_button = duplicate.button,
+  before_pad = duplicate.pad,
+  before_pad_off = duplicate.pad_off,
+  after_leds = duplicate.leds,
+}
 
 -- AUTO: a press turns Auto-write on, the next off, with SHIFT or not (CONTROLLER-BUGS
 -- C38: DECKARD's; Maschine's `onAutoWriteButton` writes while held, SHIFT locking it).
@@ -29,7 +35,7 @@ local TAP_RESET = 2.0
 -- lib/pin.lua keeps the one shown and the pins.
 local HOLD = {
   MUTE = "hold", SOLO = "hold", SELECT = "hold", PATTERN = "pattern", SCENE = "scene", FOLLOW = "grid", EVENTS = "events",
-  NOTE_REPEAT = "note_repeat", DUPLICATE = "duplicate",
+  NOTE_REPEAT = "note_repeat",
 }
 
 -- MIX, ARRANGE and BROWSE show their page; pressed again, the page they were pressed
@@ -137,9 +143,7 @@ function global.button(name, down)
         -- (Another one pinned gives way.)
         local back = shown and shown.back or deckard.page()
         pin.shown = { button = name, back = back }
-        if HOLD[name] == "events" or HOLD[name] == "note_repeat" or HOLD[name] == "duplicate" then
-          require("pages." .. HOLD[name]).shown()
-        end
+        if HOLD[name] == "events" or HOLD[name] == "note_repeat" then require("pages." .. HOLD[name]).shown() end
         deckard.show_page(HOLD[name])
       end
     elseif shown and shown.button == name and (shown.close or not pin.pinned[name]) then
@@ -340,7 +344,6 @@ local SHIFT_PADS = {
 
 function global.shift_pad(n)
   local page = deckard.page()
-  if page == "duplicate" then return false end
   if page == "events" and require("pages.events").selecting() then return false end
   if (page == "grid" and deckard.held("FOLLOW")) or (page == "macro_set" and deckard.held("MACRO")) then
     return false
@@ -651,6 +654,7 @@ end
 
 function global.after_draw(screen, theme)
   if quick_edit.draw_overlay then quick_edit.draw_overlay(screen, theme) end
+  duplicate.draw(screen, theme)
 end
 
 return global

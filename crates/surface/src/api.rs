@@ -191,7 +191,7 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
             }
             // The mod matrix gone for good (not just under a held page): the slot being
             // made goes with it.
-            const HELD: [&str; 7] = ["hold", "pattern", "scene", "grid", "events", "note_repeat", "duplicate"];
+            const HELD: [&str; 6] = ["hold", "pattern", "scene", "grid", "events", "note_repeat"];
             let from_matrix = from == "mod_matrix";
             if name == "mod_matrix" {
                 parked.set(false);
@@ -1314,10 +1314,10 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     request!("move_group", (from: usize, to: usize) => Action::MoveGroup { from: index(from, "a group")?, to: index(to, "a group")? });
     request!("copy_group", (from: usize, to: usize) => Action::CopyGroup { from: index(from, "a group")?, to: index(to, "a group")? });
     request!("copy_sound", (from: usize, to: usize) => Action::CopySound { from: index(from, "a sound")?, to: index(to, "a sound")? });
-    request!("duplicate_sound", (group: usize, from: usize, to: usize) => Action::DuplicateSound {
-        group: index(group, "a group")?,
-        from: index(from, "a sound")?,
-        to: index(to, "a sound")?,
+    request!("duplicate_sound", (from_group: usize, from: usize, to_group: usize, to: usize, with_events: bool) => Action::DuplicateSound {
+        source: (index(from_group, "a group")?, index(from, "a sound")?),
+        destination: (index(to_group, "a group")?, index(to, "a sound")?),
+        with_events,
     });
     request!("set_send", (group: usize, sound: Option<usize>, aux: usize, level: f64) => {
         let (group, sound) = channel(group, sound)?;

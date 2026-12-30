@@ -202,12 +202,20 @@ pub struct Pads {
     pending: Vec<(usize, usize, i64, i64)>,
     /// An engine is running: hits play now. None, they wait in `pending` for one.
     engine: bool,
+    duplicate_held: bool,
 }
 
 impl Default for Pads {
     /// Pads ready to play: a device's pads wait for no engine until it says so.
     fn default() -> Pads {
-        Pads { sounding: [None; 16], chord_rest: Default::default(), touching: Touching::default(), pending: Vec::new(), engine: true }
+        Pads {
+            sounding: [None; 16],
+            chord_rest: Default::default(),
+            touching: Touching::default(),
+            pending: Vec::new(),
+            engine: true,
+            duplicate_held: false,
+        }
     }
 }
 
@@ -221,6 +229,13 @@ impl Pads {
         self.engine = running;
     }
 
+    /// Audio handles the raw button order, before the next UI frame updates the route.
+    pub(crate) fn mk3_button(&mut self, event: &deckard_mk3::Event) {
+        if let deckard_mk3::Event::Button("BUTTON_DUPLICATE", down) = *event {
+            self.duplicate_held = down;
+        }
+    }
+
     /// What pad `pad` (1–16) is sounding now: its group, sound and pitch, if it is.
     pub fn sounding(&self, pad: usize) -> Option<(usize, usize, i64)> {
         pad.checked_sub(1).filter(|i| *i < 16).and_then(|i| self.sounding[i])
@@ -229,7 +244,7 @@ impl Pads {
     /// Pad `pad` (1–16) hit at `velocity` (1–127): the notes to play for it, held
     /// until it is let go. With no engine running, they wait in `pending` instead.
     pub fn hit(&mut self, route: &PadRoute, pad: usize, velocity: i64) -> Vec<Live> {
-        if !route.play {
+        if self.duplicate_held || !route.play {
             return Vec::new();
         }
         let notes = pad_notes(route, pad);

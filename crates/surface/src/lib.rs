@@ -1482,11 +1482,11 @@ pub enum Action {
         from: usize,
         to: usize,
     },
-    /// Copy a Sound to an empty pad in its group, leaving the pattern events in place.
+    /// Copy a Sound between (group, pad) pairs, optionally replacing pattern events.
     DuplicateSound {
-        group: usize,
-        from: usize,
-        to: usize,
+        source: (usize, usize),
+        destination: (usize, usize),
+        with_events: bool,
     },
     /// Channel's aux send `aux` (0 or 1): its level as stored, 0..1 (0.75 unity).
     SetSend {
@@ -2101,9 +2101,14 @@ impl Surface {
                         return; // The shortcut consumed the press, even if SHIFT was released first.
                     }
                 }
-                self.dispatch(run, "button", (name, down));
+                if !self.call_global(run, "before_button", (name.as_str(), down)) {
+                    self.dispatch(run, "button", (name, down));
+                }
             }
             Event::PadOn(pad, velocity) if (1..=16).contains(&pad) => {
+                if self.call_global(run, "before_pad", pad) {
+                    return;
+                }
                 run.shared.borrow_mut().pads[pad - 1] = true;
                 // (With SHIFT held, global.lua's `shift_pad` first: the shortcuts printed
                 // on the pads, before any page, as Maschine's.)
@@ -2114,7 +2119,9 @@ impl Surface {
             }
             Event::PadOff(pad) if (1..=16).contains(&pad) => {
                 run.shared.borrow_mut().pads[pad - 1] = false;
-                self.dispatch(run, "pad_off", pad);
+                if !self.call_global(run, "before_pad_off", pad) {
+                    self.dispatch(run, "pad_off", pad);
+                }
             }
             Event::Knob(k, amount) if k < 8 => {
                 self.call_global(run, "knob_turned", ());
@@ -2180,6 +2187,7 @@ impl Surface {
                 self.set_error(e);
             }
         }
+        self.call_global(run, "after_leds", ());
         let mut out = run.shared.borrow().leds.clone();
         // Pads and groups are one colour on an LCD: the mode's hue, keeping whatever
         // shade the page chose (bright, dim, or off). The strip still shows play position.
@@ -2534,7 +2542,6 @@ fn hold_page(button: &str) -> Option<&'static str> {
         "FOLLOW" => Some("grid"),
         "EVENTS" => Some("events"),
         "NOTE_REPEAT" => Some("note_repeat"),
-        "DUPLICATE" => Some("duplicate"),
         _ => None,
     }
 }
@@ -2549,7 +2556,7 @@ fn sync_lua_pin(lua: &Lua, shown: Option<&(String, String)>) -> mlua::Result<()>
             t.set("back", back.as_str())?;
             pin.set("shown", t)?;
             if let Some(pg) = hold_page(button)
-                && matches!(pg, "events" | "note_repeat" | "duplicate")
+                && matches!(pg, "events" | "note_repeat")
                 && let Some(pt) = page_table(lua, pg)?
                 && let Some(f) = pt.get::<Option<Function>>("shown")?
             {

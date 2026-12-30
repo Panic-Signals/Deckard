@@ -565,6 +565,7 @@ fn run(shared: &Mutex<Shared>) {
                 );
             };
             for e in &events {
+                s.pads.mk3_button(e);
                 if let Event::PadPressure(p, v) = *e {
                     let slot = s.pads.sounding(p);
                     if out.is_some() {

@@ -38,8 +38,7 @@ fn mk3_duplicate_copies_the_pad_sound_without_copying_pattern_notes() {
     assert!(!app.surface_view().groups[0].sounds[1].used);
 
     let mut requests = Vec::new();
-    let held = app.mk3_events(vec![Button("BUTTON_DUPLICATE", true), PadOn(1, 0.8), PadOff(1)], &mut requests);
-    assert!(!held.route.play, "pads select the source silently while held");
+    app.mk3_events(vec![Button("BUTTON_DUPLICATE", true), PadOn(1, 0.8), PadOff(1)], &mut requests);
     let released = app.mk3_events(vec![PadOn(2, 0.8), PadOff(2), Button("BUTTON_DUPLICATE", false)], &mut requests);
     assert!(released.route.play, "pads play normally after release");
 
@@ -58,6 +57,124 @@ fn mk3_duplicate_copies_the_pad_sound_without_copying_pattern_notes() {
         engine.process(&mut samples);
         assert!(samples.iter().any(|x| x.abs() > 0.001), "pad {} plays the tone", sound + 1);
     }
+}
+
+#[test]
+fn mk3_duplicate_pad_strikes_never_reach_the_audio_queue() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn, PadPressure};
+    let mut app = app();
+    let out = app.mk3_events(Vec::new(), &mut Vec::new());
+    app.mk3_sinks.show(&out);
+    app.play_virtual_pads(&[Button("BUTTON_DUPLICATE", true), PadOn(1, 0.8), PadPressure(1, 0.5), PadOff(1), PadOn(2, 0.8), PadOff(2)]);
+    assert!(app.mk3_virtual_pads.pending().is_empty(), "copy taps cannot play or record");
+    app.play_virtual_pads(&[Button("BUTTON_DUPLICATE", false), PadOn(3, 0.8)]);
+    let pending = app.mk3_virtual_pads.pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!((pending[0].0, pending[0].1), (0, 2));
+}
+
+#[test]
+fn mk3_duplicate_replaces_an_occupied_sound_and_undoes_with_or_without_events() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+    use deckard_model::{MidiEvent, MidiKind, Note};
+    for with_events in [false, true] {
+        let (mut app, _temp) = app_with_tone();
+        let doc = app.doc.clone().unwrap();
+        app.surface_step(120, 240, 100);
+        let source_midi = MidiEvent { sound: 0, position: 240, kind: MidiKind::PitchBend(7000) };
+        let old_midi = MidiEvent { sound: 1, position: 480, kind: MidiKind::PitchBend(9000) };
+        {
+            let mut d = doc.borrow_mut();
+            d.sampler_only(0, 1).unwrap();
+            d.rename(deckard_doc::Target::Sound(0, 1), "Old Sound").unwrap();
+            d.set_level(deckard_doc::Target::Sound(0, 0), 0.5).unwrap();
+            d.add_note(0, 0, Note { sound: 1, position: 360, length: 240, pitch: 60, velocity: 100, probability: 100, ..Note::default() })
+                .unwrap();
+            d.edit_midi("Setup", 0, 0, &[], &[source_midi, old_midi]).unwrap();
+        }
+        let mut input = vec![Button("BUTTON_DUPLICATE", true)];
+        if with_events {
+            input.extend([Button("BUTTON_SCREEN_5", true), Button("BUTTON_SCREEN_5", false)]);
+        }
+        input.extend([PadOn(1, 0.8), PadOff(1), PadOn(2, 0.8), PadOff(2), Button("BUTTON_DUPLICATE", false)]);
+        app.mk3_events(input, &mut Vec::new());
+        let positions = |d: &deckard_doc::Document, sound| {
+            d.project().groups[0].patterns[0].notes.iter().filter(|n| n.sound == sound).map(|n| n.position).collect::<Vec<_>>()
+        };
+        let mut d = doc.borrow_mut();
+        let group = &d.project().groups[0];
+        assert_eq!(group.sounds[1].name, "Test tone");
+        assert_eq!(group.sounds[1].level, 0.5);
+        assert_eq!(positions(&d, 0), [120]);
+        assert_eq!(positions(&d, 1), [if with_events { 120 } else { 360 }]);
+        let dest_midi = if with_events { MidiEvent { sound: 1, ..source_midi } } else { old_midi };
+        assert_eq!(group.patterns[0].midi, [source_midi, dest_midi]);
+        assert_eq!(d.undo_label(), Some("Duplicate Sound"));
+        assert!(d.undo());
+        assert_eq!(d.project().groups[0].sounds[1].name, "Old Sound");
+        assert_eq!(positions(&d, 0), [120]);
+        assert_eq!(positions(&d, 1), [360]);
+        assert_eq!(d.project().groups[0].patterns[0].midi, [source_midi, old_midi]);
+        assert!(d.redo());
+        assert_eq!(d.project().groups[0].sounds[1].name, "Test tone");
+        assert_eq!(positions(&d, 1), [if with_events { 120 } else { 360 }]);
+    }
+}
+
+#[test]
+fn mk3_duplicate_keeps_its_source_across_groups_and_copies_sparse_pattern_slots() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+    use deckard_model::Note;
+    let (mut app, _temp) = app_with_tone();
+    let doc = app.doc.clone().unwrap();
+    {
+        let mut d = doc.borrow_mut();
+        d.add_group().unwrap();
+        let source = d.add_pattern_in_slot(0, 0, 4, "Source Pattern").unwrap();
+        d.set_pattern_span(0, source, 240, crate::PPQ * 2).unwrap();
+        d.add_note(0, source, Note { position: 480, length: 240, pitch: 60, velocity: 100, probability: 100, ..Note::default() }).unwrap();
+        let unrelated = d.add_pattern_in_slot(1, 0, 2, "Unrelated Pattern").unwrap();
+        d.add_note(
+            1,
+            unrelated,
+            Note { sound: 1, position: 720, length: 240, pitch: 60, velocity: 100, probability: 100, ..Note::default() },
+        )
+        .unwrap();
+    }
+    app.mk3_events(
+        vec![
+            Button("BUTTON_DUPLICATE", true),
+            Button("BUTTON_SCREEN_5", true),
+            Button("BUTTON_SCREEN_5", false),
+            PadOn(1, 0.8),
+            PadOff(1),
+            Button("BUTTON_GROUP_B", true),
+            Button("BUTTON_GROUP_B", false),
+            PadOn(2, 0.8),
+            PadOff(2),
+            PadOn(3, 0.8),
+            PadOff(3),
+            Button("BUTTON_DUPLICATE", false),
+        ],
+        &mut Vec::new(),
+    );
+    let mut d = doc.borrow_mut();
+    let groups = &d.project().groups;
+    assert_eq!(app.group, 1);
+    assert_eq!(groups[0].sounds[0].name, "Test tone");
+    assert!(!groups[0].sounds[1].in_use());
+    assert_eq!(groups[1].sounds[1].name, "Test tone");
+    assert_eq!(groups[1].sounds[2].name, "Test tone");
+    let patterns = &groups[1].patterns;
+    assert_eq!(patterns.iter().map(|p| p.slot).collect::<Vec<_>>(), [2, 4]);
+    assert_eq!(patterns[0].notes.iter().map(|n| (n.sound, n.position)).collect::<Vec<_>>(), [(1, 720)]);
+    assert_eq!((patterns[1].start, patterns[1].length), (240, crate::PPQ * 2));
+    assert_eq!(patterns[1].notes.iter().map(|n| (n.sound, n.position)).collect::<Vec<_>>(), [(1, 480), (2, 480)]);
+    assert!(d.undo());
+    assert_eq!(d.project().groups[1].patterns[1].notes.len(), 1);
+    assert!(d.undo());
+    assert_eq!(d.project().groups[1].patterns.len(), 1);
+    assert!(!d.project().groups[1].sounds[1].in_use());
 }
 
 #[test]

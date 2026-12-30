@@ -3,7 +3,7 @@
 //! clear / double / duplicate / delete.
 
 use super::{Document, Op, Target};
-use deckard_model::{Color, MidiEvent, Note};
+use deckard_model::{Color, MidiEvent, Note, Pattern};
 use mxprj::decode::{Path, Value};
 
 /// A copied sound: the sound object as stored, its name, and its notes and MIDI
@@ -91,19 +91,49 @@ impl Document {
         })
     }
 
-    /// Copy the sound in `from` to an empty `to` slot of the same group. The pattern
-    /// events in both slots stay in place.
-    pub fn duplicate_sound(&mut self, g: usize, from: usize, to: usize) -> Result<bool, String> {
-        let sounds = &self.project.groups.get(g).ok_or("no such group")?.sounds;
-        let source = sounds.get(from).ok_or("no such source sound")?;
-        let destination = sounds.get(to).ok_or("no such destination sound")?;
-        if !source.in_use() || destination.in_use() {
+    /// Copy a loaded sound to another slot. With events, replace the destination
+    /// sound's notes and MIDI in matching pattern slots and create any missing slots
+    /// needed for the copy. Without events, keep the destination's events in place.
+    pub fn duplicate_sound(&mut self, source: (usize, usize), destination: (usize, usize), with_events: bool) -> Result<bool, String> {
+        let (from_group, from) = source;
+        let (to_group, to) = destination;
+        let group = self.project.groups.get(from_group).ok_or("no such source group")?;
+        let sound = group.sounds.get(from).ok_or("no such source sound")?;
+        self.project.groups.get(to_group).and_then(|g| g.sounds.get(to)).ok_or("no such destination sound")?;
+        if source == destination || !sound.in_use() {
             return Ok(false);
         }
-        let path = self.owner(Target::Sound(g, from)).ok_or("no such source sound")?;
+        let path = self.owner(Target::Sound(from_group, from)).ok_or("no such source sound")?;
         let sound = self.tree.at(&path).cloned().ok_or("no such source sound")?;
-        self.transaction("Duplicate Sound", |d| d.replace_sound_object(g, to, &sound))?;
+        let patterns = with_events.then(|| group.patterns.clone());
+        self.transaction("Duplicate Sound", |d| {
+            d.replace_sound_object(to_group, to, &sound)?;
+            if let Some(patterns) = patterns {
+                for pattern in patterns {
+                    d.duplicate_sound_events(from, &pattern, to_group, to)?;
+                }
+            }
+            Ok(())
+        })?;
         Ok(true)
+    }
+
+    fn duplicate_sound_events(&mut self, from: usize, source: &Pattern, g: usize, to: usize) -> Result<(), String> {
+        let notes: Vec<_> = source.notes.iter().filter(|n| n.sound == from).copied().collect();
+        let midi: Vec<_> = source.midi.iter().filter(|m| m.sound == from).copied().collect();
+        let at = match self.project.groups[g].patterns.iter().position(|p| p.slot == source.slot) {
+            Some(at) => at,
+            None if notes.is_empty() && midi.is_empty() => return Ok(()),
+            None => {
+                let at = self.add_pattern_in_slot(g, 0, source.slot, &source.name)?;
+                self.set_pattern_span(g, at, source.start, source.length)?;
+                at
+            }
+        };
+        let shift = self.project.groups[g].patterns[at].start - source.start;
+        let notes: Vec<_> = notes.into_iter().map(|n| Note { sound: to, position: n.position + shift, ..n }).collect();
+        let midi: Vec<_> = midi.into_iter().map(|m| MidiEvent { sound: to, position: m.position + shift, ..m }).collect();
+        self.replace_sound_events(g, to, at, &notes, &midi)
     }
 
     fn replace_sound_object(&mut self, g: usize, s: usize, sound: &Value) -> Result<(), String> {
@@ -123,10 +153,7 @@ impl Document {
     fn replace_sound(&mut self, g: usize, s: usize, clip: &SoundClip) -> Result<(), String> {
         self.replace_sound_object(g, s, &clip.sound)?;
         // Its notes: the clip's replace the slot's, pattern by pattern.
-        let patterns = self.project.groups[g].patterns.clone();
-        for (pi, p) in patterns.iter().enumerate() {
-            let remove: Vec<Note> = p.notes.iter().filter(|x| x.sound == s).copied().collect();
-            let remove_midi: Vec<MidiEvent> = p.midi.iter().filter(|x| x.sound == s).copied().collect();
+        for pi in 0..self.project.groups[g].patterns.len() {
             let (add, add_midi) = clip
                 .events
                 .iter()
@@ -138,13 +165,21 @@ impl Document {
                     )
                 })
                 .unwrap_or_default();
-            if remove.is_empty() && add.is_empty() && remove_midi.is_empty() && add_midi.is_empty() {
-                continue;
-            }
-            let ops = self.event_ops(g, pi, &remove, &add, &remove_midi, &add_midi)?;
-            if !ops.is_empty() {
-                self.apply("Paste Sound", ops)?;
-            }
+            self.replace_sound_events(g, s, pi, &add, &add_midi)?;
+        }
+        Ok(())
+    }
+
+    fn replace_sound_events(&mut self, g: usize, s: usize, p: usize, add: &[Note], add_midi: &[MidiEvent]) -> Result<(), String> {
+        let pattern = &self.project.groups[g].patterns[p];
+        let remove: Vec<_> = pattern.notes.iter().filter(|n| n.sound == s).copied().collect();
+        let remove_midi: Vec<_> = pattern.midi.iter().filter(|m| m.sound == s).copied().collect();
+        if remove.is_empty() && add.is_empty() && remove_midi.is_empty() && add_midi.is_empty() {
+            return Ok(());
+        }
+        let ops = self.event_ops(g, p, &remove, add, &remove_midi, add_midi)?;
+        if !ops.is_empty() {
+            self.apply("Paste Sound", ops)?;
         }
         Ok(())
     }
