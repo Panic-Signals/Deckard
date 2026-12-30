@@ -58,7 +58,7 @@ fn items_mut<'a>(ov: &'a mut Obj, vector: &str) -> Option<&'a mut Vec<Value>> {
 
 /// An `ObjectVector<Modulator>` without the lanes whose target is in `gone`; `None`
 /// if it has none.
-fn without_lanes(ov: &Obj, gone: &HashSet<u64>) -> Option<Obj> {
+pub(crate) fn without_lanes(ov: &Obj, gone: &HashSet<u64>) -> Option<Obj> {
     let mut ov = ov.clone();
     let items = items_mut(&mut ov, "objects")?;
     let mut removed = HashSet::new();

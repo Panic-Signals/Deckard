@@ -106,7 +106,7 @@ impl Document {
     }
 
     /// `target`'s parameter: its object id and class.
-    fn mod_param(&self, c: Chain, target: &ModTarget) -> Result<(u64, String), String> {
+    pub(crate) fn mod_param(&self, c: Chain, target: &ModTarget) -> Result<(u64, String), String> {
         let channel = self.channel_path(c)?;
         let mut o: &Obj = match target.slot {
             Some(i) => {
@@ -132,7 +132,7 @@ impl Document {
     }
 
     /// Ops adding a lane for parameter `param` to chain `c`'s channel, if it has none.
-    fn lane_ops(&mut self, c: Chain, param: u64) -> Result<Vec<Op>, String> {
+    pub(crate) fn lane_ops(&mut self, c: Chain, param: u64) -> Result<Vec<Op>, String> {
         let v = self.field_path(&self.channel_path(c)?, &["modulators"])?;
         let items_path = self.field_path(&v, &["objects", "items"])?;
         let current_path = self.field_path(&v, &["current"])?;

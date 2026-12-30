@@ -44,6 +44,9 @@ pub mod note_tools;
 mod notes;
 mod pad_touch;
 mod prob_lock;
+mod sound_duplicate;
+#[cfg(test)]
+mod sound_duplicate_tests;
 mod sounds;
 pub use sounds::SoundClip;
 mod channel;
