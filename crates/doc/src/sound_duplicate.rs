@@ -1,7 +1,7 @@
 //! Sound duplication and the pattern events whose targets live inside a sound.
 use crate::automation::{pointee, without_lanes};
 use crate::notes::{Edits, Item, events_with, items_of};
-use crate::{CLIP, Chain, Document, Op, Target};
+use crate::{CLIP, Chain, Document, Op, PluginPageSpec, Target};
 use deckard_model::{AUDIO_OFFSET, MidiEvent, ModTarget, Note, Pattern, SlotInfo, Sound};
 use mxprj::decode::{Obj, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -61,7 +61,7 @@ impl Document {
             }
             d.replace_sound_object(to_group, to, &sound)?;
             for lane in old_lanes {
-                if let Some(oid) = d.bound_target(destination, &old_sound, &lane) {
+                if let Some(oid) = d.bound_target(destination, &old_sound, &lane)? {
                     let ops = d.lane_ops(Chain::Sound(to_group, to), oid)?;
                     if !ops.is_empty() {
                         d.apply(LABEL, ops)?;
@@ -194,17 +194,33 @@ impl Document {
         Ok(out)
     }
 
-    fn bound_target(&self, (g, s): Pad, origin: &Sound, binding: &Binding) -> Option<u64> {
+    fn bound_target(&mut self, (g, s): Pad, origin: &Sound, binding: &Binding) -> Result<Option<u64>, String> {
         let sound = &self.project.groups[g].sounds[s];
         match binding {
-            Binding::Take(take) => self.owner(Target::Take(g, s, *take)).and_then(|path| self.oid_at(&path).ok()),
+            Binding::Take(take) => Ok(self.owner(Target::Take(g, s, *take)).and_then(|path| self.oid_at(&path).ok())),
             Binding::Parameter(target, class) => {
                 if let Some(i) = target.slot
                     && !matching_module(origin.slots.get(i), sound.slots.get(i))
                 {
-                    return None;
+                    return Ok(None);
                 }
-                self.mod_param(Chain::Sound(g, s), target).ok().filter(|(_, ty)| ty == class).map(|(oid, _)| oid)
+                let chain = Chain::Sound(g, s);
+                let (oid, ty) = match self.mod_param(chain, target) {
+                    Ok(param) => param,
+                    Err(_)
+                        if let Some(slot) = target.slot
+                            && sound.slots[slot].module == "PluginHost" =>
+                    {
+                        // The same plug-in can have different saved controls in each preset.
+                        // Create the missing object so retained automation still has a target.
+                        let id = target.field.parse::<u32>().map_err(|_| format!("invalid plug-in parameter {}", target.field))?;
+                        let page = PluginPageSpec { knobs: vec![(id, String::new())], ..Default::default() };
+                        self.ensure_plugin_param(chain, slot, id, &[page])?;
+                        self.mod_param(chain, target)?
+                    }
+                    Err(_) => return Ok(None),
+                };
+                Ok((ty == *class).then_some(oid))
             }
         }
     }
@@ -214,7 +230,7 @@ impl Document {
         let mut items = Vec::new();
         let mut lanes = BTreeSet::new();
         for BoundEvent { mut timed, binding } in events {
-            let Some(oid) = self.bound_target(pad, origin, &binding) else { continue };
+            let Some(oid) = self.bound_target(pad, origin, &binding)? else { continue };
             if matches!(binding, Binding::Parameter(..)) {
                 lanes.insert(oid);
                 if let Some(Value::Int(position)) = timed.get_mut("position") {

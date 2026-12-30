@@ -1,4 +1,4 @@
-use crate::{CLIP, Chain, Document, TakeSpec};
+use crate::{CLIP, Chain, Document, NewModule, PluginPageSpec, TakeSpec};
 use deckard_model::{AudioCue, ModPoint, ModTarget, Note, Pattern};
 
 fn project() -> Document {
@@ -45,6 +45,78 @@ fn check_edit(
     assert!(doc.redo());
     after(doc);
     after(&Document::from_bytes(doc.to_bytes().unwrap(), None).unwrap());
+}
+
+fn plugin_copy_project(source_params: &[u32]) -> Document {
+    let mut doc = project();
+    for (pad, ids) in [(0, source_params), (1, &[7, 42][..])] {
+        let plugin = NewModule::Plugin { id: "V:VST3:INSTR:1".into(), name: format!("Synth {pad}"), chunk: Vec::new() };
+        doc.add_slot(0, pad, 0, &plugin).unwrap();
+        if !ids.is_empty() {
+            let page = PluginPageSpec {
+                name: "Controls".into(),
+                knobs: ids.iter().map(|&id| (id, String::new())).collect(),
+                custom_names: Vec::new(),
+            };
+            doc.save_plugin_pages(Chain::Sound(0, pad), 0, &[page]).unwrap();
+        }
+    }
+    doc
+}
+
+fn check_duplicate_with_missing_plugin_param(in_clip: bool, source_params: &[u32]) {
+    let mut doc = plugin_copy_project(source_params);
+    let source = Chain::Sound(0, 0);
+    let target = Chain::Sound(0, 1);
+    let clip_pattern = in_clip.then(|| {
+        let clip = doc.create_empty_clip(0, 0, 960).unwrap();
+        doc.project().groups[0].clips[clip].pattern
+    });
+    let p = clip_pattern.map_or(0, |p| CLIP + p);
+    let field = ModTarget { slot: Some(0), field: "42".into() };
+    doc.set_modulation(target, &field, p, (0, 960), &[(240, 0.25)]).unwrap();
+    let check = |doc: &Document, name: &str| {
+        let group = &doc.project().groups[0];
+        let pattern = clip_pattern.map_or(&group.patterns[0], |p| &group.clip_patterns[p]);
+        assert_eq!(points(pattern), [(Some(1), Some(0), "42", 240, 0.25)]);
+        assert!(group.sounds[1].modulators.contains(&field));
+        assert!(doc.plugin_param_oid(target, 0, 42).is_some());
+        assert!(doc.plugin_param_oid(source, 0, 42).is_none());
+        assert_eq!(group.sounds[1].slots[0].plugin.as_ref().unwrap().name, name);
+    };
+    check_edit(&mut doc, |d| check(d, "Synth 1"), |d| check(d, "Synth 0"), (0, 0), (0, 1), in_clip);
+}
+
+#[test]
+fn sound_duplicate_keeps_pattern_plugin_modulation_for_unsaved_control() {
+    check_duplicate_with_missing_plugin_param(false, &[7]);
+    check_duplicate_with_missing_plugin_param(false, &[]);
+}
+
+#[test]
+fn sound_duplicate_keeps_clip_plugin_modulation_for_unsaved_control() {
+    check_duplicate_with_missing_plugin_param(true, &[7]);
+}
+
+#[test]
+fn sound_duplicate_rolls_back_when_a_compatible_plugin_parameter_cannot_be_created() {
+    use crate::{Op, Target};
+    use mxprj::decode::Value;
+
+    let mut doc = plugin_copy_project(&[]);
+    let target = ModTarget { slot: Some(0), field: "42".into() };
+    doc.set_modulation(Chain::Sound(0, 1), &target, 0, (0, 960), &[(240, 0.25)]).unwrap();
+    // Simulate a source host whose saved-page storage cannot be written.
+    let host = doc.owner(Target::ChainModule(Chain::Sound(0, 0), 0)).unwrap();
+    let path = doc.field_path(&host, &["parameters", "unknown_48"]).unwrap();
+    doc.apply("Remove Page Storage", vec![Op::Set { path, value: Value::Null }]).unwrap();
+    let before = doc.root().clone();
+    let undo_depth = doc.undo_labels().len();
+
+    assert!(doc.duplicate_sound((0, 0), (0, 1), false).is_err());
+    assert!(*doc.root() == before, "the failed copy must restore the sound and its automation");
+    assert_eq!(doc.undo_labels().len(), undo_depth);
+    assert_eq!(points(&doc.project().groups[0].patterns[0]), [(Some(1), Some(0), "42", 240, 0.25)]);
 }
 
 #[test]
