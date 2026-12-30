@@ -392,3 +392,164 @@ fn shift_and_a_group_button_pick_the_bank_from_the_mk3() {
     );
     assert_eq!(app.group, 8, "in one frame");
 }
+
+#[test]
+fn mk3_scene_pad_duplicate_keeps_occupied_slots_and_creates_independent_patterns() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+    let (mut app, _temp) = app_with_tone();
+    app.settings.duplicate_patterns = true;
+    app.surface_step(120, 240, 100);
+    let doc = app.doc.clone().unwrap();
+    {
+        let mut d = doc.borrow_mut();
+        d.audio_only(0, 1).unwrap();
+        let take = deckard_doc::TakeSpec { file: "test-loop.wav".into(), frames: 22_050, rate: 44_100, beats: 1.0 };
+        d.set_takes(0, 1, &[take], "Load Loop").unwrap();
+        d.set_audio_in(0, 1, &[0], Some(0), "Enable Cue").unwrap();
+        d.set_audio_offset(0, 0, 1, 360, "Offset Cue").unwrap();
+        let target = deckard_model::ModTarget { slot: None, field: "level".into() };
+        d.set_modulation(deckard_doc::Chain::Sound(0, 0), &target, 0, (0, 960), &[(240, 0.25)]).unwrap();
+        d.assign_pattern(0, 0, Some(0)).unwrap();
+        d.add_scene().unwrap();
+    }
+    app.mk3_events(
+        vec![
+            Button("BUTTON_SCENE", true),
+            Button("BUTTON_DUPLICATE", true),
+            PadOn(1, 0.8),
+            PadOff(1),
+            PadOn(2, 0.8),
+            PadOff(2),
+            PadOn(4, 0.8),
+            PadOff(4),
+            PadOn(3, 0.8),
+            PadOff(3),
+            PadOn(4, 0.8),
+            PadOff(4),
+            Button("BUTTON_DUPLICATE", false),
+            Button("BUTTON_SCENE", false),
+        ],
+        &mut Vec::new(),
+    );
+    let mut d = doc.borrow_mut();
+    let p = d.project();
+    assert_eq!(p.scenes.len(), 4);
+    assert!(p.scenes[1].patterns.is_empty());
+    assert_eq!(p.scenes[0].patterns, [(0, 0)]);
+    for scene in [2, 3] {
+        let [(group, pattern)] = p.scenes[scene].patterns.as_slice() else { panic!("missing copy") };
+        assert_eq!(*group, 0);
+        assert_ne!(*pattern, 0);
+        let copied = &p.groups[*group].patterns[*pattern];
+        assert_eq!(copied.audio, p.groups[0].patterns[0].audio);
+        assert_eq!(copied.mods, p.groups[0].patterns[0].mods);
+        let timeline = deckard_engine::timeline(p, deckard_engine::Mode::Pattern(*group, *pattern));
+        assert_eq!(timeline.events.iter().filter(|event| event.sound == 0).map(|event| event.tick).collect::<Vec<_>>(), [120]);
+    }
+    assert!(d.undo());
+    assert_eq!(d.project().scenes.len(), 3);
+    assert!(d.undo());
+    assert_eq!(d.project().scenes.len(), 2);
+    assert_eq!(d.project().groups[0].patterns.len(), 1);
+    assert!(d.redo());
+    assert_eq!(d.project().scenes.len(), 3);
+    drop(d);
+    app.mk3_events(vec![Button("BUTTON_SCENE", true), PadOn(4, 0.8), PadOff(4), Button("BUTTON_SCENE", false)], &mut Vec::new());
+    let d = doc.borrow();
+    assert_eq!(d.project().scenes.len(), 4);
+    assert!(d.project().scenes[3].patterns.is_empty(), "SCENE alone still makes a blank scene");
+}
+
+#[test]
+fn mk3_song_section_pad_duplicate_uses_link_setting_and_explicit_empty_destination() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+    for linked in [false, true] {
+        let mut app = app();
+        app.song_view = true;
+        app.settings.link_duplicates = linked;
+        app.settings.duplicate_patterns = false;
+        let doc = app.doc.clone().unwrap();
+        {
+            let mut d = doc.borrow_mut();
+            d.add_scene().unwrap();
+            d.add_section(0).unwrap();
+            d.add_section(1).unwrap();
+            d.set_section_length(0, Some(7680)).unwrap();
+        }
+        app.mk3_events(
+            vec![
+                Button("BUTTON_ARRANGE", true),
+                Button("BUTTON_ARRANGE", false),
+                Button("BUTTON_DUPLICATE", true),
+                Button("BUTTON_SCENE", true),
+                PadOn(1, 0.8),
+                PadOff(1),
+                PadOn(2, 0.8),
+                PadOff(2),
+                PadOn(3, 0.8),
+                PadOff(3),
+                Button("BUTTON_SCENE", false),
+                Button("BUTTON_DUPLICATE", false),
+            ],
+            &mut Vec::new(),
+        );
+        let mut d = doc.borrow_mut();
+        let p = d.project();
+        assert_eq!(p.sections.len(), 3);
+        assert_eq!(p.sections[0].scene, Some(0));
+        assert_eq!(p.sections[1].scene, Some(1));
+        assert_eq!(p.sections[2].length, 7680);
+        assert_eq!(p.sections[2].scene, Some(if linked { 0 } else { 2 }));
+        assert!(d.undo());
+        assert_eq!(d.project().scenes.len(), 2);
+        assert_eq!(d.project().sections.len(), 2);
+        assert!(d.redo());
+        assert_eq!(d.project().sections.len(), 3);
+        let reopened = deckard_doc::Document::from_bytes(d.to_bytes().unwrap(), None).unwrap();
+        let copy = &reopened.project().sections[2];
+        assert_eq!((copy.scene, copy.length), (Some(if linked { 0 } else { 2 }), 7680));
+    }
+}
+
+#[test]
+fn mk3_shift_pattern_clip_duplicate_plays_both_hits_at_the_next_span() {
+    use deckard_mk3::Event::Button;
+    let (mut app, _temp) = app_with_tone();
+    app.surface_step(120, 240, 100);
+    app.surface_step(480, 240, 100);
+    let doc = app.doc.clone().unwrap();
+    let bar = {
+        let mut d = doc.borrow_mut();
+        let bar = d.project().bar_length();
+        d.add_section(0).unwrap();
+        d.set_section_length(0, Some(4 * bar)).unwrap();
+        assert_eq!(d.insert_as_clip(0, 0, bar).unwrap(), 0);
+        d.assign_pattern(0, 0, None).unwrap();
+        bar
+    };
+    app.song_view = true;
+    app.clip = Some((0, 0));
+    app.mk3_events(
+        vec![
+            Button("BUTTON_SHIFT", true),
+            Button("BUTTON_PATTERN", true),
+            Button("BUTTON_SHIFT", false),
+            Button("BUTTON_SCREEN_4", true),
+            Button("BUTTON_SCREEN_4", false),
+            Button("BUTTON_PATTERN", false),
+        ],
+        &mut Vec::new(),
+    );
+    let mut d = doc.borrow_mut();
+    let p = d.project();
+    let group = &p.groups[0];
+    assert_eq!(group.patterns.len(), 1);
+    assert_eq!(group.clips.iter().map(|clip| clip.position).collect::<Vec<_>>(), [bar, 2 * bar]);
+    let timeline = deckard_engine::timeline(p, deckard_engine::Mode::Arrangement);
+    assert_eq!(
+        timeline.events.iter().filter(|event| event.tick >= bar).map(|event| event.tick).collect::<Vec<_>>(),
+        [bar + 120, bar + 480, 2 * bar + 120, 2 * bar + 480]
+    );
+    assert!(d.undo());
+    assert_eq!(d.project().groups[0].clips.len(), 1);
+}

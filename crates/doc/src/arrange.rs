@@ -819,6 +819,30 @@ impl Document {
         Ok(copy)
     }
 
+    /// Duplicate into the next empty scene pad without replacing an existing scene.
+    pub fn duplicate_scene_to(&mut self, from: usize, to: usize, patterns: bool) -> Result<(), String> {
+        if to != self.project.scenes.len() {
+            return Err("select the next empty scene".into());
+        }
+        self.transaction("Duplicate Scene", |d| {
+            let copy = d.duplicate_scene_with(from, patterns)?;
+            d.move_scene(copy, to)
+        })
+    }
+
+    /// Duplicate into the next empty section pad without changing existing sections.
+    pub fn duplicate_section_to(&mut self, from: usize, to: usize, link: bool, patterns: bool) -> Result<(), String> {
+        if to != self.project.sections.len() {
+            return Err("select the next empty section".into());
+        }
+        let source = self.project.sections.get(from).ok_or("no such section")?;
+        let link = link || source.scene.is_none();
+        self.transaction("Duplicate Section", |d| {
+            let copy = d.duplicate_section_with(from, link, patterns)?;
+            d.move_section(copy, to)
+        })
+    }
+
     /// Scene `to` plays what scene `from` plays, group by group; past the last scene, a new
     /// one goes at the end. Returns its index. One undo step.
     pub fn copy_scene(&mut self, from: usize, to: usize) -> Result<usize, String> {

@@ -892,10 +892,12 @@ pub enum Act {
     JoinExtraOut(usize),
     InsertScene(usize),
     DuplicateScene(usize),
+    DuplicateSceneTo(usize, usize),
     DeleteScene(usize),
     RenameScene(usize, String),
     AddSection(usize),
     DuplicateSection(usize),
+    DuplicateSectionTo(usize, usize),
     DeleteSection(usize),
     MoveSection(usize, usize),
     MoveScene(usize, usize),
@@ -1357,10 +1359,12 @@ fn apply_with_mode(app: &mut App, acts: Vec<Act>, exact: bool) {
             | Act::AddGroup
             | Act::InsertScene(_)
             | Act::DuplicateScene(_)
+            | Act::DuplicateSceneTo(..)
             | Act::DeleteScene(_)
             | Act::RenameScene(..)
             | Act::AddSection(_)
             | Act::DuplicateSection(_)
+            | Act::DuplicateSectionTo(..)
             | Act::DeleteSection(_)
             | Act::MoveSection(..)
             | Act::MoveScene(..)

@@ -5,7 +5,7 @@ local duplicate = {}
 local source, source_group, destination, target_group
 local with_events = false
 local mode, pinned
-local pattern_chord
+local pattern_chord, scene_chord
 local group_bank
 local copy_pads = {}
 
@@ -14,6 +14,19 @@ local function reset(next_mode)
   with_events = false
   mode = next_mode
   group_bank = nil
+end
+
+local function arranger_mode()
+  return deckard.state().song_view and "section" or "scene"
+end
+
+local function arranger(s)
+  if mode == "scene" then return require("pages.scene"), s.scenes end
+  if mode == "section" then return require("pages.song"), s.sections end
+end
+
+function duplicate.section_mode()
+  return mode == "section"
 end
 
 function duplicate.active()
@@ -29,6 +42,8 @@ function duplicate.button(name, down)
       elseif deckard.held("SHIFT") then
         reset(nil)
         deckard.pattern_edit("double")
+      elseif deckard.held("SCENE") then
+        reset(arranger_mode())
       else
         reset(deckard.page() == "pattern" and "pattern" or "sound")
       end
@@ -41,7 +56,15 @@ function duplicate.button(name, down)
     pattern_chord = false
     return true
   end
+  if name == "SCENE" and not down and scene_chord then
+    scene_chord = false
+    return true
+  end
   if not mode then return end
+  if name == "SCENE" and down and (mode == "sound" or mode == "pattern") and not source then
+    mode, scene_chord = arranger_mode(), true
+    return true
+  end
   if name == "PATTERN" and down and mode == "sound" and not source then
     mode, pattern_chord = "pattern", true
     return true
@@ -51,6 +74,11 @@ function duplicate.button(name, down)
       pinned = not pinned
       if not duplicate.active() then reset(nil) end
     end
+    return true
+  end
+  local scene_page = arranger(deckard.state())
+  if scene_page and name:match("^SCREEN_[2-8]$") then
+    if down and (name == "SCREEN_7" or name == "SCREEN_8") then scene_page.button(name, true) end
     return true
   end
   if mode == "pattern" and (name == "SCREEN_7" or name == "SCREEN_8") then
@@ -117,6 +145,19 @@ function duplicate.pad(n)
     end
     return true
   end
+  local page, items = arranger(s)
+  if page then
+    local at = page.pad_slot(n)
+    if not source then
+      if items[at] then source = at end
+    elseif at == math.max(#items, destination or 0) + 1 then
+      if mode == "scene" then deckard.duplicate_scene(source, at)
+      else deckard.duplicate_section(source, at) end
+      -- A following tap can arrive before the display view is refreshed.
+      destination = at
+    end
+    return true
+  end
   if mode ~= "sound" then return true end
   local g = target_group or s.group
   local group = s.groups[g]
@@ -177,6 +218,20 @@ function duplicate.leds()
     deckard.led("SCREEN_8", "dim")
     return
   end
+  local page, items = arranger(s)
+  if page then
+    for i = 1, 16 do
+      local at = page.pad_slot(i)
+      local item = items[at]
+      if at == destination then item = items[source] end
+      local scene = item and (mode == "scene" and item or s.scenes[item.scene])
+      local name = "PAD_" .. i
+      if item then deckard.led(name, scene and scene.palette or 16, (at == source or at == destination) and bright)
+      elseif at == math.max(#items, destination or 0) + 1 then deckard.led(name, 16, false)
+      else deckard.led(name, "off") end
+    end
+    return
+  end
   deckard.led("SCREEN_5", with_events and "on" or "dim")
   if mode == "group" then
     for i = 1, 16 do deckard.led("PAD_" .. i, "off") end
@@ -199,9 +254,12 @@ end
 function duplicate.draw(screen, theme)
   if not mode then return end
   local buttons = { [1] = { text = "PIN", selected = pinned == true, opaque = true } }
-  if mode == "pattern" then
-    local bank = (require("pages.pattern").pad_slot(1) - 1) // 16 + 1
-    buttons[7] = { arrows = true, text = "BANK " .. bank, left = bank > 1, right = true, opaque = true }
+  local page, items = arranger(deckard.state())
+  if mode == "pattern" or page then
+    page = page or require("pages.pattern")
+    local bank = (page.pad_slot(1) - 1) // 16 + 1
+    buttons[7] = { arrows = true, text = "BANK " .. bank, left = bank > 1,
+      right = not items or #items >= bank * 16, opaque = true }
   else
     buttons[5] = { text = "+EVENTS", selected = with_events, opaque = true }
     if mode == "group" or not source then

@@ -1319,6 +1319,12 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
         with_events,
     });
     request!("duplicate_clip", () => Action::DuplicateClip);
+    request!("duplicate_scene", (from: usize, to: usize) => Action::DuplicateSceneTo {
+        from: index(from, "a scene")?, to: index(to, "a scene")?,
+    });
+    request!("duplicate_section", (from: usize, to: usize) => Action::DuplicateSectionTo {
+        from: index(from, "a section")?, to: index(to, "a section")?,
+    });
     request!("copy_sound", (from: usize, to: usize) => Action::CopySound { from: index(from, "a sound")?, to: index(to, "a sound")? });
     request!("duplicate_sound", (from_group: usize, from: usize, to_group: usize, to: usize, with_events: bool) => Action::DuplicateSound {
         source: (index(from_group, "a group")?, index(from, "a sound")?),

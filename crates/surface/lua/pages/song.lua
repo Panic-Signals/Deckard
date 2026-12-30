@@ -113,9 +113,13 @@ function song.knob(n, amount)
   return true
 end
 
+function song.pad_slot(n)
+  return (bank - 1) * PADS + n
+end
+
 function song.pad(n)
   local s = deckard.state()
-  local at = (bank - 1) * PADS + n
+  local at = song.pad_slot(n)
   if s.sections[at] then
     deckard.focus_section(at)
     if deckard.held("ERASE") then deckard.section_edit("delete") end
@@ -147,7 +151,7 @@ function song.leds()
   deckard.led("RIGHT", (s.section and s.section < #s.sections) and "dim" or "off")
   for _, w in ipairs({ "WHEEL_UP", "WHEEL_DOWN", "WHEEL_LEFT", "WHEEL_RIGHT" }) do deckard.led(w, "off") end
   for i = 1, PADS do
-    local at = (bank - 1) * PADS + i
+    local at = song.pad_slot(i)
     local sec = s.sections[at]
     if sec then
       local sc = sec.scene and s.scenes[sec.scene]

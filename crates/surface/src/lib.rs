@@ -1490,6 +1490,15 @@ pub enum Action {
     },
     /// Duplicate the focused Song clip.
     DuplicateClip,
+    /// Duplicate an Ideas scene or Song section to the next empty pad.
+    DuplicateSceneTo {
+        from: usize,
+        to: usize,
+    },
+    DuplicateSectionTo {
+        from: usize,
+        to: usize,
+    },
     /// Copy a Group to an occupied slot or the next unused Group button.
     DuplicateGroup {
         from: usize,
