@@ -78,6 +78,7 @@ pub(crate) fn frame() -> crate::Mk3Out {
     crate::Mk3Out {
         route: PadRoute {
             play: true,
+            resume_on: None,
             group: 0,
             keys: None,
             chords: None,

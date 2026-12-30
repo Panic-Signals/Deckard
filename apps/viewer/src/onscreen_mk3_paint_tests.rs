@@ -14,6 +14,7 @@ fn paint_frame(count: u64) -> crate::Mk3Out {
     crate::Mk3Out {
         route: PadRoute {
             play: true,
+            resume_on: None,
             group: 3,
             keys: None,
             chords: None,

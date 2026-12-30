@@ -96,6 +96,19 @@ function global.shift_button(name)
   end
 end
 
+local function closes_on_release(shown)
+  return shown.close or not pin.pinned[shown.button]
+end
+
+-- The raw pad player can see the button release before the next page is drawn.
+function global.pick_release()
+  local shown = pin.shown
+  if shown and (shown.button == "PATTERN" or shown.button == "SCENE")
+      and deckard.page() == HOLD[shown.button] and closes_on_release(shown) then
+    return shown.button, shown.back
+  end
+end
+
 function global.button(name, down)
   local s = deckard.state()
   local shift = deckard.held("SHIFT")
@@ -147,7 +160,7 @@ function global.button(name, down)
         if name == "PATTERN" then require("pages.pattern").shown(shift and s.song_view) end
         deckard.show_page(HOLD[name])
       end
-    elseif shown and shown.button == name and (shown.close or not pin.pinned[name]) then
+    elseif shown and shown.button == name and closes_on_release(shown) then
       deckard.show_page(shown.back)
       pin.shown = nil
     end
@@ -437,13 +450,14 @@ function global.restore(page, mode)
   return true
 end
 
-function global.pads()
+function global.pads(releasing)
   local keys = nil
   -- (Step mode's KEYBOARD maps the pads too, as Maschine's, though they don't play.)
   if pads.keyboard() then keys = { sound = deckard.state().sound, notes = pads.notes(), chords = pads.chords() } end
   -- (Held, PATTERN and SCENE's pads pick patterns and scenes.)
   -- (SELECT, MUTE, SOLO and ERASE act on a sound, silently, so it can be edited live.)
-  local picking = pin.active("PATTERN") or pin.active("SCENE")
+  local picking = (releasing ~= "PATTERN" and pin.active("PATTERN"))
+    or (releasing ~= "SCENE" and pin.active("SCENE"))
   local acting = pin.active("SELECT") or pin.active("MUTE") or pin.active("SOLO") or deckard.held("ERASE")
   return { play = pads.mode ~= "step" and not picking and not acting, keys = keys }
 end

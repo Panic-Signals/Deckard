@@ -1582,6 +1582,8 @@ pub struct OsoPage {
 pub struct PadSetup {
     /// Hits play sounds (not while SELECT, MUTE, SOLO or ERASE is held).
     pub play: bool,
+    /// A temporary picker releases to this same playable pad map.
+    pub resume_on: Option<&'static str>,
     /// Keyboard mode: every pad plays this sound at its own pitch.
     pub keys: Option<(usize, [i64; 16])>,
     /// Chords mode: every pad plays its chord's notes instead (128: none).
@@ -2052,8 +2054,12 @@ impl Surface {
                 sh.page.clone()
             }
         };
+        self.page_tables(run, &page)
+    }
+
+    fn page_tables(&self, run: &Run, page: &str) -> Vec<Table> {
         let mut out = Vec::new();
-        match page_table(&run.lua, &page) {
+        match page_table(&run.lua, page) {
             Ok(Some(t)) => out.push(t),
             Ok(None) => {}
             Err(e) => self.set_error(e),
@@ -2160,16 +2166,45 @@ impl Surface {
     /// Where the pads play now: the page's `pads()`, else the global one's; with
     /// neither, every pad plays its sound.
     pub fn pads(&self, v: &View) -> PadSetup {
-        let all = PadSetup { play: true, keys: None, chords: None };
+        let all = PadSetup { play: true, resume_on: None, keys: None, chords: None };
         let r = self.with(v, None, |run| self.pads_in(run, all));
         r.map_or(all, |(p, _)| p)
     }
 
     fn pads_in(&self, run: &Run, all: PadSetup) -> PadSetup {
+        let mut setup = self.pad_setup_in(run, self.tables(run), all, None);
+        if !setup.play
+            && let Some((button, back)) = self.pick_release(run)
+        {
+            let resumed = self.pad_setup_in(run, self.page_tables(run, &back), all, button.strip_prefix("BUTTON_"));
+            if resumed.play && resumed.keys == setup.keys && resumed.chords == setup.chords {
+                setup.resume_on = Some(button);
+            }
+        }
+        setup
+    }
+
+    fn pick_release(&self, run: &Run) -> Option<(&'static str, String)> {
+        let sh = run.shared.borrow();
+        if sh.view.ask.is_some() || sh.view.bounce.is_some() {
+            return None;
+        }
+        drop(sh);
+        let global: Table = run.lua.named_registry_value("deckard.global").ok()?;
+        let f: Function = global.get("pick_release").ok()?;
+        let (button, back) = f.call::<(Option<String>, Option<String>)>(()).ok()?;
+        match button.as_deref() {
+            Some("PATTERN") => Some(("BUTTON_PATTERN", back?)),
+            Some("SCENE") => Some(("BUTTON_SCENE", back?)),
+            _ => None,
+        }
+    }
+
+    fn pad_setup_in(&self, run: &Run, tables: Vec<Table>, all: PadSetup, releasing: Option<&str>) -> PadSetup {
         let mut setup = all;
-        for t in self.tables(run) {
+        for t in tables {
             let Ok(Some(f)) = t.get::<Option<Function>>("pads") else { continue };
-            match f.call::<Option<Table>>(()) {
+            match f.call::<Option<Table>>(releasing) {
                 Ok(Some(p)) => {
                     setup = pad_setup(&p).unwrap_or(all);
                     break;
@@ -2217,7 +2252,7 @@ impl Surface {
     /// Pads, LEDs and screens together for one view (comparing [`View`] once instead of
     /// three times).
     pub fn outputs(&mut self, v: &View) -> (PadSetup, Leds, Option<(u64, screen::Picture)>) {
-        let all = PadSetup { play: true, keys: None, chords: None };
+        let all = PadSetup { play: true, resume_on: None, keys: None, chords: None };
         let draw = self.pace.due(Instant::now(), self.pictures_changed.get());
         let Some((pads, leds, p)) = self
             .with(v, None, |run| (self.pads_in(run, all), self.leds_in(run), draw.then(|| self.draw_picture_in(run, v))))
@@ -2690,7 +2725,7 @@ fn pad_setup(t: &Table) -> mlua::Result<PadSetup> {
         }
         None => None,
     };
-    Ok(PadSetup { play, keys, chords })
+    Ok(PadSetup { play, resume_on: None, keys, chords })
 }
 
 #[cfg(test)]

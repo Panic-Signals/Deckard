@@ -636,39 +636,109 @@ fn mk3_duplicate_group_clears_preset_links_with_events_on() {
     check_duplicate_group_preset_links(true);
 }
 
-#[test]
-fn mk3_duplicate_pin_cancels_on_page_change_without_queuing_copy_taps() {
+fn check_mk3_duplicate_pin_page_change(page: &'static str) {
     use deckard_mk3::Event::{Button, PadOff, PadOn};
-    for page in ["BUTTON_PATTERN", "BUTTON_SCENE"] {
-        let (mut app, _tmp) = app_with_tone();
-        let doc = app.doc.clone().unwrap();
-        {
-            let mut d = doc.borrow_mut();
-            d.sampler_only(0, 1).unwrap();
-            d.rename(deckard_doc::Target::Sound(0, 1), "Occupied pad").unwrap();
-            d.add_pattern(0, 0, "Pattern One").unwrap();
-            d.add_pattern(0, 0, "Pattern Two").unwrap();
-            d.add_scene().unwrap();
+    let (mut app, _tmp) = app_with_tone();
+    let doc = app.doc.clone().unwrap();
+    {
+        let mut d = doc.borrow_mut();
+        d.sampler_only(0, 1).unwrap();
+        d.rename(deckard_doc::Target::Sound(0, 1), "Occupied pad").unwrap();
+        d.add_pattern(0, 0, "Pattern One").unwrap();
+        d.add_pattern(0, 0, "Pattern Two").unwrap();
+        d.add_scene().unwrap();
+    }
+    let out = app.mk3_events(Vec::new(), &mut Vec::new());
+    app.mk3_sinks.show(&out);
+    let pin_source = [
+        Button("BUTTON_DUPLICATE", true),
+        PadOn(1, 0.8),
+        PadOff(1),
+        Button("BUTTON_SCREEN_1", true),
+        Button("BUTTON_SCREEN_1", false),
+        Button("BUTTON_DUPLICATE", false),
+    ];
+    app.play_virtual_pads(&pin_source);
+    let out = app.mk3_events(pin_source.to_vec(), &mut Vec::new());
+    app.mk3_sinks.show(&out);
+    let change = [Button(page, true), PadOn(2, 0.8), PadOff(2)];
+    app.play_virtual_pads(&change);
+    let out = app.mk3_events(change.to_vec(), &mut Vec::new());
+    assert_eq!(app.surface.page(), if page == "BUTTON_PATTERN" { "pattern" } else { "scene" });
+    assert!(!out.route.play, "{page} must publish a silent page route");
+    app.mk3_sinks.show(&out);
+    assert_eq!(doc.borrow().project().groups[0].sounds[1].name, "Occupied pad", "{page} must cancel the sound copy");
+    assert!(app.mk3_virtual_pads.pending().is_empty(), "{page} selection must be silent");
+    let release_and_strike = [Button(page, false), PadOn(2, 0.8)];
+    app.play_virtual_pads(&release_and_strike);
+    app.mk3_events(release_and_strike.to_vec(), &mut Vec::new());
+    assert_eq!(app.surface.page(), "control");
+    let hits = app.mk3_virtual_pads.pending();
+    assert!(matches!(hits.as_slice(), [(0, 1, _, _)]), "{page} release must queue exactly one normal pad 2 hit");
+}
+
+#[test]
+fn mk3_duplicate_pin_pattern_release_plays_in_the_same_batch() {
+    check_mk3_duplicate_pin_page_change("BUTTON_PATTERN");
+}
+
+#[test]
+fn mk3_duplicate_pin_scene_release_plays_in_the_same_batch() {
+    check_mk3_duplicate_pin_page_change("BUTTON_SCENE");
+}
+
+#[test]
+fn mk3_picker_release_keeps_silent_return_pages_silent() {
+    use deckard_mk3::Event::{Button, PadOn};
+    for (back_button, song_view, page) in [("BUTTON_STEP", false, "BUTTON_PATTERN"), ("BUTTON_ARRANGE", true, "BUTTON_SCENE")] {
+        let mut app = app();
+        app.song_view = song_view;
+        let out = app.mk3_events(vec![Button(back_button, true), Button(back_button, false)], &mut Vec::new());
+        assert!(!out.route.play, "{back_button} establishes a non-playing return page");
+        app.mk3_sinks.show(&out);
+        let back = app.surface.page();
+
+        let press = [Button(page, true)];
+        app.play_virtual_pads(&press);
+        let out = app.mk3_events(press.to_vec(), &mut Vec::new());
+        assert_ne!(app.surface.page(), back, "{page} opens its own page");
+        assert!(!out.route.play);
+        app.mk3_sinks.show(&out);
+
+        let release_and_strike = [Button(page, false), PadOn(2, 0.8)];
+        app.play_virtual_pads(&release_and_strike);
+        app.mk3_events(release_and_strike.to_vec(), &mut Vec::new());
+        assert_eq!(app.surface.page(), back);
+        assert!(app.mk3_virtual_pads.pending().is_empty(), "{page} returns to a silent page");
+    }
+}
+
+#[test]
+fn mk3_picker_pins_keep_release_and_pad_selection_silent() {
+    use deckard_mk3::Event::{Button, PadOn};
+    for (button, page) in [("BUTTON_PATTERN", "pattern"), ("BUTTON_SCENE", "scene")] {
+        for pin_in_release_batch in [false, true] {
+            let mut app = app();
+            let out = app.mk3_events(Vec::new(), &mut Vec::new());
+            app.mk3_sinks.show(&out);
+            let press = [Button(button, true)];
+            app.play_virtual_pads(&press);
+            let out = app.mk3_events(press.to_vec(), &mut Vec::new());
+            app.mk3_sinks.show(&out);
+            let pin = [Button("BUTTON_SCREEN_1", true), Button("BUTTON_SCREEN_1", false)];
+            let mut release_and_strike = Vec::new();
+            if pin_in_release_batch {
+                release_and_strike.extend(pin);
+            } else {
+                app.play_virtual_pads(&pin);
+                let out = app.mk3_events(pin.to_vec(), &mut Vec::new());
+                app.mk3_sinks.show(&out);
+            }
+            release_and_strike.extend([Button(button, false), PadOn(2, 0.8)]);
+            app.play_virtual_pads(&release_and_strike);
+            app.mk3_events(release_and_strike, &mut Vec::new());
+            assert_eq!(app.surface.page(), page);
+            assert!(app.mk3_virtual_pads.pending().is_empty(), "{page} remains a pinned picker");
         }
-        let out = app.mk3_events(Vec::new(), &mut Vec::new());
-        app.mk3_sinks.show(&out);
-        let pin_source = [
-            Button("BUTTON_DUPLICATE", true),
-            PadOn(1, 0.8),
-            PadOff(1),
-            Button("BUTTON_SCREEN_1", true),
-            Button("BUTTON_SCREEN_1", false),
-            Button("BUTTON_DUPLICATE", false),
-        ];
-        app.play_virtual_pads(&pin_source);
-        let out = app.mk3_events(pin_source.to_vec(), &mut Vec::new());
-        app.mk3_sinks.show(&out);
-        let change = [Button(page, true), PadOn(2, 0.8), PadOff(2)];
-        app.play_virtual_pads(&change);
-        app.mk3_events(change.to_vec(), &mut Vec::new());
-        assert_eq!(doc.borrow().project().groups[0].sounds[1].name, "Occupied pad", "{page} must cancel the sound copy");
-        assert!(app.mk3_virtual_pads.pending().is_empty(), "{page} selection must be silent");
-        app.play_virtual_pads(&[Button(page, false), PadOn(2, 0.8)]);
-        assert_eq!(app.mk3_virtual_pads.pending().len(), 1, "{page} release restores raw pad playback");
     }
 }

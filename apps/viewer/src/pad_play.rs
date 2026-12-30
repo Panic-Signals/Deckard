@@ -188,6 +188,21 @@ impl Touching {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PickButton {
+    #[default]
+    Up,
+    Held,
+    PinChanged,
+    Released,
+}
+
+impl PickButton {
+    fn held(self) -> bool {
+        matches!(self, Self::Held | Self::PinChanged)
+    }
+}
+
 /// The pads as one device plays them: what each hit started (so a release stops the
 /// same note however the route moved), what the held pads' pressure sends, and the
 /// hits that came while no engine was running, for the app to play.
@@ -205,7 +220,8 @@ pub struct Pads {
     duplicate_held: bool,
     duplicate_pinned: bool,
     duplicate_can_pin: bool,
-    pick_page_held: [bool; 2],
+    pick_buttons: [PickButton; 2],
+    editing_held: [bool; 4],
     shift_held: bool,
 }
 
@@ -221,7 +237,8 @@ impl Default for Pads {
             duplicate_held: false,
             duplicate_pinned: false,
             duplicate_can_pin: false,
-            pick_page_held: [false; 2],
+            pick_buttons: [PickButton::Up; 2],
+            editing_held: [false; 4],
             shift_held: false,
         }
     }
@@ -243,11 +260,20 @@ impl Pads {
         match *event {
             deckard_mk3::Event::Button("BUTTON_SHIFT", down) => self.shift_held = down,
             deckard_mk3::Event::Button(name @ ("BUTTON_PATTERN" | "BUTTON_SCENE"), down) => {
-                self.pick_page_held[usize::from(name == "BUTTON_SCENE")] = down;
+                let state = &mut self.pick_buttons[usize::from(name == "BUTTON_SCENE")];
+                *state = match (down, *state) {
+                    (true, _) => PickButton::Held,
+                    (false, PickButton::Held) => PickButton::Released,
+                    (false, _) => PickButton::Up,
+                };
                 if down && !self.duplicate_held {
                     self.duplicate_pinned = false;
                 }
             }
+            deckard_mk3::Event::Button("BUTTON_SELECT", down) => self.editing_held[0] = down,
+            deckard_mk3::Event::Button("BUTTON_MUTE", down) => self.editing_held[1] = down,
+            deckard_mk3::Event::Button("BUTTON_SOLO", down) => self.editing_held[2] = down,
+            deckard_mk3::Event::Button("BUTTON_TRANSPORT_ERASE", down) => self.editing_held[3] = down,
             deckard_mk3::Event::Button("BUTTON_DUPLICATE", down) => {
                 self.duplicate_held = down;
                 if down {
@@ -259,6 +285,12 @@ impl Pads {
                 if self.duplicate_can_pin && self.duplicate_held || self.duplicate_pinned =>
             {
                 self.duplicate_pinned = !self.duplicate_pinned;
+            }
+            deckard_mk3::Event::Button("BUTTON_SCREEN_1", true) => {
+                // A page pin can change before Lua sends its next route.
+                for state in self.pick_buttons.iter_mut().filter(|state| state.held()) {
+                    *state = PickButton::PinChanged;
+                }
             }
             _ => {}
         }
@@ -272,7 +304,14 @@ impl Pads {
     /// Pad `pad` (1–16) hit at `velocity` (1–127): the notes to play for it, held
     /// until it is let go. With no engine running, they wait in `pending` instead.
     pub fn hit(&mut self, route: &PadRoute, pad: usize, velocity: i64) -> Vec<Live> {
-        if self.duplicate_held || self.duplicate_pinned || self.pick_page_held.contains(&true) || !route.play {
+        let resume_button = match route.resume_on {
+            Some("BUTTON_PATTERN") => self.pick_buttons[0],
+            Some("BUTTON_SCENE") => self.pick_buttons[1],
+            _ => PickButton::Up,
+        };
+        let resumed = resume_button == PickButton::Released && !self.shift_held && !self.editing_held.contains(&true);
+        if self.duplicate_held || self.duplicate_pinned || self.pick_buttons.iter().any(|button| button.held()) || !(route.play || resumed)
+        {
             return Vec::new();
         }
         let notes = pad_notes(route, pad);

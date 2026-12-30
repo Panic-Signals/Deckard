@@ -7077,6 +7077,7 @@ impl App {
             let pin_changed = c.sync_pins(&mut self.settings.pinned_pages);
             let route = mk3_io::PadRoute {
                 play,
+                resume_on: None,
                 group,
                 keys,
                 chords,
@@ -7149,6 +7150,7 @@ impl App {
             };
             let route = mk3_io::PadRoute {
                 play: pads.play,
+                resume_on: pads.resume_on,
                 group: self.group,
                 keys: pads.keys,
                 chords: pads.chords,
