@@ -79,7 +79,7 @@ fn mk3_duplicate_pin_never_queues_hits_and_unpins_in_raw_input_order() {
     let mut app = app();
     let out = app.mk3_events(Vec::new(), &mut Vec::new());
     app.mk3_sinks.show(&out);
-    app.play_virtual_pads(&[
+    let pin = [
         Button("BUTTON_DUPLICATE", true),
         PadOn(1, 0.8),
         PadOff(1),
@@ -88,7 +88,11 @@ fn mk3_duplicate_pin_never_queues_hits_and_unpins_in_raw_input_order() {
         Button("BUTTON_DUPLICATE", false),
         PadOn(2, 0.8),
         PadOff(2),
-    ]);
+    ];
+    app.play_virtual_pads(&pin);
+    assert!(app.mk3_virtual_pads.pending().is_empty());
+    let out = app.mk3_events(pin.to_vec(), &mut Vec::new());
+    app.mk3_sinks.show(&out);
     assert!(app.mk3_virtual_pads.pending().is_empty());
     app.play_virtual_pads(&[Button("BUTTON_DUPLICATE", true), Button("BUTTON_DUPLICATE", false), PadOn(3, 0.8)]);
     let pending = app.mk3_virtual_pads.pending();

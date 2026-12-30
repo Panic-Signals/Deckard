@@ -235,7 +235,8 @@ impl Pads {
         self.engine = running;
     }
 
-    /// Audio handles the raw button order, before the next UI frame updates the route.
+    /// Handle Duplicate in raw input order. The page route stays usable so a hit
+    /// immediately after release or unpin plays, even before the next UI frame.
     pub(crate) fn mk3_button(&mut self, event: &deckard_mk3::Event) {
         match *event {
             deckard_mk3::Event::Button("BUTTON_SHIFT", down) => self.shift_held = down,

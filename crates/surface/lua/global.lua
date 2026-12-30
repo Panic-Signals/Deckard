@@ -21,7 +21,6 @@ local global = {
   before_pad = duplicate.pad,
   before_pad_off = duplicate.pad_off,
   after_leds = duplicate.leds,
-  pads_blocked = duplicate.active,
 }
 
 -- AUTO: a press turns Auto-write on, the next off, with SHIFT or not (CONTROLLER-BUGS

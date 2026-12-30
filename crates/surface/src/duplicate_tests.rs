@@ -102,11 +102,10 @@ fn duplicate_pins_through_release_and_a_second_press_disarms_it() {
     event(&mut surface, &view, Event::PadOn(1, 0.8));
     event(&mut surface, &view, Event::Button("BUTTON_SCREEN_1", true));
     event(&mut surface, &view, Event::Button("BUTTON_DUPLICATE", false));
-    assert!(!surface.pads(&view).play);
     assert!(matches!(event(&mut surface, &view, Event::PadOn(2, 0.8)).as_slice(), [Action::DuplicateSound { .. }]));
     event(&mut surface, &view, Event::Button("BUTTON_DUPLICATE", true));
     event(&mut surface, &view, Event::Button("BUTTON_DUPLICATE", false));
-    assert!(surface.pads(&view).play);
+    assert!(!matches!(event(&mut surface, &view, Event::PadOn(3, 0.8)).as_slice(), [Action::DuplicateSound { .. }]));
 }
 
 #[test]

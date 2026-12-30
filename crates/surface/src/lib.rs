@@ -2183,7 +2183,7 @@ impl Surface {
         }
         // (With SHIFT held the pads run the shortcuts printed under them, never playing:
         // nothing is heard or recorded.)
-        if run.shared.borrow().held.contains("SHIFT") || self.call_global(run, "pads_blocked", ()) {
+        if run.shared.borrow().held.contains("SHIFT") {
             setup.play = false;
         }
         setup
