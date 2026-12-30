@@ -15,6 +15,43 @@ use deckard_model::{AudioDest, AudioSource, ScSource};
 use mxprj::decode::{Obj, Value};
 
 impl Document {
+    /// Replace a Group or append a new one. With events, the copy has its own
+    /// patterns and mirrors the source's pattern assignments in each scene.
+    pub fn duplicate_group(&mut self, from: usize, to: usize, with_events: bool) -> Result<bool, String> {
+        let groups = self.project.groups.len();
+        if from >= groups || to > groups {
+            return Err("no such group slot".into());
+        }
+        if from == to {
+            return Ok(false);
+        }
+        let assignments: Vec<_> = self
+            .project
+            .scenes
+            .iter()
+            .enumerate()
+            .filter_map(|(scene, s)| {
+                let &(_, p) = s.patterns.iter().find(|&&(g, _)| g == from)?;
+                Some((scene, self.project.groups[from].patterns.get(p)?.slot))
+            })
+            .collect();
+        let group = self.group_copy_object(from, with_events)?;
+        self.transaction("Duplicate Group", |d| {
+            if to == groups {
+                d.add_group()?;
+            }
+            d.replace_group_from_archive(to, group, true, true)?;
+            if with_events {
+                for (scene, slot) in assignments {
+                    let p = d.project.groups[to].patterns.iter().position(|p| p.slot == slot).ok_or("missing copied pattern")?;
+                    d.assign_pattern(scene, to, Some(p))?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
     /// A new empty group at the end of the group list; returns its index.
     pub fn add_group(&mut self) -> Result<usize, String> {
         let song = self.addresses.song.clone().ok_or("the project has no song")?;

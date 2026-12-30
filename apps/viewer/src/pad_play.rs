@@ -203,6 +203,9 @@ pub struct Pads {
     /// An engine is running: hits play now. None, they wait in `pending` for one.
     engine: bool,
     duplicate_held: bool,
+    duplicate_pinned: bool,
+    duplicate_can_pin: bool,
+    shift_held: bool,
 }
 
 impl Default for Pads {
@@ -215,6 +218,9 @@ impl Default for Pads {
             pending: Vec::new(),
             engine: true,
             duplicate_held: false,
+            duplicate_pinned: false,
+            duplicate_can_pin: false,
+            shift_held: false,
         }
     }
 }
@@ -231,8 +237,21 @@ impl Pads {
 
     /// Audio handles the raw button order, before the next UI frame updates the route.
     pub(crate) fn mk3_button(&mut self, event: &deckard_mk3::Event) {
-        if let deckard_mk3::Event::Button("BUTTON_DUPLICATE", down) = *event {
-            self.duplicate_held = down;
+        match *event {
+            deckard_mk3::Event::Button("BUTTON_SHIFT", down) => self.shift_held = down,
+            deckard_mk3::Event::Button("BUTTON_DUPLICATE", down) => {
+                self.duplicate_held = down;
+                if down {
+                    self.duplicate_can_pin = !self.duplicate_pinned && !self.shift_held;
+                    self.duplicate_pinned = false;
+                }
+            }
+            deckard_mk3::Event::Button("BUTTON_SCREEN_1", true)
+                if self.duplicate_can_pin && self.duplicate_held || self.duplicate_pinned =>
+            {
+                self.duplicate_pinned = !self.duplicate_pinned;
+            }
+            _ => {}
         }
     }
 
@@ -244,7 +263,7 @@ impl Pads {
     /// Pad `pad` (1–16) hit at `velocity` (1–127): the notes to play for it, held
     /// until it is let go. With no engine running, they wait in `pending` instead.
     pub fn hit(&mut self, route: &PadRoute, pad: usize, velocity: i64) -> Vec<Live> {
-        if self.duplicate_held || !route.play {
+        if self.duplicate_held || self.duplicate_pinned || !route.play {
             return Vec::new();
         }
         let notes = pad_notes(route, pad);

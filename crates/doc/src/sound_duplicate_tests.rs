@@ -47,6 +47,95 @@ fn check_edit(
     after(&Document::from_bytes(doc.to_bytes().unwrap(), None).unwrap());
 }
 
+#[test]
+fn pattern_pad_copy_replaces_cues_and_automation_and_keeps_scene_assignment() {
+    let mut doc = project();
+    doc.add_pattern_in_slot(0, 0, 17, "Old").unwrap();
+    doc.assign_pattern(0, 0, Some(1)).unwrap();
+    doc.set_pattern_span(0, 0, 120, 960).unwrap();
+    load_audio(&mut doc, 0, 0, &["source.wav"]);
+    cue(&mut doc, 0, 0, 0, 0, 120);
+    level(&mut doc, 0, 0, 0, 240);
+    level(&mut doc, 0, 1, 0, 480);
+    let old = doc.project().groups[0].patterns[1].clone();
+    let source = doc.project().groups[0].patterns[0].clone();
+    let check = |doc: &Document| {
+        let target = &doc.project().groups[0].patterns[1];
+        assert_eq!(doc.project().scenes[0].patterns, [(0, 1)]);
+        assert_eq!(doc.project().groups[0].patterns[0].audio, source.audio);
+        assert_eq!((target.slot, target.name.as_str(), target.start, target.length), (17, "Pattern 1", 120, 960));
+        assert_eq!(target.audio, source.audio);
+        assert_eq!(points(target), points(&source));
+    };
+    doc.copy_pattern(0, 0, 17).unwrap();
+    check(&doc);
+    assert!(doc.undo());
+    assert_eq!(points(&doc.project().groups[0].patterns[1]), points(&old));
+    assert!(doc.redo());
+    check(&Document::from_bytes(doc.to_bytes().unwrap(), None).unwrap());
+}
+
+#[test]
+fn group_copy_includes_patterns_and_scene_assignments_only_with_events() {
+    for (with_events, occupied) in [(false, true), (true, false)] {
+        let mut doc = project();
+        doc.rename(crate::Target::Group(0), "Source kit").unwrap();
+        load_audio(&mut doc, 0, 0, &["source.wav"]);
+        cue(&mut doc, 0, 0, 0, 0, 120);
+        level(&mut doc, 0, 0, 0, 240);
+        doc.assign_pattern(0, 0, Some(0)).unwrap();
+        if occupied {
+            doc.add_group().unwrap();
+            doc.add_pattern(1, 0, "Previous").unwrap();
+            doc.assign_pattern(0, 1, Some(0)).unwrap();
+        }
+        let before = doc.root().clone();
+        assert!(doc.duplicate_group(0, 1, with_events).unwrap());
+        let check = |doc: &Document| {
+            let p = doc.project();
+            assert_eq!(p.groups[1].name, "Source kit");
+            assert_eq!(p.groups[1].sounds[0].slots[0].module, p.groups[0].sounds[0].slots[0].module);
+            assert_eq!(p.groups[1].patterns.len(), usize::from(with_events));
+            if with_events {
+                assert_eq!(p.scenes[0].patterns, [(0, 0), (1, 0)]);
+                assert_eq!(p.groups[1].patterns[0].audio, p.groups[0].patterns[0].audio);
+                assert_eq!(points(&p.groups[1].patterns[0]), points(&p.groups[0].patterns[0]));
+            } else {
+                assert_eq!(p.scenes[0].patterns, [(0, 0)]);
+            }
+        };
+        check(&doc);
+        assert!(doc.undo());
+        assert!(*doc.root() == before, "one undo restores the archive tree");
+        assert!(doc.redo());
+        check(&Document::from_bytes(doc.to_bytes().unwrap(), None).unwrap());
+    }
+}
+
+#[test]
+fn clip_duplicate_after_source_keeps_independent_cues_and_modulation() {
+    let mut doc = project();
+    load_audio(&mut doc, 0, 0, &["source.wav"]);
+    let c = doc.create_empty_clip(0, 240, 960).unwrap();
+    let p = doc.project().groups[0].clips[c].pattern;
+    cue(&mut doc, 0, CLIP + p, 0, 0, 120);
+    level(&mut doc, 0, CLIP + p, 0, 240);
+    let copy = doc.duplicate_clip(0, c).unwrap();
+    let check = |doc: &Document| {
+        let group = &doc.project().groups[0];
+        let clip = group.clips[copy];
+        assert_eq!(clip.position, 1200);
+        assert_ne!(clip.pattern, p);
+        assert_eq!(group.clip_patterns[clip.pattern].audio, group.clip_patterns[p].audio);
+        assert_eq!(points(&group.clip_patterns[clip.pattern]), points(&group.clip_patterns[p]));
+    };
+    check(&doc);
+    assert!(doc.undo());
+    assert_eq!(doc.project().groups[0].clips.len(), 1);
+    assert!(doc.redo());
+    check(&Document::from_bytes(doc.to_bytes().unwrap(), None).unwrap());
+}
+
 fn plugin_copy_project(source_params: &[u32]) -> Document {
     let mut doc = project();
     for (pad, ids) in [(0, source_params), (1, &[7, 42][..])] {

@@ -1488,6 +1488,14 @@ pub enum Action {
         destination: (usize, usize),
         with_events: bool,
     },
+    /// Duplicate the focused Song clip.
+    DuplicateClip,
+    /// Copy a Group to an occupied slot or the next unused Group button.
+    DuplicateGroup {
+        from: usize,
+        to: usize,
+        with_events: bool,
+    },
     /// Channel's aux send `aux` (0 or 1): its level as stored, 0..1 (0.75 unity).
     SetSend {
         group: usize,
@@ -2166,7 +2174,7 @@ impl Surface {
         }
         // (With SHIFT held the pads run the shortcuts printed under them, never playing:
         // nothing is heard or recorded.)
-        if run.shared.borrow().held.contains("SHIFT") {
+        if run.shared.borrow().held.contains("SHIFT") || self.call_global(run, "pads_blocked", ()) {
             setup.play = false;
         }
         setup

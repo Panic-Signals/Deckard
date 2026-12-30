@@ -43,6 +43,7 @@ mod new_sampler;
 pub mod note_tools;
 mod notes;
 mod pad_touch;
+mod pattern_duplicate;
 mod prob_lock;
 mod sound_duplicate;
 #[cfg(test)]

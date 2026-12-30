@@ -8199,6 +8199,8 @@ impl App {
             A::DuplicateSound { source, destination, with_events } => {
                 self.duplicate_sound_from_controller(source, destination, with_events)
             }
+            A::DuplicateClip => self.duplicate_clip_from_controller(),
+            A::DuplicateGroup { from, to, with_events } => self.duplicate_group_from_controller(from, to, with_events),
             A::SetSend { group, sound, aux, level } => {
                 let t = match sound {
                     Some(s) => Target::Sound(group, s),

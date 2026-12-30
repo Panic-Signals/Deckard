@@ -4,25 +4,91 @@ local widgets = require("lib.widgets")
 local duplicate = {}
 local source, source_group, destination, target_group
 local with_events = false
+local mode, pinned
+local pattern_chord
+local group_bank
 local copy_pads = {}
+
+local function reset(next_mode)
+  source, source_group, destination, target_group = nil, nil, nil, nil
+  with_events = false
+  mode = next_mode
+  group_bank = nil
+end
+
+function duplicate.active()
+  return pinned or deckard.held("DUPLICATE")
+end
 
 function duplicate.button(name, down)
   if name == "DUPLICATE" then
-    source, source_group, destination, target_group = nil, nil, nil, nil
-    with_events = false
+    if down then
+      if pinned then
+        pinned = false
+        reset(nil)
+      elseif deckard.held("SHIFT") then
+        reset(nil)
+        deckard.pattern_edit("double")
+      else
+        reset(deckard.page() == "pattern" and "pattern" or "sound")
+      end
+    elseif not pinned then
+      reset(nil)
+    end
     return true
   end
-  if not deckard.held("DUPLICATE") then return end
-  if name == "SCREEN_5" then
+  if name == "PATTERN" and not down and pattern_chord then
+    pattern_chord = false
+    return true
+  end
+  if not mode then return end
+  if name == "PATTERN" and down and mode == "sound" and not source then
+    mode, pattern_chord = "pattern", true
+    return true
+  end
+  if name == "SCREEN_1" then
+    if down then
+      pinned = not pinned
+      if not duplicate.active() then reset(nil) end
+    end
+    return true
+  end
+  if mode == "pattern" and (name == "SCREEN_7" or name == "SCREEN_8") then
+    if down then require("pages.pattern").button(name, true) end
+    return true
+  end
+  if (mode == "sound" or mode == "group") and name == "SCREEN_5" then
     if down then with_events = not with_events end
+    return true
+  end
+  if (mode == "group" or (mode == "sound" and not source)) and (name == "SCREEN_3" or name == "SCREEN_4") then
+    if down then
+      local s = deckard.state()
+      local bank = group_bank or ((s.group - 1) // 8)
+      group_bank = math.max(0, math.min(#s.groups // 8, bank + (name == "SCREEN_4" and 1 or -1)))
+    end
     return true
   end
   local letter = name:match("^GROUP_(%u)$")
   if not letter then return end
+  if mode ~= "sound" and mode ~= "group" then return true end
   if down then
     local s = deckard.state()
     local i = string.byte(letter) - string.byte("A") + 1
     local bank = ((target_group or s.group) - 1) // 8
+    if not source or mode == "group" then
+      group_bank = group_bank or bank
+      local g = group_bank * 8 + i
+      if mode == "group" then
+        if g ~= source and g <= #s.groups + 1 then
+          deckard.duplicate_group(source, g, with_events)
+          destination = g
+        end
+      elseif s.groups[g] then
+        mode, source = "group", g
+      end
+      return true
+    end
     local group = deckard.held("SHIFT") and #s.groups >= 8 and (i - 1) * 8 + 1 or bank * 8 + i
     if s.groups[group] then
       -- Focus goes through the app after this input batch; use it for the next tap now.
@@ -35,9 +101,23 @@ function duplicate.button(name, down)
 end
 
 function duplicate.pad(n)
-  if not deckard.held("DUPLICATE") then return end
+  if not duplicate.active() then return end
   copy_pads[n] = true
   local s = deckard.state()
+  if mode == "pattern" then
+    local at = require("pages.pattern").pad_slot(n)
+    local group = s.groups[source_group or s.group]
+    if not source then
+      for _, p in ipairs(group and group.patterns or {}) do
+        if p.slot == at then source, source_group = at, s.group end
+      end
+    elseif at ~= source then
+      deckard.copy_pattern(source_group, source, at)
+      destination = at
+    end
+    return true
+  end
+  if mode ~= "sound" then return true end
   local g = target_group or s.group
   local group = s.groups[g]
   local sound = group and group.sounds[n]
@@ -58,13 +138,50 @@ function duplicate.pad_off(n)
 end
 
 function duplicate.leds()
-  if not deckard.held("DUPLICATE") then return end
+  if not mode then return end
   local s = deckard.state()
   local g = target_group or s.group
   local group = s.groups[g]
   local bright = deckard.now() % 1 < 0.5
   deckard.led("DUPLICATE", "on")
+  deckard.led("SCREEN_1", pinned and "on" or "dim")
+  if mode == "group" or (mode == "sound" and not source) then
+    local bank = group_bank or ((s.group - 1) // 8)
+    for i = 1, 8 do
+      local n = bank * 8 + i
+      local name = "GROUP_" .. string.char(string.byte("A") + i - 1)
+      local active = mode == "group" and (n == source or n == destination)
+      if s.groups[n] then
+        deckard.led(name, s.groups[n].palette, active and bright)
+      elseif n == #s.groups + 1 then
+        deckard.led(name, 16, active and bright)
+      else
+        deckard.led(name, "off")
+      end
+    end
+    deckard.led("SCREEN_3", bank > 0 and "dim" or "off")
+    deckard.led("SCREEN_4", bank < #s.groups // 8 and "dim" or "off")
+  end
+  if mode == "pattern" then
+    local page = require("pages.pattern")
+    local colours = {}
+    for _, p in ipairs(group and group.patterns or {}) do colours[p.slot] = p.palette end
+    colours[destination or 0] = colours[source]
+    for i = 1, 16 do
+      local slot = page.pad_slot(i)
+      local colour = colours[slot]
+      if colour then deckard.led("PAD_" .. i, colour, (slot == source or slot == destination) and bright)
+      else deckard.led("PAD_" .. i, "off") end
+    end
+    deckard.led("SCREEN_7", page.pad_slot(1) > 1 and "dim" or "off")
+    deckard.led("SCREEN_8", "dim")
+    return
+  end
   deckard.led("SCREEN_5", with_events and "on" or "dim")
+  if mode == "group" then
+    for i = 1, 16 do deckard.led("PAD_" .. i, "off") end
+    return
+  end
   for i = 1, 16 do
     local sound = group and group.sounds[i]
     local blinking = (g == source_group and i == source) or i == destination
@@ -80,9 +197,20 @@ function duplicate.leds()
 end
 
 function duplicate.draw(screen, theme)
-  if deckard.held("DUPLICATE") then
-    widgets.buttons(screen, theme, { [5] = { text = "+EVENTS", selected = with_events, opaque = true } })
+  if not mode then return end
+  local buttons = { [1] = { text = "PIN", selected = pinned == true, opaque = true } }
+  if mode == "pattern" then
+    local bank = (require("pages.pattern").pad_slot(1) - 1) // 16 + 1
+    buttons[7] = { arrows = true, text = "BANK " .. bank, left = bank > 1, right = true, opaque = true }
+  else
+    buttons[5] = { text = "+EVENTS", selected = with_events, opaque = true }
+    if mode == "group" or not source then
+      local s = deckard.state()
+      local bank = group_bank or ((s.group - 1) // 8)
+      buttons[3] = { arrows = true, text = "GROUP BANK " .. (bank + 1), left = bank > 0, right = bank < #s.groups // 8, opaque = true }
+    end
   end
+  widgets.buttons(screen, theme, buttons)
 end
 
 return duplicate

@@ -74,6 +74,62 @@ fn mk3_duplicate_pad_strikes_never_reach_the_audio_queue() {
 }
 
 #[test]
+fn mk3_duplicate_pin_never_queues_hits_and_unpins_in_raw_input_order() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+    let mut app = app();
+    let out = app.mk3_events(Vec::new(), &mut Vec::new());
+    app.mk3_sinks.show(&out);
+    app.play_virtual_pads(&[
+        Button("BUTTON_DUPLICATE", true),
+        PadOn(1, 0.8),
+        PadOff(1),
+        Button("BUTTON_SCREEN_1", true),
+        Button("BUTTON_SCREEN_1", false),
+        Button("BUTTON_DUPLICATE", false),
+        PadOn(2, 0.8),
+        PadOff(2),
+    ]);
+    assert!(app.mk3_virtual_pads.pending().is_empty());
+    app.play_virtual_pads(&[Button("BUTTON_DUPLICATE", true), Button("BUTTON_DUPLICATE", false), PadOn(3, 0.8)]);
+    let pending = app.mk3_virtual_pads.pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1, 2);
+}
+
+#[test]
+fn mk3_pattern_pad_copy_and_double_keep_both_hits() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+    let (mut app, _temp) = app_with_tone();
+    app.surface_step(0, 240, 100);
+    app.surface_step(480, 240, 100);
+    let doc = app.doc.clone().unwrap();
+    let source_len = doc.borrow().project().groups[0].patterns[0].length;
+    app.mk3_events(
+        vec![
+            Button("BUTTON_PATTERN", true),
+            Button("BUTTON_DUPLICATE", true),
+            PadOn(1, 0.8),
+            PadOff(1),
+            PadOn(2, 0.8),
+            PadOff(2),
+            Button("BUTTON_DUPLICATE", false),
+            Button("BUTTON_PATTERN", false),
+            Button("BUTTON_SHIFT", true),
+            Button("BUTTON_DUPLICATE", true),
+            Button("BUTTON_DUPLICATE", false),
+            Button("BUTTON_SHIFT", false),
+        ],
+        &mut Vec::new(),
+    );
+    let d = doc.borrow();
+    let group = &d.project().groups[0];
+    assert_eq!(group.patterns[0].length, source_len * 2);
+    assert_eq!(group.patterns[0].notes.iter().map(|n| n.position).collect::<Vec<_>>(), [0, 480, source_len, source_len + 480]);
+    let timeline = deckard_engine::timeline(d.project(), deckard_engine::Mode::Pattern(0, 1));
+    assert_eq!(timeline.events.iter().map(|e| (e.tick, e.sound)).collect::<Vec<_>>(), [(0, 0), (480, 0)]);
+}
+
+#[test]
 fn mk3_duplicate_replaces_an_occupied_sound_and_undoes_with_or_without_events() {
     use deckard_mk3::Event::{Button, PadOff, PadOn};
     use deckard_model::{MidiEvent, MidiKind, Note};

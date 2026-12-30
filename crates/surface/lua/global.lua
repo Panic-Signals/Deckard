@@ -21,6 +21,7 @@ local global = {
   before_pad = duplicate.pad,
   before_pad_off = duplicate.pad_off,
   after_leds = duplicate.leds,
+  pads_blocked = duplicate.active,
 }
 
 -- AUTO: a press turns Auto-write on, the next off, with SHIFT or not (CONTROLLER-BUGS
@@ -144,6 +145,7 @@ function global.button(name, down)
         local back = shown and shown.back or deckard.page()
         pin.shown = { button = name, back = back }
         if HOLD[name] == "events" or HOLD[name] == "note_repeat" then require("pages." .. HOLD[name]).shown() end
+        if name == "PATTERN" then require("pages.pattern").shown(shift and s.song_view) end
         deckard.show_page(HOLD[name])
       end
     elseif shown and shown.button == name and (shown.close or not pin.pinned[name]) then
