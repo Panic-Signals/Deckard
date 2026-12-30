@@ -12,7 +12,7 @@ impl App {
         let result = doc.borrow_mut().duplicate_group(from, to, with_events);
         match result {
             Ok(true) => {
-                self.saved.remove(&deckard_doc::FileItem::Group(to));
+                self.forget_group_presets(to);
                 self.focus_group(to);
             }
             Ok(false) => {}

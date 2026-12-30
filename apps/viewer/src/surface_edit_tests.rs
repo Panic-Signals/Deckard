@@ -557,3 +557,118 @@ fn mk3_shift_pattern_clip_duplicate_plays_both_hits_at_the_next_span() {
     assert!(d.undo());
     assert_eq!(d.project().groups[0].clips.len(), 1);
 }
+
+fn check_duplicate_group_preset_links(with_events: bool) {
+    use crate::{SaveMode, Saved};
+    use deckard_doc::{FileItem, Target};
+    use deckard_mk3::Event::Button;
+    let mut app = app();
+    let tmp = tempfile::tempdir().unwrap();
+    let doc = app.doc.clone().unwrap();
+    {
+        let mut d = doc.borrow_mut();
+        d.add_group().unwrap();
+        d.add_group().unwrap();
+        for (g, name) in ["Source", "Old target", "Unrelated"].into_iter().enumerate() {
+            d.sampler_only(g, 0).unwrap();
+            d.rename(Target::Sound(g, 0), name).unwrap();
+            d.add_pattern(g, 0, name).unwrap();
+        }
+    }
+    let link = |app: &mut crate::App, what, name: &str| {
+        let d = doc.borrow();
+        let info = mxprj::sound_info::SoundInfo::default();
+        let bytes = d.file_bytes(what, &info).unwrap();
+        let path = tmp.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        app.saved.insert(what, Saved { id: d.file_item_id(what), path: path.clone(), info, samples: false, preview: false });
+        (path, bytes)
+    };
+    let (source, target, sibling) = (FileItem::Sound(0, 0), FileItem::Sound(1, 0), FileItem::Sound(2, 0));
+    let group = FileItem::Group(1);
+    let id = doc.borrow().file_item_id(target).unwrap();
+    link(&mut app, source, "Source.mxsnd");
+    let (old_path, old_bytes) = link(&mut app, target, "Old target.mxsnd");
+    link(&mut app, group, "Old kit.mxgrp");
+    link(&mut app, sibling, "Unrelated.mxsnd");
+    let mut gesture = vec![Button("BUTTON_DUPLICATE", true), Button("BUTTON_GROUP_A", true)];
+    if with_events {
+        gesture.extend([Button("BUTTON_SCREEN_5", true), Button("BUTTON_SCREEN_5", false)]);
+    }
+    gesture.extend([Button("BUTTON_GROUP_B", true), Button("BUTTON_DUPLICATE", false)]);
+    app.mk3_events(gesture, &mut Vec::new());
+    {
+        let d = doc.borrow();
+        assert_eq!(d.file_item_id(target), Some(id), "replacement reuses the saved slot ID");
+        assert_eq!(d.project().groups[1].sounds[0].name, "Source");
+        assert_eq!(d.project().groups[1].patterns.len(), usize::from(with_events));
+    }
+    app.save_item(target, SaveMode::Save);
+    assert!(std::fs::read(&old_path).unwrap() == old_bytes, "Save overwrote the old sound preset");
+    assert!(app.save_dialog.take().is_some(), "the replacement needs a new path");
+    assert!(app.save_again(group).is_none());
+    assert!(app.save_again(source).is_some());
+    assert!(app.save_again(sibling).is_some());
+
+    link(&mut app, target, "Copied sound.mxsnd");
+    link(&mut app, group, "Copied group.mxgrp");
+    app.undo();
+    assert_eq!(doc.borrow().project().groups[1].sounds[0].name, "Old target");
+    assert!(app.save_again(target).is_none());
+    assert!(app.save_again(group).is_none());
+
+    link(&mut app, target, "Restored sound.mxsnd");
+    link(&mut app, group, "Restored group.mxgrp");
+    app.redo();
+    assert_eq!(doc.borrow().project().groups[1].sounds[0].name, "Source");
+    assert!(app.save_again(target).is_none());
+    assert!(app.save_again(group).is_none());
+    assert_eq!(std::fs::read(old_path).unwrap(), old_bytes);
+}
+
+#[test]
+fn mk3_duplicate_group_clears_preset_links_with_events_off() {
+    check_duplicate_group_preset_links(false);
+}
+
+#[test]
+fn mk3_duplicate_group_clears_preset_links_with_events_on() {
+    check_duplicate_group_preset_links(true);
+}
+
+#[test]
+fn mk3_duplicate_pin_cancels_on_page_change_without_queuing_copy_taps() {
+    use deckard_mk3::Event::{Button, PadOff, PadOn};
+    for page in ["BUTTON_PATTERN", "BUTTON_SCENE"] {
+        let (mut app, _tmp) = app_with_tone();
+        let doc = app.doc.clone().unwrap();
+        {
+            let mut d = doc.borrow_mut();
+            d.sampler_only(0, 1).unwrap();
+            d.rename(deckard_doc::Target::Sound(0, 1), "Occupied pad").unwrap();
+            d.add_pattern(0, 0, "Pattern One").unwrap();
+            d.add_pattern(0, 0, "Pattern Two").unwrap();
+            d.add_scene().unwrap();
+        }
+        let out = app.mk3_events(Vec::new(), &mut Vec::new());
+        app.mk3_sinks.show(&out);
+        let pin_source = [
+            Button("BUTTON_DUPLICATE", true),
+            PadOn(1, 0.8),
+            PadOff(1),
+            Button("BUTTON_SCREEN_1", true),
+            Button("BUTTON_SCREEN_1", false),
+            Button("BUTTON_DUPLICATE", false),
+        ];
+        app.play_virtual_pads(&pin_source);
+        let out = app.mk3_events(pin_source.to_vec(), &mut Vec::new());
+        app.mk3_sinks.show(&out);
+        let change = [Button(page, true), PadOn(2, 0.8), PadOff(2)];
+        app.play_virtual_pads(&change);
+        app.mk3_events(change.to_vec(), &mut Vec::new());
+        assert_eq!(doc.borrow().project().groups[0].sounds[1].name, "Occupied pad", "{page} must cancel the sound copy");
+        assert!(app.mk3_virtual_pads.pending().is_empty(), "{page} selection must be silent");
+        app.play_virtual_pads(&[Button(page, false), PadOn(2, 0.8)]);
+        assert_eq!(app.mk3_virtual_pads.pending().len(), 1, "{page} release restores raw pad playback");
+    }
+}

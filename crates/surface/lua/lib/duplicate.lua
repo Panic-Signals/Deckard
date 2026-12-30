@@ -61,12 +61,17 @@ function duplicate.button(name, down)
     return true
   end
   if not mode then return end
-  if name == "SCENE" and down and (mode == "sound" or mode == "pattern") and not source then
-    mode, scene_chord = arranger_mode(), true
-    return true
-  end
-  if name == "PATTERN" and down and mode == "sound" and not source then
-    mode, pattern_chord = "pattern", true
+  if down and (name == "PATTERN" or name == "SCENE") then
+    if not deckard.held("DUPLICATE") then
+      -- A page opened on its own takes over from the pinned copy.
+      pinned = false
+      reset(nil)
+      return
+    end
+    -- The explicit chord changes copy context without taking a source along.
+    local next_mode = name == "PATTERN" and "pattern" or arranger_mode()
+    if mode ~= next_mode then reset(next_mode) end
+    if name == "PATTERN" then pattern_chord = true else scene_chord = true end
     return true
   end
   if name == "SCREEN_1" then

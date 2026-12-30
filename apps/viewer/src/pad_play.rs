@@ -205,6 +205,7 @@ pub struct Pads {
     duplicate_held: bool,
     duplicate_pinned: bool,
     duplicate_can_pin: bool,
+    pick_page_held: [bool; 2],
     shift_held: bool,
 }
 
@@ -220,6 +221,7 @@ impl Default for Pads {
             duplicate_held: false,
             duplicate_pinned: false,
             duplicate_can_pin: false,
+            pick_page_held: [false; 2],
             shift_held: false,
         }
     }
@@ -240,6 +242,12 @@ impl Pads {
     pub(crate) fn mk3_button(&mut self, event: &deckard_mk3::Event) {
         match *event {
             deckard_mk3::Event::Button("BUTTON_SHIFT", down) => self.shift_held = down,
+            deckard_mk3::Event::Button(name @ ("BUTTON_PATTERN" | "BUTTON_SCENE"), down) => {
+                self.pick_page_held[usize::from(name == "BUTTON_SCENE")] = down;
+                if down && !self.duplicate_held {
+                    self.duplicate_pinned = false;
+                }
+            }
             deckard_mk3::Event::Button("BUTTON_DUPLICATE", down) => {
                 self.duplicate_held = down;
                 if down {
@@ -264,7 +272,7 @@ impl Pads {
     /// Pad `pad` (1–16) hit at `velocity` (1–127): the notes to play for it, held
     /// until it is let go. With no engine running, they wait in `pending` instead.
     pub fn hit(&mut self, route: &PadRoute, pad: usize, velocity: i64) -> Vec<Live> {
-        if self.duplicate_held || self.duplicate_pinned || !route.play {
+        if self.duplicate_held || self.duplicate_pinned || self.pick_page_held.contains(&true) || !route.play {
             return Vec::new();
         }
         let notes = pad_notes(route, pad);

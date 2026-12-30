@@ -12484,7 +12484,7 @@ impl App {
     fn forget_replaced_presets(&mut self, label: Option<&str>) {
         use deckard_doc::FileItem;
         match label {
-            Some("Load Group" | "Paste Group" | "Clear Group" | "Clear rig group") => {
+            Some("Load Group" | "Paste Group" | "Duplicate Group" | "Clear Group" | "Clear rig group") => {
                 self.saved.retain(|item, _| !matches!(item, FileItem::Group(_) | FileItem::Sound(..)));
             }
             Some("Load Sound" | "Cut Sound" | "Paste Sound" | "Paste Sounds" | "Duplicate Sound" | "Reset Sound" | "Reset Sounds") => {

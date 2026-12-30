@@ -155,3 +155,60 @@ fn shift_pattern_in_song_routes_display_four_to_the_clip_after_shift_release() {
     event(&mut surface, &view, Event::Button("BUTTON_PATTERN", true));
     assert_eq!(event(&mut surface, &view, Event::Button("BUTTON_SCREEN_4", true)), [Action::PatternEdit("duplicate")]);
 }
+
+#[test]
+fn pinned_duplicate_gives_pattern_and_scene_pads_back_to_their_pages() {
+    let mut v = view();
+    v.groups[0].patterns.extend((0..2).map(|slot| crate::PatternView { slot, ..Default::default() }));
+    v.scenes = vec![crate::SceneView::default(); 2];
+    for (button, page, expected) in
+        [("BUTTON_PATTERN", "pattern", Action::PickPattern(1)), ("BUTTON_SCENE", "scene", Action::FocusScene(1))]
+    {
+        let mut surface = Surface::new();
+        for e in [
+            Event::Button("BUTTON_DUPLICATE", true),
+            Event::PadOn(1, 0.8),
+            Event::PadOff(1),
+            Event::Button("BUTTON_SCREEN_1", true),
+            Event::Button("BUTTON_SCREEN_1", false),
+            Event::Button("BUTTON_DUPLICATE", false),
+            Event::Button(button, true),
+        ] {
+            event(&mut surface, &v, e);
+        }
+        assert_eq!(surface.page(), page);
+        assert_eq!(event(&mut surface, &v, Event::PadOn(2, 0.8)), [expected]);
+        event(&mut surface, &v, Event::PadOff(2));
+        event(&mut surface, &v, Event::Button(button, false));
+        // A fresh press now arms a fresh copy; it does not toggle the old pin off.
+        event(&mut surface, &v, Event::Button("BUTTON_DUPLICATE", true));
+        assert!(event(&mut surface, &v, Event::PadOn(1, 0.8)).is_empty());
+        assert!(matches!(event(&mut surface, &v, Event::PadOn(2, 0.8)).as_slice(), [Action::DuplicateSound { .. }]));
+    }
+}
+
+#[test]
+fn explicit_duplicate_page_chords_require_a_new_source_after_a_sound_pick() {
+    let mut v = view();
+    v.groups[0].patterns.push(crate::PatternView::default());
+    v.scenes = vec![crate::SceneView::default()];
+    for (button, expected) in [
+        ("BUTTON_PATTERN", Action::CopyPattern { group: 0, from: 0, to: 1 }),
+        ("BUTTON_SCENE", Action::DuplicateSceneTo { from: 0, to: 1 }),
+    ] {
+        let mut surface = Surface::new();
+        let initial_page = surface.page();
+        for e in [Event::Button("BUTTON_DUPLICATE", true), Event::PadOn(1, 0.8), Event::PadOff(1), Event::Button(button, true)] {
+            event(&mut surface, &v, e);
+        }
+        assert_eq!(surface.page(), initial_page);
+        assert!(event(&mut surface, &v, Event::PadOn(2, 0.8)).is_empty());
+        event(&mut surface, &v, Event::PadOff(2));
+        assert!(event(&mut surface, &v, Event::PadOn(1, 0.8)).is_empty());
+        event(&mut surface, &v, Event::PadOff(1));
+        assert_eq!(event(&mut surface, &v, Event::PadOn(2, 0.8)), [expected]);
+        event(&mut surface, &v, Event::Button("BUTTON_DUPLICATE", false));
+        event(&mut surface, &v, Event::Button(button, false));
+        assert_eq!(surface.page(), initial_page);
+    }
+}
