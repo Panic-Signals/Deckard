@@ -188,6 +188,21 @@ impl Touching {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PickButton {
+    #[default]
+    Up,
+    Held,
+    RouteChanged,
+    Released,
+}
+
+impl PickButton {
+    fn held(self) -> bool {
+        matches!(self, Self::Held | Self::RouteChanged)
+    }
+}
+
 /// The pads as one device plays them: what each hit started (so a release stops the
 /// same note however the route moved), what the held pads' pressure sends, and the
 /// hits that came while no engine was running, for the app to play.
@@ -202,12 +217,30 @@ pub struct Pads {
     pending: Vec<(usize, usize, i64, i64)>,
     /// An engine is running: hits play now. None, they wait in `pending` for one.
     engine: bool,
+    duplicate_held: bool,
+    duplicate_pinned: bool,
+    duplicate_can_pin: bool,
+    pick_buttons: [PickButton; 2],
+    editing_held: [bool; 4],
+    shift_held: bool,
 }
 
 impl Default for Pads {
     /// Pads ready to play: a device's pads wait for no engine until it says so.
     fn default() -> Pads {
-        Pads { sounding: [None; 16], chord_rest: Default::default(), touching: Touching::default(), pending: Vec::new(), engine: true }
+        Pads {
+            sounding: [None; 16],
+            chord_rest: Default::default(),
+            touching: Touching::default(),
+            pending: Vec::new(),
+            engine: true,
+            duplicate_held: false,
+            duplicate_pinned: false,
+            duplicate_can_pin: false,
+            pick_buttons: [PickButton::Up; 2],
+            editing_held: [false; 4],
+            shift_held: false,
+        }
     }
 }
 
@@ -221,6 +254,56 @@ impl Pads {
         self.engine = running;
     }
 
+    /// Handle raw MK3 buttons before Lua publishes a new pad route.
+    pub(crate) fn mk3_button(&mut self, event: &deckard_mk3::Event) {
+        use deckard_mk3::Event::{Button, Knob, Wheel};
+
+        match *event {
+            Button("BUTTON_SHIFT", down) => self.shift_held = down,
+            Button(name @ ("BUTTON_PATTERN" | "BUTTON_SCENE"), down) => {
+                let state = &mut self.pick_buttons[usize::from(name == "BUTTON_SCENE")];
+                *state = match (down, *state) {
+                    (true, _) => PickButton::Held,
+                    (false, PickButton::Held) => PickButton::Released,
+                    (false, _) => PickButton::Up,
+                };
+                if down && !self.duplicate_held {
+                    self.duplicate_pinned = false;
+                }
+            }
+            Button(name @ ("BUTTON_SELECT" | "BUTTON_SOLO"), down) => {
+                self.editing_held[if name == "BUTTON_SELECT" { 0 } else { 2 }] = down;
+                // With Shift these open a different page.
+                if down && self.shift_held {
+                    self.invalidate_picker_resume();
+                }
+            }
+            Button("BUTTON_MUTE", down) => self.editing_held[1] = down,
+            Button("BUTTON_TRANSPORT_ERASE", down) => self.editing_held[3] = down,
+            Button("BUTTON_DUPLICATE", down) => {
+                self.duplicate_held = down;
+                if down {
+                    self.duplicate_can_pin = !self.duplicate_pinned && !self.shift_held;
+                    self.duplicate_pinned = false;
+                }
+            }
+            Button("BUTTON_SCREEN_1", true) if self.duplicate_can_pin && self.duplicate_held || self.duplicate_pinned => {
+                self.duplicate_pinned = !self.duplicate_pinned;
+            }
+            Button("BUTTON_TRANSPORT_PLAY" | "BUTTON_TRANSPORT_STOP" | "BUTTON_TRANSPORT_RECORD" | "BUTTON_TRANSPORT_LOOP", _) => {}
+            Button(_, true) | Knob(..) | Wheel(..) => self.invalidate_picker_resume(),
+            _ => {}
+        }
+    }
+
+    /// The published picker can only resume the pad map it would return to. A
+    /// control might change that map or pin the page before or after release.
+    fn invalidate_picker_resume(&mut self) {
+        for state in &mut self.pick_buttons {
+            *state = if state.held() { PickButton::RouteChanged } else { PickButton::Up };
+        }
+    }
+
     /// What pad `pad` (1–16) is sounding now: its group, sound and pitch, if it is.
     pub fn sounding(&self, pad: usize) -> Option<(usize, usize, i64)> {
         pad.checked_sub(1).filter(|i| *i < 16).and_then(|i| self.sounding[i])
@@ -229,7 +312,14 @@ impl Pads {
     /// Pad `pad` (1–16) hit at `velocity` (1–127): the notes to play for it, held
     /// until it is let go. With no engine running, they wait in `pending` instead.
     pub fn hit(&mut self, route: &PadRoute, pad: usize, velocity: i64) -> Vec<Live> {
-        if !route.play {
+        let resume_button = match route.resume_on {
+            Some("BUTTON_PATTERN") => self.pick_buttons[0],
+            Some("BUTTON_SCENE") => self.pick_buttons[1],
+            _ => PickButton::Up,
+        };
+        let resumed = resume_button == PickButton::Released && !self.shift_held && !self.editing_held.contains(&true);
+        if self.duplicate_held || self.duplicate_pinned || self.pick_buttons.iter().any(|button| button.held()) || !(route.play || resumed)
+        {
             return Vec::new();
         }
         let notes = pad_notes(route, pad);

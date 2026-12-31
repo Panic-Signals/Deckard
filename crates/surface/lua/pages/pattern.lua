@@ -25,6 +25,11 @@ local PAGES = 2
 
 local bank = 1
 local page = 1
+local clip_shortcut = false
+
+function pattern.shown(clip)
+  clip_shortcut = clip
+end
 
 local EDITS = { [3] = "double", [4] = "duplicate", [5] = "create", [6] = "delete" }
 
@@ -49,6 +54,10 @@ function pattern.button(name, down)
   if not down then return end
   local s = deckard.state()
   local n = tonumber(name:match("^SCREEN_(%d)$"))
+  if clip_shortcut then
+    if n == 4 then deckard.duplicate_clip() end
+    if n and n ~= 1 then return true end
+  end
   if n and EDITS[n] then
     deckard.pattern_edit(EDITS[n])
   elseif n == 2 and deckard.held("SHIFT") then
@@ -78,9 +87,14 @@ function pattern.wheel(steps)
   return true
 end
 
+function pattern.pad_slot(n)
+  return (bank - 1) * PADS + n
+end
+
 function pattern.pad(n)
+  if clip_shortcut then return true end
   local s = deckard.state()
-  local at = (bank - 1) * PADS + n
+  local at = pattern.pad_slot(n)
   local i = places(s)[at]
   if deckard.held("ERASE") then
     if i then deckard.delete_pattern(s.group, i) end
@@ -168,13 +182,13 @@ end
 
 function pattern.draw(screen, theme)
   local s = deckard.state()
-  widgets.pin_tabs(screen, theme, pin.on(), { "PATTERN", deckard.held("SHIFT") and "RENAME" or "CLIP" }, 1)
+  widgets.pin_tabs(screen, theme, pin.on(), { "PATTERN", deckard.held("SHIFT") and not clip_shortcut and "RENAME" or "CLIP" }, clip_shortcut and 2 or 1)
   widgets.buttons(screen, theme, {
-    [3] = { text = "DOUBLE" },
+    [3] = not clip_shortcut and { text = "DOUBLE" } or nil,
     [4] = { text = "DUPLICATE" },
-    [5] = { text = "CREATE" },
-    [6] = { text = "DELETE" },
-    [7] = { arrows = true, text = "BANK " .. bank, left = bank > 1, right = true },
+    [5] = not clip_shortcut and { text = "CREATE" } or nil,
+    [6] = not clip_shortcut and { text = "DELETE" } or nil,
+    [7] = not clip_shortcut and { arrows = true, text = "BANK " .. bank, left = bank > 1, right = true } or nil,
   })
   widgets.info_bar(screen, theme, widgets.focus_info(s))
   editor.draw(screen, theme, s, 0, 60, 480, 145, false)

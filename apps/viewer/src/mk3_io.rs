@@ -21,6 +21,8 @@ pub use crate::pad_play::touch_value;
 pub struct PadRoute {
     /// Pads play sounds (not picking scenes, sections, …).
     pub play: bool,
+    /// Which picker release lets pads play before the next route arrives.
+    pub resume_on: Option<&'static str>,
     pub group: usize,
     /// Keyboard mode: every pad plays this sound, at its own note (128: none).
     pub keys: Option<(usize, [i64; 16])>,
@@ -534,6 +536,7 @@ fn run(shared: &Mutex<Shared>) {
             let mut s = shared.lock().unwrap();
             let route = s.route.unwrap_or(PadRoute {
                 play: true,
+                resume_on: None,
                 group: 0,
                 keys: None,
                 chords: None,
@@ -565,6 +568,7 @@ fn run(shared: &Mutex<Shared>) {
                 );
             };
             for e in &events {
+                s.pads.mk3_button(e);
                 if let Event::PadPressure(p, v) = *e {
                     let slot = s.pads.sounding(p);
                     if out.is_some() {
@@ -871,6 +875,7 @@ mod tests {
         touches[0] = touch;
         PadRoute {
             play: true,
+            resume_on: None,
             group: 0,
             keys: None,
             chords: None,

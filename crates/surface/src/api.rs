@@ -1313,7 +1313,24 @@ pub fn install(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Result<()> {
     });
     request!("move_group", (from: usize, to: usize) => Action::MoveGroup { from: index(from, "a group")?, to: index(to, "a group")? });
     request!("copy_group", (from: usize, to: usize) => Action::CopyGroup { from: index(from, "a group")?, to: index(to, "a group")? });
+    request!("duplicate_group", (from: usize, to: usize, with_events: bool) => Action::DuplicateGroup {
+        from: index(from, "a group")?,
+        to: index(to, "a group")?,
+        with_events,
+    });
+    request!("duplicate_clip", () => Action::DuplicateClip);
+    request!("duplicate_scene", (from: usize, to: usize) => Action::DuplicateSceneTo {
+        from: index(from, "a scene")?, to: index(to, "a scene")?,
+    });
+    request!("duplicate_section", (from: usize, to: usize) => Action::DuplicateSectionTo {
+        from: index(from, "a section")?, to: index(to, "a section")?,
+    });
     request!("copy_sound", (from: usize, to: usize) => Action::CopySound { from: index(from, "a sound")?, to: index(to, "a sound")? });
+    request!("duplicate_sound", (from_group: usize, from: usize, to_group: usize, to: usize, with_events: bool) => Action::DuplicateSound {
+        source: (index(from_group, "a group")?, index(from, "a sound")?),
+        destination: (index(to_group, "a group")?, index(to, "a sound")?),
+        with_events,
+    });
     request!("set_send", (group: usize, sound: Option<usize>, aux: usize, level: f64) => {
         let (group, sound) = channel(group, sound)?;
         Action::SetSend { group, sound, aux: index(aux, "an aux send")?.min(1), level: level.clamp(0.0, 1.0) }

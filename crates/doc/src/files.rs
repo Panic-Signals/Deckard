@@ -265,9 +265,34 @@ impl Document {
     /// (`routing`, Browser `+ ROUTING`) and patterns (`patterns`, `+ PATTERNS`).
     pub fn load_group_file_with(&mut self, g: usize, bytes: &[u8], routing: bool, patterns: bool) -> Result<(), String> {
         let root = self.file_root(bytes, *b"GRP ")?;
+        let new = self.fresh_obj(root, *b"GRP ", "NI::MASCHINE::DATA::Group")?;
+        self.replace_group_from_archive(g, new, routing, patterns)
+    }
+
+    /// Prepare a same-document group copy. Avoid the portable encoding round trip,
+    /// which deliberately drops Deckard-only data such as audio cue offsets.
+    pub(crate) fn group_copy_object(&mut self, from: usize, with_events: bool) -> Result<Obj, String> {
+        let mut group = self.file_object(FileItem::Group(from))?;
+        if !with_events {
+            if let Some(Value::Obj(patterns)) = group.get_mut("patterns_by_id") {
+                empty_object_vector(patterns);
+            }
+            if let Some(Value::Obj(sounds)) = group.get_mut("sounds")
+                && let Some(Value::Obj(objects)) = sounds.get_mut("objects")
+                && let Some(Value::List(items)) = objects.get_mut("items")
+            {
+                for sound in items.iter_mut().filter_map(crate::arrange::px_mut) {
+                    empty_sequences(sound);
+                }
+            }
+        }
+        let Value::Obj(copy) = self.fresh_copy(&Value::Obj(group)) else { return Err("bad group".into()) };
+        Ok(copy)
+    }
+
+    pub(crate) fn replace_group_from_archive(&mut self, g: usize, mut new: Obj, routing: bool, patterns: bool) -> Result<(), String> {
         let path = self.owner(Target::Group(g)).ok_or("no such group")?;
         let Some(Value::Obj(old)) = self.tree.at(&path).cloned() else { return Err("no such group".into()) };
-        let mut new = self.fresh_obj(root, *b"GRP ", "NI::MASCHINE::DATA::Group")?;
         take_id(&mut new, &old);
         let group_oid = old.oid;
         let (keep_kit_out, keep_kit_aux) = if !routing { inspect_kit_routing(&old, &new, group_oid) } else { Default::default() };

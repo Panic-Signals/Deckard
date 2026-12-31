@@ -91,10 +91,10 @@ impl Document {
         })
     }
 
-    fn replace_sound(&mut self, g: usize, s: usize, clip: &SoundClip) -> Result<(), String> {
+    pub(crate) fn replace_sound_object(&mut self, g: usize, s: usize, sound: &Value) -> Result<(), String> {
         let path = self.owner(Target::Sound(g, s)).ok_or("no such sound")?;
         let Some(Value::Obj(old)) = self.tree.at(&path).cloned() else { return Err("no such sound".into()) };
-        let Value::Obj(mut new) = self.fresh_copy(&clip.sound) else { return Err("bad sound".into()) };
+        let Value::Obj(mut new) = self.fresh_copy(sound) else { return Err("bad sound".into()) };
         // The slot keeps its identity (patterns refer to it) and its own sequences.
         new.oid = old.oid;
         new.export = old.export.clone();
@@ -102,12 +102,13 @@ impl Document {
             new.fields[i].1 = seq.clone();
         }
         self.apply("Paste Sound", vec![Op::Set { path, value: Value::Obj(new) }])?;
-        self.prune_extra_outs()?;
+        self.prune_extra_outs()
+    }
+
+    fn replace_sound(&mut self, g: usize, s: usize, clip: &SoundClip) -> Result<(), String> {
+        self.replace_sound_object(g, s, &clip.sound)?;
         // Its notes: the clip's replace the slot's, pattern by pattern.
-        let patterns = self.project.groups[g].patterns.clone();
-        for (pi, p) in patterns.iter().enumerate() {
-            let remove: Vec<Note> = p.notes.iter().filter(|x| x.sound == s).copied().collect();
-            let remove_midi: Vec<MidiEvent> = p.midi.iter().filter(|x| x.sound == s).copied().collect();
+        for pi in 0..self.project.groups[g].patterns.len() {
             let (add, add_midi) = clip
                 .events
                 .iter()
@@ -119,13 +120,28 @@ impl Document {
                     )
                 })
                 .unwrap_or_default();
-            if remove.is_empty() && add.is_empty() && remove_midi.is_empty() && add_midi.is_empty() {
-                continue;
-            }
-            let ops = self.event_ops(g, pi, &remove, &add, &remove_midi, &add_midi)?;
-            if !ops.is_empty() {
-                self.apply("Paste Sound", ops)?;
-            }
+            self.replace_sound_events(g, s, pi, &add, &add_midi)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replace_sound_events(
+        &mut self,
+        g: usize,
+        s: usize,
+        p: usize,
+        add: &[Note],
+        add_midi: &[MidiEvent],
+    ) -> Result<(), String> {
+        let pattern = &self.project.groups[g].patterns[p];
+        let remove: Vec<_> = pattern.notes.iter().filter(|n| n.sound == s).copied().collect();
+        let remove_midi: Vec<_> = pattern.midi.iter().filter(|m| m.sound == s).copied().collect();
+        if remove.is_empty() && add.is_empty() && remove_midi.is_empty() && add_midi.is_empty() {
+            return Ok(());
+        }
+        let ops = self.event_ops(g, p, &remove, add, &remove_midi, add_midi)?;
+        if !ops.is_empty() {
+            self.apply("Paste Sound", ops)?;
         }
         Ok(())
     }
@@ -203,50 +219,13 @@ impl Document {
             if pat.start != 0 {
                 d.set_pattern_span(g, at, pat.start, pat.length)?;
             }
-            let start = d.project.groups[g].patterns[at].start;
-            let shift = |pos: i64| pos - pat.start + start;
-            let notes: Vec<Note> = pat.notes.iter().map(|n| Note { position: shift(n.position), ..*n }).collect();
-            let midi: Vec<MidiEvent> = pat.midi.iter().map(|m| MidiEvent { position: shift(m.position), ..*m }).collect();
-            let ops = d.event_ops(g, at, &[], &notes, &[], &midi)?;
-            if !ops.is_empty() {
-                let params = vec![Some((crate::Target::Group(g), "__events".into())); ops.len()];
-                d.apply_with("Duplicate Pattern", ops, params)?;
-            }
-            d.copy_pattern_modulation(g, &pat, at, start - pat.start)
+            d.copy_pattern_sequences(g, p, at)
         })?;
         Ok(at)
     }
 
-    /// Pattern `pat`'s modulation (every lane: the sounds', the group's) written into
-    /// pattern `at` of group `g`, `shift` ticks on, in place of what `at` had. (Part of a
-    /// pattern copy, in its undo step.)
-    fn copy_pattern_modulation(&mut self, g: usize, pat: &deckard_model::Pattern, at: usize, shift: i64) -> Result<(), String> {
-        if !self.project.groups[g].patterns[at].mods.is_empty() {
-            self.clear_pattern_modulation(crate::Chain::Group(g), at)?;
-            for s in 0..self.project.groups[g].sounds.len() {
-                self.clear_pattern_modulation(crate::Chain::Sound(g, s), at)?;
-            }
-        }
-        let mut lanes: Vec<((Option<usize>, Option<usize>, String), Vec<(i64, f64)>)> = Vec::new();
-        for m in &pat.mods {
-            let key = (m.sound, m.slot, m.field.clone());
-            let point = (m.position + shift, m.value);
-            match lanes.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, points)) => points.push(point),
-                None => lanes.push((key, vec![point])),
-            }
-        }
-        for ((sound, slot, field), points) in lanes {
-            let chain = sound.map_or(crate::Chain::Group(g), |s| crate::Chain::Sound(g, s));
-            let target = deckard_model::ModTarget { slot, field };
-            self.set_modulation(chain, &target, at, (i64::MIN / 2, i64::MAX / 2), &points)?;
-        }
-        Ok(())
-    }
-
-    /// The pattern in slot `to` of group `g` becomes a copy of the one in slot `from`: its
-    /// notes, modulation and length (the scenes that play it go on playing it). In an empty slot, a new
-    /// pattern is made there. Returns the index of the copy. One undo step.
+    /// Copy a whole pattern to a slot. An occupied slot keeps its identity so
+    /// scenes referring to that slot play the replacement. One undo step.
     pub fn copy_pattern(&mut self, g: usize, from: usize, to: usize) -> Result<usize, String> {
         let group = self.project.groups.get(g).ok_or("no such group")?;
         let from_idx = group
@@ -256,7 +235,7 @@ impl Document {
             .or_else(|| (from < group.patterns.len()).then_some(from))
             .ok_or("no such pattern")?;
         let pat = group.patterns[from_idx].clone();
-        if to == from {
+        if pat.slot == to {
             return Ok(from_idx);
         }
         let existing = group.patterns.iter().position(|p| p.slot == to);
@@ -264,23 +243,15 @@ impl Document {
         self.transaction("Duplicate Pattern", |d| {
             if existing.is_none() {
                 at = d.add_pattern_in_slot(g, from_idx, to, &pat.name)?;
-                if pat.start != 0 {
-                    d.set_pattern_span(g, at, pat.start, pat.length)?;
-                }
+            } else {
+                let target = Target::Pattern(g, at);
+                d.rename(target, &pat.name)?;
+                d.set_color(&[target], pat.color)?;
             }
-            let target = d.project.groups[g].patterns[at].clone();
-            let shift = |pos: i64| pos - pat.start + target.start;
-            let notes: Vec<Note> = pat.notes.iter().map(|x| Note { position: shift(x.position), ..*x }).collect();
-            let midi: Vec<MidiEvent> = pat.midi.iter().map(|m| MidiEvent { position: shift(m.position), ..*m }).collect();
-            let ops = d.event_ops(g, at, &target.notes, &notes, &target.midi, &midi)?;
-            if !ops.is_empty() {
-                let params = vec![Some((crate::Target::Group(g), "__events".into())); ops.len()];
-                d.apply_with("Duplicate Pattern", ops, params)?;
-            }
-            if pat.length > 0 && pat.length != target.length {
-                d.set_pattern_length(g, at, pat.length)?;
-            }
-            d.copy_pattern_modulation(g, &pat, at, target.start - pat.start)
+            d.set_pattern_span(g, at, pat.start, pat.length)?;
+            // Inserting into a lower slot shifts the source's list index.
+            let from_idx = d.project.groups[g].patterns.iter().position(|p| p.slot == pat.slot).ok_or("missing source pattern")?;
+            d.copy_pattern_sequences(g, from_idx, at)
         })?;
         Ok(at)
     }

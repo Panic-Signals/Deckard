@@ -14,8 +14,14 @@ local quick_edit = require("lib.quick_edit")
 local back = require("lib.back")
 local strip = require("lib.strip")
 local solo = require("lib.solo")
+local duplicate = require("lib.duplicate")
 
-local global = {}
+local global = {
+  before_button = duplicate.button,
+  before_pad = duplicate.pad,
+  before_pad_off = duplicate.pad_off,
+  after_leds = duplicate.leds,
+}
 
 -- AUTO: a press turns Auto-write on, the next off, with SHIFT or not (CONTROLLER-BUGS
 -- C38: DECKARD's; Maschine's `onAutoWriteButton` writes while held, SHIFT locking it).
@@ -90,6 +96,19 @@ function global.shift_button(name)
   end
 end
 
+local function closes_on_release(shown)
+  return shown.close or not pin.pinned[shown.button]
+end
+
+-- The raw pad player can see the button release before the next page is drawn.
+function global.pick_release()
+  local shown = pin.shown
+  if shown and (shown.button == "PATTERN" or shown.button == "SCENE")
+      and deckard.page() == HOLD[shown.button] and closes_on_release(shown) then
+    return shown.button, shown.back
+  end
+end
+
 function global.button(name, down)
   local s = deckard.state()
   local shift = deckard.held("SHIFT")
@@ -138,9 +157,10 @@ function global.button(name, down)
         local back = shown and shown.back or deckard.page()
         pin.shown = { button = name, back = back }
         if HOLD[name] == "events" or HOLD[name] == "note_repeat" then require("pages." .. HOLD[name]).shown() end
+        if name == "PATTERN" then require("pages.pattern").shown(shift and s.song_view) end
         deckard.show_page(HOLD[name])
       end
-    elseif shown and shown.button == name and (shown.close or not pin.pinned[name]) then
+    elseif shown and shown.button == name and closes_on_release(shown) then
       deckard.show_page(shown.back)
       pin.shown = nil
     end
@@ -430,13 +450,14 @@ function global.restore(page, mode)
   return true
 end
 
-function global.pads()
+function global.pads(releasing)
   local keys = nil
   -- (Step mode's KEYBOARD maps the pads too, as Maschine's, though they don't play.)
   if pads.keyboard() then keys = { sound = deckard.state().sound, notes = pads.notes(), chords = pads.chords() } end
   -- (Held, PATTERN and SCENE's pads pick patterns and scenes.)
   -- (SELECT, MUTE, SOLO and ERASE act on a sound, silently, so it can be edited live.)
-  local picking = pin.active("PATTERN") or pin.active("SCENE")
+  local picking = (releasing ~= "PATTERN" and pin.active("PATTERN"))
+    or (releasing ~= "SCENE" and pin.active("SCENE"))
   local acting = pin.active("SELECT") or pin.active("MUTE") or pin.active("SOLO") or deckard.held("ERASE")
   return { play = pads.mode ~= "step" and not picking and not acting, keys = keys }
 end
@@ -648,6 +669,7 @@ end
 
 function global.after_draw(screen, theme)
   if quick_edit.draw_overlay then quick_edit.draw_overlay(screen, theme) end
+  duplicate.draw(screen, theme)
 end
 
 return global

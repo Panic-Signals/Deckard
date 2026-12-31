@@ -166,6 +166,7 @@ function widgets.buttons(screen, theme, specs)
     local b = specs[i]
     local x = widgets.button_x(i) + (b and b.dx or 0)
     if b and not skip[i] then
+      if b.opaque then screen:rect(x, BUTTON_Y, BUTTON_W, BUTTON_H, "background", 0) end
       if not b.arrows then
         local title = b.accessible_name or b.text or (b.star and "Favorites") or ""
         if title ~= "" then

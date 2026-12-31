@@ -10,6 +10,7 @@ use deckard_model::pad_touch::{PadTouch, TouchMode};
 fn pad_route_pad_mode() -> PadRoute {
     PadRoute {
         play: true,
+        resume_on: None,
         group: 0,
         keys: None,
         chords: None,
@@ -80,5 +81,27 @@ fn a_long_pressure_hold_sends_no_duplicate_live_events() {
     assert_eq!(pads.pressure(&route, 1, 0.5, slot).len(), 1, "the first report sends");
     for _ in 0..99 {
         assert_eq!(pads.pressure(&route, 1, 0.5, slot), vec![], "the same value sends nothing");
+    }
+}
+
+#[test]
+fn picker_release_hit_respects_raw_modifier_order() {
+    use deckard_mk3::Event::Button;
+    for page in ["BUTTON_PATTERN", "BUTTON_SCENE"] {
+        let other_page = if page == "BUTTON_PATTERN" { "BUTTON_SCENE" } else { "BUTTON_PATTERN" };
+        for modifier in
+            ["BUTTON_SHIFT", "BUTTON_DUPLICATE", "BUTTON_SELECT", "BUTTON_MUTE", "BUTTON_SOLO", "BUTTON_TRANSPORT_ERASE", other_page]
+        {
+            let route = PadRoute { play: false, resume_on: Some(page), ..pad_route_pad_mode() };
+            let mut pads = Pads::new();
+            pads.mk3_button(&Button(page, true));
+            assert!(pads.hit(&route, 2, 100).is_empty());
+            pads.mk3_button(&Button(page, false));
+            pads.mk3_button(&Button(modifier, true));
+            assert!(pads.hit(&route, 2, 100).is_empty(), "{modifier} takes precedence over releasing {page}");
+            pads.mk3_button(&Button(modifier, false));
+            assert_eq!(pads.hit(&route, 2, 100), [note_on(1, C3, 100)]);
+            assert_eq!(pads.release(2), [note_release(1, C3)]);
+        }
     }
 }

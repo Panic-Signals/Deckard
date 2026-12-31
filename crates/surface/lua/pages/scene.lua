@@ -13,6 +13,8 @@ local widgets = require("lib.widgets")
 local pin = require("lib.pin")
 local knobs = require("lib.knobs")
 local name_page = require("pages.name")
+local duplicate = require("lib.duplicate")
+local song = require("pages.song")
 
 local scene = {}
 
@@ -55,9 +57,13 @@ function scene.wheel(steps)
   return true
 end
 
+function scene.pad_slot(n)
+  return (bank - 1) * PADS + n
+end
+
 function scene.pad(n)
   local s = deckard.state()
-  local at = (bank - 1) * PADS + n
+  local at = scene.pad_slot(n)
   if deckard.held("ERASE") then
     if s.scenes[at] then deckard.delete_scene(at) end
   elseif s.scenes[at] then
@@ -82,6 +88,7 @@ function scene.knob(n, amount)
 end
 
 function scene.leds()
+  if duplicate.section_mode() then return song.leds() end
   local s = deckard.state()
   for i = 1, 6 do deckard.led("SCREEN_" .. i, "dim") end
   if pin.on() then deckard.led("SCREEN_1", "on") end
@@ -93,7 +100,7 @@ function scene.leds()
   deckard.led("RIGHT", "off")
   deckard.led("WHEEL_RIGHT", 16)
   for i = 1, PADS do
-    local at = (bank - 1) * PADS + i
+    local at = scene.pad_slot(i)
     local sc = s.scenes[at]
     if sc then
       deckard.led("PAD_" .. i, sc.palette, at == s.scene)
@@ -106,6 +113,7 @@ function scene.leds()
 end
 
 function scene.draw(screen, theme)
+  if duplicate.section_mode() then return song.draw(screen, theme) end
   local s = deckard.state()
   widgets.pin_tabs(screen, theme, pin.on(), { "SCENE", deckard.held("SHIFT") and "RENAME" or "UNIQUE" }, 1)
   widgets.buttons(screen, theme, {
@@ -124,7 +132,7 @@ function scene.draw(screen, theme)
   })
   local pads = {}
   for i = 1, PADS do
-    local at = (bank - 1) * PADS + i
+    local at = scene.pad_slot(i)
     local x = s.scenes[at]
     if x then
       pads[i] = { name = x.name, palette = x.palette, on = at == s.scene }

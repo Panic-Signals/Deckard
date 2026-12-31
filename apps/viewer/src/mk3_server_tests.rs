@@ -26,6 +26,7 @@ fn frame_with_leds(count: u64, px: [u8; 4], leds: Leds) -> Mk3Out {
     Mk3Out {
         route: PadRoute {
             play: true,
+            resume_on: None,
             group: 3,
             keys: None,
             chords: None,

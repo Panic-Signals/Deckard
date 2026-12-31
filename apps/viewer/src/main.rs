@@ -378,6 +378,7 @@ mod ssh;
 #[cfg(all(test, unix))]
 mod ssh_tests;
 mod stems;
+mod surface_duplicate;
 #[cfg(test)]
 mod surface_edit_tests;
 mod surface_events;
@@ -5491,6 +5492,9 @@ impl App {
                     let patterns = self.settings.duplicate_patterns;
                     d.duplicate_scene_with(s, patterns).map(|s| Some((Some(s), None)))
                 }
+                Act::DuplicateSceneTo(from, to) => {
+                    d.duplicate_scene_to(from, to, self.settings.duplicate_patterns).map(|()| Some((Some(to), None)))
+                }
                 Act::DeleteScene(s) => d.delete_scene(s).map(|_| Some((Some(s.saturating_sub(1)), None))),
                 Act::RenameScene(s, name) => d.rename(deckard_doc::Target::Scene(s), &name).map(|_| None),
                 Act::AddSection(s) => d.add_section(s).map(|i| Some((None, Some(i)))),
@@ -5498,6 +5502,9 @@ impl App {
                     let link = self.settings.link_duplicates;
                     d.duplicate_section_with(i, link, self.settings.duplicate_patterns).map(|i| Some((None, Some(i))))
                 }
+                Act::DuplicateSectionTo(from, to) => d
+                    .duplicate_section_to(from, to, self.settings.link_duplicates, self.settings.duplicate_patterns)
+                    .map(|()| Some((None, Some(to)))),
                 Act::DeleteSection(i) => d.delete_section(i).map(|_| Some((None, None))),
                 Act::MoveSection(a, b) => d.move_section(a, b).map(|_| Some((None, Some(b)))),
                 Act::MoveScene(a, b) => d.move_scene(a, b).map(|_| Some((Some(b), None))),
@@ -6845,6 +6852,7 @@ impl App {
             );
         };
         for e in events {
+            self.mk3_virtual_pads.mk3_button(e);
             if let Event::PadPressure(p, v) = *e {
                 let slot = self.mk3_virtual_pads.sounding(p);
                 if out.is_some() {
@@ -7071,6 +7079,7 @@ impl App {
             let pin_changed = c.sync_pins(&mut self.settings.pinned_pages);
             let route = mk3_io::PadRoute {
                 play,
+                resume_on: None,
                 group,
                 keys,
                 chords,
@@ -7143,6 +7152,7 @@ impl App {
             };
             let route = mk3_io::PadRoute {
                 play: pads.play,
+                resume_on: pads.resume_on,
                 group: self.group,
                 keys: pads.keys,
                 chords: pads.chords,
@@ -8196,6 +8206,13 @@ impl App {
                     layout::apply_acts(self, vec![Act::CopySound(g, from), Act::PasteSound(g, to)]);
                 }
             }
+            A::DuplicateSound { source, destination, with_events } => {
+                self.duplicate_sound_from_controller(source, destination, with_events)
+            }
+            A::DuplicateSceneTo { from, to } => layout::apply_acts(self, vec![Act::DuplicateSceneTo(from, to)]),
+            A::DuplicateSectionTo { from, to } => layout::apply_acts(self, vec![Act::DuplicateSectionTo(from, to)]),
+            A::DuplicateClip => self.duplicate_clip_from_controller(),
+            A::DuplicateGroup { from, to, with_events } => self.duplicate_group_from_controller(from, to, with_events),
             A::SetSend { group, sound, aux, level } => {
                 let t = match sound {
                     Some(s) => Target::Sound(group, s),
@@ -12471,10 +12488,10 @@ impl App {
     fn forget_replaced_presets(&mut self, label: Option<&str>) {
         use deckard_doc::FileItem;
         match label {
-            Some("Load Group" | "Paste Group" | "Clear Group" | "Clear rig group") => {
+            Some("Load Group" | "Paste Group" | "Duplicate Group" | "Clear Group" | "Clear rig group") => {
                 self.saved.retain(|item, _| !matches!(item, FileItem::Group(_) | FileItem::Sound(..)));
             }
-            Some("Load Sound" | "Cut Sound" | "Paste Sound" | "Paste Sounds" | "Reset Sound" | "Reset Sounds") => {
+            Some("Load Sound" | "Cut Sound" | "Paste Sound" | "Paste Sounds" | "Duplicate Sound" | "Reset Sound" | "Reset Sounds") => {
                 self.saved.retain(|item, _| !matches!(item, FileItem::Sound(..)));
             }
             _ => {}

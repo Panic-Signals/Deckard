@@ -132,6 +132,8 @@ impl Document {
         let mut k = 0;
         self.transaction("Duplicate Clip", |d| {
             k = d.new_clip(g, From::Clip(clip.pattern), clip.position + clip.length, clip.length)?;
+            let copy = d.project.groups[g].clips[k].pattern;
+            d.copy_sound_sequences(g, CLIP + clip.pattern, CLIP + copy)?;
             Ok(())
         })?;
         Ok(k)

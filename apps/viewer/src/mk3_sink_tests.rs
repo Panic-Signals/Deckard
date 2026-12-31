@@ -15,6 +15,7 @@ fn test_frame(screens: Option<(u64, ScreenFrame)>) -> Mk3Out {
     Mk3Out {
         route: PadRoute {
             play: true,
+            resume_on: None,
             group: 3,
             keys: None,
             chords: None,

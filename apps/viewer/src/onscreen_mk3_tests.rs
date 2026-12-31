@@ -375,6 +375,7 @@ fn host_frame(leds: deckard_mk3::leds::Leds, screens: Option<(u64, crate::mk3_io
     crate::Mk3Out {
         route: crate::mk3_io::PadRoute {
             play: true,
+            resume_on: None,
             group: 3,
             keys: None,
             chords: None,
