@@ -541,6 +541,14 @@ module) play through the installed VST3, restored to the state Maschine saved.
   yabridge 5.1.1 (November 2024) is documented not to work with Wine 9.22 and later;
   the panel says so when it sees such a Wine.
 
+- **Battery factory kits on Linux x86-64:** the Browser loads `.nbkt` files
+  into empty Sounds using the registered Battery 4 VST3's Wine prefix. Deckard
+  embeds a small Windows executable built offline with the pinned Rust target
+  `x86_64-pc-windows-msvc` and rustc's linker. It loads the kit on its own main
+  thread and returns ordinary VST3 state for yabridge to recall. Run `mise
+  install` if a development build lacks the target. Linux x86-64 packaging
+  requires it. Playback of an existing project uses the regular plug-in host.
+
 - **Formats:**
   - VST3 is hosted directly.
   - VST2 plug-ins are hosted through their VST3 versions. By Steinberg's convention the

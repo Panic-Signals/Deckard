@@ -18,6 +18,7 @@ const NATURAL_PANEL_W: f32 = 1400.0;
 
 mod follow;
 pub mod layers;
+mod slice_icons;
 mod slice_state;
 
 /// Which of the tabs sound (`g`, `s`) offers, its sample a zone's (`zone`) or an Audio
@@ -2243,6 +2244,20 @@ fn toggle_field<'a>(label: &'a str, on: bool, act: impl Fn() -> Act + 'a) -> Fie
 
 /// A toolbar button (icon area with its label); returns whether it was clicked.
 fn tool_button(ui: &Ui, painter: &Painter, r: Rect, label: &str, enabled: bool, on: bool, id: &str) -> bool {
+    tool_button_with_icon(ui, painter, r, label, enabled, on, id, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tool_button_with_icon(
+    ui: &Ui,
+    painter: &Painter,
+    r: Rect,
+    label: &str,
+    enabled: bool,
+    on: bool,
+    id: &str,
+    icon: Option<slice_icons::Icon>,
+) -> bool {
     ui.data_mut(|d| d.insert_temp(egui::Id::new(("deckard-tool", id.to_string())), r));
     let resp = ui.interact(r, ui.id().with(("tool", id)), Sense::click());
     let fill = if on {
@@ -2253,19 +2268,18 @@ fn tool_button(ui: &Ui, painter: &Painter, r: Rect, label: &str, enabled: bool, 
         s01()
     };
     painter.rect_filled(r, 3.0, fill);
-    painter.text(
-        r.center(),
-        Align2::CENTER_CENTER,
-        label,
-        font(10.0),
-        if !enabled {
-            white(50)
-        } else if resp.hovered() || on {
-            white(245)
-        } else {
-            white(164)
-        },
-    );
+    let color = if !enabled {
+        white(50)
+    } else if resp.hovered() || on {
+        white(245)
+    } else {
+        white(164)
+    };
+    let label_center = icon.map_or(r.center(), |icon| {
+        let tint = if enabled && on { Color32::WHITE } else { color };
+        icon.paint(painter, r, tint)
+    });
+    painter.text(label_center, Align2::CENTER_CENTER, label, font(10.0), color);
     enabled && resp.clicked()
 }
 
@@ -2488,6 +2502,7 @@ fn selection_fields<'a>(sel: Option<(usize, usize)>, play: (i64, i64), last: i64
 
 #[allow(clippy::too_many_arguments)]
 fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckard_model::Zone>, gcol: Color32, acts: &mut Vec<Act>) {
+    use slice_icons::Icon;
     let Some(zone) = zone else { return };
     let st = &app.sampling;
     let painter = ui.painter_at(body);
@@ -2496,65 +2511,59 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
     let tools = Rect::from_min_max(Pos2::new(body.left(), area.bottom() + 1.0), body.max);
     painter.rect_filled(tools, 0.0, s00());
     let y = tools.top() + 6.0;
-    let mut x = tools.left() + 12.0;
-    if tool_button(
-        ui,
-        &painter,
-        Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)),
-        "SLICE",
-        st.sample.is_some(),
-        st.slice_tool,
-        "slice",
-    ) {
+    let left = tools.left() + 12.0;
+    let fy = y + 48.0;
+    let zx = Rect::from_min_size(Pos2::new(left, fy + 7.0), Vec2::new(60.0, 40.0));
+    let slice_mode_left = zx.right() + 12.0;
+    let icon_button = |rect, label, enabled, on, id, icon| tool_button_with_icon(ui, &painter, rect, label, enabled, on, id, Some(icon));
+    let button_rect = |x, width| Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, 40.0));
+    let slice = button_rect(left, 58.0);
+    let tool_gap = slice_mode_left - slice.right();
+    let mut next_x = slice_mode_left;
+    let mut next_button = |width| {
+        let rect = button_rect(next_x, width);
+        next_x = rect.right() + tool_gap;
+        rect
+    };
+    if icon_button(slice, "SLICE", st.sample.is_some(), st.slice_tool, "slice", Icon::Slice) {
         acts.push(sact(SamplingAct::SliceTool(!st.slice_tool)));
     }
-    x += 62.0 + 15.0;
-    if tool_button(
-        ui,
-        &painter,
-        Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)),
-        "REMOVE",
-        st.sample.is_some(),
-        st.remove_tool,
-        "remove",
-    ) {
+    if icon_button(next_button(58.0), "REMOVE", st.sample.is_some(), st.remove_tool, "remove", Icon::Eraser) {
         acts.push(sact(SamplingAct::RemoveTool(!st.remove_tool)));
     }
-    x += 62.0 + 15.0;
-    if tool_button(
-        ui,
-        &painter,
-        Rect::from_min_size(Pos2::new(x, y), Vec2::new(70.0, 40.0)),
-        "DELETE ALL",
-        !st.slices.is_empty() || !st.empty_slices.is_empty(),
-        false,
-        "clear",
-    ) {
+    if icon_button(next_button(70.0), "DELETE ALL", !st.slices.is_empty() || !st.empty_slices.is_empty(), false, "clear", Icon::Eraser) {
         acts.push(sact(SamplingAct::ClearSlices));
     }
     // CUE (or Enter): a slice where the sample is playing. SHIFT: exactly there.
-    x += 74.0 + 15.0;
     let can_cue = st.slice_mode == 3 && st.playhead.is_some();
     let enter = can_cue && ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.focused().is_none());
-    if tool_button(ui, &painter, Rect::from_min_size(Pos2::new(x, y), Vec2::new(58.0, 40.0)), "CUE", can_cue, false, "cue") || enter {
+    if icon_button(next_button(58.0), "CUE", can_cue, false, "cue", Icon::Cue) || enter {
         acts.push(sact(SamplingAct::Catch(ui.input(|i| i.modifiers.shift))));
     }
-    if st.slice_mode == 5 {
-        x += 62.0 + 15.0;
-        if tool_button(ui, &painter, Rect::from_min_size(Pos2::new(x, y), Vec2::new(64.0, 40.0)), "RE-ROLL", true, false, "reroll") {
-            acts.push(sact(SamplingAct::Reroll));
-        }
+    if st.slice_mode == 5 && icon_button(next_button(64.0), "RE-ROLL", true, false, "reroll", Icon::Reroll) {
+        acts.push(sact(SamplingAct::Reroll));
     }
-    let drag = Rect::from_min_size(Pos2::new(tools.right() - 44.0, y), Vec2::new(38.0, 40.0));
-    let apply = Rect::from_min_size(Pos2::new(drag.left() - 74.0, y), Vec2::new(68.0, 40.0));
-    if tool_button(ui, &painter, apply, "APPLY", st.slices.len() > 1, false, "apply") {
+    let export = next_button(62.0);
+    let drop_out = next_button(92.0);
+    let (apply_width, drag_width) = (68.0, 38.0);
+    let apply_left = (tools.right() - 6.0 - drag_width - tool_gap - apply_width).max(drop_out.right() + tool_gap);
+    let apply = button_rect(apply_left, apply_width);
+    let drag = button_rect(apply.right() + tool_gap, drag_width);
+    let can_apply = st.slices.len() > 1;
+    if icon_button(apply, "APPLY", can_apply, false, "apply", Icon::Apply) {
         acts.push(sact(SamplingAct::ApplySlices));
     }
-    let can_apply = st.slices.len() > 1;
     let drag_resp = ui.interact(drag, ui.id().with("slice-drag-scene"), if can_apply { Sense::drag() } else { Sense::hover() });
-    let dcol = if can_apply { white(if drag_resp.hovered() || drag_resp.dragged() { 245 } else { 170 }) } else { white(71) };
+    let dcol = if can_apply && drag_resp.dragged() {
+        Color32::WHITE
+    } else if can_apply {
+        white(if drag_resp.hovered() { 245 } else { 170 })
+    } else {
+        white(71)
+    };
     painter.rect_stroke(drag, 2.0, Stroke::new(1.0, white(if can_apply { 41 } else { 20 })), StrokeKind::Inside);
-    painter.text(drag.center(), Align2::CENTER_CENTER, "↘", font(18.0), dcol);
+    let drag_label = Icon::Drag.paint(&painter, drag, dcol);
+    painter.text(drag_label, Align2::CENTER_CENTER, "DRAG", font(10.0), dcol);
     if can_apply && (drag_resp.drag_started() || drag_resp.dragged()) {
         drag_resp.dnd_set_drag_payload(DraggedSlices);
     }
@@ -2566,20 +2575,10 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
     };
     drag_resp.on_hover_text(format!("Drag onto a group or the + button to create a new sound per slice.\n{info}"));
     // EXPORT: each slice as a file.
-    x += 66.0 + 15.0;
-    if tool_button(
-        ui,
-        &painter,
-        Rect::from_min_size(Pos2::new(x, y), Vec2::new(62.0, 40.0)),
-        "EXPORT",
-        st.sample.is_some(),
-        false,
-        "export",
-    ) {
+    if icon_button(export, "EXPORT", st.sample.is_some(), false, "export", Icon::Export) {
         acts.push(sact(SamplingAct::ExportSlices));
     }
     // Drag a slice here to hand off to the OS/file manager (fullscreen-safe).
-    let drop_out = Rect::from_min_size(Pos2::new(x + 68.0, y), Vec2::new(92.0, 40.0));
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("deckard-slice-dropout-zone"), drop_out));
     let has_slice_drag = ui.ctx().dragged_id().is_some() && egui::DragAndDrop::payload::<DraggedSlice>(ui.ctx()).is_some();
     let over = has_slice_drag && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| drop_out.contains(p)));
@@ -2618,7 +2617,6 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
     ui.interact(drop_out, ui.id().with("slice-dropout-zone"), Sense::hover())
         .on_hover_text("Drag a slice onto this box to hand it off to your file manager (useful in fullscreen).");
     // Footer.
-    let fy = y + 48.0;
     let mode = st.slice_mode;
     let mut fields = vec![choice_field("MODE", SLICE_MODES.map(String::from).to_vec(), mode, |k| sact(SamplingAct::SliceMode(k)))];
     match mode {
@@ -2653,11 +2651,10 @@ fn slice_tab(ui: &mut Ui, app: &App, body: Rect, zi: usize, zone: Option<&deckar
         }
         _ => {}
     }
-    let zx = Rect::from_min_size(Pos2::new(tools.left() + 12.0, fy + 7.0), Vec2::new(60.0, 40.0));
-    if tool_button(ui, &painter, zx, "ZERO-X", st.sample.is_some(), st.zero_x, "zero-x") {
+    if icon_button(zx, "ZERO-X", st.sample.is_some(), st.zero_x, "zero-x", Icon::ZeroX) {
         acts.push(sact(SamplingAct::ZeroX(!st.zero_x)));
     }
-    let nx = group_box(ui, &painter, zx.right() + 12.0, fy, "SLICE", &fields, acts);
+    let nx = group_box(ui, &painter, slice_mode_left, fy, "SLICE", &fields, acts);
     let pm = st.pattern_mode;
     group_box(
         ui,
